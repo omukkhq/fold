@@ -1,6 +1,7 @@
 use fold_core::accounts::AccountName;
 use fold_core::roles::AreaProfile;
-use fold_core::{AgentName, ProposalId, Role, TaskId, Timestamp, WorkerState};
+use fold_core::status::TaskStatus;
+use fold_core::{AgentName, DependencyOrigin, ProposalId, Role, TaskId, Timestamp, WorkerState};
 use fold_store::Store;
 use fold_store::agents::{self, NewWorkerProcess, TurnTotals};
 
@@ -15,6 +16,24 @@ INSERT INTO task_labels (task_id, label_id) VALUES (1, 11);
 INSERT INTO revisions (id, number, hash, tree_hash, created_at) VALUES (1, 1, 'h1', 't1', 0);
 INSERT INTO proposals (id, number, task_id, author_worker_id, title, created_at, updated_at) VALUES (1, 3, 2, 5, 'p', 0, 0);
 ";
+
+/// Writes `task`'s status cache the way recompute does: `fold_core::status::calculate` of the facts that `load_facts` reads. Returns the status.
+#[cfg(test)]
+async fn recalculate(store: &Store, task: TaskId) -> TaskStatus {
+    store
+        .write(async |tx| {
+            let loaded = fold_store::tasks::load_facts(tx.conn(), &[task])
+                .await?
+                .pop()
+                .unwrap();
+            let calculated = fold_core::status::calculate(&loaded.facts);
+            fold_store::tasks::write_cache(tx, task, calculated.status, calculated.blocked())
+                .await?;
+            Ok::<_, fold_store::StoreError>(calculated.status)
+        })
+        .await
+        .unwrap()
+}
 
 #[cfg(test)]
 async fn seeded() -> (tempfile::TempDir, Store) {
@@ -393,11 +412,43 @@ async fn a_worker_process_keeps_its_role_area_and_session_and_binds_its_own_kind
             agent: AgentName::parse("web-worker").unwrap()
         }]
     );
+    let (one, two) = (
+        TaskId::from_number(1).unwrap(),
+        TaskId::from_number(2).unwrap(),
+    );
+    store
+        .write(async |tx| {
+            fold_store::tasks::insert_edge(
+                tx,
+                one,
+                two,
+                DependencyOrigin::Direct,
+                "main",
+                Timestamp::from_millis(0).unwrap(),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(recalculate(&store, one).await, TaskStatus::Backlog);
     assert_eq!(
         agents::tasks_awaiting_proposal(store.read(), &[task_worker])
             .await
             .unwrap()[&task_worker],
-        1
+        0,
+        "a Backlog task waits for its prerequisites, not for the worker"
+    );
+    store
+        .write(async |tx| fold_store::tasks::delete_edge(tx, one, two).await)
+        .await
+        .unwrap();
+    assert_eq!(recalculate(&store, one).await, TaskStatus::Todo);
+    assert_eq!(
+        agents::tasks_awaiting_proposal(store.read(), &[task_worker])
+            .await
+            .unwrap()[&task_worker],
+        1,
+        "a ready Todo task waits for the worker"
     );
     exec(
         &store,

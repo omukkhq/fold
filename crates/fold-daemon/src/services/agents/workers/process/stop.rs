@@ -133,7 +133,7 @@ impl Supervisor {
         let supervisor = self.clone();
         tokio::spawn(async move {
             let stop = match supervisor.until_turn_settled(&agent).await {
-                Settled::AtOnce => true,
+                Settled::AtOnce => !supervisor.keeps_place_for_own_wait(&agent).await,
                 Settled::TurnEnded => supervisor.still_done(&agent, false).await,
                 Settled::InTurn => supervisor.still_done(&agent, true).await,
             };
@@ -144,6 +144,73 @@ impl Supervisor {
                 set.remove(&agent);
             });
         });
+    }
+
+    /// Stops a task worker that fold kept running only for a check run, an ask or a permission question of its own (see [`Supervisor::done_among`]), or for a turn that waited in its stdin when its stop came, once its work is still done by the rule of [`Supervisor::stop_done_workers`]; one that still waits is kept again.
+    pub(super) async fn stop_if_done(&self, agent: &AgentName) {
+        if self.inner.finishing.borrow().contains(agent)
+            || !lock(&self.inner.kept_waiting).contains(agent)
+        {
+            return;
+        }
+        let done = async {
+            let mut conn = self.inner.store.read().acquire().await?;
+            let task_worker = agents::find_worker_process(&mut conn, agent)
+                .await?
+                .is_some_and(|row| row.role == Role::TaskWorker);
+            drop(conn);
+            Ok::<_, StoreError>(task_worker && self.done_among(Some(agent)).await?.contains(agent))
+        };
+        match done.await {
+            Ok(true) => self.spawn_stop(agent.clone()),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%agent, code = error.log_code(), "could not check whether a task worker is done");
+            }
+        }
+    }
+
+    /// [`Supervisor::stop_if_done`] for every running task worker, after the end of something a task worker may wait on: a check run, an ask or a permission question.
+    pub(super) async fn stop_done_task_workers(self) {
+        let rows = async {
+            let mut conn = self.inner.store.read().acquire().await?;
+            agents::list_running_worker_processes(&mut conn).await
+        };
+        match rows.await {
+            Ok(rows) => {
+                for row in rows.into_iter().filter(|row| row.role == Role::TaskWorker) {
+                    self.stop_if_done(&row.agent).await;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    code = error.log_code(),
+                    "could not check for finished task workers"
+                );
+            }
+        }
+    }
+
+    /// Whether `agent` is a task worker that waits on a check run, an ask or a permission question of its own, so its stop waits for that wait's end (see [`Supervisor::stop_if_done`]). A failed read keeps the place too.
+    async fn keeps_place_for_own_wait(&self, agent: &AgentName) -> bool {
+        let waits = async {
+            let mut conn = self.inner.store.read().acquire().await?;
+            let Some(row) = agents::find_worker_process(&mut conn, agent).await? else {
+                return Ok(false);
+            };
+            Ok::<_, StoreError>(!waits_on_own(&mut conn, &[row]).await?.is_empty())
+        };
+        match waits.await {
+            Ok(false) => false,
+            Ok(true) => {
+                lock(&self.inner.kept_waiting).insert(agent.clone());
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%agent, code = error.log_code(), "could not check whether a task worker waits on its own work");
+                true
+            }
+        }
     }
 
     /// Whether fold waits to stop `agent` as a finished worker, or stops it now.
@@ -182,6 +249,8 @@ impl Supervisor {
             .get(agent)
             .is_some_and(|run| run.open_turns.load(Ordering::SeqCst) > u64::from(in_turn));
         if queued {
+            // The waiting turn, such as fold's message about a check run's end, may leave the work done: its end looks again.
+            lock(&self.inner.kept_waiting).insert(agent.clone());
             return false;
         }
         match self.done_among(Some(agent)).await {
@@ -580,7 +649,7 @@ impl Supervisor {
         }
     }
 
-    /// The working or idle short-lived workers, of every agent or of `only`, whose work is done by the stored state, as the events of [`Supervisor::done_workers`] decide it.
+    /// The working or idle short-lived workers, of every agent or of `only`, whose work is done by the stored state, as the events of [`Supervisor::done_workers`] decide it. A done task worker that waits on a check run, an ask or a permission question of its own keeps its place: it is left out and remembered, so the end of its turn or of that wait looks again (see [`Supervisor::stop_if_done`]).
     async fn done_among(&self, only: Option<&AgentName>) -> Result<Vec<AgentName>, StoreError> {
         let read = self.inner.store.read();
         let mut conn = read.acquire().await.map_err(StoreError::from)?;
@@ -604,6 +673,7 @@ impl Supervisor {
                 }
             }
         }
+        let waits_on_own = waits_on_own(&mut conn, &rows).await?;
         drop(conn);
         let of_role = |role| -> Vec<i64> {
             rows.iter()
@@ -621,7 +691,9 @@ impl Supervisor {
         drop(conn);
         let holds_batch =
             |agent: &AgentName| batches.iter().any(|batch| batch.holder.belongs_to(agent));
-        Ok(rows
+        let mut kept = Vec::new();
+        let looked: Vec<AgentName> = rows.iter().map(|row| row.agent.clone()).collect();
+        let done = rows
             .into_iter()
             .filter(|row| {
                 let open = match row.role {
@@ -637,11 +709,56 @@ impl Supervisor {
                     | fold_core::Role::ReviewLead
                     | fold_core::Role::Main => None,
                 };
+                if open == Some(&0) && waits_on_own.contains(&row.id) {
+                    kept.push(row.agent.clone());
+                    return false;
+                }
                 open == Some(&0)
             })
             .map(|row| row.agent)
-            .collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        let mut kept_waiting = lock(&self.inner.kept_waiting);
+        for agent in looked {
+            kept_waiting.remove(&agent);
+        }
+        kept_waiting.extend(kept);
+        drop(kept_waiting);
+        Ok(done)
     }
+}
+
+/// The row ids of the task workers in `rows` that wait on something of their own: a running check run they started, an open ask to the humans about a bound task, or an open permission question.
+async fn waits_on_own(
+    conn: &mut fold_store::SqliteConnection,
+    rows: &[WorkerProcessRow],
+) -> Result<HashSet<i64>, StoreError> {
+    let task_workers: Vec<&WorkerProcessRow> = rows
+        .iter()
+        .filter(|row| row.role == fold_core::Role::TaskWorker)
+        .collect();
+    if task_workers.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let checking: HashSet<AgentName> = fold_store::reviews::checks::running_runs(&mut *conn)
+        .await?
+        .into_iter()
+        .filter_map(|run| run.worker.map(|worker| worker.agent()))
+        .collect();
+    let asked = fold_store::messages::tasks_awaiting_human(&mut *conn).await?;
+    let questioned: HashSet<AgentName> = agents::open_questions(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|question| question.agent)
+        .collect();
+    Ok(task_workers
+        .into_iter()
+        .filter(|row| {
+            checking.contains(&row.agent)
+                || questioned.contains(&row.agent)
+                || row.tasks.iter().any(|task| asked.contains_key(task))
+        })
+        .map(|row| row.id)
+        .collect())
 }
 
 /// How the wait of [`Supervisor::until_turn_settled`] ended.

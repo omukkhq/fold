@@ -226,6 +226,8 @@ struct Inner {
     unreachable_owed: AtomicBool,
     /// The workers that fold started again to answer a message, which stop once they have answered.
     answering: Mutex<HashSet<AgentName>>,
+    /// The workers whose work was done when fold looked, but that kept their place for a check run, an ask or a permission question of their own, or for a turn waiting in their stdin; a task worker among them stops once its turn ends or that wait ends with its work still done.
+    kept_waiting: Mutex<HashSet<AgentName>>,
     /// The workers whose start for a message is under way, so two events start one.
     message_starts: Mutex<HashSet<AgentName>>,
     /// Who runs the main agent now: the interactive main sessions and a start of the supervised main.
@@ -316,6 +318,7 @@ impl Supervisor {
                 held_lost: Mutex::new(HashMap::new()),
                 unreachable_owed: AtomicBool::new(false),
                 answering: Mutex::new(HashSet::new()),
+                kept_waiting: Mutex::new(HashSet::new()),
                 message_starts: Mutex::new(HashSet::new()),
                 main_gate: Mutex::new(main::MainGate::default()),
                 main_waking: Mutex::new(None),

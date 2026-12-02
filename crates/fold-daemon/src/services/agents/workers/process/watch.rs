@@ -87,6 +87,7 @@ impl Supervisor {
         if !newer {
             lock(&self.inner.replays).remove(&process.agent);
             self.forget_answering(&process.agent);
+            lock(&self.inner.kept_waiting).remove(&process.agent);
         }
         self.forget(&process);
         self.forget_waiters(process.generation);
@@ -611,6 +612,13 @@ pub(super) async fn watch_done(
         }
         if let Some(agent) = super::message::answering_agent(&event) {
             supervisor.stop_if_answered(&agent).await;
+        }
+        // A task worker whose proposal waits for review keeps its place only while it waits on a check run, an ask or a permission question of its own.
+        if event.event_type == types::CHECKS_FINISHED
+            || event.event_type == types::MESSAGE_ASK_CLOSED
+            || event.event_type == types::WORKER_PERMISSION_ANSWERED
+        {
+            tokio::spawn(supervisor.clone().stop_done_task_workers());
         }
         if event.event_type == types::WORKERS_ACCOUNT_CHANGED {
             supervisor.switch_accounts();

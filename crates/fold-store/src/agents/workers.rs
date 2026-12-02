@@ -1350,7 +1350,7 @@ pub async fn reviewers_of_proposal(
         .collect()
 }
 
-/// How many bound tasks of each worker in `worker_process_ids` still wait for its work; every id has an entry. A task is finished when it is Done, when it is archived, when it has an integrated proposal (a proposal can integrate before fold looks), when it is a task without a proposal whose report waits for a lead check, or when it has an open proposal that is not conflicted, whose integration checks did not fail and whose latest verdict on its newest version is not `request_changes`, read with the rule `reviews::get_proposal` uses. A requested change, a conflict or failed integration checks therefore keep the task worker bound until it sends the next version.
+/// How many bound tasks of each worker in `worker_process_ids` still wait for its work; every id has an entry. A Backlog task waits for its prerequisites, not for the worker, so it is left out, read from the stored status cache: a worker whose other bound task waits for the one it proposed gives up its place. A task is finished when it is Done, when it is archived, when it has an integrated proposal (a proposal can integrate before fold looks), when it is a task without a proposal whose report waits for a lead check, or when it has an open proposal that is not conflicted, whose integration checks did not fail and whose latest verdict on its newest version is not `request_changes`, read with the rule `reviews::get_proposal` uses. A requested change, a conflict or failed integration checks therefore keep the task worker bound until it sends the next version.
 pub async fn tasks_awaiting_proposal(
     executor: impl SqliteExecutor<'_>,
     worker_process_ids: &[i64],
@@ -1359,7 +1359,7 @@ pub async fn tasks_awaiting_proposal(
     let rows = sqlx::query!(
         r#"SELECT b.worker_process_id AS "worker!: i64", COUNT(*) AS "count!: i64"
            FROM worker_tasks b JOIN tasks t ON t.id = b.task_id
-           WHERE b.worker_process_id IN (SELECT value FROM json_each(?1)) AND t.status <> 'done' AND t.archived_at IS NULL
+           WHERE b.worker_process_id IN (SELECT value FROM json_each(?1)) AND t.status NOT IN ('done', 'backlog') AND t.archived_at IS NULL
              AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.task_id = b.task_id AND p.state = 'integrated')
              AND NOT EXISTS (SELECT 1 FROM task_reports r WHERE r.task_id = b.task_id AND r.resolution IS NULL)
              AND NOT EXISTS (
