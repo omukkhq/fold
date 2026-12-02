@@ -1109,6 +1109,17 @@ fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
         assert_eq!(text.matches(versions).count(), 1);
         assert_eq!(text.matches(requester).count(), 1);
     }
+    let when_to_message_main = "Message the main agent only to ask for an action or a decision that is the main agent's to make";
+    for text in Role::ALL
+        .into_iter()
+        .map(role_reading)
+        .chain([index().to_owned()])
+    {
+        assert_eq!(text.matches(when_to_message_main).count(), 1);
+        assert!(text.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where a rule names the main agent for an area without a lead."));
+        assert!(!text.contains("short line with the thread id"));
+        assert!(!text.contains("short lines name"));
+    }
     for role in [Role::Main, Role::Reviewer] {
         assert!(role_skill(role).contains("`BATCHES.md`"), "{role}");
         assert_eq!(

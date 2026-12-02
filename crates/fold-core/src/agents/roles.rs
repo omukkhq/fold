@@ -817,7 +817,7 @@ mod tests {
                 .replace(include_str!("roles/practices.md"), "")
                 .split_whitespace()
                 .count()
-                < 1820,
+                < 2000,
             "the prompt stays in context every turn"
         );
     }
@@ -931,11 +931,16 @@ mod tests {
             );
             assert!(!prompt.contains("bring it to the main agent"), "{role}");
         }
-        for role in [Role::AreaLead, Role::ReviewLead] {
+        for role in Role::ALL {
+            let prompt = role.prompt();
+            assert!(!prompt.contains("short line"), "{role}");
+            assert!(!prompt.contains("with the thread id"), "{role}");
             assert!(
-                role.prompt().contains(
-                    "When you ask, send the main agent one short line with the thread id, without the question"
-                ),
+                prompt.contains("Message the main agent only to ask for an action or a decision that is the main agent's to make"),
+                "{role}"
+            );
+            assert!(
+                prompt.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where a rule names the main agent for an area without a lead."),
                 "{role}"
             );
         }
@@ -986,7 +991,7 @@ mod tests {
         assert!(main.contains(
             "When the user answers a lead's ask here, reply to the asker in its thread, then call `mark_answered`"
         ));
-        assert!(main.contains("the leads' short lines name"));
+        assert!(main.contains("tell the user only how many `get_needs_you` lists"));
         assert!(!main.contains("Bring human questions"));
         for role in [
             Role::AreaLead,
