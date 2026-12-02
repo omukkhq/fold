@@ -170,7 +170,14 @@ async fn a_daemon_start_runs_the_supervised_main_with_its_role_and_the_main_tag(
     let runs = fake.runs_of(MAIN);
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].env["GIT_DIR"], "/srv/kept/.git");
-    assert!(!runs[0].env.contains_key("GIT_CEILING_DIRECTORIES"));
+    // The main works in the project folder, so fold neither adds a ceiling nor removes an inherited one.
+    let fold_dir = std::path::Path::new(harness.root()).join(".fold");
+    let ceiling = runs[0].env.get("GIT_CEILING_DIRECTORIES");
+    assert_eq!(
+        ceiling.map(String::as_str),
+        std::env::var("GIT_CEILING_DIRECTORIES").ok().as_deref()
+    );
+    assert_ne!(ceiling.map(std::path::Path::new), Some(fold_dir.as_path()));
     assert!(runs[0].has("--session-id"));
     assert!(
         runs[0].stdin[1].contains("fold started you as main, the main agent of this project"),
