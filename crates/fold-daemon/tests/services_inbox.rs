@@ -1,3 +1,4 @@
+use fold_daemon::services::messages::SendMarks;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -649,15 +650,17 @@ async fn threads_list_newest_activity_first_with_filters_and_pages() {
     let fixture = Fixture::new().await;
     let first = fixture
         .messages
-        .send_marked(
+        .send_with_marks(
             &agent("frontend"),
             SendMessage {
                 task: Some(t(1)),
                 ..message(&["humans"], "q")
             },
             None,
-            None,
-            true,
+            SendMarks {
+                asks_human: true,
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap()

@@ -16,7 +16,9 @@ use super::error::{from_agent, from_message};
 use super::parse;
 use super::{FoldServer, FooterCounts, FooterPart, FooterSource, footer};
 use crate::services::agents::{AgentService, SessionContext};
-use crate::services::messages::{InboxItem, MessageService, MessageView, OpenAskView, SendMessage};
+use crate::services::messages::{
+    InboxItem, MessageService, MessageView, OpenAskView, SendMarks, SendMessage,
+};
 
 pub const SEND_MESSAGE: &str = "send_message";
 pub const GET_INBOX: &str = "get_inbox";
@@ -54,6 +56,9 @@ pub struct SendMessageInput {
     #[serde(default)]
     #[schemars(length(min = 1, max = 4))]
     pub questions: Option<Vec<QuestionInput>>,
+    /// Mark the message as needing no reply. To the main agent, it then starts no turn and ends no wait_for_events of its own: it waits in the main agent's digest of notices that need no action, with its id, sender and first line, and stays unread until get_inbox or get_thread. Other recipients get it as any message. Not with asks_human, choices or questions.
+    #[serde(default)]
+    pub no_reply: bool,
 }
 
 /// One question of a set.
@@ -380,26 +385,25 @@ pub async fn send_message(server: &FoldServer, arguments: &JsonObject) -> Result
         })
         .transpose()?;
     let actor = server.actor().await?;
-    let sent = match (choices, questions) {
-        (Some(_), Some(_)) => {
-            return Err(FoldError::new(
-                codes::INVALID_REQUEST,
-                "give questions or choices, not both",
-            )
-            .with_details([("reason", json!("questions"))])
-            .with_hint("put a single question's options in questions[0].choices"));
-        }
-        (None, Some(questions)) => server
-            .messages
-            .send_set(&actor, message, request, questions)
-            .await
-            .map_err(from_message)?,
-        (choices, None) => server
-            .messages
-            .send_marked(&actor, message, request, choices, input.asks_human)
-            .await
-            .map_err(from_message)?,
+    if choices.is_some() && questions.is_some() {
+        return Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            "give questions or choices, not both",
+        )
+        .with_details([("reason", json!("questions"))])
+        .with_hint("put a single question's options in questions[0].choices"));
+    }
+    let marks = SendMarks {
+        choices,
+        questions,
+        asks_human: input.asks_human,
+        no_reply: input.no_reply,
     };
+    let sent = server
+        .messages
+        .send_with_marks(&actor, message, request, marks)
+        .await
+        .map_err(from_message)?;
     Ok(json!({
         "id": sent.id.to_string(),
         "thread": sent.thread.to_string(),

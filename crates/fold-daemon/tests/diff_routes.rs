@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use fold_daemon::services::messages::SendMarks;
 use std::fs::{self, OpenOptions};
 use std::future::Future;
 use std::pin::Pin;
@@ -91,7 +92,7 @@ async fn the_workspace_routes_list_one_entry_with_its_attention() {
         fx.handle.bus.clone(),
         fx.handle.clock.clone(),
     )
-    .send_marked(
+    .send_with_marks(
         &agent("frontend"),
         SendMessage {
             to: Address::parse_all(&["human:tanim"]).unwrap(),
@@ -101,8 +102,10 @@ async fn the_workspace_routes_list_one_entry_with_its_attention() {
             reply_to: None,
         },
         None,
-        None,
-        true,
+        SendMarks {
+            asks_human: true,
+            ..SendMarks::default()
+        },
     )
     .await
     .unwrap();

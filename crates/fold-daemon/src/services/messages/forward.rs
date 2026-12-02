@@ -94,6 +94,7 @@ pub(crate) async fn forward_in_tx(
             choices: None,
             questions: None,
             asks_human: false,
+            no_reply: false,
             lines: None,
             answers: None,
             recipients,
@@ -138,6 +139,7 @@ pub(crate) async fn tell_lead_in_tx(
             lines: None,
             answers: None,
             asks_human: false,
+            no_reply: false,
             recipients: vec![Recipient {
                 target: Target::Worker(WorkerName::main(&lead)),
                 addressed_as: AddressedAs::Agent,
@@ -184,6 +186,7 @@ pub(crate) async fn tell_review_decider_in_tx(
             lines: None,
             answers: None,
             asks_human: false,
+            no_reply: false,
             recipients: vec![Recipient {
                 target: Target::Worker(WorkerName::main(&lead)),
                 addressed_as: AddressedAs::Agent,
@@ -240,6 +243,7 @@ pub(crate) async fn tell_actor_in_tx(
             lines: None,
             answers: None,
             asks_human: false,
+            no_reply: false,
             recipients: vec![recipient],
             now,
         },

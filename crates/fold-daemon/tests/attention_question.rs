@@ -1,3 +1,4 @@
+use fold_daemon::services::messages::SendMarks;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -148,7 +149,7 @@ impl Fixture {
         asks_human: bool,
     ) -> Result<MessageId, MessageError> {
         self.messages
-            .send_marked(
+            .send_with_marks(
                 &agent(from),
                 SendMessage {
                     to: Address::parse_all(to).unwrap(),
@@ -158,8 +159,10 @@ impl Fixture {
                     reply_to,
                 },
                 None,
-                None,
-                asks_human,
+                SendMarks {
+                    asks_human,
+                    ..SendMarks::default()
+                },
             )
             .await
             .map(|sent| sent.id)

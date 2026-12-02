@@ -102,6 +102,55 @@ async fn messages_refuse_update_and_delete() {
 }
 
 #[tokio::test]
+async fn no_reply_defaults_to_0_takes_only_0_or_1_and_never_changes() {
+    let project = seeded().await;
+    assert_eq!(
+        count(
+            project.store(),
+            "SELECT COUNT(*) FROM messages WHERE number = 1 AND no_reply = 0"
+        )
+        .await,
+        1
+    );
+    exec(
+        project.store(),
+        "INSERT INTO messages (number, thread_id, sender_kind, sender_worker_id, body, created_at, no_reply)
+         VALUES (2, 1, 'worker', 1, 'noted', 0, 1)",
+    )
+    .await
+    .unwrap();
+    let error = exec(
+        project.store(),
+        "INSERT INTO messages (number, thread_id, sender_kind, sender_worker_id, body, created_at, no_reply)
+         VALUES (3, 1, 'worker', 1, 'x', 0, 2)",
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("messages_no_reply_values"),
+        "{error}"
+    );
+    for sql in [
+        "UPDATE messages SET no_reply = 0 WHERE number = 2",
+        "DELETE FROM messages WHERE number = 2",
+    ] {
+        let error = exec(project.store(), sql).await.unwrap_err();
+        assert!(
+            error.to_string().contains("messages is append-only"),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        count(
+            project.store(),
+            "SELECT COUNT(*) FROM messages WHERE number = 2 AND no_reply = 1"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn the_sender_check_keeps_exactly_the_column_its_kind_needs() {
     let project = seeded().await;
     let store = project.store();

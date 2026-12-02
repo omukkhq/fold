@@ -699,6 +699,7 @@ async fn read_reaching_selects_a_message_to_the_waking_worker_past_the_filter() 
                 event_type: types::MESSAGE_SENT,
                 worker_id,
                 since: Timestamp::from_millis(0).unwrap(),
+                skip_no_reply: false,
             }),
             ..reach(agent_id)
         };
@@ -762,6 +763,7 @@ async fn read_reaching_wakes_only_for_an_unread_message_the_worker_did_not_send(
                 event_type: types::MESSAGE_SENT,
                 worker_id,
                 since: Timestamp::from_millis(since).unwrap(),
+                skip_no_reply: false,
             }),
             ..reach(1)
         };
@@ -824,6 +826,7 @@ async fn woken_since(project: &TestProject, seqs: &[u64], since: i64) -> Vec<u64
         event_type: types::MESSAGE_SENT,
         worker_id: 1,
         since: Timestamp::from_millis(since).unwrap(),
+        skip_no_reply: false,
     };
     let filter = EventFilter {
         types: vec![types::PROPOSAL_OPENED],
@@ -908,4 +911,100 @@ async fn move_cursor_moves_only_from_where_the_cursor_stands() {
     assert!(mv(5, 9).await);
     assert!(!mv(5, 12).await);
     assert_eq!(cursor().await, 9);
+}
+
+#[tokio::test]
+async fn a_no_reply_message_wakes_no_wait_that_skips_it_and_still_counts_as_unread() {
+    let project = TestProject::new().await;
+    exec(
+        &project,
+        "INSERT INTO agents (id, name, created_at) VALUES (1, 'main', 0);
+         INSERT INTO workers (id, agent_id, name, parent_worker_id, created_at)
+         VALUES (1, 1, 'main', NULL, 0);
+         INSERT INTO messages (number, thread_id, sender_kind, sender_human, body, created_at, no_reply)
+         VALUES (1, 1, 'human', 'ana', 'noted', 0, 1), (2, 2, 'human', 'ana', 'act', 0, 0);
+         INSERT INTO message_recipients (message_id, worker_id, addressed_as)
+         SELECT m.id, 1, 'worker' FROM messages m;",
+    )
+    .await;
+    let message = |n: u32| MessageId::from_number(n).unwrap();
+    let seqs = append_all(
+        &project,
+        vec![
+            by(types::MESSAGE_SENT, "human:ana").message(message(1)),
+            by(types::MESSAGE_SENT, "human:ana").message(message(2)),
+        ],
+    )
+    .await;
+    let filter = EventFilter {
+        types: vec![types::PROPOSAL_OPENED],
+        ..EventFilter::default()
+    };
+    let woken = async |skip_no_reply: bool| -> (Vec<u64>, Vec<MessageId>) {
+        let wake = events::MessageWake {
+            event_type: types::MESSAGE_SENT,
+            worker_id: 1,
+            since: Timestamp::from_millis(0).unwrap(),
+            skip_no_reply,
+        };
+        let reach = events::Reach {
+            wake: Some(wake),
+            ..reach(1)
+        };
+        let read = events::read_reaching(project.store().read(), 0, &filter, reach, 10)
+            .await
+            .unwrap()
+            .iter()
+            .map(|event| event.seq)
+            .collect();
+        let waiting = events::waiting_messages(project.store().read(), &seqs, wake)
+            .await
+            .unwrap();
+        (read, waiting)
+    };
+    assert_eq!(
+        woken(true).await,
+        (vec![seqs[1]], vec![message(2)]),
+        "a no_reply message does not wake a wait that skips it; a message without the mark does"
+    );
+    assert_eq!(
+        woken(false).await,
+        (seqs.clone(), vec![message(1), message(2)]),
+        "with the flag off a no_reply message wakes the wait"
+    );
+    let unfiltered = events::Reach {
+        wake: Some(events::MessageWake {
+            event_type: types::MESSAGE_SENT,
+            worker_id: 1,
+            since: Timestamp::from_millis(0).unwrap(),
+            skip_no_reply: true,
+        }),
+        ..reach(1)
+    };
+    let page: Vec<u64> = events::read_reaching(
+        project.store().read(),
+        0,
+        &EventFilter::default(),
+        unfiltered,
+        10,
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|event| event.seq)
+    .collect();
+    assert_eq!(
+        page,
+        [seqs[1]],
+        "the skipped message is not in a page without a filter either"
+    );
+    let mut conn = project.store().read().acquire().await.unwrap();
+    let agent = fold_core::AgentName::parse("main").unwrap();
+    assert_eq!(
+        fold_store::messages::undelivered_count(&mut *conn, &agent)
+            .await
+            .unwrap(),
+        2,
+        "the no_reply message still counts as unread"
+    );
 }

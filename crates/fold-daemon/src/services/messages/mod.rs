@@ -268,35 +268,28 @@ impl MessageService {
             .await
     }
 
-    /// [`MessageService::send_with_choices`] for a message that `asks_human` marks as asking a human for an answer: it waits for a human, as a question with choices does, until a human writes in its thread or the ask is closed. A mark without a human recipient is `invalid_request`.
-    pub async fn send_marked(
+    /// Sends a message with the sender's `marks`. A question with choices, a question set and a message that `asks_human` marks each ask a human for an answer and wait for a human until a human writes in their thread or the ask is closed; an ask without a human recipient is `invalid_request`. The humans answer a question set together in one reply with [`MessageService::answer`]. A message with `no_reply` reaches a main agent in its digest of notices that need no action; an ask with `no_reply` is `invalid_request` with `details.reason = "no_reply_ask"`, because an ask waits for an answer.
+    pub async fn send_with_marks(
         &self,
         actor: &Actor,
         input: SendMessage,
         request: Option<RequestId>,
-        choices: Option<MessageChoices>,
-        asks_human: bool,
+        marks: SendMarks,
     ) -> Result<MessageView, MessageError> {
+        if marks.no_reply
+            && (marks.asks_human || marks.choices.is_some() || marks.questions.is_some())
+        {
+            return Err(ask_with_no_reply().into());
+        }
+        // A question set asks by itself; its sender's mark adds nothing to it.
         let send = SendOptions {
-            asks_human,
+            asks_human: marks.asks_human && marks.questions.is_none(),
+            questions: marks.questions,
+            no_reply: marks.no_reply,
             ..SendOptions::default()
         };
-        self.send_inner(actor, input, request, choices, send).await
-    }
-
-    /// Sends a question set: one message that asks the humans every question of `questions`, which they answer together in one reply with [`MessageService::answer`]. It waits for a human as any ask does. A set without a human recipient is `invalid_request`.
-    pub async fn send_set(
-        &self,
-        actor: &Actor,
-        input: SendMessage,
-        request: Option<RequestId>,
-        questions: QuestionSet,
-    ) -> Result<MessageView, MessageError> {
-        let send = SendOptions {
-            questions: Some(questions),
-            ..SendOptions::default()
-        };
-        self.send_inner(actor, input, request, None, send).await
+        self.send_inner(actor, input, request, marks.choices, send)
+            .await
     }
 
     /// A human, or the main agent with the answers the user gave it, answers every question of the open ask `ask` in one reply: one answer per question in order, each a choice of its question or free text. The reply joins the ask's thread from the one who answers, goes to the asker, holds each question with its answer, and stores the answers, so the ask stops waiting while another ask of the thread still waits; a worker's `AskUserQuestion` gets them as its tool's answer. Another agent is `main_agent_required`; an ask that is not open is `ask_not_open`; answers that do not match the questions one to one are `invalid_request`.
@@ -350,7 +343,7 @@ impl MessageService {
         .await
     }
 
-    /// The send of [`MessageService::send_marked`]. With `send.to_drafter` the message goes to the drafter of `request`, read in the send's own transaction, instead of to `input.to`.
+    /// The send of [`MessageService::send_with_marks`]. With `send.to_drafter` the message goes to the drafter of `request`, read in the send's own transaction, instead of to `input.to`.
     pub(super) async fn send_inner(
         &self,
         actor: &Actor,
@@ -429,6 +422,7 @@ impl MessageService {
                     choices: choices.as_ref(),
                     questions: send.questions.as_ref(),
                     asks_human: send.asks_human,
+                    no_reply: send.no_reply,
                     lines: None,
                     answers: send.answers.as_deref().zip(parent.map(|parent| parent.id)),
                     recipients,
@@ -505,6 +499,7 @@ impl MessageService {
                     choices: None,
                     questions: None,
                     asks_human: false,
+                    no_reply: false,
                     lines: None,
                     answers: None,
                     recipients,
@@ -542,6 +537,8 @@ struct Draft<'a> {
     choices: Option<&'a MessageChoices>,
     questions: Option<&'a QuestionSet>,
     asks_human: bool,
+    /// The sender marked the message as needing no reply.
+    no_reply: bool,
     /// The lines of a version of `proposal` the message asks about.
     lines: Option<MessageLines>,
     /// The answers the message gives, one per question, to the open ask it replies to.
@@ -559,6 +556,8 @@ pub(super) struct SendOptions {
     pub asks_human: bool,
     /// The message asks these questions as one set.
     pub questions: Option<QuestionSet>,
+    /// The sender marks the message as needing no reply.
+    pub no_reply: bool,
     /// The message is a human's reply that answers each question of the open ask it replies to, in order.
     pub answers: Option<Vec<String>>,
 }
@@ -575,6 +574,30 @@ fn ask_without_human() -> FoldError {
         "only a message to a human asks a human for an answer",
     )
     .with_hint("send the ask to humans or human:<name>, or leave out asks_human")
+}
+
+fn ask_with_no_reply() -> FoldError {
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        "a message that asks for an answer cannot be marked no_reply",
+    )
+    .with_details([("reason", json!("no_reply_ask"))])
+    .with_hint(
+        "call send_message again without no_reply, or without asks_human, choices and questions",
+    )
+}
+
+/// What a sender marks on a message besides its text and links.
+#[derive(Debug, Clone, Default)]
+pub struct SendMarks {
+    /// A multiple-choice question.
+    pub choices: Option<MessageChoices>,
+    /// A question set to the humans.
+    pub questions: Option<QuestionSet>,
+    /// The message asks a human for an answer.
+    pub asks_human: bool,
+    /// The message needs no reply. A message that asks for an answer cannot have it.
+    pub no_reply: bool,
 }
 
 /// Allocates the number, writes the message, its answers and its recipient rows, and appends `message.sent`, whose data names the recipients and never holds the body. A human's message also names in `answered` the agents' asks to the humans that it ends, which the asks of its thread open before it and not after it show.
@@ -613,6 +636,7 @@ async fn write_message(
             request: draft.request,
             body: draft.body.as_str(),
             asks_human: draft.asks_human,
+            no_reply: draft.no_reply,
             now: draft.now,
         },
     )
@@ -660,6 +684,9 @@ async fn write_message(
     });
     if let Some(request) = draft.request {
         data["request"] = json!(request.to_string());
+    }
+    if draft.no_reply {
+        data["no_reply"] = json!(true);
     }
     if !open_before.is_empty() {
         let open_after: Vec<MessageId> = messages::open_asks(tx.conn(), AskScope::Thread(thread))
@@ -744,6 +771,7 @@ pub(crate) async fn send_from_fold_in_tx(
         choices: None,
         questions: None,
         asks_human: false,
+        no_reply: false,
         lines: None,
         answers: None,
         recipients,
@@ -785,6 +813,7 @@ pub(crate) async fn ask_author_in_tx(
         choices: None,
         questions: None,
         asks_human: false,
+        no_reply: false,
         lines: question.lines,
         answers: None,
         recipients,
@@ -831,6 +860,7 @@ pub(crate) async fn ask_humans_in_tx(
         choices: question.choices,
         questions: question.questions,
         asks_human: false,
+        no_reply: false,
         lines: None,
         answers: None,
         recipients,

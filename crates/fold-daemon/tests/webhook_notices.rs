@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use fold_daemon::services::messages::SendMarks;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -421,7 +422,7 @@ impl Fixture {
             self.handle.bus.clone(),
             self.handle.clock.clone(),
         )
-        .send_marked(
+        .send_with_marks(
             &agent("frontend"),
             SendMessage {
                 to: Address::parse_all(&["humans"]).unwrap(),
@@ -431,8 +432,10 @@ impl Fixture {
                 reply_to: None,
             },
             None,
-            None,
-            true,
+            SendMarks {
+                asks_human: true,
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap()

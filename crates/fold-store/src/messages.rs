@@ -28,6 +28,8 @@ pub struct NewMessage<'a> {
     pub body: &'a str,
     /// The sender marked the message as asking a human for an answer.
     pub asks_human: bool,
+    /// The sender marked the message as needing no reply.
+    pub no_reply: bool,
     pub now: Timestamp,
 }
 
@@ -72,6 +74,8 @@ pub struct MessageRow {
     pub header: Option<String>,
     /// The sender marked the message as asking a human for an answer.
     pub asks_human: bool,
+    /// The sender marked the message as needing no reply.
+    pub no_reply: bool,
     /// The lines of a proposal version the message asks about.
     pub lines: Option<MessageLines>,
     /// The questions of a question set, in order; empty for any other message.
@@ -130,16 +134,17 @@ pub async fn insert(tx: &mut WriteTx, message: &NewMessage<'_>) -> Result<(), St
     let body = message.body;
     let now = message.now.as_millis();
     let asks = message.asks_human;
+    let no_reply = message.no_reply;
     sqlx::query!(
         "INSERT INTO messages
              (number, thread_id, reply_to, sender_kind, sender_worker_id, sender_human,
-              task_id, proposal_id, request_id, body, created_at, asks_human)
+              task_id, proposal_id, request_id, body, created_at, asks_human, no_reply)
          VALUES (?1, ?2, ?3, ?4,
                  (SELECT w.id FROM workers w JOIN agents a ON a.id = w.agent_id
                   WHERE a.name = ?11 AND w.name = ?5), ?6,
                  (SELECT id FROM tasks WHERE number = ?7),
                  (SELECT id FROM proposals WHERE number = ?8),
-                 (SELECT id FROM requests WHERE number = ?12), ?9, ?10, ?13)",
+                 (SELECT id FROM requests WHERE number = ?12), ?9, ?10, ?13, ?14)",
         number,
         thread,
         reply_to,
@@ -152,7 +157,8 @@ pub async fn insert(tx: &mut WriteTx, message: &NewMessage<'_>) -> Result<(), St
         now,
         agent,
         request,
-        asks
+        asks,
+        no_reply
     )
     .execute(tx.conn())
     .await?;
@@ -1128,6 +1134,7 @@ struct RawMessage {
     body: String,
     created_at: i64,
     asks_human: bool,
+    no_reply: bool,
     worker_question: bool,
 }
 
@@ -1165,6 +1172,7 @@ impl RawMessage {
             choices: asked.choices,
             header: asked.header,
             asks_human: self.asks_human,
+            no_reply: self.no_reply,
             lines: asked.lines,
             questions: asked.questions,
             answers: asked.answers,
@@ -1193,7 +1201,7 @@ async fn raw_by_numbers(
         r#"SELECT m.number, m.thread_id, m.reply_to, m.sender_kind, w.name AS "worker?: String",
                   m.sender_human, t.number AS "task?: i64", p.number AS "proposal?: i64",
                   rq.number AS "request?: i64", m.body, m.created_at,
-                  m.asks_human AS "asks_human!: bool",
+                  m.asks_human AS "asks_human!: bool", m.no_reply AS "no_reply!: bool",
                   EXISTS (SELECT 1 FROM worker_question_messages q WHERE q.message_id = m.id)
                       AS "worker_question!: bool"
            FROM messages m

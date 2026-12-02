@@ -1384,15 +1384,16 @@ pub(crate) fn starter_agent(started_by: &str) -> Option<AgentName> {
     AgentName::parse(actor.agent()?).ok()
 }
 
-/// The event as its notice reads it, with its context. A new or escalated request's notice repeats the start of the request's body, which the stored event leaves out so that events hold names and ids only; the copy here carries as `excerpt` enough of it for the notice to cut it to its length and show the cut.
+/// The event as its notice reads it, with its context. A new or escalated request's notice repeats the start of the request's body, and the digest item of a message marked `no_reply` the first line of the message's body, which the stored event leaves out so that events hold names and ids only; the copy here carries as `excerpt` enough of it for the notice to cut it to its length and show the cut.
 pub(crate) async fn push_input<'a>(
     store: &Store,
     event: &'a Event,
 ) -> Result<(Cow<'a, Event>, PushContext), StoreError> {
     let (mut ctx, body) = loaded(store, event).await?;
     human_act(store, event, &mut ctx).await?;
-    let announces =
-        event.event_type == types::REQUEST_CREATED || event.event_type == types::REQUEST_ESCALATED;
+    let announces = event.event_type == types::REQUEST_CREATED
+        || event.event_type == types::REQUEST_ESCALATED
+        || event.event_type == types::MESSAGE_SENT;
     let Some(body) = body.filter(|_| announces) else {
         return Ok((Cow::Borrowed(event), ctx));
     };
@@ -1487,7 +1488,23 @@ async fn loaded(store: &Store, event: &Event) -> Result<(PushContext, Option<Str
         {
             ctx.recipients.remove(&asker);
         }
-        return Ok((ctx, None));
+        let no_reply = event
+            .data
+            .get("no_reply")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let Some(message) = message.filter(|_| no_reply) else {
+            return Ok((ctx, None));
+        };
+        ctx.main_agents = main_agents(store).await?;
+        if ctx.recipients.is_disjoint(&ctx.main_agents) {
+            return Ok((ctx, None));
+        }
+        let mut conn = store.read().acquire().await?;
+        let body = fold_store::messages::get(&mut conn, message)
+            .await?
+            .map(|row| row.body);
+        return Ok((ctx, body));
     }
     if kind.as_str().starts_with("request.")
         && let Some(request) = request_of(event)

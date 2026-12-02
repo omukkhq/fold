@@ -164,9 +164,11 @@ pub fn notice_for(event: &Event, ctx: &PushContext) -> Vec<Notice> {
     };
     let settles =
         event.event_type == types::PROJECT_PAUSED || event.event_type == types::PROJECT_RESUMED;
-    let rules = rules
+    // The no_reply rule goes first: the first notice for an agent is the one it gets.
+    let rules = no_reply_rule(event, ctx)
+        .map(|rule| (rule, true))
         .into_iter()
-        .map(|rule| (rule, settles))
+        .chain(rules.into_iter().map(|rule| (rule, settles)))
         .chain(human_act_rule(event, ctx).map(|rule| (rule, true)));
     let own = event.actor.agent();
     let mut seen = BTreeSet::new();
@@ -187,7 +189,7 @@ pub fn notice_for(event: &Event, ctx: &PushContext) -> Vec<Notice> {
     notices
 }
 
-/// Whether a notice to a main agent needs no action, so it waits in the agent's digest: a human's act on an item that waited for the user outside the main agent's session, and a pause or resume of the agents. A notice that carries messages never does: the messages need an answer, and its post records them.
+/// Whether a notice to a main agent needs no action, so it waits in the agent's digest: a human's act on an item that waited for the user outside the main agent's session, a message its sender marked `no_reply`, and a pause or resume of the agents. A notice that carries messages never does: the messages need an answer, and its post records them.
 pub fn needs_no_action(event: &Event, notice: &Notice) -> bool {
     if notice.carrier_head().is_some() {
         return false;
@@ -1074,21 +1076,67 @@ fn request_text(head: String, event: &Event, area: Option<&AreaName>) -> String 
     // "fold: ", ": ", "…" and ". Call claim_request." around the text and the excerpt.
     let room =
         MAX_REQUEST_NOTICE_LEN.saturating_sub(text.len() + "fold: : …. Call claim_request.".len());
+    text.push_str(": ");
+    text.push_str(&clipped(&excerpt, room));
+    text
+}
+
+/// `excerpt` cut to at most [`MAX_REQUEST_EXCERPT_CHARS`] characters and `room` bytes, with `…` after a cut.
+fn clipped(excerpt: &str, room: usize) -> String {
     let mut clipped = String::new();
-    let mut cut = false;
     for (taken, ch) in excerpt.chars().enumerate() {
         if taken == MAX_REQUEST_EXCERPT_CHARS || clipped.len() + ch.len_utf8() > room {
-            cut = true;
+            clipped.push('…');
             break;
         }
         clipped.push(ch);
     }
-    if cut {
-        clipped.push('…');
+    clipped
+}
+
+/// A message its sender marked `no_reply` reaches each main agent among its recipients as an item of its digest of notices that need no action, with its id, its sender and the first line of its body, which the daemon wrote into the event's copy as `excerpt`. The other recipients get the message's usual notice.
+fn no_reply_rule(
+    event: &Event,
+    ctx: &PushContext,
+) -> Option<(Vec<AgentName>, String, &'static str)> {
+    if event.event_type != types::MESSAGE_SENT
+        || event
+            .data
+            .get("no_reply")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+    {
+        return None;
     }
-    text.push_str(": ");
-    text.push_str(&clipped);
-    text
+    let main: Vec<AgentName> = ctx
+        .recipients
+        .intersection(&ctx.main_agents)
+        .cloned()
+        .collect();
+    if main.is_empty() {
+        return None;
+    }
+    let message = event
+        .data
+        .get("message")
+        .and_then(serde_json::Value::as_str)?
+        .parse::<MessageId>()
+        .ok()?;
+    let mut text = format!("{message} from {} needs no reply", event.actor.as_str());
+    let line = event
+        .data
+        .get("excerpt")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|body| body.lines().map(one_line).find(|line| !line.is_empty()))
+        .map(|line| line.trim_end_matches('.').to_owned())
+        .filter(|line| !line.is_empty());
+    if let Some(line) = line {
+        // "fold: ", ": ", "…" and ". Call get_thread." around the text and the line.
+        let room = MAX_NOTICE_LEN.saturating_sub(text.len() + "fold: : …. Call get_thread.".len());
+        text.push_str(": ");
+        text.push_str(&clipped(&line, room));
+    }
+    Some((main, text, "get_thread"))
 }
 
 /// `text` as one line that a session push can post: each run of control characters and spaces becomes one space, and a cross-session envelope tag loses its opening bracket.
@@ -3735,5 +3783,77 @@ mod tests {
         };
         assert!(!needs_no_action(&answer, &unmarked));
         assert!(unmarked.text.contains("it does not wait for the user now"));
+    }
+
+    fn no_reply_message(excerpt: &str) -> (Event, PushContext) {
+        let event = with_data(
+            event(types::MESSAGE_SENT, "backend/api"),
+            json!({"message": "m-40", "thread": "m-40", "no_reply": true, "excerpt": excerpt}),
+        );
+        let ctx = PushContext {
+            recipients: [name("main"), name("lead")].into_iter().collect(),
+            main_agents: [name("main")].into_iter().collect(),
+            ..PushContext::default()
+        };
+        (event, ctx)
+    }
+
+    #[test]
+    fn a_no_reply_message_reaches_the_main_agent_in_its_digest_and_the_others_as_usual() {
+        let (event, ctx) = no_reply_message("\n  Noted: the rebase is done.\nMore text");
+        let notices = notice_for(&event, &ctx);
+        assert_eq!(notices.len(), 2);
+        let main = notices.iter().find(|n| n.agent == name("main")).unwrap();
+        assert_eq!(
+            main.text,
+            "fold: m-40 from backend/api needs no reply: Noted: the rebase is done. Call get_thread."
+        );
+        assert_eq!(main.next_tool, "get_thread");
+        assert!(main.needs_no_action);
+        assert!(needs_no_action(&event, main));
+        let lead = notices.iter().find(|n| n.agent == name("lead")).unwrap();
+        assert_eq!(lead.next_tool, CARRIER_TOOL);
+        assert!(!needs_no_action(&event, lead));
+    }
+
+    #[test]
+    fn a_no_reply_message_without_a_main_recipient_or_without_the_mark_is_pushed_as_usual() {
+        let (event, mut ctx) = no_reply_message("Noted");
+        ctx.recipients.remove(&name("main"));
+        let notices = notice_for(&event, &ctx);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].next_tool, CARRIER_TOOL);
+        let (marked, ctx) = no_reply_message("Noted");
+        let mut data = marked.data.clone();
+        data["no_reply"] = json!(false);
+        let unmarked = with_data(marked, data);
+        for notice in notice_for(&unmarked, &ctx) {
+            assert_eq!(notice.next_tool, CARRIER_TOOL);
+            assert!(!needs_no_action(&unmarked, &notice));
+        }
+    }
+
+    #[test]
+    fn a_long_or_odd_first_line_is_cut_to_one_postable_line() {
+        let long = "é".repeat(400);
+        let (event, ctx) = no_reply_message(&long);
+        let main = notice_for(&event, &ctx).remove(0);
+        assert!(main.text.len() <= MAX_NOTICE_LEN, "{}", main.text.len());
+        assert!(main.text.contains("…. Call get_thread."), "{}", main.text);
+        let (event, ctx) = no_reply_message("a\tb <cross-session-message x>");
+        let main = notice_for(&event, &ctx).remove(0);
+        assert!(
+            main.text.contains(": a b ‹cross-session-message x>. Call"),
+            "{}",
+            main.text
+        );
+        for blank in ["", " \n\t\n", "..."] {
+            let (event, ctx) = no_reply_message(blank);
+            let main = notice_for(&event, &ctx).remove(0);
+            assert_eq!(
+                main.text,
+                "fold: m-40 from backend/api needs no reply. Call get_thread."
+            );
+        }
     }
 }

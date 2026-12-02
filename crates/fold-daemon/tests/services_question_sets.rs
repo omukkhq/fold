@@ -1,3 +1,4 @@
+use fold_daemon::services::messages::SendMarks;
 use std::sync::Arc;
 
 use fold_core::{
@@ -110,7 +111,7 @@ impl Fixture {
         reply_to: Option<MessageId>,
     ) -> MessageView {
         self.messages
-            .send_set(
+            .send_with_marks(
                 &agent(by),
                 message(
                     &["humans"],
@@ -118,7 +119,10 @@ impl Fixture {
                     reply_to,
                 ),
                 None,
-                QuestionSet::parse(questions).unwrap(),
+                SendMarks {
+                    questions: Some(QuestionSet::parse(questions).unwrap()),
+                    ..SendMarks::default()
+                },
             )
             .await
             .unwrap()
@@ -169,11 +173,14 @@ async fn a_set_needs_a_human_recipient() {
     let fixture = Fixture::new().await;
     let error = fixture
         .messages
-        .send_set(
+        .send_with_marks(
             &agent("frontend"),
             message(&["backend"], "context", None),
             None,
-            QuestionSet::parse(&[question("Which?", &[])]).unwrap(),
+            SendMarks {
+                questions: Some(QuestionSet::parse(&[question("Which?", &[])]).unwrap()),
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap_err();
@@ -281,23 +288,27 @@ async fn a_question_with_choices_and_a_marked_ask_are_sets_of_one() {
         MessageChoices::parse(&[Choice::label("Red"), Choice::label("Blue")], None).unwrap();
     let single = fixture
         .messages
-        .send_marked(
+        .send_with_marks(
             &agent("frontend"),
             message(&["humans"], "Which colour?", None),
             None,
-            Some(choices),
-            false,
+            SendMarks {
+                choices: Some(choices),
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap();
     let marked = fixture
         .messages
-        .send_marked(
+        .send_with_marks(
             &agent("backend"),
             message(&["human:tanim"], "Is the token renewed?", None),
             None,
-            None,
-            true,
+            SendMarks {
+                asks_human: true,
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap();
@@ -455,12 +466,14 @@ async fn a_free_reply_leaves_a_set_waiting_and_ends_an_ask_that_is_no_set() {
         .await;
     let marked = fixture
         .messages
-        .send_marked(
+        .send_with_marks(
             &agent("backend"),
             message(&["humans"], "Is the token renewed?", None),
             None,
-            None,
-            true,
+            SendMarks {
+                asks_human: true,
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap();
@@ -529,12 +542,14 @@ async fn the_main_agent_answers_an_ask_for_the_user_and_the_reply_names_it() {
 
     let marked = fixture
         .messages
-        .send_marked(
+        .send_with_marks(
             &agent("backend"),
             message(&["humans"], "Is the token renewed?", None),
             None,
-            None,
-            true,
+            SendMarks {
+                asks_human: true,
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap();
