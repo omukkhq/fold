@@ -8,6 +8,7 @@ use fold_core::{
     LabelColor, LabelName, StepText, TaskDescription, TaskId, TaskKind, TaskTitle, WorkerName,
     codes,
 };
+use fold_store::tasks::plans::{PlanAuthor, PlanState};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
 use rmcp::schemars::JsonSchema;
@@ -22,6 +23,7 @@ use crate::services::tasks::{
     ChecklistItemPatch, ClaimView, Claimed, CreateTask, DetailEdge, ItemContent, LabelView,
     NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchView, item_content,
 };
+use crate::services::tasks::{PlanContent, PublishMode, Published, problem_json};
 
 pub mod requests;
 
@@ -30,6 +32,9 @@ pub const GET_READY_TASKS: &str = "get_ready_tasks";
 pub const GET_TASK: &str = "get_task";
 pub const CREATE_TASK: &str = "create_task";
 pub const CREATE_TASK_PLAN: &str = "create_task_plan";
+pub const PUBLISH_TASK_PLAN: &str = "publish_task_plan";
+pub const GET_TASK_PLAN: &str = "get_task_plan";
+pub const DISCARD_TASK_PLAN: &str = "discard_task_plan";
 pub const UPDATE_TASK: &str = "update_task";
 pub const DELETE_TASK: &str = "delete_task";
 pub const ARCHIVE_TASK: &str = "archive_task";
@@ -215,8 +220,45 @@ pub struct PlannedTaskInput {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 pub struct CreateTaskPlanInput {
-    /// Between 1 and 100 tasks to publish together with their dependencies, parent links, human review marks and holds. Only the main agent, a human or the lead of each task's area may publish them. Any refusal leaves the entire plan uncreated.
+    /// Between 1 and 100 tasks with their dependencies, parent links, human review marks and holds. Only the main agent, a human or the lead of each task's area may publish them or add them to a draft. Any refusal leaves the entire call uncreated.
     pub tasks: Vec<PlannedTaskInput>,
+    /// The name of a draft plan, one line of 1 to 80 characters such as billing-v2. The tasks then go into that draft instead of the graph, and no agent sees them until publish_task_plan; the first call with a new name creates the draft. Needs and parents may name the keys of other parts of the same draft, and every key is unique in the draft. Leave it out to publish the tasks at once.
+    #[serde(default)]
+    pub draft: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct PublishTaskPlanInput {
+    /// The draft to publish, by the name create_task_plan gave it.
+    pub draft: String,
+    /// True checks the whole draft and creates nothing: the result lists every problem, or ready true. Leave it out to publish.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// What the plan does, in a few lines, stored on the plan record. Needed unless dry_run.
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// The user's words that approved the plan, stored on the plan record. Needed unless dry_run.
+    #[serde(default)]
+    pub approval: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct GetTaskPlanInput {
+    /// The plan to read, a draft or a published plan. Leave it out to list every plan you can see.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct DiscardTaskPlanInput {
+    /// The draft to delete with all its tasks. A published plan stays.
+    pub draft: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -325,8 +367,23 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CREATE_TASK_PLAN,
-            "Publish an approved plan atomically: create all tasks, dependencies, parent links, human review marks, holds and plain checklist items before workers receive ready notices. Each task has kind proposal, no_proposal or human. A refusal creates nothing. Re-read the graph before retrying an uncertain result.",
+            "Publish an approved plan atomically: create all tasks, dependencies, parent links, human review marks, holds and plain checklist items before workers receive ready notices. Each task has kind proposal, no_proposal or human. A refusal creates nothing. Re-read the graph before retrying an uncertain result. With draft, the tasks go into that draft plan instead, as one part of up to 100 tasks; publish the whole draft with publish_task_plan.",
             schema_for_type::<CreateTaskPlanInput>(),
+        ),
+        Tool::new(
+            PUBLISH_TASK_PLAN,
+            "Publish a draft plan of up to 1000 tasks in one step: check the whole draft, then create every task, dependency, parent link, human review mark, hold and checklist item, and store the plan record with the summary and the approval. Any problem creates nothing and keeps the draft (invalid_draft lists the problems). Call it with dry_run true first, after the user's OK. The same planners as for create_task_plan may publish.",
+            schema_for_type::<PublishTaskPlanInput>(),
+        ),
+        Tool::new(
+            GET_TASK_PLAN,
+            "Read a plan by name: a draft with its planned tasks, or a published plan with its summary, approval and the task each key created. Leave name out to list the plans you can see.",
+            schema_for_type::<GetTaskPlanInput>(),
+        ),
+        Tool::new(
+            DISCARD_TASK_PLAN,
+            "Delete a draft plan with all its tasks, which frees its name. A published plan stays.",
+            schema_for_type::<DiscardTaskPlanInput>(),
         ),
         Tool::new(
             UPDATE_TASK,
@@ -610,6 +667,9 @@ async fn run(
         GET_TASK => get_task(server, arguments).await?,
         CREATE_TASK => create_task(server, actor, arguments).await?,
         CREATE_TASK_PLAN => create_task_plan(server, actor, arguments).await?,
+        PUBLISH_TASK_PLAN => publish_task_plan(server, actor, arguments).await?,
+        GET_TASK_PLAN => get_task_plan(server, actor, arguments).await?,
+        DISCARD_TASK_PLAN => discard_task_plan(server, actor, arguments).await?,
         UPDATE_TASK => update_task(server, actor, arguments).await?,
         DELETE_TASK => delete_task(server, actor, arguments).await?,
         ARCHIVE_TASK => archive_task(server, actor, arguments).await?,
@@ -753,8 +813,35 @@ async fn create_task_plan(
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: CreateTaskPlanInput = parse(arguments)?;
-    let plan = input
+    let plan = planned_tasks(input.tasks)?;
+    if let Some(draft) = input.draft {
+        let part = server
+            .tasks
+            .add_to_draft(actor, &draft, &plan)
+            .await
+            .map_err(from_task)?;
+        let mut value = json!({"draft": draft, "added": part.added, "total": part.total});
+        if part.created {
+            value["created"] = json!(true);
+        }
+        return Ok(value);
+    }
+    let registry = server
+        .reviews
+        .as_ref()
+        .and_then(crate::services::reviews::ReviewService::registry);
+    let created = server
         .tasks
+        .create_task_plan(actor, plan, registry)
+        .await
+        .map_err(from_task)?;
+    Ok(
+        json!({"tasks": created.into_iter().map(|(key, task)| json!({"key": key, "id": task.id, "status": task.status.as_str()})).collect::<Vec<_>>()}),
+    )
+}
+
+fn planned_tasks(tasks: Vec<PlannedTaskInput>) -> Result<Vec<PlannedTask>, FoldError> {
+    tasks
         .into_iter()
         .map(|task| {
             Ok(PlannedTask {
@@ -799,19 +886,136 @@ async fn create_task_plan(
                 main_approves: task.main_approves,
             })
         })
-        .collect::<Result<Vec<_>, FoldError>>()?;
+        .collect()
+}
+
+async fn publish_task_plan(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: PublishTaskPlanInput = parse(arguments)?;
+    let mode = if input.dry_run {
+        PublishMode::DryRun
+    } else {
+        PublishMode::Publish {
+            summary: input.summary.as_deref().unwrap_or_default(),
+            approval: input.approval.as_deref().unwrap_or_default(),
+        }
+    };
     let registry = server
         .reviews
         .as_ref()
         .and_then(crate::services::reviews::ReviewService::registry);
-    let created = server
+    let published = server
         .tasks
-        .create_task_plan(actor, plan, registry)
+        .publish_task_plan(actor, &input.draft, mode, registry)
         .await
         .map_err(from_task)?;
-    Ok(
-        json!({"tasks": created.into_iter().map(|(key, task)| json!({"key": key, "id": task.id, "status": task.status.as_str()})).collect::<Vec<_>>()}),
-    )
+    Ok(match published {
+        Published::DryRun { tasks, problems } => json!({
+            "draft": input.draft,
+            "tasks": tasks,
+            "ready": problems.is_empty(),
+            "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
+        }),
+        Published::Created(created) => json!({
+            "plan": input.draft,
+            "tasks": created.into_iter().map(|(key, id, status)| json!({"key": key, "id": id, "status": status.as_str()})).collect::<Vec<_>>(),
+        }),
+    })
+}
+
+async fn get_task_plan(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: GetTaskPlanInput = parse(arguments)?;
+    let Some(name) = input.name else {
+        let plans = server.tasks.task_plans(actor).await.map_err(from_task)?;
+        return Ok(json!({"plans": plans.iter().map(|summary| json!({
+            "name": summary.plan.name,
+            "state": plan_state(summary.plan.state),
+            "author": plan_author(&summary.plan.author),
+            "tasks": summary.tasks,
+        })).collect::<Vec<_>>()}));
+    };
+    let detail = server
+        .tasks
+        .task_plan(actor, &name)
+        .await
+        .map_err(from_task)?;
+    let plan = &detail.plan;
+    let mut value = json!({
+        "name": plan.name,
+        "state": plan_state(plan.state),
+        "author": plan_author(&plan.author),
+    });
+    if let Some(summary) = &plan.summary {
+        value["summary"] = json!(summary);
+    }
+    if let Some((approval, _)) = &plan.approval {
+        value["approval"] = json!(approval);
+    }
+    value["tasks"] = match &detail.content {
+        PlanContent::Draft(tasks) => tasks.iter().map(draft_task_json).collect(),
+        PlanContent::Published(tasks) => tasks
+            .iter()
+            .map(|(key, id)| json!({"key": key, "id": id}))
+            .collect(),
+    };
+    Ok(value)
+}
+
+/// A planned task of a draft in short form: an empty list or a missing parent is left out.
+fn draft_task_json(task: &PlannedTask) -> Value {
+    let mut value = json!({"key": task.key, "title": task.title.as_str()});
+    let reference = |reference: &PlanRef| match reference {
+        PlanRef::Existing(id) => id.to_string(),
+        PlanRef::Key(key) => key.clone(),
+    };
+    if !task.needs.is_empty() {
+        value["needs"] = task.needs.iter().map(reference).collect();
+    }
+    if let Some(parent) = &task.parent {
+        value["parent"] = json!(reference(parent));
+    }
+    if !task.labels.is_empty() {
+        value["labels"] = task.labels.iter().map(LabelName::as_str).collect();
+    }
+    if task.kind != TaskKind::Proposal {
+        value["kind"] = json!(task.kind.as_str());
+    }
+    value
+}
+
+fn plan_state(state: PlanState) -> &'static str {
+    match state {
+        PlanState::Drafting => "drafting",
+        PlanState::Published => "published",
+    }
+}
+
+fn plan_author(author: &PlanAuthor) -> String {
+    match author {
+        PlanAuthor::Agent(name) => name.to_string(),
+        PlanAuthor::Human(name) => format!("human:{name}"),
+    }
+}
+
+async fn discard_task_plan(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: DiscardTaskPlanInput = parse(arguments)?;
+    let discarded = server
+        .tasks
+        .discard_draft(actor, &input.draft)
+        .await
+        .map_err(from_task)?;
+    Ok(json!({"draft": input.draft, "discarded": discarded}))
 }
 
 async fn update_task(

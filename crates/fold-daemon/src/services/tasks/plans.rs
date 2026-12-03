@@ -28,20 +28,8 @@ impl TaskService {
         registry: Option<&Store>,
     ) -> Result<Vec<(String, TaskView)>, TaskError> {
         check_task_plan(&plan)?;
-        for task in &plan {
-            if let Some(review) = &task.human_review
-                && let Some(name) = &review.reviewer
-            {
-                let known = match registry {
-                    Some(registry) => projects::find_human(registry.read(), name).await?.is_some(),
-                    None => false,
-                };
-                if !known {
-                    return Err(FoldError::new(codes::UNKNOWN_HUMAN, format!("{name} is not a known human"))
-                        .with_details([("reviewer", json!(name.as_str()))])
-                        .with_hint("use a registered human as reviewer or omit reviewer, then call create_task_plan again").into());
-                }
-            }
+        if let Some((_, refusal)) = unknown_reviewers(&plan, registry).await?.into_iter().next() {
+            return Err(refusal.into());
         }
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
@@ -67,6 +55,30 @@ impl TaskService {
         }
         Ok(views)
     }
+}
+
+/// The `unknown_human` refusal of each task, by its position from 1, whose review mark names a human the registry does not know. Without a registry no human is known.
+pub(crate) async fn unknown_reviewers(
+    plan: &[PlannedTask],
+    registry: Option<&Store>,
+) -> Result<Vec<(usize, FoldError)>, TaskError> {
+    let mut refusals = Vec::new();
+    for (index, task) in plan.iter().enumerate() {
+        if let Some(review) = &task.human_review
+            && let Some(name) = &review.reviewer
+        {
+            let known = match registry {
+                Some(registry) => projects::find_human(registry.read(), name).await?.is_some(),
+                None => false,
+            };
+            if !known {
+                refusals.push((index + 1, FoldError::new(codes::UNKNOWN_HUMAN, format!("{name} is not a known human"))
+                    .with_details([("reviewer", json!(name.as_str()))])
+                    .with_hint("use a registered human as reviewer or omit reviewer, then call create_task_plan again")));
+            }
+        }
+    }
+    Ok(refusals)
 }
 
 /// Who admitted a plan's tasks before they are inserted.

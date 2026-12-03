@@ -1598,6 +1598,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/task-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The records of the published plans. A draft is no record and stays out. */
+        get: operations["list_task_plans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/tasks": {
         parameters: {
             query?: never;
@@ -1769,6 +1786,23 @@ export interface paths {
         post?: never;
         /** Takes one label off a task and keeps the labels it still has. Taking off a label the task does not carry changes nothing. */
         delete: operations["detach_label"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/tasks/{id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The published plan a task came from. */
+        get: operations["task_plan_of_task"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4610,6 +4644,13 @@ export interface components {
          * @enum {string}
          */
         PersonAction: "restart_worker" | "message_worker";
+        /** @description A task a published plan created, by the plan-local key it had in the draft. */
+        PlanTaskLink: {
+            /** @example T-12 */
+            id: string;
+            /** @example api */
+            key: string;
+        };
         /** @description An agent's presence after it crossed a boundary: `active` after a call of an agent that was not active, and the new presence once an active agent's window passes or its last session ends. It is the `data` of the live `agent.presence_changed` event. */
         PresenceChange: {
             /** @example frontend */
@@ -6219,6 +6260,33 @@ export interface components {
         TaskList: {
             /** @description In number order. */
             tasks: components["schemas"]["TaskSummary"][];
+        };
+        TaskPlanOfTask: {
+            plan: components["schemas"]["TaskPlanRecord"] | null;
+        };
+        /** @description The record of a published plan: the user's approval and the tasks it created. */
+        TaskPlanRecord: {
+            /** @description The user's words that approved the plan. */
+            approval: string;
+            /**
+             * @description The agent that wrote the plan, or `human:<name>`.
+             * @example main
+             */
+            author: string;
+            /** @example billing-v2 */
+            name: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            published_at: number;
+            summary: string;
+            /** @description The tasks the plan created, in the order it created them. A task deleted since is left out. */
+            tasks: components["schemas"]["PlanTaskLink"][];
+        };
+        TaskPlanRecords: {
+            /** @description Oldest first. */
+            plans: components["schemas"]["TaskPlanRecord"][];
         };
         TaskProposal: {
             /** @description The integration checks of the current version failed, so the proposal is back with its author until a new version. */
@@ -15658,6 +15726,74 @@ export interface operations {
             };
         };
     };
+    list_task_plans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The published plans, oldest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPlanRecords"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_tasks: {
         parameters: {
             query?: never;
@@ -17021,6 +17157,85 @@ export interface operations {
             };
             /** @description `task_closed`: the task is archived */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    task_plan_of_task: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The task id, such as T-12 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan, or null */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPlanOfTask"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `task_not_found` or `project_not_found` */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

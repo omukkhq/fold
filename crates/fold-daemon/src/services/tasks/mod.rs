@@ -23,6 +23,7 @@ mod attention;
 mod checklists;
 mod claims;
 mod dependencies;
+mod drafts;
 mod hold;
 mod lead_checks;
 mod leases;
@@ -46,6 +47,10 @@ pub(crate) use claims::{
 };
 pub use claims::{ClaimView, Claimed, renew_leases};
 pub use dependencies::{Edge, add_edge_in_tx};
+pub use drafts::{
+    DraftPart, MAX_PLAN_NAME_CHARS, PlanContent, PlanDetail, PlanSummary, PublishMode, Published,
+    problem_json,
+};
 pub use fold_core::reviews::HumanReviewMark;
 pub(crate) use hold::agent_refusal;
 pub use hold::{HOLD_NAMES_TASK_HINT, HumanTaskRights, human_task_rights, reason_names_task};

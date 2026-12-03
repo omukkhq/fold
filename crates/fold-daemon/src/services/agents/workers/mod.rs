@@ -13,7 +13,7 @@ use fold_core::{
     ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkspaceId, codes,
 };
 use fold_store::agents::{self, AreaRow, NewWorkerProcess, WorkerProcessRow, WorkerRow};
-use fold_store::{StoreError, WriteTx};
+use fold_store::{SqliteConnection, StoreError, WriteTx};
 use fold_store::{tasks, workspaces};
 use serde_json::json;
 
@@ -921,8 +921,16 @@ impl AgentService {
 
 /// [`AgentService::starter`] read inside a write transaction, so a command of another domain decides it with the rows it changes.
 pub(crate) async fn starter_of(tx: &mut WriteTx, actor: &Actor) -> Result<Starter, StoreError> {
+    starter_in(tx.conn(), actor).await
+}
+
+/// [`starter_of`] on any connection, such as a reader's.
+pub(crate) async fn starter_in(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+) -> Result<Starter, StoreError> {
     let supervised = match actor {
-        Actor::Agent(agent) => agents::find_worker_process(tx.conn(), &agent.agent)
+        Actor::Agent(agent) => agents::find_worker_process(conn, &agent.agent)
             .await?
             .map(|row| (row.role, row.area)),
         Actor::Human { .. } | Actor::System => None,
