@@ -205,7 +205,7 @@ const FOLD_TOOLS: [&str; 108] = [
 const PENDING_TOOLS: [&str; 3] = ["publish_task_plan", "get_task_plan", "discard_task_plan"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 194] = [
+const FOLD_ERROR_CODES: [&str; 197] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -400,6 +400,9 @@ const FOLD_ERROR_CODES: [&str; 194] = [
     "daemon_restarting",
     "main_session_taken_over",
     "invalid_permission_rule",
+    "setup_preflight_failed",
+    "setup_preflight_pending",
+    "setup_preflight_running",
 ];
 
 /// The codes of `FOLD_ERROR_CODES` that `fold_core::codes` does not define yet. A code leaves this list in the change that adds it.
@@ -428,7 +431,7 @@ const INVALID_REQUEST_REASONS: [&str; 19] = [
     "folder_held",
 ];
 
-const NON_TOOL_NAMES: [&str; 88] = [
+const NON_TOOL_NAMES: [&str; 89] = [
     "waits_for",
     "next_offset",
     "file_count",
@@ -517,6 +520,7 @@ const NON_TOOL_NAMES: [&str; 88] = [
     "created_at",
     "include_handoffs",
     "out_of_handles",
+    "preflight_finished",
 ];
 
 /// The sections of the index before the shared ones.
