@@ -168,7 +168,7 @@ fn a_project_folder_or_fold_folder_of_another_uid_than_the_database_is_refused()
     }
 }
 
-fn shown(error: &SharedError) -> (String, Option<&'static str>, Option<String>) {
+fn shown(error: &SharedError) -> (String, Option<&str>, Option<String>) {
     (
         error.to_string(),
         error.code(),
@@ -225,7 +225,8 @@ fn each_refusal_names_the_owner_with_its_code_and_hint() {
             Some("ask the owner to remove the file and run fld restart".to_owned()),
         )
     );
-    let foreign = shown(&refusal_error(Refusal::ForeignSocket { uid: u32::MAX - 7 }));
+    let foreign_socket = refusal_error(Refusal::ForeignSocket { uid: u32::MAX - 7 });
+    let foreign = shown(&foreign_socket);
     assert_eq!(
         foreign.0,
         format!(
@@ -462,6 +463,93 @@ fn the_refusals_of_the_owners_daemon_keep_their_codes() {
         matches!(error, SharedError::CommandRefused { .. }),
         "{error:?}"
     );
+}
+
+#[test]
+fn describe_keeps_the_code_message_and_hint_of_every_fold_error() {
+    let dir = project(0o775);
+    let listener = UnixListener::bind(dir.path().join(".fold/fold.sock")).unwrap();
+    let _daemon = FakeDaemon::serve(
+        listener,
+        vec![(
+            "GET /api/v1/shared-project ",
+            403,
+            r#"{"error":{"code":"worker_peer_refused","message":"a worker's process cannot use this socket","details":{"hint":"run it outside the worker"}}}"#,
+        )],
+    );
+    let shared = locate_as(dir.path(), me() + 1).unwrap().unwrap();
+    let runtime = crate::serve::current_thread_runtime().unwrap();
+    let error = runtime.block_on(shared.describe()).unwrap_err();
+    assert_eq!(
+        shown(&error),
+        (
+            format!(
+                "{}'s daemon refused the request: a worker's process cannot use this socket",
+                shared.owner
+            ),
+            Some(codes::WORKER_PEER_REFUSED),
+            Some("run it outside the worker".to_owned()),
+        )
+    );
+    assert_eq!(error.owner(), shared.owner);
+}
+
+#[test]
+fn describe_keeps_the_code_and_message_of_a_project_that_fails_to_open() {
+    let dir = project(0o775);
+    let listener = UnixListener::bind(dir.path().join(".fold/fold.sock")).unwrap();
+    let _daemon = FakeDaemon::serve(
+        listener,
+        vec![(
+            "GET /api/v1/shared-project ",
+            503,
+            r#"{"error":{"code":"project_unavailable","message":"the project failed to open"}}"#,
+        )],
+    );
+    let shared = locate_as(dir.path(), me() + 1).unwrap().unwrap();
+    let runtime = crate::serve::current_thread_runtime().unwrap();
+    let error = runtime.block_on(shared.describe()).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            SharedError::Daemon { code, message, hint: None, .. }
+                if code == codes::PROJECT_UNAVAILABLE && message == "the project failed to open"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.code(), Some(codes::PROJECT_UNAVAILABLE));
+    assert_eq!(error.hint(), None);
+}
+
+#[test]
+fn describe_gives_the_cannot_read_text_only_for_an_answer_that_is_no_fold_error() {
+    for (status, body) in [
+        (502, r#"{"detail":"bad gateway"}"#),
+        (500, r#"{"error":"boom"}"#),
+        (200, r#"{"slug":"app"}"#),
+    ] {
+        let dir = project(0o775);
+        let listener = UnixListener::bind(dir.path().join(".fold/fold.sock")).unwrap();
+        let _daemon = FakeDaemon::serve(
+            listener,
+            vec![("GET /api/v1/shared-project ", status, body)],
+        );
+        let shared = locate_as(dir.path(), me() + 1).unwrap().unwrap();
+        let runtime = crate::serve::current_thread_runtime().unwrap();
+        let error = runtime.block_on(shared.describe()).unwrap_err();
+        assert!(
+            matches!(error, SharedError::Answer { .. }),
+            "{body}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{}'s daemon answered with a body fold cannot read",
+                shared.owner
+            )
+        );
+        assert_eq!(error.code(), None);
+    }
 }
 
 #[test]

@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::context_window::{WindowSources, session_window};
 use crate::init::project_root_at_or_above;
 use crate::serve::{self, Dirs};
+use crate::shared_project::{self, SharedError, SharedProject};
 use crate::{claude, output};
 
 /// How long `fld hook session-start` waits for a daemon it starts.
@@ -132,9 +133,30 @@ fn cwd(input: &Value) -> Result<String, &'static str> {
 }
 
 fn session_start(options: &HookOptions, agent: &str) -> Result<Option<Value>, String> {
-    let input = input()?;
-    follow_session(&input, agent);
-    let mut body = json!({"cwd": cwd(&input)?, "agent": agent});
+    session_answer(&input()?, agent, shared_project::caller_uid(), |body| {
+        let dirs = Dirs::from_env();
+        let starting = ClientConfig {
+            socket: socket(options, &dirs)?,
+            runtime_dir: serve::runtime_dir(&dirs).ok(),
+            fold_exe: std::env::current_exe().ok(),
+        };
+        exchange(starting, START_TIMEOUT, "/api/v1/hooks/session-start", body)
+    })
+}
+
+/// The SessionStart answer for the user `caller_uid`. `send` posts the body to the caller's own daemon, which it may start; in a project that another user owns it is never called, and the session gets only the line of [`owner_line`].
+fn session_answer(
+    input: &Value,
+    agent: &str,
+    caller_uid: u32,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<Option<Value>, String> {
+    let cwd = cwd(input)?;
+    if let Some(owner) = other_owner(shared_project::locate_as(Path::new(&cwd), caller_uid)) {
+        return Ok(Some(session_context(&owner_line(&owner))));
+    }
+    follow_session(input, agent);
+    let mut body = json!({"cwd": cwd, "agent": agent});
     let messaging = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
     if let (Some(socket), Some(token)) = (
         messaging("CLAUDE_CODE_MESSAGING_SOCKET"),
@@ -143,25 +165,32 @@ fn session_start(options: &HookOptions, agent: &str) -> Result<Option<Value>, St
         body["socket"] = json!(socket);
         body["token"] = json!(token);
     }
-    let dirs = Dirs::from_env();
-    let starting = ClientConfig {
-        socket: socket(options, &dirs)?,
-        runtime_dir: serve::runtime_dir(&dirs).ok(),
-        fold_exe: std::env::current_exe().ok(),
-    };
-    let answer = exchange(
-        starting,
-        START_TIMEOUT,
-        "/api/v1/hooks/session-start",
-        &body,
-    )?;
+    let answer = send(&body)?;
     let context = answer["context"].as_str().ok_or(codes::INTERNAL_ERROR)?;
-    Ok(Some(json!({
+    Ok(Some(session_context(context)))
+}
+
+fn session_context(context: &str) -> Value {
+    json!({
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
             "additionalContext": context,
         }
-    })))
+    })
+}
+
+/// The owner's account name when another user owns the project of a hook, as [`shared_project::locate_as`] found it, whether the owner shares the project or fld refuses its socket. A hook there reaches no daemon, since the caller's own daemon refuses the project and the owner's runs no agent session for the caller.
+fn other_owner(located: Result<Option<SharedProject>, SharedError>) -> Option<String> {
+    match located {
+        Ok(None) => None,
+        Ok(Some(shared)) => Some(shared.owner),
+        Err(error) => Some(error.owner().to_owned()),
+    }
+}
+
+/// What a hook tells a session in a project that another user owns.
+fn owner_line(owner: &str) -> String {
+    format!("Only {owner}, who owns this fold project, runs agent sessions in it.")
 }
 
 /// Claude Code starts a new session in the same process on `/clear` and opens another one on its own `/resume`, and each start runs this hook with the session's id, so the record that `fld claude` resumes follows the conversation the user has open. It writes the id only, and only for an agent that already has a record; after a `/clear` or a compaction the session's fingerprint record follows too. A failure leaves the old record, which `fld claude` resumes or replaces, so it never holds the session's context back.
@@ -187,30 +216,54 @@ fn stop(
     agent: &str,
     carried: &mut Option<Carried>,
 ) -> Result<Option<Value>, String> {
-    let input = input()?;
-    if input["stop_hook_active"].as_bool() == Some(true) {
-        return Ok(None);
+    let mut config = None;
+    let (decision, delivered) =
+        stop_answer(&input()?, agent, shared_project::caller_uid(), |body| {
+            let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
+            let answer = exchange(running.clone(), ANSWER_TIMEOUT, "/api/v1/hooks/stop", body);
+            config = Some(running);
+            answer
+        })?;
+    if let (Some(body), Some(config)) = (delivered, config) {
+        *carried = Some(Carried { config, body });
     }
-    let cwd = cwd(&input)?;
-    let body = json!({"cwd": cwd, "agent": agent});
-    let config = ClientConfig::running(socket(options, &Dirs::from_env())?);
-    let answer = exchange(config.clone(), ANSWER_TIMEOUT, "/api/v1/hooks/stop", &body)?;
+    Ok(decision)
+}
+
+/// The Stop hook's decision for the user `caller_uid`, with the body that marks the messages of its reason delivered once the decision is written. `send` asks the caller's own daemon; in a project that another user owns it is never called and the turn ends.
+fn stop_answer(
+    input: &Value,
+    agent: &str,
+    caller_uid: u32,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<(Option<Value>, Option<Value>), String> {
+    if input["stop_hook_active"].as_bool() == Some(true) {
+        return Ok((None, None));
+    }
+    let cwd = cwd(input)?;
+    if other_owner(shared_project::locate_as(Path::new(&cwd), caller_uid)).is_some() {
+        return Ok((None, None));
+    }
+    let answer = send(&json!({"cwd": cwd, "agent": agent}))?;
     let unread = answer["unread"].as_u64().ok_or(codes::INTERNAL_ERROR)?;
     if unread == 0 {
-        return Ok(None);
+        return Ok((None, None));
     }
-    let reason = match answer["reason"].as_str() {
-        Some(reason) => {
-            *carried = Some(Carried {
-                config,
-                body: json!({"cwd": cwd, "agent": agent, "messages": answer["messages"]}),
-            });
-            reason.to_owned()
-        }
-        None => format!("{unread} unread fold messages. Call get_inbox."),
+    let (reason, delivered) = match answer["reason"].as_str() {
+        Some(reason) => (
+            reason.to_owned(),
+            Some(json!({"cwd": cwd, "agent": agent, "messages": answer["messages"]})),
+        ),
+        None => (
+            format!("{unread} unread fold messages. Call get_inbox."),
+            None,
+        ),
     };
     // A Stop hook keeps the turn going only through a block decision; Claude Code then sets `stop_hook_active` on the next stop.
-    Ok(Some(json!({"decision": "block", "reason": reason})))
+    Ok((
+        Some(json!({"decision": "block", "reason": reason})),
+        delivered,
+    ))
 }
 
 /// The main agent's session that a hook of [`main_reload::main_hooks`] runs in: the fingerprint record of `agent` and what it says the session last loaded. `None` for an agent that `fld claude` never started, which has no session record.
@@ -423,29 +476,50 @@ fn post_tool_use(agent: &str) -> Result<Option<Value>, String> {
 
 /// Claude Code reads a deny decision from this hook even where no permission rule could express it: its path rules cannot deny a folder but one folder below it, and they would bind the human's own sessions too, while this hook runs for agents only.
 fn pre_tool_use(options: &HookOptions, agent: &str) -> Result<Option<Value>, String> {
-    let ask = |root: &Path, workspace: &str| -> Result<Option<String>, String> {
-        let body = json!({
-            "cwd": root.to_str().ok_or(codes::INVALID_REQUEST)?,
-            "agent": agent,
-            "workspace": workspace,
-        });
-        let config = ClientConfig::running(socket(options, &Dirs::from_env())?);
-        let answer = exchange(config, ANSWER_TIMEOUT, "/api/v1/hooks/edit", &body)?;
-        match answer["allowed"].as_bool() {
-            Some(true) => Ok(None),
-            Some(false) => Ok(Some(
-                answer["reason"]
-                    .as_str()
-                    .unwrap_or("fold refused the edit")
-                    .to_owned(),
-            )),
-            None => Err(codes::INTERNAL_ERROR.to_owned()),
-        }
+    let ask = |root: &Path, workspace: &str| {
+        checkout_answer(
+            root,
+            workspace,
+            agent,
+            shared_project::caller_uid(),
+            |body| {
+                let config = ClientConfig::running(socket(options, &Dirs::from_env())?);
+                exchange(config, ANSWER_TIMEOUT, "/api/v1/hooks/edit", body)
+            },
+        )
     };
     let start = std::env::var_os(START_DIR_ENV)
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from);
     edit_decision(io::stdin().lock(), MAX_EDIT_INPUT, start.as_deref(), ask)
+}
+
+/// Whether `agent` may edit the review checkout `workspace` of the project folder `root`, for the user `caller_uid`: `None` when it may, else the reason. `send` asks the caller's own daemon; in a project that another user owns it is never called and the reason is the line of [`owner_line`].
+fn checkout_answer(
+    root: &Path,
+    workspace: &str,
+    agent: &str,
+    caller_uid: u32,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<Option<String>, String> {
+    if let Some(owner) = other_owner(shared_project::locate_as(root, caller_uid)) {
+        return Ok(Some(owner_line(&owner)));
+    }
+    let answer = send(&json!({
+        "cwd": root.to_str().ok_or(codes::INVALID_REQUEST)?,
+        "agent": agent,
+        "workspace": workspace,
+    }))?;
+    match answer["allowed"].as_bool() {
+        Some(true) => Ok(None),
+        Some(false) => Ok(Some(
+            answer["reason"]
+                .as_str()
+                .unwrap_or("fold refused the edit")
+                .to_owned(),
+        )),
+        None => Err(codes::INTERNAL_ERROR.to_owned()),
+    }
 }
 
 /// What the edit guard needs from the tool input. The content of a large `Write` is skipped while reading, so the input's size never hides the path from the guard.
@@ -982,6 +1056,146 @@ mod tests {
             )
             .unwrap()
             .is_none()
+        );
+    }
+
+    fn me() -> u32 {
+        shared_project::caller_uid()
+    }
+
+    /// A project whose database this process's uid owns, with a recorded main session and a review checkout, so a caller of another uid sees another user's project.
+    fn owned_project(mode: u32) -> (tempfile::TempDir, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join(".fold/ws/review-p-1/src")).unwrap();
+        std::fs::write(root.join(".fold/fold.db"), "").unwrap();
+        let paths = ProjectPaths::new(&root);
+        let record = paths.main_session(&AgentName::parse("main").unwrap());
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, OLD_SESSION).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        (dir, root)
+    }
+
+    const OLD_SESSION: &str = "11111111-1111-4111-8111-111111111111";
+    const NEW_SESSION: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn recorded_session(root: &Path) -> String {
+        let paths = ProjectPaths::new(root);
+        std::fs::read_to_string(paths.main_session(&AgentName::parse("main").unwrap()))
+            .unwrap()
+            .trim()
+            .to_owned()
+    }
+
+    fn never_sent(_: &Value) -> Result<Value, String> {
+        unreachable!("a hook in another user's project sends nothing")
+    }
+
+    #[test]
+    fn every_daemon_path_of_a_hook_in_another_users_project_sends_nothing() {
+        let (_closed, closed) = owned_project(0o755);
+        let (_open, open) = owned_project(0o775);
+        let listener =
+            std::os::unix::net::UnixListener::bind(open.join(".fold/fold.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let line = owner_line(&shared_project::user_name(me()));
+        let other = me() + 1;
+        for root in [&closed, &open] {
+            assert_eq!(
+                other_owner(shared_project::locate_as(root, other)),
+                Some(shared_project::user_name(me())),
+                "{}",
+                root.display()
+            );
+            let inside = root.join(".fold/ws/review-p-1/src");
+            let input = json!({"cwd": inside.to_str().unwrap(), "session_id": NEW_SESSION, "source": "clear"});
+            let started = session_answer(&input, "main", other, never_sent)
+                .unwrap()
+                .unwrap();
+            assert_eq!(started, session_context(&line));
+            // The owner's session record stays as the owner's session left it.
+            assert_eq!(recorded_session(root), OLD_SESSION);
+
+            assert_eq!(
+                stop_answer(&input, "main", other, never_sent).unwrap(),
+                (None, None)
+            );
+
+            assert_eq!(
+                checkout_answer(root, ".fold/ws/review-p-1", "main", other, never_sent).unwrap(),
+                Some(line.clone())
+            );
+            let edit = json!({
+                "tool_input": {"file_path": ".fold/ws/review-p-1/src/lib.rs"},
+                "cwd": root.to_str().unwrap(),
+            })
+            .to_string();
+            let denied = edit_decision(edit.as_bytes(), MAX_EDIT_INPUT, None, |root, workspace| {
+                checkout_answer(root, workspace, "main", other, never_sent)
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                denied["hookSpecificOutput"]["permissionDecisionReason"],
+                line.as_str()
+            );
+        }
+        // Not even the owner's shared socket got a connection.
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn a_hook_in_the_callers_own_project_asks_the_callers_daemon() {
+        let (_dir, root) = owned_project(0o755);
+        assert_eq!(other_owner(shared_project::locate_as(&root, me())), None);
+        let cwd = root.to_str().unwrap();
+        let input = json!({"cwd": cwd, "session_id": NEW_SESSION, "source": "clear"});
+
+        let mut sent = Vec::new();
+        let started = session_answer(&input, "main", me(), |body| {
+            sent.push(body.clone());
+            Ok(json!({"context": "fold project app"}))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(started, session_context("fold project app"));
+        assert_eq!(recorded_session(&root), NEW_SESSION);
+
+        let (decision, delivered) = stop_answer(&input, "main", me(), |body| {
+            sent.push(body.clone());
+            Ok(json!({"unread": 2, "reason": "2 unread", "messages": ["m-1", "m-2"]}))
+        })
+        .unwrap();
+        assert_eq!(
+            decision,
+            Some(json!({"decision": "block", "reason": "2 unread"}))
+        );
+        assert_eq!(
+            delivered,
+            Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1", "m-2"]}))
+        );
+
+        let allowed = checkout_answer(&root, ".fold/ws/review-p-1", "main", me(), |body| {
+            sent.push(body.clone());
+            Ok(json!({"allowed": true}))
+        })
+        .unwrap();
+        assert_eq!(allowed, None);
+        // The session-start body may also carry the messaging socket of the environment.
+        assert_eq!(sent.len(), 3);
+        assert_eq!(
+            (&sent[0]["cwd"], &sent[0]["agent"]),
+            (&json!(cwd), &json!("main"))
+        );
+        assert_eq!(sent[1], json!({"cwd": cwd, "agent": "main"}));
+        assert_eq!(
+            sent[2],
+            json!({"cwd": cwd, "agent": "main", "workspace": ".fold/ws/review-p-1"})
         );
     }
 

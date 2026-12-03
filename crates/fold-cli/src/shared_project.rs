@@ -177,6 +177,13 @@ pub(crate) enum SharedError {
         #[source]
         source: ClientError,
     },
+    #[error("{owner}'s daemon refused the request: {message}")]
+    Daemon {
+        owner: String,
+        code: String,
+        message: String,
+        hint: Option<String>,
+    },
     #[error("{owner}'s daemon answered with a body fold cannot read")]
     Answer { owner: String },
     #[error("{owner}'s daemon gave no answer on {} in time", socket.display())]
@@ -214,8 +221,9 @@ fn refused_message(owner: &str, reason: Refusal, root: &Path, socket: &Path) -> 
 }
 
 impl SharedError {
-    pub(crate) fn code(&self) -> Option<&'static str> {
+    pub(crate) fn code(&self) -> Option<&str> {
         match self {
+            Self::Daemon { code, .. } => Some(code),
             Self::HostCommand { .. } | Self::CommandRefused { .. } => {
                 Some(codes::SHARED_COMMAND_REFUSED)
             }
@@ -226,6 +234,21 @@ impl SharedError {
             | Self::DaemonNotRunning { .. } => Some(codes::DAEMON_UNREACHABLE),
             Self::Refused { .. } | Self::NotSharedWithYou { .. } => Some(codes::PROJECT_NOT_SHARED),
             Self::Client { .. } | Self::Answer { .. } | Self::Silent { .. } => None,
+        }
+    }
+
+    /// The account name of the project's owner, which every failure names.
+    pub(crate) fn owner(&self) -> &str {
+        match self {
+            Self::HostCommand { owner, .. }
+            | Self::Refused { owner, .. }
+            | Self::DaemonNotRunning { owner, .. }
+            | Self::NotSharedWithYou { owner, .. }
+            | Self::CommandRefused { owner, .. }
+            | Self::Client { owner, .. }
+            | Self::Daemon { owner, .. }
+            | Self::Answer { owner }
+            | Self::Silent { owner, .. } => owner,
         }
     }
 
@@ -252,7 +275,7 @@ impl SharedError {
             Self::DaemonNotRunning { .. } => {
                 Some("ask the owner to start fold, such as with fld setup")
             }
-            Self::NotSharedWithYou { hint, .. } => hint.as_deref(),
+            Self::NotSharedWithYou { hint, .. } | Self::Daemon { hint, .. } => hint.as_deref(),
             Self::CommandRefused { .. } => Some("ask the owner of the project to run it"),
             Self::Client { .. } | Self::Answer { .. } | Self::Silent { .. } => None,
         }
@@ -457,18 +480,27 @@ impl SharedProject {
         }
     }
 
-    /// The project the socket serves and the human the caller acts as.
+    /// The project the socket serves and the human the caller acts as. A refusal with a fold error keeps the daemon's code, message and hint; only an answer that is no fold error is [`SharedError::Answer`].
     pub(crate) async fn describe(&self) -> Result<SharedView, SharedError> {
         let response = self.send(Method::GET, SHARED_PROJECT_ROUTE, None).await?;
+        if !response.is_success() {
+            let refusal = response.refusal();
+            return Err(match refusal.code {
+                Some(code) => SharedError::Daemon {
+                    owner: self.owner.clone(),
+                    code,
+                    message: refusal.message.unwrap_or_default(),
+                    hint: refusal.hint,
+                },
+                None => SharedError::Answer {
+                    owner: self.owner.clone(),
+                },
+            });
+        }
         let body = &response.body;
         let text = |key: &str| body[key].as_str().map(str::to_owned);
-        match (
-            response.is_success(),
-            text("slug"),
-            text("name"),
-            text("human"),
-        ) {
-            (true, Some(slug), Some(name), Some(human)) => Ok(SharedView {
+        match (text("slug"), text("name"), text("human")) {
+            (Some(slug), Some(name), Some(human)) => Ok(SharedView {
                 slug,
                 name,
                 owner: text("owner").unwrap_or_else(|| self.owner.clone()),
