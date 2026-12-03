@@ -1,6 +1,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { DurableEvent } from "../api/events";
 import { keys } from "../api/keys";
+import { refreshCheckRun } from "./checkOutput";
 import { withEvent } from "./eventList";
 import {
   isRecord,
@@ -302,7 +303,22 @@ function applyWorkspaceChanged(
   });
 }
 
-/** The snapshot replaces every live state, so a workspace that ended while the client was away disappears, and the diffs of each live workspace are read again for the changes the client missed. */
+/** `checks_output` frames are not stored, so the ones a closed stream missed leave a running run's cached read behind. */
+function invalidateRunningCheckRuns(
+  queryClient: QueryClient,
+  slug: string,
+): void {
+  const [, checkRun] = keys.checkRuns(slug);
+  void queryClient.invalidateQueries({
+    predicate: ({ queryKey, state }) =>
+      queryKey[0] === slug &&
+      queryKey[1] === checkRun &&
+      isRecord(state.data) &&
+      state.data.state === "running",
+  });
+}
+
+/** The snapshot replaces every live state, so a workspace that ended while the client was away disappears, and the diffs of each live workspace are read again for the changes the client missed, as is each running check run. */
 function applySnapshot(
   queryClient: QueryClient,
   slug: string,
@@ -312,6 +328,7 @@ function applySnapshot(
     queryKey: keys.endedWorkspaces(slug),
     exact: true,
   });
+  invalidateRunningCheckRuns(queryClient, slug);
   const present = new Set(workspaces.map((w) => w.workspace));
   for (const query of queryClient
     .getQueryCache()
@@ -784,6 +801,7 @@ export function applyEvent(
     return;
   }
   if (event.kind === "checks_output") {
+    void refreshCheckRun(queryClient, slug, event);
     return;
   }
   const durable: DurableEvent = {

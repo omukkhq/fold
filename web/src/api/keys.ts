@@ -23,8 +23,19 @@ export const keys = {
     path: string,
   ) => [slug, "file-diff", from ?? null, to, path] as const,
   proposals: (slug: string) => [slug, "proposals"] as const,
-  /** A run's logs change only when the run ends, which `checks.finished` names. */
+  /** A run's results and the stored ends of its logs change with a `checks.*` event, and the output of its running command with a `checks_output` frame; both name the run. */
   checkRun: (slug: string, run: string) => [slug, "check-run", run] as const,
+  /** The prefix of every check run read. */
+  checkRuns: (slug: string) => [slug, "check-run"] as const,
+  /** Lines of the whole log of a command that ended. It is outside the check run prefix: those lines never change, so no event refreshes them. */
+  checkLog: (
+    slug: string,
+    run: string,
+    check: string,
+    from: number,
+    to: number | null,
+    pattern: string | null,
+  ) => [slug, "check-log", run, check, from, to, pattern] as const,
   proposal: (slug: string, proposal: string) =>
     [slug, "proposal", proposal] as const,
   /** The prefix of every proposal page, for an event that changes several proposals at once. */

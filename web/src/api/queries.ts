@@ -1,4 +1,5 @@
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { getCheckLog, nextFrom, type LogRead } from "./checkLog";
 import { getComparison, getFileDiff } from "./diff";
 import { RECENT_EVENTS, listAgents } from "./agents";
 import { getProjectGit } from "./git";
@@ -153,11 +154,29 @@ export const proposalVersionQuery = (
     staleTime: Infinity,
   });
 
-/** A check run with its logs; the event stream refreshes it when the run ends. */
+/** A check run with its logs; the event stream refreshes it when its output grows and when a command or the run ends. */
 export const checkRunQuery = (slug: string, run: string) =>
   queryOptions({
     queryKey: keys.checkRun(slug, run),
     queryFn: () => getCheckRun(slug, run),
+    staleTime: Infinity,
+  });
+
+/** The lines of a command that ended, page after page: each page starts after the last line of the one before. */
+export const checkLogQuery = (slug: string, run: string, read: LogRead) =>
+  infiniteQueryOptions({
+    queryKey: keys.checkLog(
+      slug,
+      run,
+      read.check,
+      read.from,
+      read.to,
+      read.pattern,
+    ),
+    queryFn: ({ pageParam }) =>
+      getCheckLog(slug, run, { ...read, from: pageParam }),
+    initialPageParam: read.from,
+    getNextPageParam: (page) => nextFrom(page, read),
     staleTime: Infinity,
   });
 

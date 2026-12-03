@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { Copy, ListChecks } from "lucide-react";
 import { useState } from "react";
 import type { CheckRun } from "@/api/proposals";
@@ -10,23 +10,29 @@ import { Id } from "@/components/id/Id";
 import { Tooltip } from "@/components/overlay/Tooltip";
 import { copyOutcome, type CopyState } from "@/components/mono/commitCopy";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
+import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { Skeleton } from "@/components/states/Skeleton";
 import { IdText } from "@/components/text/IdText";
-import { CODE_BOX, textFlow } from "@/components/text/textFlow";
+import { formatSize } from "@/features/requests/present";
 import { cn } from "@/lib/cn";
 import { ActorText } from "@/people/ActorText";
 import { focusRing } from "@/lib/focus";
 import { runTime } from "./checkRunTime";
 import { outcomeText, resultOf, runReasonLine, waitLine } from "./checkRuns";
 import {
+  broke,
   chosenStep,
   firstError,
-  logLines,
+  runSteps,
   runTitle,
   stepMeta,
+  withLiveRuns,
   type RunItem,
 } from "./runList";
-import { OUTCOME_ICONS, RUN_ICONS } from "./checkIcons";
+import { OUTCOME_ICONS, RUN_ICONS, RUNNING_STEP } from "./checkIcons";
+import { LogBox } from "./LogBox";
+import { FailedLog, LiveLog, ReadFailure } from "./LogViews";
+import { endLog, type LogViewKey } from "./logView";
 import { StopRunButton } from "./StopRunButton";
 import { showsStop } from "./stopRun";
 import { detailHref, type DetailSearch } from "./view";
@@ -97,12 +103,34 @@ function LogPanel({
   step: string;
 }) {
   const query = useQuery(checkRunQuery(slug, item.run.id));
-  const listed = item.run.results.find((r) => r.name === step);
-  const spec = OUTCOME_ICONS[listed?.outcome ?? "not_run"];
-  const Icon = spec.icon;
+  const [view, setView] = useState<LogViewKey>("end");
+  const listed = resultOf(item.run, step);
   const result = resultOf(query.data, step);
-  const lines = result ? logLines(result.log) : [];
-  const error = firstError(lines);
+  const running =
+    !result &&
+    query.data?.state === "running" &&
+    query.data.running?.name === step
+      ? query.data.running
+      : null;
+  const spec = listed ? OUTCOME_ICONS[listed.outcome] : RUNNING_STEP;
+  const Icon = spec.icon;
+  const outcome = listed
+    ? outcomeText(listed)
+    : running
+      ? `running · ${formatSize(running.log_bytes)} of output`
+      : "running";
+  const failed = result !== undefined && broke(result);
+  const end = result ? endLog(result) : null;
+  const error = end ? firstError(end.lines) : null;
+  const showsEnd = !failed || view === "end";
+  const stored =
+    !end || end.lines.length === 0 ? (
+      <EmptyPanel title="No log is stored">
+        fold keeps no output of this command.
+      </EmptyPanel>
+    ) : (
+      <LogBox text={end} anchors />
+    );
   return (
     <section
       aria-label={`Log of ${step}`}
@@ -117,67 +145,56 @@ function LogPanel({
         <h2 className="font-mono text-16 font-regular text-text">{step}</h2>
         <span className="text-13 text-text-2">
           <IdText
-            text={`${listed ? outcomeText(listed) : ""} · run ${item.run.id} on v${String(item.version)}, base ${item.run.base}`}
+            text={`${outcome} · run ${item.run.id} on v${String(item.version)}, base ${item.run.base}`}
           />
         </span>
-        <span className="flex flex-wrap items-center gap-8 md:ml-auto">
-          {error === null ? null : (
-            <Button
-              size="sm"
-              onClick={() => {
-                document
-                  .getElementById(`log-line-${String(error)}`)
-                  ?.scrollIntoView({ block: "center" });
-              }}
-            >
-              Jump to first error
-            </Button>
-          )}
-          {result && result.log !== "" ? <CopyLog log={result.log} /> : null}
-        </span>
+        {showsEnd ? (
+          <span className="flex flex-wrap items-center gap-8 md:ml-auto">
+            {error === null ? null : (
+              <Button
+                size="sm"
+                onClick={() => {
+                  document
+                    .getElementById(`log-line-${String(error)}`)
+                    ?.scrollIntoView({ block: "center" });
+                }}
+              >
+                Jump to first error
+              </Button>
+            )}
+            {result && result.log !== "" ? <CopyLog log={result.log} /> : null}
+          </span>
+        ) : null}
       </div>
       {query.isPending ? (
         <Skeleton />
-      ) : query.isError ? (
-        <p role="alert" className="text-13 font-medium text-bad">
-          The log could not be read.
-        </p>
-      ) : !result || lines.length === 0 ? (
-        <p className="text-13 text-text-2">No log is stored.</p>
+      ) : !query.data ? (
+        <ReadFailure error={query.error} onRetry={() => void query.refetch()} />
       ) : (
-        <div className={cn(CODE_BOX, "rounded-m bg-surface py-10")}>
-          {result.truncated ? (
-            <p className="px-14 pb-6 text-13 text-text-2">
-              fold keeps only the end of a long log.
-            </p>
+        <>
+          {query.isError ? (
+            <ErrorBanner
+              title="The newest output could not be read."
+              message="The log below may be behind."
+              onRetry={() => void query.refetch()}
+              className="rounded-m"
+            />
           ) : null}
-          <ol className="font-mono text-13 leading-normal">
-            {lines.map((line) => (
-              <li
-                key={line.n}
-                id={`log-line-${String(line.n)}`}
-                data-error={line.error || undefined}
-                className={cn("flex", line.error && "bg-bad-soft")}
-              >
-                <span
-                  aria-hidden="true"
-                  className="w-diff-number shrink-0 pr-14 text-right text-text-2 select-none"
-                >
-                  {line.n}
-                </span>
-                <code
-                  className={cn(
-                    "pr-14",
-                    textFlow("code"),
-                    line.error ? "text-bad" : "text-text",
-                  )}
-                >
-                  {line.text}
-                </code>
-              </li>
-            ))}
-          </ol>
-        </div>
+          {running ? (
+            <LiveLog running={running} />
+          ) : failed ? (
+            <FailedLog
+              slug={slug}
+              run={item.run.id}
+              check={step}
+              view={view}
+              onView={setView}
+              end={stored}
+            />
+          ) : (
+            stored
+          )}
+        </>
       )}
     </section>
   );
@@ -203,6 +220,17 @@ export function ChecksTab({
   now,
   human,
 }: ChecksTabProps) {
+  const reads = useQueries({
+    queries: (items ?? [])
+      .filter((item) => item.run.state === "running")
+      .map((item) => checkRunQuery(slug, item.run.id)),
+    combine: (results) =>
+      new Map(
+        results.flatMap((result) =>
+          result.data ? [[result.data.id, result.data] as const] : [],
+        ),
+      ),
+  });
   if (items === null) {
     return <Skeleton className="m-24" />;
   }
@@ -217,15 +245,16 @@ export function ChecksTab({
       </div>
     );
   }
-  const chosen = chosenStep(items, search);
-  const chosenItem = items.find((item) => item.run.id === chosen?.run);
+  const shown = withLiveRuns(items, reads);
+  const chosen = chosenStep(shown, search);
+  const chosenItem = shown.find((item) => item.run.id === chosen?.run);
   return (
     <div className="flex min-w-0 flex-col gap-24 px-16 pt-20 pb-28 md:px-24 lg:flex-row lg:items-start">
       <nav
         aria-label="Check runs"
         className="flex min-w-0 flex-col gap-12 lg:w-history lg:shrink-0"
       >
-        {items.map((item) => {
+        {shown.map((item) => {
           const spec = RUN_ICONS[item.run.state];
           const Icon = spec.icon;
           return (
@@ -255,21 +284,23 @@ export function ChecksTab({
                 <StopRunButton slug={slug} run={item.run.id} />
               ) : null}
               <ul className="flex flex-col gap-2">
-                {item.run.results.map((result) => {
-                  const step = OUTCOME_ICONS[result.outcome];
+                {runSteps(item.run).map(({ name, result }) => {
+                  const step = result
+                    ? OUTCOME_ICONS[result.outcome]
+                    : RUNNING_STEP;
                   const StepIcon = step.icon;
                   const current =
-                    chosen?.run === item.run.id && chosen.step === result.name;
+                    chosen?.run === item.run.id && chosen.step === name;
                   return (
-                    <li key={result.name}>
+                    <li key={name}>
                       <HrefLink
                         href={detailHref(slug, id, {
                           tab: "checks",
                           run: item.run.id,
-                          step: result.name,
+                          step: name,
                         })}
                         aria-current={current ? "true" : undefined}
-                        data-outcome={result.outcome}
+                        data-outcome={result?.outcome ?? "running"}
                         className={cn(
                           "flex items-center gap-8 rounded-s px-8 py-6 hover:bg-sunken",
                           current && step.selected,
@@ -282,10 +313,10 @@ export function ChecksTab({
                           className={cn("shrink-0", step.className)}
                         />
                         <span className="min-w-0 flex-1 truncate font-mono text-13 text-text">
-                          {result.name}
+                          {name}
                         </span>
                         <span className="shrink-0 text-13 text-text-2">
-                          {stepMeta(result)}
+                          {result ? stepMeta(result) : "running"}
                         </span>
                       </HrefLink>
                     </li>

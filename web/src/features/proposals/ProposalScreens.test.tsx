@@ -2726,6 +2726,185 @@ describe("Checks", () => {
     ).toHaveProperty("disabled", false);
   });
 
+  it("shows the output of a running check as the stream reports it", async () => {
+    update("P-4", (p) => ({
+      ...p,
+      checks: [
+        checkRun("cr-9", {
+          state: "running",
+          finished_at: null,
+          results: [],
+        }),
+      ],
+    }));
+    let output = "";
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", () =>
+      ok(
+        checkRun("cr-9", {
+          state: "running",
+          finished_at: null,
+          results: [passed],
+          running: {
+            name: "e2e",
+            position: 1,
+            setup: false,
+            log: output,
+            log_bytes: output.length,
+          },
+        }),
+      ),
+    );
+    const { queryClient } = renderAt("/p/demo/proposals/P-4?tab=checks");
+    const checks = await screen.findByRole("navigation", {
+      name: "Check runs",
+    });
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    expect(
+      await within(log).findByRole("region", { name: "No output yet" }),
+    ).toBeTruthy();
+    expect(
+      within(checks).getByRole("link", { name: /e2e/ }).dataset.outcome,
+    ).toBe("running");
+    output = "compiling\n";
+    act(() => {
+      applyEvent(queryClient, "demo", {
+        kind: "checks_output",
+        run: "cr-9",
+        position: 1,
+        name: "e2e",
+        setup: false,
+        log_bytes: output.length,
+        running: true,
+      });
+    });
+    expect(await within(log).findByText("compiling")).toBeTruthy();
+    expect(within(log).getByText(/running · 10 B of output/)).toBeTruthy();
+    expect(within(log).queryByRole("tab")).toBeNull();
+  });
+
+  /** A failed run whose one command keeps `assertion failed` as the end of its log. */
+  function failedRun(
+    lines: (query: URLSearchParams) => Record<string, unknown> | null,
+  ) {
+    const failed = {
+      ...passed,
+      name: "e2e",
+      outcome: "failed" as const,
+      exit_code: 1,
+      log: "assertion failed\n",
+      truncated: true,
+    };
+    const run = checkRun("cr-9", { state: "failed", results: [failed] });
+    update("P-4", (p) => ({ ...p, checks: [run] }));
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", (call) => {
+      const query = new URLSearchParams(call.path.split("?")[1]);
+      if (!query.has("check")) return ok(run);
+      const read = lines(query);
+      return read === null
+        ? refuse(500, "internal")
+        : ok({
+            ...run,
+            log_lines: {
+              name: "e2e",
+              position: 0,
+              setup: false,
+              matches: null,
+              more: false,
+              total_lines: 2,
+              whole: true,
+              ...read,
+            },
+          });
+    });
+  }
+
+  const readsOfLines = () =>
+    daemon.calls.map((c) => c.path).filter((path) => path.includes("check="));
+
+  it("shows the end of a failed log first, then its start page by page", async () => {
+    failedRun((query) => ({
+      lines:
+        query.get("from") === "1"
+          ? [{ number: 1, text: "first line" }]
+          : [{ number: 2, text: "second line" }],
+    }));
+    const user = userEvent.setup();
+    renderAt("/p/demo/proposals/P-4?tab=checks");
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    expect(await within(log).findByText("assertion failed")).toBeTruthy();
+    expect(
+      within(log).getByText("This is only the end of a long log."),
+    ).toBeTruthy();
+    expect(readsOfLines()).toEqual([]);
+    await user.click(within(log).getByRole("tab", { name: "Start" }));
+    expect(await within(log).findByText("first line")).toBeTruthy();
+    expect(within(log).getByText("Lines 1–1 of 2")).toBeTruthy();
+    expect(within(log).queryByRole("button", { name: "Copy log" })).toBeNull();
+    await user.click(within(log).getByRole("button", { name: "Show more" }));
+    expect(await within(log).findByText("second line")).toBeTruthy();
+    expect(within(log).getByText("Lines 1–2 of 2")).toBeTruthy();
+    expect(within(log).queryByRole("button", { name: "Show more" })).toBeNull();
+    expect(readsOfLines()).toEqual([
+      "/api/v1/projects/demo/check-runs/cr-9?check=e2e&from=1",
+      "/api/v1/projects/demo/check-runs/cr-9?check=e2e&from=2",
+    ]);
+  });
+
+  it("reads a line range and searches a failed log, and refuses wrong input before it asks", async () => {
+    failedRun((query) =>
+      query.has("pattern")
+        ? { lines: [], matches: 0 }
+        : { lines: [{ number: 7, text: "seventh line" }], total_lines: 9 },
+    );
+    const user = userEvent.setup();
+    renderAt("/p/demo/proposals/P-4?tab=checks");
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    await user.click(await within(log).findByRole("tab", { name: "Lines" }));
+    await user.type(within(log).getByLabelText("First line"), "7");
+    await user.type(within(log).getByLabelText("Last line"), "3");
+    await user.click(within(log).getByRole("button", { name: "Show lines" }));
+    expect(
+      within(log).getByText("The last line comes before the first line."),
+    ).toBeTruthy();
+    expect(readsOfLines()).toEqual([]);
+    await user.clear(within(log).getByLabelText("Last line"));
+    await user.type(within(log).getByLabelText("Last line"), "7");
+    await user.click(within(log).getByRole("button", { name: "Show lines" }));
+    expect(await within(log).findByText("seventh line")).toBeTruthy();
+    await user.click(within(log).getByRole("tab", { name: "Search" }));
+    await user.click(within(log).getByRole("button", { name: "Search" }));
+    expect(within(log).getByText("Give a text to search for.")).toBeTruthy();
+    await user.type(within(log).getByLabelText("Text to find"), "boom{Enter}");
+    expect(
+      await within(log).findByRole("region", { name: "No match" }),
+    ).toBeTruthy();
+    expect(readsOfLines()).toEqual([
+      "/api/v1/projects/demo/check-runs/cr-9?check=e2e&from=7&to=7",
+      "/api/v1/projects/demo/check-runs/cr-9?check=e2e&from=1&pattern=boom",
+    ]);
+  });
+
+  it("says when the whole log could not be read, and reads it again on request", async () => {
+    let broken = true;
+    failedRun(() =>
+      broken
+        ? null
+        : { lines: [{ number: 1, text: "first line" }], whole: false },
+    );
+    const user = userEvent.setup();
+    renderAt("/p/demo/proposals/P-4?tab=checks");
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    await user.click(await within(log).findByRole("tab", { name: "Start" }));
+    const alert = await within(log).findByRole("alert");
+    expect(within(alert).getByText("code: internal")).toBeTruthy();
+    broken = false;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(log).findByText("first line")).toBeTruthy();
+    expect(
+      within(log).getByText(/These lines come from the stored end of the log/),
+    ).toBeTruthy();
+  });
+
   it("says when fold ran no check on the version", async () => {
     renderAt("/p/demo/proposals/P-3");
     const history = await screen.findByRole("article", { name: "Version v1" });

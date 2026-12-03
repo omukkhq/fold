@@ -47,18 +47,54 @@ export interface StepRef {
   step: string;
 }
 
-function broke(result: CheckResult): boolean {
+/** Whether a command ran and did not pass. */
+export function broke(result: CheckResult): boolean {
   return result.outcome === "failed" || result.outcome === "timed_out";
 }
 
-/** The step a run opens at: the one that broke, else its first. */
+/** One command of a run as the tab lists it; `result` is null while it runs. */
+export interface Step {
+  name: string;
+  result: CheckResult | null;
+}
+
+/** The commands of a run in run order: the ones with a result, then the one that runs. */
+export function runSteps(run: CheckRun): Step[] {
+  const steps: Step[] = run.results.map((result) => ({
+    name: result.name,
+    result,
+  }));
+  const running = run.state === "running" ? run.running : null;
+  if (running && !steps.some((step) => step.name === running.name)) {
+    steps.push({ name: running.name, result: null });
+  }
+  return steps;
+}
+
+/** Each run still running as its own read has it, which follows its commands; the proposal reads learn of a run only when it starts and ends. */
+export function withLiveRuns(
+  items: readonly RunItem[],
+  reads: ReadonlyMap<string, CheckRun>,
+): RunItem[] {
+  return items.map((item) => {
+    const read =
+      item.run.state === "running" ? reads.get(item.run.id) : undefined;
+    return read ? { ...item, run: read } : item;
+  });
+}
+
+/** The step a run opens at: the one that broke, else the one that runs, else its first. A running run between two commands stays at the one that just ended. */
 export function openingStep(run: CheckRun): StepRef | null {
-  const result = run.results.find(broke) ?? run.results[0];
-  return result ? { run: run.id, step: result.name } : null;
+  const steps = runSteps(run);
+  const step =
+    steps.find((s) => s.result !== null && broke(s.result)) ??
+    steps.find((s) => s.result === null) ??
+    (run.state === "running" ? steps.at(-1) : steps[0]);
+  return step ? { run: run.id, step: step.name } : null;
 }
 
 /**
- * The step the tab shows: the one the address names when its run has it, the step that broke in the run the address names, else the failed step of the newest failed run, else the first step of the newest run.
+ * The step the tab shows: the one the address names when its run has it, the opening step of the run the address names, else the failed step of the newest failed run, else the opening step of the newest run.
  */
 export function chosenStep(
   items: readonly RunItem[],
@@ -66,7 +102,7 @@ export function chosenStep(
 ): StepRef | null {
   const named = items.find((item) => item.run.id === search.run)?.run;
   if (named) {
-    const step = named.results.find((r) => r.name === search.step);
+    const step = runSteps(named).find((s) => s.name === search.step);
     return step ? { run: named.id, step: step.name } : openingStep(named);
   }
   const failed = items.find((item) => item.run.results.some(broke))?.run;
