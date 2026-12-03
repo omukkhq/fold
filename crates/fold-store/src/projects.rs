@@ -221,6 +221,8 @@ pub struct HumanRow {
     pub id: i64,
     pub name: HumanName,
     pub created_at: Timestamp,
+    /// The unix uid of the peer that made the human on a shared project socket; `None` for a human made any other way.
+    pub uid: Option<u32>,
 }
 
 pub async fn find_human(
@@ -229,7 +231,7 @@ pub async fn find_human(
 ) -> Result<Option<HumanRow>, StoreError> {
     let name = name.as_str();
     let row = sqlx::query!(
-        r#"SELECT id AS "id!: i64", name, created_at FROM humans WHERE name = ?"#,
+        r#"SELECT id AS "id!: i64", name, created_at, uid FROM humans WHERE name = ?"#,
         name
     )
     .fetch_optional(executor)
@@ -240,9 +242,40 @@ pub async fn find_human(
             name: HumanName::parse(&row.name).map_err(|_| StoreError::Corrupt("humans.name"))?,
             created_at: Timestamp::from_millis(row.created_at)
                 .map_err(|_| StoreError::Corrupt("humans.created_at"))?,
+            uid: row
+                .uid
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| StoreError::Corrupt("humans.uid"))?,
         })
     })
     .transpose()
+}
+
+/// Inserts the human that a peer of a shared project socket makes, with the peer's uid. A repeated name fails with a unique violation.
+pub async fn insert_shared_human(
+    tx: &mut WriteTx,
+    name: &HumanName,
+    uid: u32,
+    now: Timestamp,
+) -> Result<HumanRow, StoreError> {
+    let text = name.as_str();
+    let created_at = now.as_millis();
+    let stored = i64::from(uid);
+    let id = sqlx::query_scalar!(
+        r#"INSERT INTO humans (name, created_at, uid) VALUES (?, ?, ?) RETURNING id AS "id!: i64""#,
+        text,
+        created_at,
+        stored
+    )
+    .fetch_one(tx.conn())
+    .await?;
+    Ok(HumanRow {
+        id,
+        name: name.clone(),
+        created_at: now,
+        uid: Some(uid),
+    })
 }
 
 /// Inserts a human. A repeated name fails with a unique violation.

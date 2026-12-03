@@ -1562,6 +1562,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/shared-socket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What became of the project's shared socket when the project opened, so `fld status` and `fld doctor` can tell why a project has none. Socket only. */
+        get: operations["show_shared_socket"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/shared/changes": {
         parameters: {
             query?: never;
@@ -2146,6 +2163,23 @@ export interface paths {
         post: operations["create_session"];
         /** Signs out: deletes the session that `fold_session` names, so the cookie stops working even where the browser keeps it, and expires `fold_session`. */
         delete: operations["delete_session"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/shared-project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Names the project of the shared socket that carries the request, so a client in a shared project folder needs no registry of its own. Only on a shared project socket. */
+        get: operations["show_shared_project"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -6065,9 +6099,36 @@ export interface components {
             /** @description Paths relative to the project folder, such as `design/` or `docs/spec.pdf`; 1 to 50. */
             paths: string[];
         };
+        /** @description The project a shared socket serves. */
+        SharedProjectView: {
+            /** @description The human this request acts as: the account name of the connecting user. */
+            human: string;
+            name: string;
+            /** @description The account name of the user whose daemon serves the project; null when the account database has no entry for that uid. */
+            owner?: string | null;
+            slug: string;
+        };
         SharedRemoved: {
             /** @description The paths taken off `.fold/shared`; a path that was not shared is left out. */
             removed: string[];
+        };
+        /** @description What became of a project's shared socket when the project opened. */
+        SharedSocketState: {
+            /** @enum {string} */
+            state: "not_shared";
+        } | {
+            /** @enum {string} */
+            state: "serving";
+        } | {
+            /** @enum {string} */
+            state: "path_too_long";
+        } | {
+            /** @enum {string} */
+            state: "another_daemon";
+        } | {
+            reason: string;
+            /** @enum {string} */
+            state: "failed";
         };
         /** @description The ignored files and folders that every workspace links to, read-only, and those no worker sees. Names and counts only. */
         SharedView: {
@@ -15508,6 +15569,74 @@ export interface operations {
             };
         };
     };
+    show_shared_socket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the project's shared socket */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedSocketState"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found`, or not on the socket */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     changed_shared_files: {
         parameters: {
             query?: never;
@@ -19153,6 +19282,62 @@ export interface operations {
             };
             /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    show_shared_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The project this socket serves */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedProjectView"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_shared`: the project is not shared with this account; `worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on a shared project socket */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

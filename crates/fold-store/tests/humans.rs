@@ -81,7 +81,45 @@ async fn a_duplicate_name_is_refused_by_the_unique_index() {
             id,
             name: name("tanim"),
             created_at: at(10),
+            uid: None,
         })
+    );
+}
+
+#[tokio::test]
+async fn a_human_made_on_a_shared_socket_keeps_its_uid_and_another_has_none() {
+    let (_dir, store) = registry_store().await;
+    let shared = store
+        .write(async |tx| projects::insert_shared_human(tx, &name("ana"), 1001, at(10)).await)
+        .await
+        .unwrap();
+    assert_eq!(shared.uid, Some(1001));
+    store
+        .write(async |tx| projects::insert_human(tx, &name("bo"), at(20)).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        projects::find_human(store.read(), &name("ana"))
+            .await
+            .unwrap(),
+        Some(shared)
+    );
+    let other = projects::find_human(store.read(), &name("bo"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(other.uid, None);
+    let error = store
+        .write(async |tx| projects::insert_shared_human(tx, &name("bo"), 1002, at(30)).await)
+        .await
+        .unwrap_err();
+    assert!(error.unique_violation(), "{error}");
+    assert_eq!(
+        projects::find_human(store.read(), &name("bo"))
+            .await
+            .unwrap(),
+        Some(other),
+        "a refused insert leaves the stored human as it was"
     );
 }
 

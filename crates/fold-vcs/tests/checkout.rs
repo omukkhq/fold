@@ -8,7 +8,11 @@ use fold_core::tree::{EntryKind, FlatEntry, FlatTree};
 use fold_vcs::checkout::{
     FolderEntry, folder_changes, folder_stamp, follow, held, overlay, read_folder_entry,
 };
+use fold_vcs::ignore::IgnoreRules;
+use fold_vcs::index::StatIndex;
 use fold_vcs::paths::RepoPath;
+use fold_vcs::scan::{DEFAULT_MAX_FILE_BYTES, ScanOptions};
+use fold_vcs::snapshot::snapshot;
 
 use crate::common::*;
 
@@ -158,7 +162,7 @@ fn a_follow_waits_while_a_path_main_changed_holds_a_human_change_then_writes_eve
             .all(|(changed, _)| *changed != path("own.txt"))
     );
     assert_eq!(held(&record, &main, &changes), [path("b.txt")]);
-    let followed = follow(&store, &root, &record, &main, &changes, HOST).unwrap();
+    let followed = follow(&store, &root, &record, &main, &changes, HOST, false).unwrap();
     // `b.txt` holds the human's own text, so nothing of main's is written; only the path that holds main's entry already moves the record.
     assert_eq!(followed.held, [path("b.txt")]);
     assert!(followed.written.is_empty());
@@ -173,7 +177,7 @@ fn a_follow_waits_while_a_path_main_changed_holds_a_human_change_then_writes_eve
     // The human takes main's text: the next follow writes, removes or notes every path main changed.
     write(&root, "b.txt", b"two\n");
     let again = folder_changes(&root, &followed.record, &main, 1024, &HOST).unwrap();
-    let second = follow(&store, &root, &followed.record, &main, &again, HOST).unwrap();
+    let second = follow(&store, &root, &followed.record, &main, &again, HOST, false).unwrap();
     assert!(second.held.is_empty());
     assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"two\n");
     assert!(!root.join("gone").exists());
@@ -213,7 +217,7 @@ fn a_follow_cut_off_after_its_writes_takes_them_as_written_the_next_time() {
     let record = flat(&[("a.txt", file(b"one\n"))]);
     let main = flat(&[("a.txt", file(b"two\n"))]);
     let changes = folder_changes(&root, &record, &main, 1024, &HOST).unwrap();
-    let followed = follow(&store, &root, &record, &main, &changes, HOST).unwrap();
+    let followed = follow(&store, &root, &record, &main, &changes, HOST, false).unwrap();
     assert!(followed.held.is_empty() && followed.written.is_empty());
     assert_eq!(followed.record, main);
 }
@@ -227,7 +231,7 @@ fn a_directory_main_puts_where_a_file_was_finds_its_place_free() {
     let record = flat(&[("a", file(b"file\n"))]);
     let main = flat(&[("a/b", file(b"below\n"))]);
     let changes = folder_changes(&root, &record, &main, 1024, &HOST).unwrap();
-    let followed = follow(&store, &root, &record, &main, &changes, HOST).unwrap();
+    let followed = follow(&store, &root, &record, &main, &changes, HOST, false).unwrap();
     assert!(followed.held.is_empty());
     assert_eq!(fs::read(root.join("a/b")).unwrap(), b"below\n");
     assert_eq!(followed.record, main);
@@ -244,7 +248,7 @@ fn a_file_main_puts_where_a_directory_of_its_files_was_takes_the_emptied_place()
     let record = flat(&[("a/b", file(b"below\n")), ("c/d", file(b"below\n"))]);
     let main = flat(&[("a", file(b"file\n")), ("c", file(b"file\n"))]);
     let changes = folder_changes(&root, &record, &main, 1024, &HOST).unwrap();
-    let followed = follow(&store, &root, &record, &main, &changes, HOST).unwrap();
+    let followed = follow(&store, &root, &record, &main, &changes, HOST, false).unwrap();
     // A directory that still holds a file of the human's stands where main's file goes, so the folder waits.
     assert_eq!(followed.held, [path("c")]);
     assert!(followed.written.is_empty());
@@ -255,7 +259,7 @@ fn a_file_main_puts_where_a_directory_of_its_files_was_takes_the_emptied_place()
     // Once the human's file is gone, both directories of fold's files give their place to main's files.
     fs::remove_file(root.join("c/own.txt")).unwrap();
     let again = folder_changes(&root, &record, &main, 1024, &HOST).unwrap();
-    let second = follow(&store, &root, &record, &main, &again, HOST).unwrap();
+    let second = follow(&store, &root, &record, &main, &again, HOST, false).unwrap();
     assert!(second.held.is_empty());
     assert_eq!(fs::read(root.join("a")).unwrap(), b"file\n");
     assert_eq!(fs::read(root.join("c")).unwrap(), b"file\n");
@@ -275,5 +279,68 @@ fn a_recorded_change_lays_its_entries_over_the_record() {
     assert_eq!(
         overlay(&record, &base, &tree),
         flat(&[("a", file(b"2")), ("c", file(b"1")), ("d", file(b"2"))])
+    );
+}
+
+#[test]
+fn group_write_gives_written_files_the_group_write_bit_and_changes_no_tree() {
+    let (dir, store) = store();
+    for text in [&b"one\n"[..], b"two\n", b"#!/bin/sh\n"] {
+        blob(&store, text);
+    }
+    let first = flat(&[
+        ("a.txt", file(b"one\n")),
+        ("run.sh", entry(EntryKind::Executable, b"#!/bin/sh\n")),
+    ]);
+    let second = flat(&[
+        ("a.txt", file(b"two\n")),
+        ("run.sh", entry(EntryKind::Executable, b"#!/bin/sh\n")),
+        ("new/b.txt", file(b"one\n")),
+    ]);
+    let mode = |root: &std::path::Path, name: &str| {
+        fs::metadata(root.join(name)).unwrap().permissions().mode() & 0o7777
+    };
+    let mut trees = Vec::new();
+    for (group_write, file_mode, exec_mode) in [(true, 0o664, 0o775), (false, 0o644, 0o755)] {
+        let root = dir.path().join(format!("folder-{group_write}"));
+        fs::create_dir(&root).unwrap();
+        let empty = FlatTree::new();
+        let changes = folder_changes(&root, &empty, &first, 1024, &HOST).unwrap();
+        let followed = follow(&store, &root, &empty, &first, &changes, HOST, group_write).unwrap();
+        assert_eq!(mode(&root, "a.txt"), file_mode, "a new file");
+        assert_eq!(mode(&root, "run.sh"), exec_mode, "a new executable");
+        let changes = folder_changes(&root, &followed.record, &second, 1024, &HOST).unwrap();
+        follow(
+            &store,
+            &root,
+            &followed.record,
+            &second,
+            &changes,
+            HOST,
+            group_write,
+        )
+        .unwrap();
+        assert_eq!(mode(&root, "a.txt"), file_mode, "a rewritten file");
+        assert_eq!(
+            mode(&root, "new/b.txt"),
+            file_mode,
+            "a file in a new folder"
+        );
+        let rules = IgnoreRules::new(&root);
+        let opts = ScanOptions {
+            rules: &rules,
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            caps: HOST,
+            recorded: None,
+        };
+        let mut index = StatIndex::empty(HOST);
+        let index_path = dir.path().join(format!("index-{group_write}"));
+        let snapped = snapshot(&store, &root, &mut index, &index_path, None, &opts).unwrap();
+        assert_eq!(snapped.entries, second, "the recorded kinds and hashes");
+        trees.push(snapped.tree);
+    }
+    assert_eq!(
+        trees[0], trees[1],
+        "the group-write bit changes no tree hash"
     );
 }

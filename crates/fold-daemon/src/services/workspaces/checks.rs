@@ -196,6 +196,7 @@ fn reset_check_dir(
         },
         write: MaterialiseOptions {
             read_only: false,
+            group_write: false,
             caps,
         },
     };

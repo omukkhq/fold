@@ -11,6 +11,7 @@ pub mod messages;
 pub mod openapi;
 pub mod projects;
 pub mod reviews;
+pub mod shared;
 pub mod tasks;
 pub mod workspaces;
 
@@ -26,10 +27,12 @@ use crate::projects::ProjectHandle;
 use error::ApiError;
 use std::sync::Arc;
 
-/// How a request reached the daemon. The socket listener adds `Socket` to every request it serves; the HTTP listener adds nothing, so a route that needs [`SocketOnly`] does not exist on the network.
+/// How a request reached the daemon. The socket listener adds `Socket` to every request it serves and a shared project's socket adds `Shared`; the HTTP listener adds nothing, so a route that needs [`SocketOnly`] does not exist on the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Socket,
+    /// A shared project's socket, whose peers are the other users of the project folder's group; [`shared::gate`] admits each request.
+    Shared,
 }
 
 /// Every `/api` route that [`auth::require_session`] guards.
@@ -43,6 +46,7 @@ fn guarded_routes() -> OpenApiRouter<AppState> {
         .merge(messages::routes())
         .merge(projects::routes())
         .merge(reviews::routes())
+        .merge(shared::routes())
         .merge(workspaces::routes())
         .merge(tasks::routes())
 }
@@ -98,11 +102,23 @@ pub fn socket_router(state: AppState) -> Router {
     router(state).layer(Extension(Transport::Socket))
 }
 
+/// The router of a shared project's socket: the guarded routes behind [`shared::gate`], which admits only the human of the peer's uid and only the commands the sharing policy allows for the project `slug`. Every other path, and every method a route does not have, is refused with `shared_command_refused`. Neither the session layer nor the host layer is on it: the gate decides every request.
+pub fn shared_router(state: AppState, slug: &str) -> Router {
+    let (guarded, _) = guarded_routes().split_for_parts();
+    guarded
+        .route_layer(middleware::from_fn_with_state(state.clone(), shared::gate))
+        .fallback(shared::unmatched)
+        .method_not_allowed_fallback(shared::unmatched)
+        .layer(Extension(shared::SharedProject(slug.to_owned())))
+        .layer(Extension(Transport::Shared))
+        .with_state(state)
+}
+
 async fn unmatched() -> ApiError {
     ApiError::not_found()
 }
 
-/// Succeeds only for a request that came over the Unix socket, whose peers are the host's user. Anything else gets `not_found`.
+/// Succeeds only for a request that came over the daemon's Unix socket, whose peers are the host's user, or over a shared project's socket, whose gate admitted it. Anything else gets `not_found`.
 #[derive(Debug, Clone, Copy)]
 pub struct SocketOnly;
 
@@ -111,7 +127,7 @@ impl<S: Send + Sync> FromRequestParts<S> for SocketOnly {
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, ApiError> {
         match parts.extensions.get::<Transport>() {
-            Some(Transport::Socket) => Ok(Self),
+            Some(Transport::Socket | Transport::Shared) => Ok(Self),
             None => Err(ApiError::not_found()),
         }
     }

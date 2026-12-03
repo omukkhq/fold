@@ -511,7 +511,15 @@ pub(crate) async fn follow_folder(
             &caps,
         )?;
         let followed = if may_write {
-            follow(&objects, root, &record, &main, &changes, caps)?
+            follow(
+                &objects,
+                root,
+                &record,
+                &main,
+                &changes,
+                caps,
+                group_writable(root),
+            )?
         } else {
             // The folder holds files of a branch fold did not write, which Git puts back when fold's branch returns, or the files of an unstash that wait for the human or for the unstash's end, so they settle no path of the record.
             Followed {
@@ -608,6 +616,12 @@ fn io_error(error: &std::io::Error) -> ProjectError {
         format!("cannot probe the file system: {}", error.kind()),
     )
     .into()
+}
+
+/// Whether the project folder gives its group write access, so every file fold writes there keeps the group-write bit that the folder's other files have. A folder that cannot be read counts as not group-writable. Blocking.
+pub(super) fn group_writable(root: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(root).is_ok_and(|meta| meta.permissions().mode() & 0o020 != 0)
 }
 
 #[cfg(test)]

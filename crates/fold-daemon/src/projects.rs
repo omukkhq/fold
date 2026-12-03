@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use fold_core::{Actor, Clock, FoldError, ProjectConfig, ProjectPaths, codes};
@@ -10,7 +10,7 @@ use fold_store::projects::ProjectRow;
 use fold_vcs::git::Git;
 use fold_vcs::platform::Capabilities;
 
-use crate::daemon::{DRAIN_TIMEOUT, DaemonStart};
+use crate::daemon::{AppState, DRAIN_TIMEOUT, DaemonStart, DaemonState};
 use crate::jobs::{self, AutoCommit, ProjectTask};
 use crate::live::{LiveConfig, LiveState, WatchStart, follow_watch_owners};
 use crate::push::{self, PushTargets, PushTask};
@@ -21,6 +21,7 @@ use crate::services::agents::{
 use crate::services::events::EventBus;
 use crate::services::messages::MessageService;
 use crate::services::projects::closing::FolderLock;
+use crate::services::projects::sharing::{Sharing, check_database_owner};
 use crate::services::projects::{
     FoldSkills, GitAttention, ProjectError, RemoteContext, ToolWindows, keep_fold_skills_out,
     load_config,
@@ -32,6 +33,7 @@ use crate::services::workspaces::{
     BatchMergeCache, CarryCache, WorkspaceLocks, WorkspaceService, follow_closed_workspaces,
     follow_stall_turns,
 };
+use crate::shared_socket::SharedSocketSlot;
 use crate::shutdown;
 use crate::support::unpoisoned;
 
@@ -99,6 +101,8 @@ pub struct ProjectHandle {
     queued_starts: ProjectTask,
     /// The device and inode of the database file this handle opened. SQLite keeps reading a file that was deleted, so only this tells the handle's database from a new one at the same path.
     database_file: Option<(u64, u64)>,
+    /// The socket in `.fold/` that serves the project to the other users of its group, and what became of it.
+    pub shared_socket: SharedSocketSlot,
 }
 
 impl std::fmt::Debug for ProjectHandle {
@@ -307,6 +311,7 @@ impl ProjectHandle {
             task_watches,
             queued_starts,
             database_file,
+            shared_socket: SharedSocketSlot::default(),
         })
     }
 
@@ -346,6 +351,13 @@ impl ProjectHandle {
     }
 
     async fn stop_steps(&self, limited: bool) {
+        self.step(
+            limited,
+            "shared_socket",
+            shutdown::SOCKET_LIMIT,
+            self.shared_socket.close(),
+        )
+        .await;
         self.step(
             limited,
             "checks",
@@ -728,6 +740,10 @@ pub struct Projects {
     folder_files: FolderFiles,
     /// The folder of the project folders' locks that `fld init` shares; `None` closes a handle without one.
     closing: Option<PathBuf>,
+    /// Who the daemon shares its projects with, and how it learns who a shared socket's peer is.
+    sharing: Sharing,
+    /// The daemon state whose routes each shared project socket serves; unset for a state that serves no socket, such as a test's.
+    app: OnceLock<Weak<DaemonState>>,
 }
 
 /// An init in another process holds the lock of the project folder, so the daemon leaves the folder's old handle as it is until the next look.
@@ -764,6 +780,20 @@ impl Projects {
     pub fn with_start(mut self, start: DaemonStart) -> Self {
         self.start = start;
         self
+    }
+
+    pub fn with_sharing(mut self, sharing: Sharing) -> Self {
+        self.sharing = sharing;
+        self
+    }
+
+    pub fn sharing(&self) -> &Sharing {
+        &self.sharing
+    }
+
+    /// Lets each project that opens from now on serve its shared socket with the routes of `state`.
+    pub fn serve_shared_sockets(&self, state: &AppState) {
+        let _ = self.app.set(Arc::downgrade(state));
     }
 
     pub fn start(&self) -> DaemonStart {
@@ -901,11 +931,23 @@ impl Projects {
         }
         // An open of a folder that is there settles it, so a project that fails to open is not tried again on every tick.
         self.mark_away(&row.slug, false);
-        let outcome =
-            ProjectHandle::open_with(row, clock, self.launcher.clone(), self.watch.clone())
-                .await
-                .map(|handle| handle.with_check_permits(self.check_permits.clone()))
-                .map(ProjectHandle::share);
+        let owned = {
+            let paths = ProjectPaths::new(root);
+            let owner = self.sharing.owner_uid();
+            crate::support::blocking(move || check_database_owner(&paths, owner)).await
+        };
+        let outcome = match owned {
+            Ok(()) => {
+                ProjectHandle::open_with(row, clock, self.launcher.clone(), self.watch.clone())
+                    .await
+                    .map(|handle| handle.with_check_permits(self.check_permits.clone()))
+                    .map(ProjectHandle::share)
+            }
+            Err(error) => {
+                tracing::warn!(project = %row.slug, code = error.code(), "the daemon may not open the project database; the project is unavailable");
+                Err(error)
+            }
+        };
         if let Ok(handle) = &outcome {
             self.folder_files.write(root).await;
             unpoisoned(self.removed.write()).remove(&row.slug);
@@ -952,6 +994,9 @@ impl Projects {
             Err(_) => Slot::Unavailable,
         };
         unpoisoned(self.slots.write()).insert(row.slug.clone(), slot);
+        if let (Ok(handle), Some(state)) = (&outcome, self.app.get().and_then(Weak::upgrade)) {
+            crate::shared_socket::open(&state, handle).await;
+        }
         outcome.map(|handle| (handle, true))
     }
 

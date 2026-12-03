@@ -84,24 +84,37 @@ fn probe_mode(file: &Path, mode: u32, holds: fn(u32) -> bool) -> io::Result<bool
     Ok(holds(fs::metadata(file)?.permissions().mode()))
 }
 
-/// Sets the permissions of an open file, so the change reaches the file that was written and nothing a path could be swapped to: `0o755` or `0o644` regardless of umask when the platform has an executable bit, and no write bit when `read_only`. Without an executable bit the mode is otherwise left alone. Without the read-only bit the write bits are cleared all the same, which is what the platform's read-only attribute does on Linux.
+/// Sets the permissions of an open file, so the change reaches the file that was written and nothing a path could be swapped to: `0o755` or `0o644` regardless of umask when the platform has an executable bit, with the group-write bit too when `group_write`, and no write bit when `read_only`. Without an executable bit the mode is otherwise left alone. Without the read-only bit the write bits are cleared all the same, which is what the platform's read-only attribute does on Linux.
 pub(crate) fn set_file_mode(
     file: &File,
     executable: bool,
     read_only: bool,
+    group_write: bool,
     caps: &Capabilities,
 ) -> io::Result<()> {
     let current = file.metadata()?.permissions().mode();
-    let mode = entry_mode(current, executable, read_only, caps);
+    let mode = entry_mode(current, executable, read_only, group_write, caps);
     file.set_permissions(fs::Permissions::from_mode(mode))
 }
 
-fn entry_mode(current: u32, executable: bool, clear_write: bool, caps: &Capabilities) -> u32 {
+/// The group-write bit that a file of a folder shared with its group keeps.
+const GROUP_WRITE: u32 = 0o020;
+
+fn entry_mode(
+    current: u32,
+    executable: bool,
+    clear_write: bool,
+    group_write: bool,
+    caps: &Capabilities,
+) -> u32 {
     let mut mode = if caps.exec_bit {
         if executable { 0o755 } else { 0o644 }
     } else {
         current & 0o7777
     };
+    if group_write {
+        mode |= GROUP_WRITE;
+    }
     if clear_write {
         mode &= !0o222;
     }
@@ -436,21 +449,43 @@ mod tests {
         fs::write(&path, b"x").unwrap();
         let file = File::open(&path).unwrap();
         let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
-        set_file_mode(&file, true, false, &ALL_BITS).unwrap();
+        set_file_mode(&file, true, false, false, &ALL_BITS).unwrap();
         assert_eq!(mode(), 0o755);
-        set_file_mode(&file, false, true, &ALL_BITS).unwrap();
+        set_file_mode(&file, false, true, false, &ALL_BITS).unwrap();
         assert_eq!(mode(), 0o444);
-        set_file_mode(&file, true, true, &ALL_BITS).unwrap();
+        set_file_mode(&file, true, true, false, &ALL_BITS).unwrap();
         assert_eq!(mode(), 0o555);
         let keep = Capabilities {
             exec_bit: false,
             ..ALL_BITS
         };
-        set_file_mode(&file, true, false, &keep).unwrap();
+        set_file_mode(&file, true, false, false, &keep).unwrap();
         assert_eq!(mode(), 0o555, "no executable bit leaves the mode alone");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
-        set_file_mode(&file, false, true, &keep).unwrap();
+        set_file_mode(&file, false, true, false, &keep).unwrap();
         assert_eq!(mode(), 0o444);
+    }
+
+    #[test]
+    fn group_write_adds_only_the_group_write_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        fs::write(&path, b"x").unwrap();
+        let file = File::open(&path).unwrap();
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        set_file_mode(&file, false, false, true, &ALL_BITS).unwrap();
+        assert_eq!(mode(), 0o664);
+        set_file_mode(&file, true, false, true, &ALL_BITS).unwrap();
+        assert_eq!(mode(), 0o775);
+        set_file_mode(&file, true, true, true, &ALL_BITS).unwrap();
+        assert_eq!(mode(), 0o555, "a read-only file keeps no write bit");
+        let keep = Capabilities {
+            exec_bit: false,
+            ..ALL_BITS
+        };
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        set_file_mode(&file, false, false, true, &keep).unwrap();
+        assert_eq!(mode(), 0o660);
     }
 
     #[test]

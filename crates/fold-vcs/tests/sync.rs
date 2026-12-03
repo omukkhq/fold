@@ -732,6 +732,7 @@ fn merge_target_is_the_tree_the_folder_holds_after_the_write() {
         &ours_tree,
         &labels,
         STASH_SIDECAR_SUFFIX,
+        false,
     )
     .unwrap();
     assert_eq!(written, planned);

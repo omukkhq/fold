@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!: i64\", name, created_at FROM humans WHERE name = ?",
+  "query": "SELECT id AS \"id!: i64\", name, created_at, uid FROM humans WHERE name = ?",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "name": "uid",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "humans",
+            "name": "uid"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +54,9 @@
     "nullable": [
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "d8724c2cd4c4cd986f1321f519ddb2e642b1e3e096f921499286e600cf4b5136"
+  "hash": "18d0f2cbf6f6d47978052992a8378bf2424821881dbccaadaa8492e0c55eb38a"
 }

@@ -89,7 +89,10 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::DRAFTER_REQUIRED
         | codes::ORCHESTRATOR_REQUIRED
         | codes::WORKER_PEER_REFUSED
-        | codes::CLIENT_HEADER_REQUIRED => Some(StatusCode::FORBIDDEN),
+        | codes::CLIENT_HEADER_REQUIRED
+        | codes::PROJECT_NOT_SHARED
+        | codes::SHARED_COMMAND_REFUSED
+        | codes::PROJECT_OWNED_BY_OTHER_USER => Some(StatusCode::FORBIDDEN),
         codes::PROJECT_UNAVAILABLE | codes::GIT_NOT_FOUND | codes::DAEMON_UNREACHABLE => {
             Some(StatusCode::SERVICE_UNAVAILABLE)
         }
@@ -337,6 +340,9 @@ mod tests {
             (codes::CHECK_RUN_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::CHECK_RUN_ENDED, StatusCode::CONFLICT),
             (codes::CHECK_CANCEL_DENIED, StatusCode::FORBIDDEN),
+            (codes::PROJECT_NOT_SHARED, StatusCode::FORBIDDEN),
+            (codes::SHARED_COMMAND_REFUSED, StatusCode::FORBIDDEN),
+            (codes::PROJECT_OWNED_BY_OTHER_USER, StatusCode::FORBIDDEN),
             (codes::NOTIFY_TARGET_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::NOTIFY_SEND_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::INVALID_NOTIFY_TARGET, StatusCode::BAD_REQUEST),

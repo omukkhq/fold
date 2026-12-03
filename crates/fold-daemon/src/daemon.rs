@@ -21,6 +21,7 @@ use crate::mcp;
 use crate::projects::{FolderFiles, Projects, queue_workers};
 use crate::services::agents::environment::WorkerEnvironment;
 use crate::services::agents::{Launcher, accounts};
+use crate::services::projects::sharing::Sharing;
 use crate::services::reviews::checks::{CheckPermits, CheckSettings};
 use crate::shutdown;
 use crate::socket::SocketServer;
@@ -165,7 +166,7 @@ impl Daemon {
         .await
     }
 
-    /// Takes the host lock, opens the registry, binds the HTTP listener, opens every registered project through its start-up sequence, binds the socket, queues the workers of every project in the shared resume groups, starts the jobs and the HTTP server, and only then runs the first group, so a resumed worker's adapter finds the socket; the live job runs each later group once its gap has passed. A failed bind leaves no socket file, no worker and no open project database behind. `clock` goes to every project handle; `launcher` names the programs every worker process runs, and `environment` what the caller found about the environment they run in, and `started_by` what started this process; `folder_files` writes the program's own files into each project folder as the project opens; `checks` limits the check runs of every project and sets how much lower than the daemon's priority every check and worker process starts.
+    /// [`Daemon::start_with_sharing`] with the default sharing settings: every group-writable project folder of the daemon's owner is shared with its group.
     pub async fn start_with_checks(
         config: DaemonConfig,
         clock: Arc<dyn Clock>,
@@ -174,6 +175,34 @@ impl Daemon {
         started_by: StartedBy,
         folder_files: FolderFiles,
         checks: CheckSettings,
+    ) -> Result<RunningDaemon, DaemonError> {
+        Self::start_with_sharing(
+            config,
+            clock,
+            launcher,
+            environment,
+            started_by,
+            folder_files,
+            checks,
+            Sharing::default(),
+        )
+        .await
+    }
+
+    /// Takes the host lock, opens the registry, binds the HTTP listener, opens every registered project through its start-up sequence, binds the socket, queues the workers of every project in the shared resume groups, starts the jobs and the HTTP server, and only then runs the first group, so a resumed worker's adapter finds the socket; the live job runs each later group once its gap has passed. A failed bind leaves no socket file, no worker and no open project database behind. `clock` goes to every project handle; `launcher` names the programs every worker process runs, and `environment` what the caller found about the environment they run in, and `started_by` what started this process; `folder_files` writes the program's own files into each project folder as the project opens; `checks` limits the check runs of every project and sets how much lower than the daemon's priority every check and worker process starts; `sharing` decides which projects get a shared socket in their `.fold/` and who may use it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the caller fills each from its own source: flags, daemon.toml and what it found on the host"
+    )]
+    pub async fn start_with_sharing(
+        config: DaemonConfig,
+        clock: Arc<dyn Clock>,
+        launcher: Launcher,
+        environment: WorkerEnvironment,
+        started_by: StartedBy,
+        folder_files: FolderFiles,
+        checks: CheckSettings,
+        sharing: Sharing,
     ) -> Result<RunningDaemon, DaemonError> {
         let start = DaemonStart {
             started_at: clock.now(),
@@ -233,7 +262,8 @@ impl Daemon {
                 .with_notify_dir(config.notify_dir())
                 .with_closing_dir(config.closing_dir())
                 .with_folder_files(folder_files)
-                .with_check_permits(CheckPermits::from_settings(checks)),
+                .with_check_permits(CheckPermits::from_settings(checks))
+                .with_sharing(sharing),
             registry,
             clock: clock.clone(),
             assets: config
@@ -243,6 +273,7 @@ impl Daemon {
             listen: http_addr,
             session_lifetime: config.session_lifetime,
         });
+        state.projects.serve_shared_sockets(&state);
         let rows = match fold_store::projects::list_projects(state.registry.read()).await {
             Ok(rows) => rows,
             Err(error) => {
@@ -384,7 +415,7 @@ impl RunningDaemon {
         &self.socket
     }
 
-    /// Stops accepting and stops the jobs, ends the worker processes while their sessions are still served (their rows keep their state, so the next start resumes them), closes every project's bus, which ends the event streams, the waits and the commit writers, drains the socket and HTTP connections, then ends open sessions, checkpoints every WAL and removes the socket file.
+    /// Stops accepting and stops the jobs, ends the worker processes while their sessions are still served (their rows keep their state, so the next start resumes them), closes every project's bus, which ends the event streams, the waits and the commit writers, drains the socket and HTTP connections and closes every shared project socket, then ends open sessions, checkpoints every WAL and removes the socket file.
     pub async fn shutdown(self) {
         let _ = self.stop.send(true);
         tokio::join!(
@@ -413,7 +444,15 @@ impl RunningDaemon {
         }
         let socket_abort = self.socket.abort_handle();
         let http_abort = self.http.abort_handle();
-        let (socket, http) = tokio::join!(
+        let shared_sockets = async {
+            let mut closes = tokio::task::JoinSet::new();
+            for handle in &handles {
+                let handle = Arc::clone(handle);
+                closes.spawn(async move { handle.shared_socket.close().await });
+            }
+            while closes.join_next().await.is_some() {}
+        };
+        let (socket, http, _) = tokio::join!(
             shutdown::within(
                 "socket",
                 None,
@@ -421,6 +460,12 @@ impl RunningDaemon {
                 self.socket.stopped()
             ),
             shutdown::within("http", None, DRAIN_TIMEOUT, self.http),
+            shutdown::within(
+                "shared_sockets",
+                None,
+                shutdown::SOCKET_LIMIT,
+                shared_sockets
+            ),
         );
         if socket.is_none() {
             socket_abort.abort();

@@ -87,6 +87,8 @@ mod acceptance_75_a_direct_change_goes_first;
 mod acceptance_76_a_direct_change_runs_the_integration_checks;
 mod acceptance_77_a_worker_in_review_gives_up_its_place;
 mod acceptance_78_a_message_that_needs_no_reply_waits_in_the_digest;
+#[cfg(feature = "peer-seam")]
+mod acceptance_79_shared_project_socket;
 mod acceptance_7_conflicting_proposals;
 mod acceptance_80_setup_preflight;
 mod acceptance_81_draft_plan_publish;

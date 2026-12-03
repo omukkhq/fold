@@ -15,6 +15,7 @@ use utoipa_axum::routes;
 use super::actor::{HUMAN_HEADER, Human, cookie, refuse_worker_peer};
 use super::error::{ApiError, ApiJson, ErrorEnvelope};
 use super::host::web_origin;
+use super::shared::SharedHuman;
 use super::{SocketOnly, Transport};
 use crate::daemon::AppState;
 use crate::services::projects::{self, SignedIn};
@@ -148,6 +149,13 @@ pub async fn get_session(
                 .and_then(|value| value.to_str().ok())
                 .and_then(|raw| HumanName::parse(raw).ok())
                 .map(|name| name.to_string()),
+            authenticated: true,
+        },
+        Some(Transport::Shared) => SessionStatus {
+            human: parts
+                .extensions
+                .get::<SharedHuman>()
+                .map(|SharedHuman(name)| name.to_string()),
             authenticated: true,
         },
         None => {

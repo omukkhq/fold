@@ -41,8 +41,8 @@ pub use requests::{
 };
 pub use sessions::{SessionPeer, can_bind_agent, can_name_human};
 pub use shared::{
-    FolderFacts, SharedClass, SharingSettings, SocketCommand, can_run_shared_command, is_shared,
-    shared_human,
+    FolderFacts, SharedClass, SharedHuman, SharingSettings, SocketCommand, StoredHuman,
+    can_open_database, can_run_shared_command, is_shared, shared_human,
 };
 pub use tasks::{
     TaskHolder, TaskStart, can_archive_task, can_change_checklist, can_delete_task, can_hold_task,

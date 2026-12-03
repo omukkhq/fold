@@ -69,6 +69,7 @@ mod record;
 mod remote;
 mod reset;
 mod shared_watch;
+pub mod sharing;
 mod stash;
 mod untrack;
 mod web_auth;
@@ -1243,6 +1244,9 @@ async fn register(
     now: Timestamp,
 ) -> Result<(ProjectRow, bool), ProjectError> {
     let base = slugify(&name);
+    let paths = ProjectPaths::new(root_text);
+    let own = rustix::process::getuid().as_raw();
+    crate::support::blocking(move || sharing::check_database_owner(&paths, own)).await?;
     registry
         .write(async |tx| -> Result<(ProjectRow, bool), ProjectError> {
             let replaced = match replaces {
@@ -2238,7 +2242,12 @@ pub async fn handle(state: &DaemonState, slug: &str) -> Result<Arc<ProjectHandle
         None => None,
     };
     match (state.projects.slot(slug), root) {
-        (Some(_), Some(root)) => Err(unopened(slug, &root).await.into()),
+        (Some(_), Some(root)) => {
+            let paths = ProjectPaths::new(&root);
+            let owner = state.projects.sharing().owner_uid();
+            crate::support::blocking(move || sharing::check_database_owner(&paths, owner)).await?;
+            Err(unopened(slug, &root).await.into())
+        }
         (Some(_), None) => Err(FoldError::new(
             codes::PROJECT_UNAVAILABLE,
             format!("project {slug} is unavailable"),

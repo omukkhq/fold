@@ -21,6 +21,8 @@ const SYNC_AHEAD: usize = 256;
 pub struct MaterialiseOptions {
     /// Clears the write bits of every file, for review checkouts.
     pub read_only: bool,
+    /// Gives every written file the group-write bit, for a project folder that its group shares. It changes no recorded mode or hash.
+    pub group_write: bool,
     pub caps: Capabilities,
 }
 
@@ -488,7 +490,7 @@ fn stage(
         }
         let mut file = staging.create_file(tmp)?;
         file.write_all(&target)?;
-        set_file_mode(&file, false, opts.read_only, &opts.caps)?;
+        set_file_mode(&file, false, opts.read_only, opts.group_write, &opts.caps)?;
         let meta = file.metadata()?;
         return Ok((SymlinkOutcome::Emulated, Some(file), meta));
     }
@@ -498,6 +500,7 @@ fn stage(
         &file,
         entry.kind == EntryKind::Executable,
         opts.read_only,
+        opts.group_write,
         &opts.caps,
     )?;
     let meta = file.metadata()?;

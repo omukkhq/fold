@@ -7,6 +7,7 @@ use fold_core::{Actor, FoldError, HumanName, codes, policy};
 use super::Transport;
 use super::auth::SessionHuman;
 use super::error::ApiError;
+use super::shared::SharedHuman;
 use crate::daemon::AppState;
 use crate::services::agents::peers;
 use crate::services::projects;
@@ -15,7 +16,7 @@ use crate::socket::SocketPeer;
 /// The header every CLI command sends over the Unix socket.
 pub const HUMAN_HEADER: &str = "x-fold-human";
 
-/// The named human behind a request, registered in the host registry on first use. Over the socket the name comes only from `x-fold-human`, and never from a process under a worker that fold started or under a check command that fold runs. Over HTTP it comes only from the live session that `fold_session` names, on loopback too: an agent runs as the host's user and can reach a loopback port, so a name that a request states itself, in a header or a cookie, would let it act as any human.
+/// The named human behind a request, registered in the host registry on first use. On a shared project's socket it is the human of the peer's uid that the socket's gate admitted, whatever `x-fold-human` says. Over the daemon's socket the name comes only from `x-fold-human`, and never from a process under a worker that fold started or under a check command that fold runs. Over HTTP it comes only from the live session that `fold_session` names, on loopback too: an agent runs as the host's user and can reach a loopback port, so a name that a request states itself, in a header or a cookie, would let it act as any human.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Human(pub HumanName);
 
@@ -54,6 +55,13 @@ impl OptionalFromRequestParts<AppState> for Human {
 
 async fn named(parts: &Parts, state: &AppState) -> Result<Option<Human>, ApiError> {
     let raw = match parts.extensions.get::<Transport>() {
+        // The gate made or found this human from the peer's uid; the header plays no part.
+        Some(Transport::Shared) => {
+            return Ok(parts
+                .extensions
+                .get::<SharedHuman>()
+                .map(|SharedHuman(name)| Human(name.clone())));
+        }
         Some(Transport::Socket) => {
             let name = header_name(parts)?;
             if name.is_some() {
@@ -80,6 +88,11 @@ pub(crate) async fn refuse_worker_peer(parts: &Parts, state: &AppState) -> Resul
         .extensions
         .get::<SocketPeer>()
         .and_then(|peer| peer.pid);
+    refuse_worker_pid(state, pid).await
+}
+
+/// [`refuse_worker_peer`] for the kernel's peer pid `pid`.
+pub(crate) async fn refuse_worker_pid(state: &AppState, pid: Option<u32>) -> Result<(), ApiError> {
     let worker = peers::peer_worker(&state.projects, pid).await?;
     if let Some(worker) = &worker {
         tracing::warn!(

@@ -42,13 +42,54 @@ pub fn is_shared(folder: &FolderFacts, owner_uid: u32, settings: &SharingSetting
         && settings.group.is_none_or(|group| group == folder.gid)
 }
 
-/// The human behind a connection to a shared project's socket, from the peer's account name that the kernel and the account database give, never from a name that the client sends. An account name that is no valid human name, a project that is not shared, and a human outside the `humans` list are all refused with `project_not_shared`, so a refused user learns nothing of the project.
+/// A daemon opens or registers only a project whose `.fold/fold.db` its own uid owns, so a second user's daemon never writes the database of a project that another user shares with it. `db_uid` is the owner of the file, read by the caller.
+pub fn can_open_database(db_uid: u32, daemon_uid: u32) -> Result<(), PolicyDenied> {
+    if db_uid == daemon_uid {
+        return Ok(());
+    }
+    Err(PolicyDenied {
+        code: codes::PROJECT_OWNED_BY_OTHER_USER,
+        message: "the database of this project belongs to another user",
+        hint: "run fld as the user who owns the project; its daemon serves the project to its group",
+    })
+}
+
+/// What the host registry holds under the peer's account name, read by the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredHuman {
+    Absent,
+    /// `uid` is the uid of the peer that made the human on a shared socket; `None` for a human made another way, such as by the owner's socket, a stored fold name or a web token.
+    Present {
+        uid: Option<u32>,
+    },
+}
+
+/// The human that [`shared_human`] admits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SharedHuman {
+    /// No human has the name yet: the caller creates it with the peer's uid.
+    New(HumanName),
+    /// The peer's own uid made this human on a shared socket before.
+    Known(HumanName),
+}
+
+impl SharedHuman {
+    pub fn name(&self) -> &HumanName {
+        match self {
+            Self::New(name) | Self::Known(name) => name,
+        }
+    }
+}
+
+/// The human behind a connection to a shared project's socket, from the peer's uid and its account name that the kernel and the account database give, never from a name that the client sends. An account name that is no valid human name, a project that is not shared, and a human outside the `humans` list are all refused with `project_not_shared`, so a refused user learns nothing of the project. A name that another uid made, or that was made another way, is refused with the same code, so no peer acts as a human it did not make.
 pub fn shared_human(
     folder: &FolderFacts,
     owner_uid: u32,
     settings: &SharingSettings,
+    peer_uid: u32,
     account: &str,
-) -> Result<HumanName, PolicyDenied> {
+    stored: StoredHuman,
+) -> Result<SharedHuman, PolicyDenied> {
     let refused = || PolicyDenied {
         code: codes::PROJECT_NOT_SHARED,
         message: "this project is not shared with this account",
@@ -58,9 +99,19 @@ pub fn shared_human(
         return Err(refused());
     }
     let human = HumanName::parse(account).map_err(|_| refused())?;
-    match &settings.humans {
-        Some(allowed) if !allowed.contains(&human) => Err(refused()),
-        _ => Ok(human),
+    if let Some(allowed) = &settings.humans
+        && !allowed.contains(&human)
+    {
+        return Err(refused());
+    }
+    match stored {
+        StoredHuman::Absent => Ok(SharedHuman::New(human)),
+        StoredHuman::Present { uid: Some(uid) } if uid == peer_uid => Ok(SharedHuman::Known(human)),
+        StoredHuman::Present { .. } => Err(PolicyDenied {
+            code: codes::PROJECT_NOT_SHARED,
+            message: "the name of this account belongs to a human that another account or another way made",
+            hint: "ask the owner of the project to rename that human or to connect you under another account",
+        }),
     }
 }
 
@@ -150,7 +201,7 @@ fn shared_class(command: &SocketCommand) -> Option<SharedClass> {
     }
 }
 
-/// A human on a shared socket runs the listed reads and folder changes, and asks for a sign-in link for their own name. Everything else is refused: the host's commands, other projects, the agent handshake, and a sign-in link for any other name. `human` is the value of [`shared_human`]. It returns the class that admitted the command.
+/// A human on a shared socket runs the listed reads and folder changes, and asks for a sign-in link for their own name. Everything else is refused: the host's commands, other projects, the agent handshake, and a sign-in link for any other name. `human` is the name that [`shared_human`] admitted. It returns the class that admitted the command.
 pub fn can_run_shared_command(
     human: &HumanName,
     command: &SocketCommand,
@@ -182,6 +233,7 @@ mod tests {
 
     const OWNER: u32 = 1000;
     const GROUP: u32 = 2000;
+    const PEER: u32 = 1001;
 
     fn folder(mode: u32) -> FolderFacts {
         FolderFacts {
@@ -226,7 +278,15 @@ mod tests {
             ..SharingSettings::default()
         };
         assert!(!is_shared(&folder(0o775), OWNER, &settings));
-        let refused = shared_human(&folder(0o775), OWNER, &settings, "ana").unwrap_err();
+        let refused = shared_human(
+            &folder(0o775),
+            OWNER,
+            &settings,
+            PEER,
+            "ana",
+            StoredHuman::Absent,
+        )
+        .unwrap_err();
         assert_eq!(refused.code(), codes::PROJECT_NOT_SHARED);
     }
 
@@ -251,32 +311,158 @@ mod tests {
             ..SharingSettings::default()
         };
         assert_eq!(
-            shared_human(&folder(0o775), OWNER, &settings, "ana"),
-            Ok(human("ana"))
+            shared_human(
+                &folder(0o775),
+                OWNER,
+                &settings,
+                PEER,
+                "ana",
+                StoredHuman::Absent
+            ),
+            Ok(SharedHuman::New(human("ana")))
         );
-        let refused = shared_human(&folder(0o775), OWNER, &settings, "bo").unwrap_err();
+        let refused = shared_human(
+            &folder(0o775),
+            OWNER,
+            &settings,
+            PEER,
+            "bo",
+            StoredHuman::Absent,
+        )
+        .unwrap_err();
         assert_eq!(refused.code(), codes::PROJECT_NOT_SHARED);
         let empty = SharingSettings {
             humans: Some(Vec::new()),
             ..SharingSettings::default()
         };
-        assert!(shared_human(&folder(0o775), OWNER, &empty, "ana").is_err());
+        assert!(
+            shared_human(
+                &folder(0o775),
+                OWNER,
+                &empty,
+                PEER,
+                "ana",
+                StoredHuman::Absent
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn without_a_humans_list_every_valid_account_name_connects() {
         let settings = SharingSettings::default();
         assert_eq!(
-            shared_human(&folder(0o775), OWNER, &settings, "bo"),
-            Ok(human("bo"))
+            shared_human(
+                &folder(0o775),
+                OWNER,
+                &settings,
+                PEER,
+                "bo",
+                StoredHuman::Absent
+            ),
+            Ok(SharedHuman::New(human("bo")))
         );
         for bad in ["", "Bo", "a.b", "a b"] {
-            let refused = shared_human(&folder(0o775), OWNER, &settings, bad).unwrap_err();
+            let refused = shared_human(
+                &folder(0o775),
+                OWNER,
+                &settings,
+                PEER,
+                bad,
+                StoredHuman::Absent,
+            )
+            .unwrap_err();
             assert_eq!(refused.code(), codes::PROJECT_NOT_SHARED, "{bad}");
         }
-        let unshared = shared_human(&folder(0o755), OWNER, &settings, "bo").unwrap_err();
+        let unshared = shared_human(
+            &folder(0o755),
+            OWNER,
+            &settings,
+            PEER,
+            "bo",
+            StoredHuman::Absent,
+        )
+        .unwrap_err();
         assert_eq!(unshared.code(), codes::PROJECT_NOT_SHARED);
         assert!(!unshared.hint().is_empty());
+    }
+
+    fn decide(stored: StoredHuman) -> Result<SharedHuman, PolicyDenied> {
+        shared_human(
+            &folder(0o775),
+            OWNER,
+            &SharingSettings::default(),
+            PEER,
+            "ana",
+            stored,
+        )
+    }
+
+    #[test]
+    fn only_the_owner_of_the_database_opens_it() {
+        assert_eq!(can_open_database(OWNER, OWNER), Ok(()));
+        let refused = can_open_database(PEER, OWNER).unwrap_err();
+        assert_eq!(refused.code(), codes::PROJECT_OWNED_BY_OTHER_USER);
+        assert!(!refused.hint().is_empty());
+    }
+
+    #[test]
+    fn a_name_no_human_has_is_allowed_and_made_with_the_peer_uid() {
+        let admitted = decide(StoredHuman::Absent).unwrap();
+        assert_eq!(admitted, SharedHuman::New(human("ana")));
+        assert_eq!(admitted.name(), &human("ana"));
+    }
+
+    #[test]
+    fn the_peer_uid_that_made_the_human_is_allowed_again() {
+        let admitted = decide(StoredHuman::Present { uid: Some(PEER) }).unwrap();
+        assert_eq!(admitted, SharedHuman::Known(human("ana")));
+        assert_eq!(admitted.name(), &human("ana"));
+    }
+
+    #[test]
+    fn a_human_that_another_uid_made_is_refused() {
+        let refused = decide(StoredHuman::Present {
+            uid: Some(PEER + 1),
+        })
+        .unwrap_err();
+        assert_eq!(refused.code(), codes::PROJECT_NOT_SHARED);
+        assert!(!refused.hint().is_empty());
+    }
+
+    #[test]
+    fn a_human_made_another_way_is_refused() {
+        let refused = decide(StoredHuman::Present { uid: None }).unwrap_err();
+        assert_eq!(refused.code(), codes::PROJECT_NOT_SHARED);
+    }
+
+    #[test]
+    fn an_unshared_project_is_refused_before_the_stored_human_counts() {
+        let refused = shared_human(
+            &folder(0o755),
+            OWNER,
+            &SharingSettings::default(),
+            PEER,
+            "ana",
+            StoredHuman::Present { uid: Some(PEER) },
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), codes::PROJECT_NOT_SHARED);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn only_the_same_uid_reaches_a_stored_human(peer: u32, stored: u32) {
+            let decided = shared_human(
+                &folder(0o775),
+                OWNER,
+                &SharingSettings::default(),
+                peer,
+                "ana",
+                StoredHuman::Present { uid: Some(stored) },
+            );
+            proptest::prop_assert_eq!(decided.is_ok(), peer == stored);
+        }
     }
 
     #[test]

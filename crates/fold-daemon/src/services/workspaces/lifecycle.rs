@@ -500,7 +500,11 @@ fn place_once(
         }
     };
     let staging = staging_dir(&ws_dir).map_err(Failed::plain)?;
-    let opts = MaterialiseOptions { read_only, caps };
+    let opts = MaterialiseOptions {
+        read_only,
+        group_write: false,
+        caps,
+    };
     let index = match materialise(&objects, &tree, &staging, &opts) {
         Ok(done) => done.index,
         Err(error) => {

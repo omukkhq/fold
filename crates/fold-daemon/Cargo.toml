@@ -18,6 +18,7 @@ futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.3"
 hyper = { version = "1.12.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server", "http1", "service"] }
+libc = "0.2.190"
 mime_guess = "2.0.5"
 percent-encoding = "2.3.2"
 rmcp = { version = "3.5.1", features = ["server", "macros", "transport-async-rw"] }
@@ -56,6 +57,8 @@ tracing-subscriber = "0.3.23"
 failpoints = ["dep:fail", "fail/failpoints", "fold-vcs/failpoints"]
 # Lets a project with a `.fold/dev-stub/` folder run fld's scripted stand-in for Claude Code instead of `claude`, for the development seed; release builds leave it off.
 dev-launcher = []
+# Lets a test name the uid and account name of a shared socket's peer and the daemon owner's uid, since a test runs as one user; release builds leave it off.
+peer-seam = []
 
 [[test]]
 name = "integration"

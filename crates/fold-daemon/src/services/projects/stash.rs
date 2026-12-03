@@ -27,6 +27,7 @@ use fold_vcs::sync::{
 };
 use serde_json::json;
 
+use super::folder::group_writable;
 use super::record::{head_moved, snapshot_folder, sync, withdraw_waiting};
 use super::remote::blocking;
 use super::{FolderFollowed, ProjectError, load_config};
@@ -627,7 +628,15 @@ pub(super) async fn put_back(
         let (stashed, record) = (load_flat(&objects, &tree)?, load_flat(&objects, &base)?);
         let root = paths.root();
         let changes = folder_changes(root, &stashed, &record, max_file_bytes, &caps)?;
-        let followed = follow(&objects, root, &stashed, &record, &changes, caps)?;
+        let followed = follow(
+            &objects,
+            root,
+            &stashed,
+            &record,
+            &changes,
+            caps,
+            group_writable(root),
+        )?;
         Ok(followed
             .held
             .iter()
@@ -774,6 +783,7 @@ async fn run_unstash(
             &folder,
             &labels,
             STASH_SIDECAR_SUFFIX,
+            group_writable(paths.root()),
         ) {
             Ok(_) => {}
             // The check before the first write refused, so nothing is written.
@@ -958,7 +968,15 @@ pub(super) async fn finish_open_unstash(
             .into_iter()
             .filter(|(path, found)| found.holds(from.get(path.as_bytes())))
             .collect();
-        follow(&objects, root, &from, &to, &unwritten, caps)?;
+        follow(
+            &objects,
+            root,
+            &from,
+            &to,
+            &unwritten,
+            caps,
+            group_writable(root),
+        )?;
         Ok(true)
     })
     .await?;
