@@ -19,7 +19,8 @@ pub mod requests;
 pub mod status;
 
 pub use plan::{
-    MAX_PLAN_TASKS, PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask, check_task_plan,
+    DraftFacts, MAX_DRAFT_TASKS, MAX_PLAN_TASKS, PlanRef, PlannedChecklistItem, PlannedReview,
+    PlannedTask, check_draft_plan, check_task_plan,
 };
 
 /// The messages never repeat the rejected text.

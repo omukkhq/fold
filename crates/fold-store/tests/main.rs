@@ -45,6 +45,7 @@ mod schema;
 mod start_queue_schema;
 mod store;
 mod store_rules;
+mod task_plans;
 mod task_reports_schema;
 mod tasks;
 mod test_project;

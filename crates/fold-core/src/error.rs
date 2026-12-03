@@ -271,6 +271,15 @@ impl FoldError {
         self
     }
 
+    /// Adds one named field and keeps the details already set.
+    #[must_use]
+    pub fn with_detail(mut self, name: &'static str, value: serde_json::Value) -> Self {
+        self.details
+            .get_or_insert_with(Default::default)
+            .insert(name.to_owned(), value);
+        self
+    }
+
     pub fn code(&self) -> &'static str {
         self.code
     }
@@ -316,5 +325,12 @@ mod tests {
         let bare = FoldError::new(codes::DEPENDENCY_CYCLE, "cycle");
         assert_eq!(bare.hint(), None);
         assert_eq!(bare.details(), None);
+        let added = bare.with_detail("key", serde_json::json!("a"));
+        assert_eq!(added.details().unwrap()["key"], "a");
+        let kept = error.with_detail("key", serde_json::json!("b"));
+        assert_eq!(
+            kept.details().cloned().map(serde_json::Value::Object),
+            Some(serde_json::json!({"task": "T-1", "key": "b"}))
+        );
     }
 }

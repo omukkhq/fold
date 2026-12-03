@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE task_plans\n         SET state = 'published', summary = ?2, approval = ?3, approved_at = ?4,\n             published_at = ?5, updated_at = ?5\n         WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "a627f9bf0cf3c7e7190a0edae311b4bc23c294102e6b35c95d87e1e79e0c00b9"
+}

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.draft_task_id, l.label\n         FROM task_plan_draft_labels l\n         JOIN task_plan_draft_tasks t ON t.id = l.draft_task_id\n         WHERE t.plan_id = ?\n         ORDER BY l.draft_task_id, l.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "draft_task_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_labels",
+            "name": "draft_task_id"
+          }
+        }
+      },
+      {
+        "name": "label",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_labels",
+            "name": "label"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9929da69f2aeb7bebb00b3f0d2a197afb87567bc68cc7385c19964a8c6b06437"
+}

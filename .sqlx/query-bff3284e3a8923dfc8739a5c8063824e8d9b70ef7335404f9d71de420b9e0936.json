@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_plan_draft_needs (draft_task_id, position, needs_key, needs_task_number)\n                 VALUES (?1, ?2, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "bff3284e3a8923dfc8739a5c8063824e8d9b70ef7335404f9d71de420b9e0936"
+}

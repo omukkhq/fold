@@ -1,0 +1,146 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.id, p.name, a.name AS \"agent?: String\", p.author_human, p.summary,\n                      p.approval, p.approved_at, p.state, p.created_at, p.updated_at, p.published_at\n               FROM task_plans p\n               LEFT JOIN agents a ON a.id = p.author_agent_id WHERE p.id = (SELECT plan_id FROM task_plan_tasks WHERE task_number = ?)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "agent?: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "author_human",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "author_human"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "approval",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "approval"
+          }
+        }
+      },
+      {
+        "name": "approved_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "approved_at"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "published_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "published_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "3430e4e6cfe1ac7890329ff2e9571b9ed740feb48d1fd0209bf7d6e2b7135132"
+}

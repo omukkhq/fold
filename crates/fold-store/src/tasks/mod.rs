@@ -17,6 +17,7 @@ pub mod completions;
 mod dependencies;
 mod hold;
 mod human_review;
+pub mod plans;
 mod ready;
 mod recompute;
 mod removal;

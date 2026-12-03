@@ -1,0 +1,158 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, key, title, description, kind, parent_key, parent_task_number,\n                  human_review AS \"human_review: bool\", human_reviewer, human_review_reason,\n                  hold_reason, main_approves AS \"main_approves: bool\"\n           FROM task_plan_draft_tasks\n           WHERE plan_id = ?\n           ORDER BY position",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "description",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "parent_key",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "parent_key"
+          }
+        }
+      },
+      {
+        "name": "parent_task_number",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "parent_task_number"
+          }
+        }
+      },
+      {
+        "name": "human_review: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "human_review"
+          }
+        }
+      },
+      {
+        "name": "human_reviewer",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "human_reviewer"
+          }
+        }
+      },
+      {
+        "name": "human_review_reason",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "human_review_reason"
+          }
+        }
+      },
+      {
+        "name": "hold_reason",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "hold_reason"
+          }
+        }
+      },
+      {
+        "name": "main_approves: bool",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "main_approves"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "4c862ccc20f3c07282fdaef3b0b4f2d42e1e9060232e602a269d4da23b7f858d"
+}

@@ -51,9 +51,11 @@ INSERT INTO proposal_intent_files (part_id, version_id, position, path) VALUES (
 INSERT INTO proposal_intent_entries (version_id, section, position, text) VALUES (2, 'decisions', 1, 'e');
 INSERT INTO folder_stashes (id, number, base_tree_hash, tree_hash, revision_id, actor, state, created_at) VALUES (1, 1, 'b1', 't1', 1, 'human:ana', 'stashed', 0);
 INSERT INTO folder_stash_drops (stash_id, actor, created_at) VALUES (1, 'human:ana', 0);
+INSERT INTO task_plans (id, name, author_human, summary, approval, approved_at, state, created_at, updated_at, published_at) VALUES (1, 'plan', 'ana', 's', 'ok', 0, 'published', 0, 0, 0);
+INSERT INTO task_plan_tasks (plan_id, task_number, key, created_at) VALUES (1, 2, 'two', 0);
 ";
 
-const APPEND_ONLY: [&str; 29] = [
+const APPEND_ONLY: [&str; 30] = [
     "completions",
     "revisions",
     "changesets",
@@ -83,6 +85,7 @@ const APPEND_ONLY: [&str; 29] = [
     "message_question_choices",
     "message_answers",
     "folder_stash_drops",
+    "task_plan_tasks",
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
@@ -205,6 +208,12 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "sessions",
         "shared_changes",
         "task_labels",
+        "task_plan_draft_checklist_items",
+        "task_plan_draft_labels",
+        "task_plan_draft_needs",
+        "task_plan_draft_tasks",
+        "task_plan_tasks",
+        "task_plans",
         "task_reports",
         "tasks",
         "tool_schema_hashes",
