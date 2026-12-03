@@ -20,6 +20,16 @@ const SETUP_WAIT: Duration = Duration::from_secs(30);
 const NEEDS_READY: &str =
     "[setup]\nrun = \"test -f ../ready || { echo the ready file is missing >&2; exit 4; }\"\n";
 
+/// The step that the hint of a `setup_preflight_pending` refusal names: a queued start. A wait for `setup.preflight_finished` is no step, since that event has no task and a lead's filtered `wait_for_events` drops it.
+fn assert_pending_hint(refused: &Value) {
+    let hint = refused["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.starts_with("call start_worker again with queue: true"),
+        "{refused}"
+    );
+    assert!(!hint.contains("setup.preflight_finished"), "{refused}");
+}
+
 /// The file [`NEEDS_READY`] waits for.
 fn ready_file(harness: &Harness) -> PathBuf {
     Path::new(harness.root()).join(".fold/checks/ready")
@@ -237,6 +247,7 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_runs() {
         )
         .await;
     assert_eq!(refused["code"], "setup_preflight_pending", "{refused}");
+    assert_pending_hint(&refused);
     assert!(
         asked.elapsed() < Duration::from_secs(2),
         "the start waited for the preflight: {:?}",
@@ -490,6 +501,7 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_waits_for_the
             )
             .await;
         assert_eq!(refused["code"], "setup_preflight_pending", "{refused}");
+        assert_pending_hint(&refused);
         assert!(
             asked.elapsed() < Duration::from_secs(2),
             "the start waited for the preflight: {:?}",

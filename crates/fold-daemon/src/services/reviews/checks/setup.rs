@@ -212,7 +212,7 @@ pub(crate) fn setup_preflight_pending() -> FoldError {
         codes::SETUP_PREFLIGHT_PENDING,
         "fold runs the [setup] of fold-checks.toml on main before task workers start, and its result is not there yet",
     )
-    .with_hint("wait for setup.preflight_finished, then call start_worker again; or call it again with queue: true, and fold runs it once the setup passes or a human lets starts continue")
+    .with_hint("call start_worker again with queue: true, then end your turn: fold runs a queued start once the setup passes or a human lets starts continue")
 }
 
 /// The refusal of a run again while a preflight runs.
