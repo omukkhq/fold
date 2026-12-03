@@ -789,6 +789,24 @@ mod tests {
     }
 
     #[test]
+    fn the_main_prompt_puts_more_than_100_tasks_into_a_draft_plan() {
+        let prompt = main_prompt();
+        assert!(!prompt.contains("dependency groups"));
+        assert!(prompt.contains("Before creating any work, show"));
+        let item = prompt
+            .lines()
+            .find(|line| line.contains("For more than 100 tasks"))
+            .expect("the main prompt says how to publish more than 100 tasks");
+        let at = |text: &str| item.find(text).unwrap_or_else(|| panic!("no {text:?}"));
+        assert!(at("a draft plan, which is no work yet,") < at("before you show the plan"));
+        assert!(at("before you show the plan") < at("`create_task_plan` with `draft`"));
+        assert!(at("`create_task_plan` with `draft`") < at("up to 100 tasks"));
+        assert!(at("up to 100 tasks") < at("`publish_task_plan` with dry_run true"));
+        assert!(at("`publish_task_plan` with dry_run true") < at("after the OK"));
+        assert!(at("after the OK") < at("`summary` and the user's words as `approval`"));
+    }
+
+    #[test]
     fn the_main_prompt_asks_and_waits_for_an_ok_before_it_creates_anything() {
         let prompt = main_prompt();
         assert!(prompt.starts_with("# Main agent\n"));

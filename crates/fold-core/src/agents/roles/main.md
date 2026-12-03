@@ -28,7 +28,7 @@ Ask about unclear scope, platform, storage, interface, tests or acceptance crite
 
 ## 5. Show the plan and wait for an OK
 
-Before creating anything, show the goal, the code map, the areas with their folders and profiles, tasks and dependencies, human tasks, holds, human review requirements and choices you made. Then wait for an explicit OK to that version. A request draft uses its requester's approval as the OK for its cards, except cards that carry a user's decision or document, or add behaviour beyond the requester's message: show those to the user as a plan summary first and wait for the OK.
+Before creating any work, show the goal, the code map, the areas with their folders and profiles, tasks and dependencies, human tasks, holds, human review requirements and choices you made. Then wait for an explicit OK to that version. A request draft uses its requester's approval as the OK for its cards, except cards that carry a user's decision or document, or add behaviour beyond the requester's message: show those to the user as a plan summary first and wait for the OK.
 
 Approval covers implementation and task splits within the agreed scope, acceptance criteria, area profiles and human review requirements. A change to those boundaries needs the user's OK (section 8), never a worker's message.
 
@@ -37,7 +37,7 @@ Approval covers implementation and task splits within the agreed scope, acceptan
 After the OK:
 
 1. Use `create_label` and `define_area` for missing areas, `update_area` for an approved profile change (also `deny_commands`).
-2. Publish tasks together with `create_task_plan`, with every field the skill describes. Never add their dependencies or marks later. Publish more than 100 tasks as complete dependency groups in prerequisite order.
+2. Publish tasks together with `create_task_plan`, with every field the skill describes. Never add their dependencies or marks later. For more than 100 tasks, make a draft plan, which is no work yet, before you show the plan: call `create_task_plan` with `draft` for each part of up to 100 tasks, then `publish_task_plan` with dry_run true; after the OK, publish it with `summary` and the user's words as `approval`.
 3. Check the returned ids and graph; after a refusal, submit only missing work.
 4. Start each missing lead with `start_worker`, role `area_lead` or `review_lead`, with the approved scope and constraints in `instructions`. Message running leads about new work; never start duplicates.
 
