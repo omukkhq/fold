@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, apiErrorCode, isApiError, toApiError } from "./errors";
+import {
+  ApiError,
+  apiErrorCode,
+  apiErrorReason,
+  isApiError,
+  toApiError,
+} from "./errors";
 
 const envelope = {
   error: { code: "project_not_found", message: "no such project", details: {} },
@@ -45,6 +51,17 @@ describe("isApiError", () => {
     expect(
       isApiError({ message: "project_not_found" }, "project_not_found"),
     ).toBe(false);
+  });
+});
+
+describe("apiErrorReason", () => {
+  it("gives the reason of an ApiError, and null without a string reason or for another value", () => {
+    expect(apiErrorReason(new ApiError("x", "m", { reason: "no_setup" }))).toBe(
+      "no_setup",
+    );
+    expect(apiErrorReason(new ApiError("x", "m"))).toBeNull();
+    expect(apiErrorReason(new ApiError("x", "m", { reason: 3 }))).toBeNull();
+    expect(apiErrorReason(new Error("x"))).toBeNull();
   });
 });
 

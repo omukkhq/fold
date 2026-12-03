@@ -1,4 +1,4 @@
-import { ApiError, apiErrorCode } from "@/api/errors";
+import { ApiError, apiErrorCode, apiErrorReason } from "@/api/errors";
 import { failureText } from "@/format/failure";
 
 /** The choices of a Needs you item about a worker's change of the project folder. */
@@ -201,12 +201,6 @@ export function putAsideLabel(agents: readonly string[]): string {
 /** What the line's Record button says while the first record, which has no dialog yet, is in flight. */
 export const RECORD_PENDING = "Recording…";
 
-function reasonOf(error: unknown): string | null {
-  if (!(error instanceof ApiError)) return null;
-  const { reason } = error.details;
-  return typeof reason === "string" ? reason : null;
-}
-
 const REASONS: Readonly<Record<string, string>> = {
   git_commits_wait:
     "The project's Git branch has commits that fold did not make. Run fld status, then try again.",
@@ -239,7 +233,7 @@ export function settleFailure(error: unknown): string | null {
     case "host_not_allowed":
       return "The daemon refused this page. Open fold at its own address, then try again.";
     case "invalid_request": {
-      const reason = reasonOf(error);
+      const reason = apiErrorReason(error);
       return (
         (reason === null ? undefined : REASONS[reason]) ?? failureText(error)
       );

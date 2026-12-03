@@ -12,7 +12,9 @@ import {
   listNeedsYou,
   listWorkerQuestions,
   listWorkers,
+  overrideSetupPreflight,
   restartWorker,
+  runSetupPreflightAgain,
   setProjectAccount,
   startWorker,
   stopWorker,
@@ -65,6 +67,29 @@ describe("workers", () => {
       (error: unknown) => error,
     );
     expect(isApiError(refused, "account_not_found")).toBe(true);
+  });
+
+  it("runs the setup preflight again and overrides a failed one, each with the revision, and passes refusals on", async () => {
+    const calls = stubFetch({
+      [`POST ${BASE}/setup-preflight/runs`]: {
+        status: 202,
+        body: { revision: "r12" },
+      },
+      [`POST ${BASE}/setup-preflight/override`]: { body: { revision: "r11" } },
+    });
+    expect(await runSetupPreflightAgain("demo")).toEqual({ revision: "r12" });
+    expect(await overrideSetupPreflight("demo")).toEqual({ revision: "r11" });
+    expect(calls.map((call) => call.method)).toEqual(["POST", "POST"]);
+    stubFetch({
+      [`POST ${BASE}/setup-preflight/runs`]: errorReply(
+        409,
+        "setup_preflight_running",
+      ),
+    });
+    const refused = await runSetupPreflightAgain("demo").catch(
+      (error: unknown) => error,
+    );
+    expect(isApiError(refused, "setup_preflight_running")).toBe(true);
   });
 
   it("starts a worker in a new session with the instructions", async () => {

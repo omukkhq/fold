@@ -3,6 +3,7 @@ import { taskPath } from "@/features/board/card";
 import { messagesHref } from "@/features/messages/search";
 import { asksText } from "@/features/workers/permission";
 import { agentsText, type AgentChange } from "./agentChanges";
+import { setupView, type SetupView } from "./setupPreflightModel";
 import { codeData, codeParts } from "@/format/codeText";
 import { projectPath, withQuery } from "@/routes/paths";
 import { activityText } from "@/live/workerActivity";
@@ -28,6 +29,8 @@ export interface NeedsYouLine {
   href: string | null;
   /** The worker's change of the project folder that the line settles in place, by putting it aside, keeping it or recording it; null for every other line. */
   settle: AgentChange | null;
+  /** The log end and the actions of a failed setup preflight, shown under the line; null for every other line. */
+  setup: SetupView | null;
   /** The files of a line about a worker's tool call, shown in the path face on the second line in place of `title`; null for every other line. */
   files: FilesSummary | null;
   /** How many items of changed shared files the line's Dismiss ends, which is every one of them; null for every other line. */
@@ -285,6 +288,7 @@ function lineOf(
     files: null,
     dismiss: null,
     restart: null,
+    setup: null,
     actions: item.actions.map((entry) => entry.action),
     switchTo: switchTargets(item.actions),
     wholeTitle: false,
@@ -389,7 +393,9 @@ function lineOf(
         title: titleText(item.title),
         text: "Task workers wait until the setup passes",
         href: null,
-        actions: [],
+        // A project has one such item, so its key does not move with the lines around it and a write under it keeps its state.
+        key: item.kind,
+        setup: setupView(item),
       };
     case "worker_unreachable":
       return {

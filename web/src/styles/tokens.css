@@ -69,6 +69,8 @@
   --height-bar: 60px;
   --height-bar-compact: 56px;
   --height-chart: 140px;
+  /* The tallest box of a log's end under a Needs you line; it opens at its last line and scrolls up. */
+  --height-log-end: 180px;
   /* The fixed box of an attachment thumbnail, and the tallest an opened image grows. */
   --width-thumb: 96px;
   --height-thumb: 64px;

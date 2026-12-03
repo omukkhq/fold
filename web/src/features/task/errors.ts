@@ -1,4 +1,4 @@
-import { ApiError, apiErrorCode } from "@/api/errors";
+import { apiErrorCode, apiErrorReason } from "@/api/errors";
 import { commonText } from "@/format/failure";
 import { cyclePath, cycleText } from "./dependencies";
 
@@ -9,14 +9,6 @@ export interface ErrorView {
   /** The field that shows the text; null for a banner. */
   field: ErrorField | null;
   text: string;
-}
-
-function reasonOf(error: unknown): string | null {
-  if (!(error instanceof ApiError)) {
-    return null;
-  }
-  const { reason } = error.details;
-  return typeof reason === "string" ? reason : null;
 }
 
 const INVALID_REQUEST: Record<string, string> = {
@@ -42,7 +34,7 @@ const TASK_CLOSED: Record<string, string> = {
  * where one code covers several refusals; never on the message.
  */
 export function describeError(error: unknown): ErrorView | null {
-  const reason = reasonOf(error);
+  const reason = apiErrorReason(error);
   switch (apiErrorCode(error)) {
     case "dependency_cycle": {
       const cycle = cyclePath(error);

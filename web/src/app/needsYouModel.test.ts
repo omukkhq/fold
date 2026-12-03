@@ -431,13 +431,14 @@ describe("needsYouGroups", () => {
     });
   });
 
-  it("shows a failed setup preflight after main's checks file in Project, with no action of its own", () => {
+  it("shows a failed setup preflight after main's checks file in Project, with the log's end and its actions under a line that opens nothing", () => {
     const groups = needsYouGroups("demo", [
       needsItem({
         kind: "setup_preflight_failed",
         screen: "repository",
         title: "The [setup] of fold-checks.toml failed on main r1 (exit 4)",
         paths: ["fold-checks.toml"],
+        log: "error: .env not found",
         actions: [
           { action: "run_setup_again" },
           { action: "let_starts_continue" },
@@ -454,10 +455,15 @@ describe("needsYouGroups", () => {
       person: null,
       chip: null,
       task: null,
+      key: "setup_preflight_failed",
       text: "Task workers wait until the setup passes",
       href: null,
-      actions: [],
+      setup: {
+        log: "error: .env not found",
+        actions: ["run_setup_again", "let_starts_continue"],
+      },
     });
+    expect(allLines(groups)[0]?.setup).toBeNull();
   });
 
   it("puts an unstash conflict, then main's checks file, after the holds", () => {
