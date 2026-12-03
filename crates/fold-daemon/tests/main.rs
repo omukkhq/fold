@@ -219,6 +219,7 @@ mod recompute_guard;
 mod reconcile;
 #[cfg(feature = "failpoints")]
 mod reconcile_failpoints;
+mod remote_check;
 mod removed_projects;
 mod request_routing;
 mod requests;

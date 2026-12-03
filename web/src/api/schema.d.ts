@@ -1102,6 +1102,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/remotes/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reads a Git remote with `git ls-remote` as the user the daemon runs as, and changes nothing. Socket only. */
+        post: operations["check_remote"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/repository": {
         parameters: {
             query?: never;
@@ -5213,6 +5230,24 @@ export interface components {
             task: string;
             /** @example ws-9 */
             workspace: string;
+        };
+        /** @description The remote to check: `url` or `name`, one of the two. */
+        RemoteCheckRequest: {
+            /** @description The name of a remote in the project's config. */
+            name?: string | null;
+            /** @description A URL or absolute path of a Git repository, which the project's config need not hold. */
+            url?: string | null;
+        };
+        RemoteCheckResult: {
+            /**
+             * @description The branch the remote's `HEAD` names; null when it has none, as an empty repository has none.
+             * @example main
+             */
+            branch: string | null;
+            /** @description Always true: a remote that cannot be read answers with an error. */
+            ok: boolean;
+            /** @description The account the daemon runs as, whose SSH key and `known_hosts` file Git used; null when the daemon's environment does not name it. */
+            user: string | null;
         };
         /** @description The new name of the project's local Git branch. */
         RenameGitBranch: {
@@ -13161,6 +13196,105 @@ export interface operations {
                 };
             };
             /** @description The project failed to open, git is not on PATH, or the objects of the change could not be stored */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    check_remote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoteCheckRequest"];
+            };
+        };
+        responses: {
+            /** @description The remote answered */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteCheckResult"];
+                };
+            };
+            /** @description The body does not give one of `url` and `name`, the URL or name is not valid, or Git sync is off (`reason` `git_sync_off`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or the slug is not registered */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project has no remote of that name (`remote_not_set`), or the config is invalid */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Git could not read the remote: `git_key_refused`, `git_host_key_unknown`, `git_repository_not_found`, `git_network_unreachable`, or `git_failed` for any other cause */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open, or git is not on PATH */
             503: {
                 headers: {
                     [name: string]: unknown;

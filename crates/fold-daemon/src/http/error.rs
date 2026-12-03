@@ -115,7 +115,11 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::HUMAN_APPROVAL_MISSING
         | codes::PREREQUISITES_NOT_DONE
         | codes::REQUEST_NOT_OPEN => Some(StatusCode::CONFLICT),
-        codes::GIT_FAILED => Some(StatusCode::BAD_GATEWAY),
+        codes::GIT_FAILED
+        | codes::GIT_KEY_REFUSED
+        | codes::GIT_HOST_KEY_UNKNOWN
+        | codes::GIT_REPOSITORY_NOT_FOUND
+        | codes::GIT_NETWORK_UNREACHABLE => Some(StatusCode::BAD_GATEWAY),
         codes::WORKSPACE_IO => Some(StatusCode::INTERNAL_SERVER_ERROR),
         codes::HEAD_MOVED => Some(StatusCode::CONFLICT),
         codes::INTEGRATION_FAILED => Some(StatusCode::SERVICE_UNAVAILABLE),
@@ -381,6 +385,10 @@ mod tests {
             (codes::GIT_SYNC_MAP_INVALID, StatusCode::CONFLICT),
             (codes::INVALID_CONFIG, StatusCode::CONFLICT),
             (codes::GIT_FAILED, StatusCode::BAD_GATEWAY),
+            (codes::GIT_KEY_REFUSED, StatusCode::BAD_GATEWAY),
+            (codes::GIT_HOST_KEY_UNKNOWN, StatusCode::BAD_GATEWAY),
+            (codes::GIT_REPOSITORY_NOT_FOUND, StatusCode::BAD_GATEWAY),
+            (codes::GIT_NETWORK_UNREACHABLE, StatusCode::BAD_GATEWAY),
             (codes::HEAD_MOVED, StatusCode::CONFLICT),
             (codes::INTEGRATION_FAILED, StatusCode::SERVICE_UNAVAILABLE),
             (codes::TASK_NOT_FOUND, StatusCode::NOT_FOUND),

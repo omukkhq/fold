@@ -91,7 +91,9 @@ pub use git_status::{GitStatus, PushFailed, Pushed, RemoteStatus, git_status, pu
 pub use pull::{PullOutcome, PulledConflict, pull};
 pub use record::{RecordOutcome, TouchedTask, folder_sides, record};
 pub(crate) use remote::push_with;
-pub use remote::{PushOutcome, RemoteContext, push};
+pub use remote::{
+    PushOutcome, RemoteCheck, RemoteContext, RemoteTarget, check_remote_access, push,
+};
 pub use reset::{DroppedChange, ResetOutcome, ResetScope, reset};
 pub(crate) use shared_watch::SharedWatch;
 pub use stash::{

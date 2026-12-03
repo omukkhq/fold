@@ -618,8 +618,8 @@ fn with_tail(mut message: String, kept: &str) -> String {
     message
 }
 
-/// The user the daemon runs as, whose SSH key and `known_hosts` file Git uses.
-fn daemon_user() -> Option<String> {
+/// The user the daemon runs as, whose SSH key and `known_hosts` file Git uses: `USER`, else `LOGNAME`, of the daemon process, or `None` when both are absent or empty.
+pub fn daemon_user() -> Option<String> {
     ["USER", "LOGNAME"]
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
