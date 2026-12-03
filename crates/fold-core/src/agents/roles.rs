@@ -817,6 +817,9 @@ mod tests {
         assert!(prompt.contains("only when the user said so for that task"));
         assert!(prompt.contains("Wait for the user's explicit OK to that diff"));
         assert!(prompt.contains("call `submit_main_change`"));
+        assert!(prompt.contains("`<address>/p/<slug>/diff?from=<base>&to=C-n`"));
+        assert!(prompt.contains("`<base>` is the base revision of the main workspace"));
+        assert!(prompt.contains("`fld web` signs the user in to; `fld status` names it"));
         assert!(prompt.contains("Delegate whenever a task fits"));
         assert!(prompt.contains("Never use a back door"));
         assert!(prompt.contains("map the code first"));
@@ -835,7 +838,7 @@ mod tests {
                 .replace(include_str!("roles/practices.md"), "")
                 .split_whitespace()
                 .count()
-                < 2000,
+                < 2100,
             "the prompt stays in context every turn"
         );
     }
