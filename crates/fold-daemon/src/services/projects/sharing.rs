@@ -212,6 +212,7 @@ pub async fn shared_peer_human(
     };
     let name = match decide(stored)? {
         SharedHuman::Known(name) => return Ok(name),
+        SharedHuman::Link(_) => return Err(link_refused().into()),
         SharedHuman::New(name) => name,
     };
     let now = clock.now();
@@ -220,6 +221,7 @@ pub async fn shared_peer_human(
             let stored = stored_of(find_human(tx.conn(), &name).await?.map(|row| row.uid));
             match decide(stored)? {
                 SharedHuman::Known(name) => Ok(name),
+                SharedHuman::Link(_) => Err(link_refused().into()),
                 SharedHuman::New(name) => {
                     insert_shared_human(tx, &name, uid, now).await?;
                     Ok(name)
@@ -227,6 +229,15 @@ pub async fn shared_peer_human(
             }
         })
         .await
+}
+
+/// The registry cannot record a uid on a stored human yet, so a human that [`policy::shared_human`] would link is refused as one of another account.
+fn link_refused() -> FoldError {
+    FoldError::new(
+        codes::PROJECT_NOT_SHARED,
+        "the name of this account belongs to a human of another account",
+    )
+    .with_hint("connect under the account that owns this human")
 }
 
 fn stored_of(row: Option<Option<u32>>) -> StoredHuman {

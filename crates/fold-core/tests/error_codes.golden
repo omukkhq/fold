@@ -217,3 +217,4 @@ setup_preflight_failed
 setup_preflight_running
 setup_preflight_pending
 integration_running
+linked_human_refused

@@ -58,7 +58,7 @@ pub fn can_open_database(db_uid: u32, daemon_uid: u32) -> Result<(), PolicyDenie
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredHuman {
     Absent,
-    /// `uid` is the uid of the peer that made the human on a shared socket; `None` for a human made another way, such as by the owner's socket, a stored fold name or a web token.
+    /// `uid` is the uid of the account that owns the human: the peer that made it on a shared socket, or the peer that a link recorded on it. `None` for a human made another way, such as by the owner's socket, a stored fold name or a web token, that no shared-socket peer has linked yet.
     Present {
         uid: Option<u32>,
     },
@@ -69,19 +69,21 @@ pub enum StoredHuman {
 pub enum SharedHuman {
     /// No human has the name yet: the caller creates it with the peer's uid.
     New(HumanName),
-    /// The peer's own uid made this human on a shared socket before.
+    /// The stored human has the peer's uid: the peer made it on a shared socket, or a link recorded the uid.
     Known(HumanName),
+    /// A human made another way, such as by a web token, has no uid yet: the caller records the peer's uid on it and admits the peer. The account name is the one the kernel and the account database give, so the link goes to the same-named account only.
+    Link(HumanName),
 }
 
 impl SharedHuman {
     pub fn name(&self) -> &HumanName {
         match self {
-            Self::New(name) | Self::Known(name) => name,
+            Self::New(name) | Self::Known(name) | Self::Link(name) => name,
         }
     }
 }
 
-/// The human behind a connection to a shared project's socket, from the peer's uid and its account name that the kernel and the account database give, never from a name that the client sends. An account name that is no valid human name, a project that is not shared, and a human outside the `humans` list are all refused with `project_not_shared`, so a refused user learns nothing of the project. A name that another uid made, or that was made another way, is refused with the same code, so no peer acts as a human it did not make.
+/// The human behind a connection to a shared project's socket, from the peer's uid and its account name that the kernel and the account database give, never from a name that the client sends. An account name that is no valid human name, a project that is not shared, and a human outside the `humans` list are all refused with `project_not_shared`, so a refused user learns nothing of the project; these gates run before the stored human counts, so a link never admits a peer they refuse. A human with no uid links to the peer; a human that another uid made or linked is refused with the same code, so no peer acts as another account's human.
 pub fn shared_human(
     folder: &FolderFacts,
     owner_uid: u32,
@@ -106,11 +108,58 @@ pub fn shared_human(
     }
     match stored {
         StoredHuman::Absent => Ok(SharedHuman::New(human)),
-        StoredHuman::Present { uid: Some(uid) } if uid == peer_uid => Ok(SharedHuman::Known(human)),
-        StoredHuman::Present { .. } => Err(PolicyDenied {
-            code: codes::PROJECT_NOT_SHARED,
-            message: "the name of this account belongs to a human that another account or another way made",
-            hint: "ask the owner of the project to rename that human or to connect you under another account",
+        StoredHuman::Present { uid: None } => Ok(SharedHuman::Link(human)),
+        StoredHuman::Present { uid: Some(uid) } => {
+            if uid == peer_uid {
+                Ok(SharedHuman::Known(human))
+            } else {
+                Err(PolicyDenied {
+                    code: codes::PROJECT_NOT_SHARED,
+                    message: "the name of this account belongs to a human of another account",
+                    hint: "connect under the account that owns this human",
+                })
+            }
+        }
+    }
+}
+
+/// How a web token is used for a human.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenUse {
+    /// A sign-in to the web application with a token.
+    SignIn,
+    /// Making a token for the human, as `fld token create` does.
+    Create,
+}
+
+/// A human that has a uid belongs to that account: a web token for it, made by the owner or by anyone who learns its name, would let a second person act as that account's human. So a token neither signs it in nor is made for it. The account's own sign-in link from the shared socket, which [`can_run_shared_command`] decides, stays its way into the web application. `stored_uid` is the uid of the stored human, `None` for a human that no account owns.
+pub fn can_use_web_token(stored_uid: Option<u32>, usage: TokenUse) -> Result<(), PolicyDenied> {
+    if stored_uid.is_none() {
+        return Ok(());
+    }
+    let message = match usage {
+        TokenUse::SignIn => "a web token cannot sign in a human that an account owns",
+        TokenUse::Create => "a web token cannot be made for a human that an account owns",
+    };
+    Err(PolicyDenied {
+        code: codes::LINKED_HUMAN_REFUSED,
+        message,
+        hint: "the person of that account runs fld web in the project folder to get a sign-in link",
+    })
+}
+
+/// The owner's socket names its human with `FOLD_HUMAN` or `x-fold-human`, which any process of the owner can set. A human that another account owns is that account's alone, so the owner's socket acts as it only when the uid is the owner's own. `stored_uid` is the uid of the stored human, `None` for a human that no account owns.
+pub fn can_act_as_human_on_owner_socket(
+    stored_uid: Option<u32>,
+    owner_uid: u32,
+) -> Result<(), PolicyDenied> {
+    match stored_uid {
+        None => Ok(()),
+        Some(uid) if uid == owner_uid => Ok(()),
+        Some(_) => Err(PolicyDenied {
+            code: codes::LINKED_HUMAN_REFUSED,
+            message: "this human belongs to another account; the owner's socket cannot act as it",
+            hint: "set FOLD_HUMAN to your own name; that account itself runs fld web for its own sign-in link",
         }),
     }
 }
@@ -431,9 +480,140 @@ mod tests {
     }
 
     #[test]
-    fn a_human_made_another_way_is_refused() {
-        let refused = decide(StoredHuman::Present { uid: None }).unwrap_err();
-        assert_eq!(refused.code(), codes::PROJECT_NOT_SHARED);
+    fn a_human_another_uid_made_gets_a_hint_without_a_rename() {
+        let refused = decide(StoredHuman::Present {
+            uid: Some(PEER + 1),
+        })
+        .unwrap_err();
+        assert!(!refused.hint().contains("rename"), "{}", refused.hint());
+        assert!(!refused.hint().contains("fld"), "{}", refused.hint());
+    }
+
+    #[test]
+    fn a_human_without_a_uid_links_to_the_peer() {
+        let admitted = decide(StoredHuman::Present { uid: None }).unwrap();
+        assert_eq!(admitted, SharedHuman::Link(human("ana")));
+        assert_eq!(admitted.name(), &human("ana"));
+    }
+
+    #[test]
+    fn the_sharing_gate_runs_before_a_link() {
+        let unshared = shared_human(
+            &folder(0o755),
+            OWNER,
+            &SharingSettings::default(),
+            PEER,
+            "ana",
+            StoredHuman::Present { uid: None },
+        )
+        .unwrap_err();
+        assert_eq!(unshared.code(), codes::PROJECT_NOT_SHARED);
+        let off = SharingSettings {
+            enabled: false,
+            ..SharingSettings::default()
+        };
+        assert!(
+            shared_human(
+                &folder(0o775),
+                OWNER,
+                &off,
+                PEER,
+                "ana",
+                StoredHuman::Present { uid: None },
+            )
+            .is_err()
+        );
+        let others = SharingSettings {
+            humans: Some(vec![human("bo")]),
+            ..SharingSettings::default()
+        };
+        let outside = shared_human(
+            &folder(0o775),
+            OWNER,
+            &others,
+            PEER,
+            "ana",
+            StoredHuman::Present { uid: None },
+        )
+        .unwrap_err();
+        assert_eq!(outside.code(), codes::PROJECT_NOT_SHARED);
+        let listed = SharingSettings {
+            humans: Some(vec![human("ana")]),
+            ..SharingSettings::default()
+        };
+        assert_eq!(
+            shared_human(
+                &folder(0o775),
+                OWNER,
+                &listed,
+                PEER,
+                "ana",
+                StoredHuman::Present { uid: None },
+            ),
+            Ok(SharedHuman::Link(human("ana")))
+        );
+    }
+
+    #[test]
+    fn a_web_token_serves_only_a_human_without_a_uid() {
+        for usage in [TokenUse::SignIn, TokenUse::Create] {
+            assert_eq!(can_use_web_token(None, usage), Ok(()));
+            for uid in [OWNER, PEER] {
+                let refused = can_use_web_token(Some(uid), usage).unwrap_err();
+                assert_eq!(refused.code(), codes::LINKED_HUMAN_REFUSED, "{usage:?}");
+                assert!(refused.hint().contains("fld web"), "{}", refused.hint());
+            }
+        }
+        assert_ne!(
+            can_use_web_token(Some(PEER), TokenUse::SignIn)
+                .unwrap_err()
+                .to_string(),
+            can_use_web_token(Some(PEER), TokenUse::Create)
+                .unwrap_err()
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn a_linked_human_still_gets_its_own_link_from_the_shared_socket() {
+        let linked = decide(StoredHuman::Present { uid: None }).unwrap();
+        assert!(can_use_web_token(Some(PEER), TokenUse::SignIn).is_err());
+        for for_name in [None, Some("ana".to_owned())] {
+            assert_eq!(
+                can_run_shared_command(linked.name(), &SocketCommand::WebSignIn { for_name }),
+                Ok(SharedClass::WebSignIn)
+            );
+        }
+    }
+
+    #[test]
+    fn the_owner_socket_acts_only_as_a_human_without_a_uid_or_its_own() {
+        assert_eq!(can_act_as_human_on_owner_socket(None, OWNER), Ok(()));
+        assert_eq!(can_act_as_human_on_owner_socket(Some(OWNER), OWNER), Ok(()));
+        let refused = can_act_as_human_on_owner_socket(Some(PEER), OWNER).unwrap_err();
+        assert_eq!(refused.code(), codes::LINKED_HUMAN_REFUSED);
+        assert!(refused.hint().contains("FOLD_HUMAN"), "{}", refused.hint());
+    }
+
+    #[test]
+    fn every_hint_names_only_an_existing_command() {
+        let refusals = [
+            decide(StoredHuman::Present {
+                uid: Some(PEER + 1),
+            })
+            .unwrap_err(),
+            can_use_web_token(Some(PEER), TokenUse::SignIn).unwrap_err(),
+            can_use_web_token(Some(PEER), TokenUse::Create).unwrap_err(),
+            can_act_as_human_on_owner_socket(Some(PEER), OWNER).unwrap_err(),
+        ];
+        for refused in refusals {
+            let hint = refused.hint();
+            assert!(!hint.contains("rename"), "{hint}");
+            for (at, _) in hint.match_indices("fld ") {
+                let command = hint[at + 4..].split_whitespace().next().unwrap_or("");
+                assert!(["web", "token"].contains(&command), "{hint}");
+            }
+        }
     }
 
     #[test]
@@ -462,6 +642,32 @@ mod tests {
                 StoredHuman::Present { uid: Some(stored) },
             );
             proptest::prop_assert_eq!(decided.is_ok(), peer == stored);
+        }
+
+        #[test]
+        fn a_uid_decides_every_human_rule(peer: u32, stored: Option<u32>, owner: u32) {
+            let decided = shared_human(
+                &folder(0o775),
+                OWNER,
+                &SharingSettings::default(),
+                peer,
+                "ana",
+                StoredHuman::Present { uid: stored },
+            );
+            let expected = match stored {
+                None => Ok(SharedHuman::Link(human("ana"))),
+                Some(uid) if uid == peer => Ok(SharedHuman::Known(human("ana"))),
+                Some(_) => Err(codes::PROJECT_NOT_SHARED),
+            };
+            proptest::prop_assert_eq!(decided.map_err(|denied| denied.code()), expected);
+            proptest::prop_assert_eq!(
+                can_use_web_token(stored, TokenUse::SignIn).is_ok(),
+                stored.is_none()
+            );
+            proptest::prop_assert_eq!(
+                can_act_as_human_on_owner_socket(stored, owner).is_ok(),
+                stored.is_none_or(|uid| uid == owner)
+            );
         }
     }
 
