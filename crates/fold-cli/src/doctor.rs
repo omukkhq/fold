@@ -102,6 +102,8 @@ pub(crate) struct Check {
     pub(crate) status: Status,
     pub(crate) message: String,
     pub(crate) fix: Option<String>,
+    /// Lines of a log that the report prints under the message, such as the end of a failed setup's log.
+    pub(crate) log: Vec<String>,
 }
 
 impl Check {
@@ -111,6 +113,7 @@ impl Check {
             status: Status::Ok,
             message: message.into(),
             fix: None,
+            log: Vec::new(),
         }
     }
 
@@ -124,6 +127,7 @@ impl Check {
             status: Status::Warn,
             message: message.into(),
             fix: Some(fix.into()),
+            log: Vec::new(),
         }
     }
 
@@ -132,6 +136,10 @@ impl Check {
             status: Status::Fail,
             ..Self::warn(name, message, fix)
         }
+    }
+
+    fn with_log(self, log: Vec<String>) -> Self {
+        Self { log, ..self }
     }
 }
 
@@ -177,6 +185,9 @@ fn write_report(sections: &[Section], out: &mut impl Write) -> io::Result<()> {
                     check.message
                 ),
             )?;
+            for line in &check.log {
+                output::line(out, &format!("       | {line}"))?;
+            }
             if let Some(fix) = &check.fix {
                 output::line(out, &format!("       fix: {fix}"))?;
             }
@@ -987,6 +998,10 @@ async fn read_registry(path: &Path) -> Result<Vec<Registered>, sqlx::Error> {
 
 /// A WAL database is normally read through `-wal` and `-shm` files, and a reader creates them when they are absent. With no `-wal` file no process has the database open, so it opens immutable and doctor leaves no file behind. An immutable reader takes no lock: a daemon that opens the database during the check writes to a new `-wal` and the check reads the state the file had when it started, unless that daemon checkpoints within the same moment.
 async fn connect_read_only(path: &Path) -> Result<SqliteConnection, sqlx::Error> {
+    read_only_options(path).connect().await
+}
+
+fn read_only_options(path: &Path) -> SqliteConnectOptions {
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
     SqliteConnectOptions::new()
@@ -995,8 +1010,6 @@ async fn connect_read_only(path: &Path) -> Result<SqliteConnection, sqlx::Error>
         .immutable(!Path::new(&wal).exists())
         .create_if_missing(false)
         .disable_statement_logging()
-        .connect()
-        .await
 }
 
 fn project_checks(
@@ -1061,6 +1074,15 @@ fn project_checks(
     checks.push(claude_files_check(root));
     checks.push(role_prompts_check(&paths));
     checks.push(models_check(&paths, &facts));
+    if let Some(stored) = &facts.preflight {
+        let main_file = stored
+            .main_tree
+            .and_then(|tree| preflight::main_checks_file(&paths, &tree));
+        checks.push(preflight::preflight_verdict(
+            stored.latest.as_ref(),
+            main_file,
+        ));
+    }
     let home = host.dirs.home.as_deref().map(absolute_dir);
     checks.extend(shadowing_checks(root, home.as_deref()));
     checks
@@ -1098,6 +1120,8 @@ pub(crate) struct DatabaseFacts {
     pub(crate) git_sync: Option<bool>,
     /// The model of each area profile that names one, as `(area, model)`.
     pub(crate) area_models: Vec<(String, String)>,
+    /// The newest setup preflight of main and main's tree; `None` when the database cannot tell.
+    pub(crate) preflight: Option<preflight::PreflightFacts>,
 }
 
 /// SQLite sets bytes 18 and 19 of the header to 2 in WAL mode. Reading the header avoids the journal-mode pragma, which a connection may try to change.
@@ -1151,6 +1175,7 @@ async fn inspect_database(path: &Path, events_now: Option<Timestamp>) -> Databas
             .await
             .unwrap_or_default();
     let _ = conn.close().await;
+    facts.preflight = preflight::read(read_only_options(path)).await;
     facts
 }
 
@@ -1554,6 +1579,7 @@ mod daemon;
 mod environment;
 mod git_branch;
 mod inotify;
+mod preflight;
 mod push;
 mod unit;
 mod workers;

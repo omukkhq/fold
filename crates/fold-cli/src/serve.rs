@@ -83,11 +83,13 @@ pub(crate) struct FileConfig {
     pub(crate) check_runs: Option<NonZeroUsize>,
     /// The free memory, in GiB, a check run waits for before its commands start.
     pub(crate) check_memory_gb: Option<NonZeroU64>,
+    /// How many steps below the daemon's own priority check commands and worker processes start; 0 starts them at the daemon's priority.
+    pub(crate) nice: Option<u8>,
 }
 
 const BYTES_PER_GIB: u64 = 1024 * 1024 * 1024;
 
-/// The check run limits of the host. A key the file leaves out stays `None`, so the daemon picks its own default.
+/// The check run settings of the host. A key the file leaves out keeps the default of `CheckSettings`: no limit of its own for the runs and the memory, so the daemon picks one, and the default `nice` increment.
 fn check_settings(file: &FileConfig) -> Result<CheckSettings, ServeError> {
     let memory_floor = file
         .check_memory_gb
@@ -97,10 +99,11 @@ fn check_settings(file: &FileConfig) -> Result<CheckSettings, ServeError> {
                 .ok_or(ServeError::CheckMemoryTooLarge(gb.get()))
         })
         .transpose()?;
+    let defaults = CheckSettings::default();
     Ok(CheckSettings {
         max_runs: file.check_runs,
         memory_floor,
-        ..CheckSettings::default()
+        nice: file.nice.unwrap_or(defaults.nice),
     })
 }
 
@@ -582,6 +585,39 @@ mod tests {
             let error = parse_file_config(text).unwrap_err().to_string();
             let key = text.split(' ').next().unwrap();
             assert!(error.contains(key), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_nice_key_reaches_the_settings_and_its_absence_keeps_the_default() {
+        let absent = parse_file_config("check_runs = 2").unwrap();
+        assert_eq!(
+            check_settings(&absent).unwrap().nice,
+            CheckSettings::default().nice
+        );
+        assert_eq!(CheckSettings::default().nice, 10);
+        let off = parse_file_config("nice = 0").unwrap();
+        assert_eq!(check_settings(&off).unwrap().nice, 0);
+        let five = parse_file_config("nice = 5").unwrap();
+        let settings = check_settings(&five).unwrap();
+        assert_eq!(settings.nice, 5);
+        assert_eq!(settings.max_runs, None);
+        assert_eq!(settings.memory_floor, None);
+        let highest = parse_file_config("nice = 19").unwrap();
+        assert_eq!(check_settings(&highest).unwrap().nice, 19);
+    }
+
+    #[test]
+    fn a_negative_mistyped_or_too_large_nice_is_refused_by_key() {
+        for text in [
+            "nice = -1",
+            "nice = \"10\"",
+            "nice = 2.5",
+            "nice = true",
+            "nice = 256",
+        ] {
+            let error = parse_file_config(text).unwrap_err().to_string();
+            assert!(error.contains("nice"), "{text}: {error}");
         }
     }
 
