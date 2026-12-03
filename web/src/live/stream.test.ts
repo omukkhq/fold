@@ -70,6 +70,17 @@ const pushed = () =>
     thread: "m-208",
     agent: "backend",
   })}\n\n`;
+/** A `checks_output` frame is live as well. */
+const output = () =>
+  `data: ${JSON.stringify({
+    kind: "checks_output",
+    run: "cr-4",
+    position: 0,
+    name: "test",
+    setup: false,
+    log_bytes: 12,
+    running: true,
+  })}\n\n`;
 const snap = (seq: number) =>
   `data: ${JSON.stringify({ kind: "snapshot", seq, workspaces: [] })}\n\n`;
 const label = (e: EventEnvelope) => {
@@ -84,6 +95,9 @@ const label = (e: EventEnvelope) => {
   }
   if (e.kind === "message_pushed") {
     return `pushed ${e.message} ${e.agent}`;
+  }
+  if (e.kind === "checks_output") {
+    return `output ${e.run} ${String(e.log_bytes)}`;
   }
   return `event ${String(e.seq)}`;
 };
@@ -430,6 +444,18 @@ describe("startStream", () => {
       "pushed m-210 backend",
       "event 5",
     ]);
+    h.pipes[0]?.end();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.cursors).toEqual([null, 5]);
+    h.handle.stop();
+  });
+
+  it("delivers a checks_output frame without moving the cursor", async () => {
+    const h = harness();
+    await vi.advanceTimersByTimeAsync(0);
+    h.pipes[0]?.push(frame(4) + output() + frame(5));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.log).toEqual(["open", "event 4", "output cr-4 12", "event 5"]);
     h.pipes[0]?.end();
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.cursors).toEqual([null, 5]);

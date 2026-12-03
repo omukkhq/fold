@@ -422,6 +422,24 @@ describe("patch rules", () => {
     expect(invalidated).toEqual([]);
   });
 
+  it("changes no cache and refetches nothing for a checks_output frame", () => {
+    applyEvent(
+      client,
+      slug,
+      guarded({
+        kind: "checks_output",
+        run: "cr-4",
+        position: 0,
+        name: "test",
+        setup: false,
+        log_bytes: 12,
+        running: true,
+      }),
+    );
+    expect(client.getQueryCache().getAll()).toEqual([]);
+    expect(invalidated).toEqual([]);
+  });
+
   it("refetches only the thread of a message_pushed frame", () => {
     applyEvent(
       client,

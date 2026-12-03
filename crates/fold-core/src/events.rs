@@ -186,6 +186,7 @@ define_event_types! {
     WORKER_START_QUEUED = "worker.start_queued",
     WORKER_QUEUED_START_DROPPED = "worker.queued_start_dropped",
     CHECKS_FLAKY = "checks.flaky",
+    CHECKS_OUTPUT = "checks.output",
 }
 
 /// Types that record what the machinery does, not what the work needs: sessions, workers, claims, checkpoints, workspace upkeep and acknowledgements. They never concern an agent, even on one of its tasks.
@@ -236,12 +237,13 @@ impl EventType {
         LIFECYCLE.contains(&self.0)
     }
 
-    /// `workspace.changed`, `agent.presence_changed`, `worker.output` and `message.pushed` are the live types: they are sent on the bus and never stored.
+    /// `workspace.changed`, `agent.presence_changed`, `worker.output`, `message.pushed` and `checks.output` are the live types: they are sent on the bus and never stored.
     pub fn is_live(self) -> bool {
         self == types::WORKSPACE_CHANGED
             || self == types::AGENT_PRESENCE_CHANGED
             || self == types::WORKER_OUTPUT
             || self == types::MESSAGE_PUSHED
+            || self == types::CHECKS_OUTPUT
     }
 }
 

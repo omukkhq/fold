@@ -31,6 +31,7 @@ use crate::services::workspaces::ProposalSnapshot;
 
 mod cancel;
 mod integration;
+mod logs;
 pub mod memory;
 mod runner;
 mod setup;
@@ -39,6 +40,10 @@ pub use cancel::CancelTarget;
 pub(crate) use integration::{
     Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
     direct_fold_failed_refusal, fold_failed_refusal,
+};
+pub use logs::{
+    LINES_CHARS, LOG_FILE_LIMIT, LogLines, LogQuery, MATCH_LINES, RANGE_LINES, RunningOutput,
+    Selected, log_file, logs_dir, select_lines, sweep_logs,
 };
 pub(crate) use runner::HeldRequest;
 pub(super) use runner::{CancelRequest, CancelWatch};
@@ -79,6 +84,8 @@ pub struct CheckRunView {
     pub waiting_for_build_slot: Option<Timestamp>,
     /// The public name of the actor that cancelled the run, from its `checks.finished` event; `None` unless the run ended as `cancelled`.
     pub cancelled_by: Option<String>,
+    /// The command that runs now and the end of its output so far; `None` unless the run is running and one of its commands runs.
+    pub running: Option<RunningOutput>,
 }
 
 /// What a request for checks started.
@@ -210,6 +217,53 @@ impl ReviewService {
         let view = view_of(&mut read, &self.checks, row, logs).await?;
         read.commit().await.map_err(StoreError::from)?;
         Ok(view)
+    }
+
+    /// The lines of the log of the command `check` (a check's name, or `setup`) of the run `view` shows that `query` selects. The log is the output so far of a running command, the command's log file, or the stored end of its log when it has no file, such as after gc removed it. A name that is no command of the run is `invalid_request` with `details.reason` `unknown_check`.
+    pub async fn check_log(
+        &self,
+        view: &CheckRunView,
+        check: &str,
+        query: &LogQuery,
+    ) -> Result<LogLines, ReviewError> {
+        query.check()?;
+        let named = |name: &Option<String>| match name {
+            None => check == "setup",
+            Some(name) => name == check,
+        };
+        let live = self.checks.run_output(view.run.id);
+        let stored = view.results.iter().find(|result| named(&result.check));
+        let (position, name) = match (stored, &live) {
+            (Some(result), _) => (result.position, result.check.clone()),
+            (None, Some(live)) => {
+                let found = (0_u32..)
+                    .zip(&live.commands)
+                    .find(|(_, name)| named(name))
+                    .map(|(position, name)| (position, name.clone()));
+                found.ok_or_else(|| unknown_check(view.run.id))?
+            }
+            (None, None) => return Err(unknown_check(view.run.id)),
+        };
+        let running = live
+            .as_ref()
+            .and_then(|live| live.running.as_ref())
+            .filter(|(at, _)| *at == position)
+            .map(|(_, output)| crate::support::lock(output).file());
+        let file = match (running, self.checks.logs()) {
+            (Some(bytes), _) => Some(bytes),
+            (None, Some(logs)) => logs::read_log(logs, view.run.id, position).await?,
+            (None, None) => None,
+        };
+        let whole = file.is_some();
+        let bytes = file
+            .or_else(|| stored.map(|result| result.log.clone()))
+            .unwrap_or_default();
+        Ok(LogLines {
+            check: name,
+            position,
+            whole,
+            selected: select_lines(&bytes, query),
+        })
     }
 
     /// The checks with flaky failures in the runs of the last `days` days, the most flaky first, then by name. `days` is 1 to [`FLAKY_DAYS_MAX`]; a window that reaches before the clock's start counts every run.
@@ -767,7 +821,11 @@ async fn view_of(
     let results = checks::list_results(&mut *conn, run.id, logs).await?;
     let flaky = checks::flaky_positions(&mut *conn, run.id).await?;
     let cancelled_by = cancelled_by(&mut *conn, &run).await?;
+    let running = (run.state == RunState::Running)
+        .then(|| runner.running_output(run.id))
+        .flatten();
     Ok(CheckRunView {
+        running,
         waiting_for_memory: runner.waiting_for_memory(run.id),
         waiting_for_check: runner.waiting_for_check(run.id),
         waiting_for_run_slot: runner.waiting_for_run_slot(run.id),
@@ -1345,6 +1403,21 @@ pub async fn recover_check_runs(
         }
     }
     Ok(ended)
+}
+
+fn unknown_check(run: CheckRunId) -> ReviewError {
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        format!("no command of check run {run} has that name"),
+    )
+    .with_details([
+        ("field", json!("check")),
+        ("reason", json!("unknown_check")),
+    ])
+    .with_hint(
+        "pass the name of a check of the run, or setup; get_check_run with detail full lists them",
+    )
+    .into()
 }
 
 pub(super) fn run_not_found(run: CheckRunId) -> ReviewError {

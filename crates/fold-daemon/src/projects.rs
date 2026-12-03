@@ -268,6 +268,9 @@ impl ProjectHandle {
             bus.subscribe(),
             cleanup_due.clone(),
         ));
+        let checks = CheckRunner::default()
+            .with_project(&row.slug)
+            .with_output(paths.root(), bus.clone());
         Ok(Self {
             slug: row.slug.clone(),
             name: row.name.clone(),
@@ -294,7 +297,7 @@ impl ProjectHandle {
             main_sessions: Arc::default(),
             push_task,
             workers,
-            checks: CheckRunner::default().with_project(&row.slug),
+            checks,
             auto_commit,
             workspace_cleanup,
             cleanup_due,
@@ -498,7 +501,9 @@ impl ProjectHandle {
     /// The handle with its check runs taking `permits`, the ones every project of the daemon shares.
     #[must_use]
     pub fn with_check_permits(mut self, permits: CheckPermits) -> Self {
-        self.checks = CheckRunner::new(permits).with_project(&self.slug);
+        self.checks = CheckRunner::new(permits)
+            .with_project(&self.slug)
+            .with_output(self.paths.root(), self.bus.clone());
         self
     }
 }

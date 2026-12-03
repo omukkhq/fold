@@ -157,6 +157,7 @@ fn all_equals_the_plans_event_types() {
         "worker.start_queued",
         "worker.queued_start_dropped",
         "checks.flaky",
+        "checks.output",
     ]);
     assert_eq!(declared, expected);
 }
@@ -206,7 +207,8 @@ fn parse_accepts_declared_names_and_refuses_the_rest() {
 }
 
 #[test]
-fn workspace_changed_presence_changed_worker_output_and_message_pushed_are_the_live_types() {
+fn workspace_changed_presence_changed_worker_output_message_pushed_and_checks_output_are_the_live_types()
+ {
     let live: Vec<_> = EventType::ALL.iter().filter(|t| t.is_live()).collect();
     assert_eq!(
         live,
@@ -214,9 +216,14 @@ fn workspace_changed_presence_changed_worker_output_and_message_pushed_are_the_l
             &types::WORKSPACE_CHANGED,
             &types::AGENT_PRESENCE_CHANGED,
             &types::WORKER_OUTPUT,
-            &types::MESSAGE_PUSHED
+            &types::MESSAGE_PUSHED,
+            &types::CHECKS_OUTPUT
         ]
     );
+    assert!(matches!(
+        NewEvent::new(types::CHECKS_OUTPUT, EventActor::fold()),
+        Err(EventError::LiveNotStored)
+    ));
 }
 
 #[test]

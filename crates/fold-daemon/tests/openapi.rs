@@ -284,6 +284,7 @@ fn document_declares_the_event_envelope() {
             ("agent_presence_changed", "PresenceChange"),
             ("worker_output", "WorkerOutput"),
             ("message_pushed", "MessagePushed"),
+            ("checks_output", "ChecksOutput"),
             ("snapshot", "Snapshot"),
         ]
         .map(|(kind, target)| (kind.to_owned(), target.to_owned()))
@@ -305,6 +306,13 @@ fn document_declares_the_event_envelope() {
     assert!(!declared.contains(types::AGENT_PRESENCE_CHANGED.as_str()));
     assert!(!declared.contains(types::WORKER_OUTPUT.as_str()));
     assert!(!declared.contains(types::MESSAGE_PUSHED.as_str()));
+    assert!(!declared.contains(types::CHECKS_OUTPUT.as_str()));
+    assert_eq!(
+        names(&schema(&doc, "ChecksOutput")["required"]),
+        ["run", "position", "name", "setup", "log_bytes", "running"]
+            .map(str::to_owned)
+            .into()
+    );
     assert_eq!(
         names(&schema(&doc, "MessagePushed")["required"]),
         ["message", "thread", "agent"].map(str::to_owned).into()

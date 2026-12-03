@@ -1,4 +1,4 @@
-use fold_core::{Actor, CheckRunId, FoldError};
+use fold_core::{Actor, CheckRunId, FoldError, codes};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
 use rmcp::schemars::JsonSchema;
@@ -10,7 +10,8 @@ use super::super::{full_detail, parse};
 use super::{id, task_id, version};
 use crate::services::reviews::ReviewService;
 use crate::services::reviews::checks::{
-    BUILD_SLOT, CancelTarget, CheckRunView, FLAKY_DAYS_DEFAULT, RUN_SLOT, Started, log_tail,
+    BUILD_SLOT, CancelTarget, CheckRunView, FLAKY_DAYS_DEFAULT, LogLines, LogQuery, RUN_SLOT,
+    Started, log_tail,
 };
 
 pub const RUN_CHECKS: &str = "run_checks";
@@ -45,6 +46,18 @@ pub struct GetCheckRunInput {
     /// full lists every command of the run, and gives each failed one the last 200 lines (at most 20000 characters) of its log. Leave it out for the short form: only the failed commands, each with the last 60 lines (at most 3000 characters) of its log, and not_shown, the number of the other commands.
     #[serde(default)]
     pub detail: Option<String>,
+    /// The command whose whole log to read, a check's name or setup, such as test. With it the result has log: the lines from, to and pattern select. Leave it out for no log lines.
+    #[serde(default)]
+    pub check: Option<String>,
+    /// The first line of check's log to read, from 1. Leave it out for line 1.
+    #[serde(default)]
+    pub from: Option<u64>,
+    /// The last line of check's log to read. Leave it out for 200 lines from from, or for the end of the log with a pattern.
+    #[serde(default)]
+    pub to: Option<u64>,
+    /// A literal text, not a regular expression, that each given line of check's log contains, case-sensitive, such as error[. The result gives the first 100 such lines from from to to and matches, their number.
+    #[serde(default)]
+    pub pattern: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -71,7 +84,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_CHECK_RUN,
-            "Read one check run: its stage, state and reason, and each command that failed with its outcome, exit code, duration, flaky true when a later run of the same check on the same tree passed, and the end of its log (the last 60 lines, at most 3000 characters), with not_shown counting the other commands; pass detail full for every command and the last 200 lines of each failed log. A running run with waiting_for memory holds its permit and waits until the machine has enough free memory to start its commands; with waiting_for check, it waits before the command of waiting_check until fewer runs than that check's max_parallel run it; with waiting_for run_slot, it waits at position (1 is next) until fewer runs of the project than [runs] max_parallel_runs of fold-checks.toml run; with waiting_for build_slot, a command waits for a slot of the machine's build gate, and its timeout starts once it has one.",
+            "Read one check run: its stage, state and reason, and each command that failed with its outcome, exit code, duration, flaky true when a later run of the same check on the same tree passed, and the end of its log (the last 60 lines, at most 3000 characters), with not_shown counting the other commands; pass detail full for every command and the last 200 lines of each failed log. A running run gives running: the command that runs now with the end of its output so far. Pass check (a check's name or setup) to read that command's whole log, also while it runs: up to 200 lines from from to to, or with pattern the lines that contain that literal text, each with its line number; fold keeps each log up to 4 MiB, the start and the end of a larger one, so the first error of a long log stays; whole false means the run has no log file of it any more, and the lines are those of the stored end. A running run with waiting_for memory holds its permit and waits until the machine has enough free memory to start its commands; with waiting_for check, it waits before the command of waiting_check until fewer runs than that check's max_parallel run it; with waiting_for run_slot, it waits at position (1 is next) until fewer runs of the project than [runs] max_parallel_runs of fold-checks.toml run; with waiting_for build_slot, a command waits for a slot of the machine's build gate, and its timeout starts once it has one.",
             schema_for_type::<GetCheckRunInput>(),
         ),
         Tool::new(
@@ -184,10 +197,34 @@ async fn get_check_run(
     } else {
         (SHORT_TAIL_LINES, SHORT_TAIL_CHARS)
     };
+    let query = LogQuery {
+        from: input.from,
+        to: input.to,
+        pattern: input.pattern,
+    };
+    if input.check.is_none() && query != LogQuery::default() {
+        return Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            "from, to and pattern read the log of one command",
+        )
+        .with_details([("field", json!("check"))])
+        .with_hint(
+            "pass check, the name of a check of the run or setup, with from, to or pattern",
+        ));
+    }
     let view = reviews
         .get_check_run(run, true)
         .await
         .map_err(from_review)?;
+    let log = match &input.check {
+        Some(check) => Some(
+            reviews
+                .check_log(&view, check, &query)
+                .await
+                .map_err(from_review)?,
+        ),
+        None => None,
+    };
     let mut value = run_json(&view);
     value["task"] = json!(view.run.task);
     value["workspace"] = json!(view.run.workspace);
@@ -221,7 +258,43 @@ async fn get_check_run(
             })
             .collect::<Vec<_>>()
     );
+    if let Some(running) = &view.running {
+        value["running"] = json!({
+            "name": running.check.as_deref().unwrap_or("setup"),
+            "position": running.position,
+            "log_tail": log_tail(&running.log, tail_lines, tail_chars),
+            "log_bytes": running.log_bytes,
+        });
+    }
+    if let Some(log) = &log {
+        value["log"] = log_json(log);
+    }
     Ok(value)
+}
+
+/// The lines of one log as `get_check_run` gives them: one text with a number before each line.
+fn log_json(log: &LogLines) -> Value {
+    let selected = &log.selected;
+    let lines: Vec<String> = selected
+        .lines
+        .iter()
+        .map(|(number, line)| format!("{number}: {line}"))
+        .collect();
+    let mut value = json!({
+        "name": log.check.as_deref().unwrap_or("setup"),
+        "total_lines": selected.total_lines,
+        "lines": lines.join("\n"),
+    });
+    if !log.whole {
+        value["whole"] = json!(false);
+    }
+    if let Some(matches) = selected.matches {
+        value["matches"] = json!(matches);
+    }
+    if selected.more {
+        value["more"] = json!(true);
+    }
+    value
 }
 
 /// One run as `get_proposal` lists it: compact, with the names of the commands that failed.

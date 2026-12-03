@@ -124,6 +124,29 @@ describe("isEventEnvelope", () => {
     }
   });
 
+  it("accepts a checks_output frame and refuses a malformed one", () => {
+    const output = {
+      kind: "checks_output",
+      run: "cr-4",
+      position: 1,
+      name: "test",
+      setup: false,
+      log_bytes: 12,
+      running: true,
+    };
+    expect(isEventEnvelope(output)).toBe(true);
+    for (const bad of [
+      { ...output, run: 4 },
+      { ...output, position: -1 },
+      { ...output, name: null },
+      { ...output, setup: "no" },
+      { ...output, log_bytes: 1.5 },
+      { ...output, running: undefined },
+    ]) {
+      expect(isEventEnvelope(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
   it("accepts a worker_output frame and refuses a malformed one", () => {
     expect(
       isEventEnvelope({

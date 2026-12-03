@@ -15,7 +15,7 @@ use super::service;
 use crate::daemon::AppState;
 pub use crate::live::CheckPurpose;
 use crate::services::reviews::checks::{
-    CancelTarget, CheckRunView, FLAKY_DAYS_DEFAULT, VersionRun,
+    CancelTarget, CheckRunView, FLAKY_DAYS_DEFAULT, LogLines, LogQuery, RunningOutput, VersionRun,
 };
 use fold_store::reviews::checks::FlakyCheck as FlakyCheckRow;
 
@@ -210,6 +210,88 @@ pub struct CheckRun {
     /// The public name of the actor that cancelled the run, such as `human:ana` or `daemon-lead`, for a run that ended with reason `cancelled`; null otherwise.
     #[schema(example = "human:ana")]
     pub cancelled_by: Option<String>,
+    /// The command that runs now with the end of its output so far, for a running run whose command runs. Absent otherwise. The live `checks.output` event tells when its output grew.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running: Option<RunningCheck>,
+    /// The lines of one command's log that the `check`, `from`, `to` and `pattern` parameters select. Absent without `check`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_lines: Option<CheckLogLines>,
+}
+
+/// The command that runs now in a running run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct RunningCheck {
+    /// The check's name, or `setup` for the setup command.
+    #[schema(example = "test")]
+    pub name: String,
+    pub setup: bool,
+    /// The command's place in the run, from 0: the place of its result once it ends.
+    pub position: u32,
+    /// The end of the output so far, as text, at most 64 KiB.
+    pub log: String,
+    /// The size of the output so far.
+    pub log_bytes: u64,
+}
+
+impl From<RunningOutput> for RunningCheck {
+    fn from(running: RunningOutput) -> Self {
+        Self {
+            setup: running.check.is_none(),
+            name: running.check.unwrap_or_else(|| "setup".to_owned()),
+            position: running.position,
+            log: String::from_utf8_lossy(&running.log).into_owned(),
+            log_bytes: running.log_bytes,
+        }
+    }
+}
+
+/// One line of a command's log with its number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CheckLogLine {
+    /// From 1.
+    pub number: u64,
+    /// The line without its line end; a line over 1000 characters is cut and ends with `…`.
+    pub text: String,
+}
+
+/// The lines of one command's log that a read selects: at most 200 lines of a range, or the first 100 lines of the range that contain the pattern, and at most 20000 characters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CheckLogLines {
+    /// The check's name, or `setup` for the setup command.
+    #[schema(example = "test")]
+    pub name: String,
+    pub setup: bool,
+    pub position: u32,
+    /// True when the lines come from the whole log: fold keeps up to 4 MiB of each command's output, its start and its end with one line between them that says how many bytes were cut. False when the run has no log file of the command any more and the lines are those of the stored end of the log.
+    pub whole: bool,
+    /// The number of lines of the log.
+    pub total_lines: u64,
+    pub lines: Vec<CheckLogLine>,
+    /// The number of lines of the range that contain the pattern; null without a pattern.
+    #[schema(required = true)]
+    pub matches: Option<u64>,
+    /// More lines of the range, or more matches, exist than the read gives: read on from the line after the last one.
+    pub more: bool,
+}
+
+impl From<LogLines> for CheckLogLines {
+    fn from(log: LogLines) -> Self {
+        Self {
+            setup: log.check.is_none(),
+            name: log.check.unwrap_or_else(|| "setup".to_owned()),
+            position: log.position,
+            whole: log.whole,
+            total_lines: log.selected.total_lines,
+            lines: log
+                .selected
+                .lines
+                .into_iter()
+                .map(|(number, text)| CheckLogLine { number, text })
+                .collect(),
+            matches: log.selected.matches,
+            more: log.selected.more,
+        }
+    }
 }
 
 impl From<CheckRunView> for CheckRun {
@@ -232,6 +314,8 @@ impl From<CheckRunView> for CheckRun {
                 .waiting_for_build_slot
                 .map(|since| since.as_millis()),
             cancelled_by: view.cancelled_by,
+            running: view.running.map(RunningCheck::from),
+            log_lines: None,
             results: view
                 .results
                 .into_iter()
@@ -252,7 +336,25 @@ impl From<CheckRunView> for CheckRun {
     }
 }
 
-/// One check run with the stored end of each command's output.
+/// The log lines of one command that a read of a check run asks for.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct CheckRunQuery {
+    /// The command whose log to read: a check's name or `setup`. Needed for `from`, `to` and `pattern`.
+    #[serde(default)]
+    pub check: Option<String>,
+    /// The first line, from 1; 1 when left out.
+    #[serde(default)]
+    pub from: Option<u64>,
+    /// The last line; when left out, 200 lines from `from`, or the end of the log with a pattern.
+    #[serde(default)]
+    pub to: Option<u64>,
+    /// A literal text, case-sensitive, that each given line contains; 1 to 200 characters.
+    #[serde(default)]
+    pub pattern: Option<String>,
+}
+
+/// One check run with the stored end of each command's output, the output so far of the command that runs, and with `check` the lines of that command's whole log that `from`, `to` and `pattern` select. The log of a running command is its output so far.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/check-runs/{id}",
@@ -260,10 +362,11 @@ impl From<CheckRunView> for CheckRun {
     params(
         ("slug" = String, Path, description = "The project slug"),
         ("id" = String, Path, description = "The check run id, such as cr-4"),
+        CheckRunQuery,
     ),
     responses(
         (status = 200, description = "The run", body = CheckRun),
-        (status = 400, description = "`invalid_id`", body = ErrorEnvelope),
+        (status = 400, description = "`invalid_id`; or `invalid_request`: `from`, `to` or `pattern` without `check`, a line 0, `to` before `from`, a pattern that is empty or over 200 characters, or `details.reason` `unknown_check` for a `check` that is no command of the run", body = ErrorEnvelope),
         (status = 404, description = "`check_run_not_found` or `project_not_found`", body = ErrorEnvelope),
         (status = 503, description = "The project failed to open", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
@@ -273,10 +376,28 @@ pub async fn get_check_run(
     State(state): State<AppState>,
     project: Project,
     Path((_slug, run)): Path<(String, String)>,
+    ApiQuery(query): ApiQuery<CheckRunQuery>,
 ) -> Result<Json<CheckRun>, ApiError> {
     let run: CheckRunId = id(&run)?;
-    let view = service(&state, &project).get_check_run(run, true).await?;
-    Ok(Json(view.into()))
+    let lines = LogQuery {
+        from: query.from,
+        to: query.to,
+        pattern: query.pattern,
+    };
+    if query.check.is_none() && lines != LogQuery::default() {
+        return Err(ApiError::invalid_request(
+            "from, to and pattern read the log of one command: give check too",
+        ));
+    }
+    let reviews = service(&state, &project);
+    let view = reviews.get_check_run(run, true).await?;
+    let log_lines = match &query.check {
+        Some(check) => Some(reviews.check_log(&view, check, &lines).await?),
+        None => None,
+    };
+    let mut body = CheckRun::from(view);
+    body.log_lines = log_lines.map(CheckLogLines::from);
+    Ok(Json(body))
 }
 
 /// The running check runs to cancel: give exactly one of `run`, `task` and `all`.

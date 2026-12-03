@@ -13,8 +13,13 @@ use tokio::process::Command;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 
+use super::logs::{
+    LOG_FILE_LIMIT, Notice, OUTPUT_TICK, Output, OutputSink, Outputs, Registered, RunOutput,
+    RunningOutput, write_log,
+};
 use super::memory::{self, MemorySource};
 use crate::services::agents::peers::{self, PeerWorker};
+use crate::services::events::EventBus;
 use crate::support::{confine_git, lock, remove_daemon_context};
 
 /// The end of a command's output that a result keeps. The end is where a failure shows.
@@ -44,6 +49,8 @@ pub struct RunLimits {
     pub timeout: Duration,
     pub kill_grace: Duration,
     pub log_limit: usize,
+    /// The most bytes of a command's log file; a larger output keeps its first and its last half.
+    pub file_limit: usize,
     /// How long a command may wait for a build gate slot; a check file's `[runs] build_slot_wait` replaces it.
     pub build_slot_wait: Duration,
 }
@@ -54,6 +61,7 @@ impl Default for RunLimits {
             timeout: CHECK_TIMEOUT,
             kill_grace: KILL_GRACE,
             log_limit: LOG_LIMIT,
+            file_limit: LOG_FILE_LIMIT,
             build_slot_wait: BUILD_SLOT_WAIT,
         }
     }
@@ -183,6 +191,10 @@ pub struct CheckRunner {
     setups: Arc<Mutex<HashMap<WorkspaceId, tokio::sync::watch::Receiver<bool>>>>,
     /// The project's places for runs under `[runs] max_parallel_runs`.
     slots: Arc<RunSlots>,
+    /// The commands of the running runs and the output of the one that runs, by run.
+    outputs: Outputs,
+    /// Where the log files and the `checks.output` events of the project's runs go; `None` keeps neither, as in a runner without a project.
+    sink: Option<OutputSink>,
 }
 
 type Cancels = Arc<Mutex<HashMap<CheckRunId, tokio::sync::oneshot::Sender<CancelRequest>>>>;
@@ -460,7 +472,47 @@ impl CheckRunner {
             cancels: Arc::default(),
             setups: Arc::default(),
             slots: Arc::default(),
+            outputs: Arc::default(),
+            sink: None,
         }
+    }
+
+    /// The runner that writes the log file of each command of a run under the project folder `root` and tells `bus` of new output of a running command.
+    #[must_use]
+    pub fn with_output(mut self, root: &Path, bus: EventBus) -> Self {
+        self.sink = Some(OutputSink {
+            logs: super::logs::logs_dir(root),
+            bus,
+        });
+        self
+    }
+
+    /// The folder of the log files of the project's runs; `None` for a runner that keeps none.
+    pub fn logs(&self) -> Option<&Path> {
+        self.sink.as_ref().map(|sink| sink.logs.as_path())
+    }
+
+    /// The command that runs in `run` and the end of its output so far, at most the log limit; `None` when no command of the run runs.
+    pub fn running_output(&self, run: CheckRunId) -> Option<RunningOutput> {
+        let outputs = lock(&self.outputs);
+        let entry = outputs.get(&run)?;
+        let (position, output) = entry.running.as_ref()?;
+        let output = lock(output);
+        Some(RunningOutput {
+            position: *position,
+            check: entry
+                .commands
+                .get(usize::try_from(*position).unwrap_or(usize::MAX))
+                .cloned()
+                .flatten(),
+            log: output.end(self.limits().log_limit),
+            log_bytes: output.total(),
+        })
+    }
+
+    /// The commands of the running run `run`, and the output so far of the one that runs.
+    pub(super) fn run_output(&self, run: CheckRunId) -> Option<RunOutput> {
+        lock(&self.outputs).get(&run).cloned()
     }
 
     /// Makes `run` one that a cancel reaches until the watch is dropped.
@@ -609,6 +661,8 @@ impl CheckRunner {
             run,
             limits: Arc::clone(&self.check_limits),
             waits: Arc::clone(&self.memory_waits),
+            outputs: Arc::clone(&self.outputs),
+            sink: self.sink.clone(),
         }
     }
 
@@ -683,6 +737,8 @@ pub struct RunGate {
     run: CheckRunId,
     limits: CheckLimits,
     waits: Waits,
+    outputs: Outputs,
+    sink: Option<OutputSink>,
 }
 
 impl RunGate {
@@ -713,6 +769,25 @@ impl RunGate {
             run: self.run,
         };
         permits.acquire_owned().await.ok()
+    }
+
+    /// The live `checks.output` events of the command at `position`, when the runner has a sink.
+    fn notice(&self, position: u32, check: Option<String>) -> Option<Notice> {
+        self.sink.as_ref().map(|sink| Notice {
+            bus: sink.bus.clone(),
+            run: self.run,
+            position,
+            check,
+            told: None,
+        })
+    }
+
+    /// Writes the log file of the command at `position` from `output`, when the runner has a sink.
+    async fn write_log(&self, position: u32, output: &Arc<Mutex<Output>>) {
+        if let Some(sink) = &self.sink {
+            let file = lock(output).file();
+            write_log(&sink.logs, self.run, position, file).await;
+        }
     }
 
     /// Shows the run as waiting for a build gate slot until the returned guard is dropped.
@@ -849,7 +924,11 @@ pub async fn run_gated_commands_for(
 ) -> Vec<CommandResult> {
     let mut results = Vec::with_capacity(specs.len());
     let mut stopped = false;
-    for spec in specs {
+    let registered = gate.map(|gate| {
+        let commands = specs.iter().map(|spec| spec.check.clone()).collect();
+        (gate, Registered::new(&gate.outputs, gate.run, commands))
+    });
+    for (position, spec) in (0_u32..).zip(specs) {
         let skipped = |outcome| CommandResult {
             check: spec.check.clone(),
             required: spec.required,
@@ -880,7 +959,16 @@ pub async fn run_gated_commands_for(
             build_slot_wait: spec.build_slot_wait.unwrap_or(limits.build_slot_wait),
             ..limits
         };
-        let ran = run_command(dir.to_path_buf(), &spec.run, own, owner, gate, clock).await;
+        let output = Arc::new(Mutex::new(Output::new(limits.file_limit, limits.log_limit)));
+        let mut notice = None;
+        if let Some((gate, registered)) = &registered {
+            registered.running(Some((position, Arc::clone(&output))));
+            notice = gate.notice(position, spec.check.clone());
+        }
+        let ran = tokio::select! {
+            ran = run_command(dir.to_path_buf(), &spec.run, own, owner, gate, clock, &output) => ran,
+            never = tell_growth(notice.as_mut(), &output) => match never {},
+        };
         drop(limit);
         let duration_ms = clock
             .now()
@@ -888,14 +976,25 @@ pub async fn run_gated_commands_for(
             .saturating_sub(started.as_millis())
             .try_into()
             .unwrap_or(0);
+        if let Some((gate, registered)) = &registered {
+            gate.write_log(position, &output).await;
+            registered.running(None);
+        }
+        let (log, log_bytes) = {
+            let output = lock(&output);
+            (output.end(limits.log_limit), output.total())
+        };
+        if let Some(notice) = notice.as_mut() {
+            notice.ended(log_bytes);
+        }
         let result = CommandResult {
             check: spec.check.clone(),
             required: spec.required,
             outcome: ran.outcome,
             exit_code: ran.exit_code,
             duration_ms,
-            log: ran.log,
-            log_bytes: ran.log_bytes,
+            log,
+            log_bytes,
             fault: ran.fault,
             killed: ran.killed,
             no_build_slot: ran.no_build_slot,
@@ -911,42 +1010,12 @@ pub async fn run_gated_commands_for(
 struct Ran {
     outcome: Outcome,
     exit_code: Option<i32>,
-    log: Vec<u8>,
-    log_bytes: u64,
     fault: bool,
     killed: Option<i32>,
     no_build_slot: bool,
 }
 
-/// The end of a stream of output, at most `limit` bytes, and the size of the whole.
-#[derive(Debug)]
-struct Tail {
-    bytes: Vec<u8>,
-    total: u64,
-    limit: usize,
-}
-
-impl Tail {
-    fn push(&mut self, chunk: &[u8]) {
-        self.total = self.total.saturating_add(chunk.len() as u64);
-        self.bytes.extend_from_slice(chunk);
-        // Trimmed only once the buffer holds twice the limit, so a long output is not moved on every chunk.
-        if self.bytes.len() > self.limit.saturating_mul(2) {
-            let cut = self.bytes.len() - self.limit;
-            self.bytes.drain(..cut);
-        }
-    }
-
-    fn finish(mut self) -> (Vec<u8>, u64) {
-        if self.bytes.len() > self.limit {
-            let cut = self.bytes.len() - self.limit;
-            self.bytes.drain(..cut);
-        }
-        (self.bytes, self.total)
-    }
-}
-
-async fn read_into(mut stream: impl AsyncRead + Unpin, tail: Arc<Mutex<Tail>>) {
+async fn read_into(mut stream: impl AsyncRead + Unpin, tail: Arc<Mutex<Output>>) {
     let mut chunk = vec![0_u8; 8192];
     while let Ok(read) = stream.read(&mut chunk).await {
         if read == 0 {
@@ -977,7 +1046,7 @@ fn gate_line(line: &[u8]) -> Option<GateSeen> {
 /// [`read_into`] of stderr that also tells `seen` of the build gate's lines. Once the slot is taken, the lines are no longer read.
 async fn read_stderr(
     mut stream: impl AsyncRead + Unpin,
-    tail: Arc<Mutex<Tail>>,
+    tail: Arc<Mutex<Output>>,
     seen: watch::Sender<GateSeen>,
 ) {
     let mut chunk = vec![0_u8; 8192];
@@ -1020,11 +1089,28 @@ async fn read_stderr(
     }
 }
 
-fn note(tail: &Arc<Mutex<Tail>>, text: &str) {
+fn note(tail: &Arc<Mutex<Output>>, text: &str) {
     lock(tail).push(text.as_bytes());
 }
 
-/// Runs one command until it exits or runs out of time. Its timeout counts from its start, or from the build gate's [`BUILD_SLOT_MARKER`] when its stderr writes one; while the gate says it waits for a slot, the build slot wait from the command's start replaces the timeout, and a command stopped at it ends with `no_build_slot`.
+/// Tells `notice` of the size of `output` at most once each [`OUTPUT_TICK`], when the size changed, until it is dropped; it never ends.
+async fn tell_growth(
+    notice: Option<&mut Notice>,
+    output: &Arc<Mutex<Output>>,
+) -> std::convert::Infallible {
+    let Some(notice) = notice else {
+        return std::future::pending().await;
+    };
+    let mut ticks = tokio::time::interval(OUTPUT_TICK);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let total = lock(output).total();
+        notice.tell(total);
+    }
+}
+
+/// Runs one command until it exits or runs out of time, with its output going to `tail`. Its timeout counts from its start, or from the build gate's [`BUILD_SLOT_MARKER`] when its stderr writes one; while the gate says it waits for a slot, the build slot wait from the command's start replaces the timeout, and a command stopped at it ends with `no_build_slot`.
 async fn run_command(
     dir: PathBuf,
     run: &str,
@@ -1032,26 +1118,19 @@ async fn run_command(
     owner: &PeerWorker,
     gate: Option<&RunGate>,
     clock: &dyn Clock,
+    tail: &Arc<Mutex<Output>>,
 ) -> Ran {
-    let tail = Arc::new(Mutex::new(Tail {
-        bytes: Vec::new(),
-        total: 0,
-        limit: limits.log_limit,
-    }));
     let mut command = shell(&dir, run);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             note(
-                &tail,
+                tail,
                 &format!("fold could not start the command: {}\n", error.kind()),
             );
-            let (log, log_bytes) = finish(tail);
             return Ran {
                 outcome: Outcome::Failed,
                 exit_code: None,
-                log,
-                log_bytes,
                 fault: true,
                 killed: None,
                 no_build_slot: false,
@@ -1068,11 +1147,11 @@ async fn run_command(
     let guard = GroupKill(group);
     let mut readers = JoinSet::new();
     if let Some(stdout) = child.stdout.take() {
-        readers.spawn(read_into(stdout, Arc::clone(&tail)));
+        readers.spawn(read_into(stdout, Arc::clone(tail)));
     }
     let (seen, mut gate_seen) = watch::channel(GateSeen::Nothing);
     if let Some(stderr) = child.stderr.take() {
-        readers.spawn(read_stderr(stderr, Arc::clone(&tail), seen));
+        readers.spawn(read_stderr(stderr, Arc::clone(tail), seen));
     }
     let started = tokio::time::Instant::now();
     let mut deadline = started + limits.timeout;
@@ -1115,13 +1194,13 @@ async fn run_command(
             };
             let killed = killed_by_signal(status);
             if let Some(signal) = killed {
-                note(&tail, &killed_note(signal));
+                note(tail, &killed_note(signal));
             }
             (outcome, status.code(), false, killed, false)
         }
         Ok(Err(error)) => {
             note(
-                &tail,
+                tail,
                 &format!("\nfold could not wait for the command: {}\n", error.kind()),
             );
             (Outcome::Failed, None, true, None, false)
@@ -1147,7 +1226,7 @@ async fn run_command(
                     limits.timeout.as_secs()
                 )
             };
-            note(&tail, &text);
+            note(tail, &text);
             (Outcome::TimedOut, None, false, None, no_build_slot)
         }
     };
@@ -1159,12 +1238,9 @@ async fn run_command(
     if drained.is_err() {
         readers.abort_all();
     }
-    let (log, log_bytes) = finish(tail);
     Ran {
         outcome,
         exit_code,
-        log,
-        log_bytes,
         fault,
         killed,
         no_build_slot,
@@ -1246,21 +1322,11 @@ fn shell(dir: &Path, run: &str) -> Command {
     command
 }
 
-fn finish(tail: Arc<Mutex<Tail>>) -> (Vec<u8>, u64) {
-    let tail = std::mem::replace(
-        &mut *lock(&tail),
-        Tail {
-            bytes: Vec::new(),
-            total: 0,
-            limit: 0,
-        },
-    );
-    tail.finish()
-}
-
 #[cfg(test)]
 mod tests {
     use fold_core::ManualClock;
+
+    use super::super::logs::log_file;
 
     use crate::support::{SERVICE_ENV, SESSION_ENV};
 
@@ -1348,6 +1414,7 @@ mod tests {
             timeout: Duration::from_secs(20),
             kill_grace: Duration::from_millis(200),
             log_limit: 1024,
+            file_limit: LOG_FILE_LIMIT,
             build_slot_wait: Duration::from_secs(20),
         }
     }
@@ -1658,6 +1725,93 @@ mod tests {
         assert_eq!(log.len(), 1024);
         assert!(log.ends_with(b"20000\nthe-end\n"));
         assert!(results[0].log_bytes > 100_000);
+    }
+
+    #[tokio::test]
+    async fn a_gated_run_shows_its_running_output_tells_the_bus_and_writes_a_log_per_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let bus = EventBus::new();
+        let mut events = bus.subscribe();
+        let runner = CheckRunner::new(CheckPermits::new(1)).with_output(root.path(), bus);
+        let gate = runner.gate(run(7));
+        let go = dir.path().join("go");
+        let waits = format!(
+            "echo started; until [ -e '{}' ]; do sleep 0.05; done; echo done",
+            go.display()
+        );
+        let mut skipped = spec("skipped", "echo never");
+        skipped.runs = false;
+        let specs = vec![spec("first", "echo one"), spec("second", &waits), skipped];
+        let limits = RunLimits {
+            file_limit: 64,
+            ..quick()
+        };
+        let clock = clock();
+        let commands = run_gated_commands(&gate, dir.path(), specs, limits, &clock);
+        let watch = async {
+            let shown = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    if let Some(running) = runner
+                        .running_output(run(7))
+                        .filter(|running| running.log == b"started\n")
+                    {
+                        return running;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(shown.position, 1);
+            assert_eq!(shown.check.as_deref(), Some("second"));
+            let first = runner.logs().map(|logs| log_file(logs, run(7), 0)).unwrap();
+            assert_eq!(std::fs::read(first).unwrap(), b"one\n");
+            std::fs::write(&go, "").unwrap();
+        };
+        let (results, ()) = tokio::join!(commands, watch);
+        assert_eq!(results.len(), 3);
+        assert!(runner.running_output(run(7)).is_none());
+        assert!(runner.run_output(run(7)).is_none());
+        let logs = runner.logs().unwrap();
+        assert_eq!(
+            std::fs::read(log_file(logs, run(7), 1)).unwrap(),
+            b"started\ndone\n"
+        );
+        assert!(!log_file(logs, run(7), 2).exists());
+        let mut told = Vec::new();
+        while let Ok(message) = events.try_recv() {
+            if let crate::services::events::BusMessage::Live(event) = message {
+                assert_eq!(event.event_type, fold_core::events::types::CHECKS_OUTPUT);
+                told.push(event.data.clone());
+            }
+        }
+        let ends: Vec<_> = told
+            .iter()
+            .filter(|data| data["running"] == false)
+            .collect();
+        assert_eq!(ends.len(), 2, "{told:?}");
+        assert_eq!(ends[1]["name"], "second");
+        assert_eq!(ends[1]["log_bytes"], 13);
+        assert!(told.iter().all(|data| data.get("text").is_none()));
+        assert!(told.len() < 20, "throttled: {told:?}");
+    }
+
+    #[tokio::test]
+    async fn a_run_without_a_gate_or_a_sink_keeps_no_log_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = CheckRunner::new(CheckPermits::new(1));
+        let gate = runner.gate(run(8));
+        let results = run_gated_commands(
+            &gate,
+            dir.path(),
+            vec![spec("a", "echo a")],
+            quick(),
+            &clock(),
+        )
+        .await;
+        assert_eq!(results[0].log, b"a\n");
+        assert!(runner.logs().is_none());
     }
 
     #[tokio::test]

@@ -779,6 +779,9 @@ export function applyEvent(
     });
     return;
   }
+  if (event.kind === "checks_output") {
+    return;
+  }
   const durable: DurableEvent = {
     seq: event.seq,
     type: event.type,

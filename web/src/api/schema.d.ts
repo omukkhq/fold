@@ -406,7 +406,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One check run with the stored end of each command's output. */
+        /** One check run with the stored end of each command's output, the output so far of the command that runs, and with `check` the lines of that command's whole log that `from`, `to` and `pattern` select. The log of a running command is its output so far. */
         get: operations["get_check_run"];
         put?: never;
         post?: never;
@@ -2541,6 +2541,42 @@ export interface components {
             /** @description Each path of the open changes once, in path order. */
             files: components["schemas"]["SharedFileView"][];
         };
+        /** @description One line of a command's log with its number. */
+        CheckLogLine: {
+            /**
+             * Format: int64
+             * @description From 1.
+             */
+            number: number;
+            /** @description The line without its line end; a line over 1000 characters is cut and ends with `…`. */
+            text: string;
+        };
+        /** @description The lines of one command's log that a read selects: at most 200 lines of a range, or the first 100 lines of the range that contain the pattern, and at most 20000 characters. */
+        CheckLogLines: {
+            lines: components["schemas"]["CheckLogLine"][];
+            /**
+             * Format: int64
+             * @description The number of lines of the range that contain the pattern; null without a pattern.
+             */
+            matches: number | null;
+            /** @description More lines of the range, or more matches, exist than the read gives: read on from the line after the last one. */
+            more: boolean;
+            /**
+             * @description The check's name, or `setup` for the setup command.
+             * @example test
+             */
+            name: string;
+            /** Format: int32 */
+            position: number;
+            setup: boolean;
+            /**
+             * Format: int64
+             * @description The number of lines of the log.
+             */
+            total_lines: number;
+            /** @description True when the lines come from the whole log: fold keeps up to 4 MiB of each command's output, its start and its end with one line between them that says how many bytes were cut. False when the run has no log file of the command any more and the lines are those of the stored end of the log. */
+            whole: boolean;
+        };
         /**
          * @description What one command did.
          * @enum {string}
@@ -2601,10 +2637,12 @@ export interface components {
             finished_at: number | null;
             /** @example cr-4 */
             id: string;
+            log_lines?: components["schemas"]["CheckLogLines"] | null;
             purpose: components["schemas"]["CheckPurpose"];
             reason: components["schemas"]["CheckRunReason"] | null;
             /** @description In run order: the setup first, then each check of the stage. */
             results: components["schemas"]["CheckResult"][];
+            running?: components["schemas"]["RunningCheck"] | null;
             stage: components["schemas"]["CheckStage"];
             state: components["schemas"]["CheckRunState"];
             /** @example T-12 */
@@ -2721,6 +2759,29 @@ export interface components {
             /** @example ck-88 */
             id: string;
             label: string | null;
+        };
+        /** @description A notice that the output of a check run's command grew, sent at most once a second while the command runs and once at its end: ids, the command's place and the output's size, never its text. Read the output with the run's route. It is the `data` of the live `checks.output` event. */
+        ChecksOutput: {
+            /**
+             * Format: int64
+             * @description The size of the output so far.
+             */
+            log_bytes: number;
+            /**
+             * @description The check's name, or `setup` for the setup command.
+             * @example test
+             */
+            name: string;
+            /**
+             * Format: int32
+             * @description The command's place in the run, from 0.
+             */
+            position: number;
+            /** @example cr-4 */
+            run: string;
+            /** @description False in the notice of the command's end. */
+            running: boolean;
+            setup: boolean;
         };
         /** @enum {string} */
         ClaimKind: "implementation";
@@ -3286,7 +3347,7 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorBody"];
         };
-        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, or the snapshot sent after a replay. */
+        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, or the snapshot sent after a replay. */
         EventEnvelope: (components["schemas"]["DurableEvent"] & {
             /** @enum {string} */
             kind: "event";
@@ -3302,6 +3363,9 @@ export interface components {
         }) | (components["schemas"]["MessagePushed"] & {
             /** @enum {string} */
             kind: "message_pushed";
+        }) | (components["schemas"]["ChecksOutput"] & {
+            /** @enum {string} */
+            kind: "checks_output";
         }) | (components["schemas"]["Snapshot"] & {
             /** @enum {string} */
             kind: "snapshot";
@@ -5701,6 +5765,27 @@ export interface components {
              */
             model: string | null;
             role: components["schemas"]["WorkerRole"];
+        };
+        /** @description The command that runs now in a running run. */
+        RunningCheck: {
+            /** @description The end of the output so far, as text, at most 64 KiB. */
+            log: string;
+            /**
+             * Format: int64
+             * @description The size of the output so far.
+             */
+            log_bytes: number;
+            /**
+             * @description The check's name, or `setup` for the setup command.
+             * @example test
+             */
+            name: string;
+            /**
+             * Format: int32
+             * @description The command's place in the run, from 0: the place of its result once it ends.
+             */
+            position: number;
+            setup: boolean;
         };
         /** @description The note a send-back gives the task worker of the task. */
         SendBackBody: {
@@ -8900,7 +8985,16 @@ export interface operations {
     };
     get_check_run: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The command whose log to read: a check's name or `setup`. Needed for `from`, `to` and `pattern`. */
+                check?: string;
+                /** @description The first line, from 1; 1 when left out. */
+                from?: number;
+                /** @description The last line; when left out, 200 lines from `from`, or the end of the log with a pattern. */
+                to?: number;
+                /** @description A literal text, case-sensitive, that each given line contains; 1 to 200 characters. */
+                pattern?: string;
+            };
             header?: never;
             path: {
                 /** @description The project slug */
@@ -8921,7 +9015,7 @@ export interface operations {
                     "application/json": components["schemas"]["CheckRun"];
                 };
             };
-            /** @description `invalid_id` */
+            /** @description `invalid_id`; or `invalid_request`: `from`, `to` or `pattern` without `check`, a line 0, `to` before `from`, a pattern that is empty or over 200 characters, or `details.reason` `unknown_check` for a `check` that is no command of the run */
             400: {
                 headers: {
                     [name: string]: unknown;
