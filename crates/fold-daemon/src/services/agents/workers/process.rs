@@ -72,6 +72,8 @@ pub struct Launcher {
     pub tools: BTreeMap<String, String>,
     /// The folder of the host's Claude accounts, whose token a worker of a project that names an account starts with; `None` knows no account, so such a worker cannot start.
     pub accounts: Option<PathBuf>,
+    /// The `nice` increment over the daemon's priority that every worker process starts with; the daemon's start sets it from the host's [`crate::services::reviews::checks::CheckSettings::nice`].
+    pub nice: u8,
 }
 
 impl Default for Launcher {
@@ -83,6 +85,7 @@ impl Default for Launcher {
             fingerprints: BTreeMap::new(),
             tools: BTreeMap::new(),
             accounts: None,
+            nice: crate::services::reviews::checks::DEFAULT_NICE,
         }
     }
 }

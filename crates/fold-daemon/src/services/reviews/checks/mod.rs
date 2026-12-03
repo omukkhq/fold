@@ -48,9 +48,9 @@ pub use logs::{
 pub(crate) use runner::HeldRequest;
 pub(super) use runner::{CancelRequest, CancelWatch};
 pub use runner::{
-    CheckPermits, CheckRunner, CheckSettings, CommandResult, CommandSpec, LOG_LIMIT, MEMORY_TICK,
-    RunGate, RunLimits, SlotTicket, commands, run_commands, run_commands_for, run_gated_commands,
-    run_gated_commands_for,
+    CheckPermits, CheckRunner, CheckSettings, CommandResult, CommandSpec, DEFAULT_NICE, LOG_LIMIT,
+    MEMORY_TICK, RunGate, RunLimits, SlotTicket, commands, run_commands, run_commands_for,
+    run_gated_commands, run_gated_commands_for,
 };
 pub use setup::SetupState;
 
@@ -493,7 +493,10 @@ impl ReviewService {
         let commands = async {
             ticket.ready().await;
             self.checks.setup_finished(workspace).await;
-            let permit = self.checks.start_permit(run.id, &*self.clock).await;
+            let permit = self
+                .checks
+                .start_permit(run.id, run.stage, &*self.clock)
+                .await;
             let dir = self.workspaces.workspace_dir(&row);
             let owner = self
                 .checks

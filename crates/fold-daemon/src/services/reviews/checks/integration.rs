@@ -174,7 +174,10 @@ impl ReviewService {
         let held = lock.lock().await;
         // An integration holds the integration mutex, so it counts against `[runs] max_parallel_runs` but never waits for a place.
         let slot = self.checks.slot_ticket(None);
-        let permit = self.checks.start_permit(run.id, &*self.clock).await;
+        let permit = self
+            .checks
+            .start_permit(run.id, run.stage, &*self.clock)
+            .await;
         let fault = Verdict {
             state: RunState::Stopped,
             reason: Some(RunReason::FoldFailed),

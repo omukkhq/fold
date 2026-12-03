@@ -121,6 +121,65 @@ fn toplevel(
         .unwrap()
 }
 
+/// The `nice` value of the first process of a lead that a daemon with the launcher's `nice` increment `nice` starts.
+async fn lead_niceness(nice: u8) -> i32 {
+    let mut fake = FakeClaude::new("result");
+    fake.launcher.nice = nice;
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    areas(&harness).await;
+    let lead = start_lead(&mut harness, "web").await;
+    let run = until_runs(&fake, &lead, 1, 2).await.remove(0);
+    fake.nice_of(&run)
+}
+
+#[tokio::test]
+async fn a_worker_process_starts_its_nice_steps_below_the_daemon_and_nice_0_changes_nothing() {
+    let own = rustix::process::getpriority_process(None).unwrap();
+    assert_eq!(lead_niceness(6).await, (own + 6).min(19));
+    assert_eq!(lead_niceness(0).await, own);
+    assert_eq!(rustix::process::getpriority_process(None).unwrap(), own);
+}
+
+#[tokio::test]
+async fn the_daemon_starts_its_workers_with_the_hosts_nice_increment() {
+    use fold_daemon::daemon::StartedBy;
+    use fold_daemon::projects::FolderFiles;
+    use fold_daemon::services::agents::environment::WorkerEnvironment;
+    use fold_daemon::services::projects::DEFAULT_SESSION_LIFETIME;
+    use fold_daemon::services::reviews::checks::CheckSettings;
+    use fold_daemon::{Daemon, DaemonConfig};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let config = DaemonConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        socket: dir.path().join("run").join("fold.sock"),
+        data_dir: dir.path().join("data"),
+        runtime_dir: dir.path().join("run"),
+        web_dir: None,
+        session_lifetime: DEFAULT_SESSION_LIFETIME,
+    };
+    let daemon = Daemon::start_with_checks(
+        config,
+        Arc::new(fold_core::ManualClock::new()),
+        Launcher {
+            nice: 2,
+            ..Launcher::default()
+        },
+        WorkerEnvironment::default(),
+        StartedBy::Hand,
+        FolderFiles::default(),
+        CheckSettings {
+            nice: 4,
+            ..CheckSettings::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(daemon.state().projects.launcher().nice, 4);
+    daemon.shutdown().await;
+}
+
 #[tokio::test]
 async fn git_in_a_workspace_with_a_workers_environment_never_reaches_the_project_repository() {
     let mut fake = FakeClaude::new("result");

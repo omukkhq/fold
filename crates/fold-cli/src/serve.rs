@@ -100,6 +100,7 @@ fn check_settings(file: &FileConfig) -> Result<CheckSettings, ServeError> {
     Ok(CheckSettings {
         max_runs: file.check_runs,
         memory_floor,
+        ..CheckSettings::default()
     })
 }
 
@@ -546,7 +547,8 @@ mod tests {
             check_settings(&FileConfig::default()).unwrap(),
             CheckSettings {
                 max_runs: None,
-                memory_floor: None
+                memory_floor: None,
+                ..CheckSettings::default()
             }
         );
     }

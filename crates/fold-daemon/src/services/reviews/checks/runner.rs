@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fold_core::layout::{AGENT_ENV, AGENT_TAGS_ENV};
-use fold_core::reviews::checks::{BUILD_SLOT_WAIT, CHECK_TIMEOUT, ChecksFile, Outcome, Planned};
+use fold_core::reviews::checks::{
+    BUILD_SLOT_WAIT, CHECK_TIMEOUT, ChecksFile, Outcome, Planned, Stage,
+};
 use fold_core::{AgentName, CheckRunId, Clock, Timestamp, WorkspaceId};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
@@ -20,7 +22,10 @@ use super::logs::{
 use super::memory::{self, MemorySource};
 use crate::services::agents::peers::{self, PeerWorker};
 use crate::services::events::EventBus;
-use crate::support::{confine_git, lock, remove_daemon_context};
+use crate::support::{confine_git, lock, lower_priority, remove_daemon_context};
+
+/// How much lower than the daemon's own priority fold starts check and worker processes by default: the `nice` increment, so a full machine still answers the daemon and the person.
+pub const DEFAULT_NICE: u8 = 10;
 
 /// The end of a command's output that a result keeps. The end is where a failure shows.
 pub const LOG_LIMIT: usize = 64 * 1024;
@@ -53,6 +58,8 @@ pub struct RunLimits {
     pub file_limit: usize,
     /// How long a command may wait for a build gate slot; a check file's `[runs] build_slot_wait` replaces it.
     pub build_slot_wait: Duration,
+    /// The `nice` increment of the command's process over the daemon's own; 0 keeps the daemon's priority.
+    pub nice: u8,
 }
 
 impl Default for RunLimits {
@@ -63,17 +70,30 @@ impl Default for RunLimits {
             log_limit: LOG_LIMIT,
             file_limit: LOG_FILE_LIMIT,
             build_slot_wait: BUILD_SLOT_WAIT,
+            nice: DEFAULT_NICE,
         }
     }
 }
 
-/// The host's settings of check runs, the same for every project the daemon opens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The host's settings of check runs and of the processes fold starts, the same for every project the daemon opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckSettings {
     /// The most runs at once on the machine; `None` is half the processors the daemon may use.
     pub max_runs: Option<NonZeroUsize>,
     /// The free memory in bytes a run waits for before its commands start; `None` is the larger of 4 GiB and 10% of the total.
     pub memory_floor: Option<u64>,
+    /// The `nice` increment over the daemon's own priority that every check command and worker process starts with, at most up to the lowest priority, 19; 0 starts them at the daemon's priority. The daemon keeps its own.
+    pub nice: u8,
+}
+
+impl Default for CheckSettings {
+    fn default() -> Self {
+        Self {
+            max_runs: None,
+            memory_floor: None,
+            nice: DEFAULT_NICE,
+        }
+    }
 }
 
 /// How often a run that waits for free memory reads the machine's memory again.
@@ -98,23 +118,28 @@ impl std::fmt::Debug for MemoryGate {
     }
 }
 
-/// How many runs of checks may go at the same time on this machine, and the free memory each waits for. Every project the daemon opens shares one set, so a machine with many projects never runs more test suites at once than the host allows.
+/// How many runs of checks may go at the same time on this machine, and the free memory each waits for. Every project the daemon opens shares one set, so a machine with many projects never runs more test suites at once than the host allows. A waiting integration run gets the next permit before every waiting proposal run, as in [`RunSlots`].
 #[derive(Debug, Clone)]
 pub struct CheckPermits {
-    runs: Arc<Semaphore>,
+    runs: Arc<RunSlots>,
+    count: NonZeroUsize,
     memory: MemoryGate,
+    /// The `nice` increment of every command of the runs; see [`CheckSettings::nice`].
+    nice: u8,
 }
 
 impl CheckPermits {
-    /// At least one run, with no memory gate.
+    /// At least one run, with no memory gate and the default `nice` increment.
     pub fn new(runs: usize) -> Self {
         Self {
-            runs: Arc::new(Semaphore::new(runs.max(1))),
+            runs: Arc::default(),
+            count: NonZeroUsize::new(runs).unwrap_or(NonZeroUsize::MIN),
             memory: MemoryGate {
                 source: None,
                 floor: None,
                 tick: MEMORY_TICK,
             },
+            nice: DEFAULT_NICE,
         }
     }
 
@@ -126,7 +151,15 @@ impl CheckPermits {
         let mut permits = Self::new(runs);
         permits.memory.source = memory::system_source();
         permits.memory.floor = settings.memory_floor;
+        permits.nice = settings.nice;
         permits
+    }
+
+    /// The permits with the `nice` increment `nice` for every command of the runs.
+    #[must_use]
+    pub fn with_nice(mut self, nice: u8) -> Self {
+        self.nice = nice;
+        self
     }
 
     /// The permits with the memory gate reading `source`, waiting for `floor` and reading again every `tick`.
@@ -145,13 +178,23 @@ impl CheckPermits {
         self
     }
 
-    /// How many runs may go at once while none goes.
+    /// How many more runs may go at once now.
     pub fn available(&self) -> usize {
-        self.runs.available_permits()
+        self.count.get().saturating_sub(self.runs.holding())
     }
 
-    pub(crate) async fn acquire(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.runs).acquire_owned().await.ok()
+    /// A permit for a run of `stage`, once fewer runs than the host allows hold one and no run before it waits: an integration run waits only behind the integration runs that asked before it.
+    pub(crate) async fn acquire_for(&self, stage: Stage) -> SlotTicket {
+        let ticket = self
+            .runs
+            .ticket_for(Some(self.count), stage == Stage::Integration);
+        ticket.ready().await;
+        ticket
+    }
+
+    /// [`CheckPermits::acquire_for`] of a proposal-stage run, such as a folder's setup.
+    pub(crate) async fn acquire(&self) -> SlotTicket {
+        self.acquire_for(Stage::Proposal).await
     }
 }
 
@@ -260,7 +303,7 @@ impl Drop for SetupRunning {
     }
 }
 
-/// The places of a project's runs under `[runs] max_parallel_runs`. Every run that holds a place counts, with or without a limit of its own; a run with a limit waits in the order it asked until fewer runs than its limit hold one, and a run without one takes its place at once, so a file without `[runs]` changes nothing.
+/// The places of runs under a limit: of a project's runs under `[runs] max_parallel_runs`, and of the machine's runs under [`CheckPermits`]. Every run that holds a place counts, with or without a limit of its own; a run with a limit waits until fewer runs than its limit hold one, and a run without one takes its place at once, so a file without `[runs]` changes nothing. Waiting runs are served in the order they asked, except that a waiting integration run goes before every waiting proposal run: an integration holds the project's integration lock while it waits, so every later integration of the project waits with it.
 #[derive(Debug, Default)]
 pub struct RunSlots {
     state: Mutex<SlotState>,
@@ -274,8 +317,8 @@ struct SlotState {
     holding: usize,
     /// The tickets that hold a place.
     granted: std::collections::HashSet<u64>,
-    /// The tickets that wait, in the order they asked, each with its limit.
-    queue: std::collections::VecDeque<(u64, NonZeroUsize)>,
+    /// The tickets that wait, each with its limit and whether it is an integration's: the integrations in the order they asked, then the others in the order they asked.
+    queue: std::collections::VecDeque<(u64, NonZeroUsize, bool)>,
     /// The ticket of each run that has one.
     runs: HashMap<CheckRunId, u64>,
 }
@@ -284,7 +327,7 @@ impl SlotState {
     /// Gives a place to each ticket at the front of the queue while fewer runs than its limit hold one.
     fn grant(&mut self) -> bool {
         let mut moved = false;
-        while let Some((number, limit)) = self.queue.front().copied() {
+        while let Some((number, limit, _)) = self.queue.front().copied() {
             if self.holding >= limit.get() {
                 break;
             }
@@ -299,14 +342,23 @@ impl SlotState {
     fn position(&self, number: u64) -> Option<usize> {
         self.queue
             .iter()
-            .position(|(waiting, _)| *waiting == number)
+            .position(|(waiting, _, _)| *waiting == number)
             .map(|index| index + 1)
     }
 }
 
 impl RunSlots {
-    /// A ticket for a run under `limit`, which holds a place at once when the run has no limit or fewer runs than its limit hold one and none waits before it.
+    /// A ticket for a proposal-stage run under `limit`; see [`RunSlots::ticket_for`].
     pub fn ticket(self: &Arc<Self>, limit: Option<NonZeroUsize>) -> SlotTicket {
+        self.ticket_for(limit, false)
+    }
+
+    /// A ticket for a run under `limit`, which holds a place at once when the run has no limit or fewer runs than its limit hold one and none waits before it. An `integration` ticket waits before every waiting ticket that is not one, behind the integration tickets that asked before it.
+    pub fn ticket_for(
+        self: &Arc<Self>,
+        limit: Option<NonZeroUsize>,
+        integration: bool,
+    ) -> SlotTicket {
         let mut state = lock(&self.state);
         let number = state.next;
         state.next += 1;
@@ -316,7 +368,16 @@ impl RunSlots {
                 state.granted.insert(number);
             }
             Some(limit) => {
-                state.queue.push_back((number, limit));
+                let at = if integration {
+                    state
+                        .queue
+                        .iter()
+                        .rposition(|(_, _, first)| *first)
+                        .map_or(0, |last| last + 1)
+                } else {
+                    state.queue.len()
+                };
+                state.queue.insert(at, (number, limit, integration));
                 state.grant();
             }
         }
@@ -335,13 +396,18 @@ impl RunSlots {
             .and_then(|number| state.position(*number))
     }
 
+    /// How many runs hold a place.
+    fn holding(&self) -> usize {
+        lock(&self.state).holding
+    }
+
     fn notify(&self) {
         self.changed
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 }
 
-/// A run's place, or its wait for one, under `[runs] max_parallel_runs`. Dropping it gives the place, or the place in the queue, to the next run.
+/// A run's place, or its wait for one, under `[runs] max_parallel_runs` or the machine's [`CheckPermits`]. Dropping it gives the place, or the place in the queue, to the next run.
 #[derive(Debug)]
 pub struct SlotTicket {
     slots: Arc<RunSlots>,
@@ -379,7 +445,9 @@ impl Drop for SlotTicket {
         if state.granted.remove(&self.number) {
             state.holding = state.holding.saturating_sub(1);
         } else {
-            state.queue.retain(|(waiting, _)| *waiting != self.number);
+            state
+                .queue
+                .retain(|(waiting, _, _)| *waiting != self.number);
         }
         let number = self.number;
         state.runs.retain(|_, ticket| *ticket != number);
@@ -582,8 +650,12 @@ impl CheckRunner {
         }
     }
 
+    /// The limits of every command of the project's runs, with the host's `nice` increment.
     pub fn limits(&self) -> RunLimits {
-        RunLimits::default()
+        RunLimits {
+            nice: self.permits.nice,
+            ..RunLimits::default()
+        }
     }
 
     pub fn permits(&self) -> &CheckPermits {
@@ -594,9 +666,10 @@ impl CheckRunner {
     pub(crate) async fn start_permit(
         &self,
         run: CheckRunId,
+        stage: Stage,
         clock: &dyn Clock,
-    ) -> Option<OwnedSemaphorePermit> {
-        let permit = self.permits.acquire().await;
+    ) -> SlotTicket {
+        let permit = self.permits.acquire_for(stage).await;
         let gate = &self.permits.memory;
         let Some(source) = gate.source.clone() else {
             return permit;
@@ -1120,7 +1193,7 @@ async fn run_command(
     clock: &dyn Clock,
     tail: &Arc<Mutex<Output>>,
 ) -> Ran {
-    let mut command = shell(&dir, run);
+    let mut command = shell(&dir, run, limits.nice);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -1301,8 +1374,8 @@ fn shell_args(run: &str) -> [String; 2] {
     ["-c".to_owned(), run.to_owned()]
 }
 
-/// The `sh -c` of one command in `dir`, with stdin closed and without the daemon's session and identity variables.
-fn shell(dir: &Path, run: &str) -> Command {
+/// The `sh -c` of one command in `dir`, with stdin closed, without the daemon's session and identity variables, and `nice` steps below the daemon's priority.
+fn shell(dir: &Path, run: &str, nice: u8) -> Command {
     let mut command = Command::new("/bin/sh");
     command
         .args(shell_args(run))
@@ -1319,6 +1392,7 @@ fn shell(dir: &Path, run: &str) -> Command {
     }
     // Every check folder is a folder of fold's without a `.git`, below the project's repository; its parent as the ceiling keeps `git` out of that repository wherever fold puts the folder.
     confine_git(&mut command, dir.parent().unwrap_or(dir));
+    lower_priority(&mut command, nice);
     command
 }
 
@@ -1416,6 +1490,7 @@ mod tests {
             log_limit: 1024,
             file_limit: LOG_FILE_LIMIT,
             build_slot_wait: Duration::from_secs(20),
+            nice: 0,
         }
     }
 
@@ -1472,7 +1547,7 @@ mod tests {
 
     #[test]
     fn a_command_gets_no_session_or_identity_variable_of_the_daemon() {
-        let command = shell(Path::new("/"), "true");
+        let command = shell(Path::new("/"), "true", 0);
         let removed: Vec<_> = command
             .as_std()
             .get_envs()
@@ -1929,15 +2004,130 @@ mod tests {
     #[tokio::test]
     async fn permits_limit_the_runs_that_go_at_once() {
         let permits = CheckPermits::new(1);
-        let first = permits.acquire().await.unwrap();
+        let first = permits.acquire().await;
+        assert_eq!(permits.available(), 0);
         let second = tokio::time::timeout(Duration::from_millis(50), permits.acquire()).await;
         assert!(second.is_err(), "the only permit is taken");
         drop(first);
-        assert!(permits.acquire().await.is_some());
-        assert!(
-            CheckPermits::new(0).acquire().await.is_some(),
-            "at least one run"
+        assert_eq!(permits.available(), 1, "the cancelled wait left the queue");
+        let _again = tokio::time::timeout(Duration::from_secs(1), permits.acquire())
+            .await
+            .unwrap();
+        let none = CheckPermits::new(0);
+        let _one = tokio::time::timeout(Duration::from_secs(1), none.acquire())
+            .await
+            .expect("at least one run");
+    }
+
+    #[test]
+    fn an_integration_ticket_waits_before_the_waiting_proposal_tickets_and_behind_earlier_integrations()
+     {
+        let slots = Arc::new(RunSlots::default());
+        let one = NonZeroUsize::new(1);
+        let holder = slots.ticket_for(one, false);
+        let proposal = slots.ticket_for(one, false);
+        let integration = slots.ticket_for(one, true);
+        let later = slots.ticket_for(one, true);
+        let last = slots.ticket_for(one, false);
+        assert_eq!(holder.position(), None);
+        let order = [&integration, &later, &proposal, &last].map(SlotTicket::position);
+        assert_eq!(order, [Some(1), Some(2), Some(3), Some(4)]);
+        drop(holder);
+        assert_eq!(
+            integration.position(),
+            None,
+            "the integration gets the free place"
         );
+        assert_eq!(proposal.position(), Some(2));
+        drop(later);
+        assert_eq!(
+            proposal.position(),
+            Some(1),
+            "a dropped ticket leaves the queue"
+        );
+        drop(integration);
+        assert_eq!(proposal.position(), None);
+        assert_eq!(last.position(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn an_integration_run_that_arrives_after_a_waiting_proposal_run_gets_the_next_host_permit()
+     {
+        let runner = CheckRunner::new(CheckPermits::new(1));
+        let clock = clock();
+        let held = runner.start_permit(run(1), Stage::Proposal, &clock).await;
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let start = |number: u32, stage: Stage| {
+            let runner = runner.clone();
+            let order = Arc::clone(&order);
+            tokio::spawn(async move {
+                let permit = runner
+                    .start_permit(run(number), stage, &ManualClock::new())
+                    .await;
+                lock(&order).push(number);
+                drop(permit);
+            })
+        };
+        let cancelled = start(2, Stage::Proposal);
+        let proposal = start(3, Stage::Proposal);
+        let waiting = |count: usize| {
+            let permits = runner.permits().clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while lock(&permits.runs.state).queue.len() < count {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+        };
+        waiting(2).await;
+        let integration = start(4, Stage::Integration);
+        waiting(3).await;
+        cancelled.abort();
+        let _ = cancelled.await;
+        assert_eq!(
+            lock(&runner.permits().runs.state).queue.len(),
+            2,
+            "a cancelled run leaves the queue"
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            integration.await.unwrap();
+            proposal.await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(*lock(&order), [4, 3]);
+    }
+
+    /// The `nice` of a check command's process, as the command prints it.
+    async fn niceness(nice: u8) -> i32 {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = RunLimits { nice, ..quick() };
+        let results = run_commands(dir.path(), vec![spec("nice", "nice")], limits, &clock()).await;
+        assert_eq!(results[0].outcome, Outcome::Passed, "{:?}", results[0]);
+        String::from_utf8_lossy(&results[0].log)
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_check_command_starts_its_nice_steps_below_the_daemon_and_nice_0_changes_nothing() {
+        let own = rustix::process::getpriority_process(None).unwrap();
+        assert_eq!(niceness(5).await, (own + 5).min(19));
+        assert_eq!(niceness(0).await, own);
+        assert_eq!(
+            rustix::process::getpriority_process(None).unwrap(),
+            own,
+            "the daemon keeps its priority"
+        );
+        let runner = CheckRunner::new(CheckPermits::new(1).with_nice(3));
+        assert_eq!(runner.limits().nice, 3);
+        assert_eq!(CheckRunner::default().limits().nice, DEFAULT_NICE);
+        assert_eq!(CheckSettings::default().nice, DEFAULT_NICE);
     }
 
     #[tokio::test]
@@ -2137,8 +2327,10 @@ mod tests {
         let three = CheckPermits::from_settings(CheckSettings {
             max_runs: NonZeroUsize::new(3),
             memory_floor: None,
+            nice: 4,
         });
         assert_eq!(three.available(), 3);
+        assert_eq!(three.nice, 4);
         assert_eq!(
             CheckPermits::from_settings(CheckSettings::default()).available(),
             half_the_processors()
@@ -2163,7 +2355,10 @@ mod tests {
         let run = CheckRunId::from_number(7).unwrap();
         let clock = clock();
         let waiting = runner.clone();
-        let start = tokio::spawn(async move { waiting.start_permit(run, &clock).await.is_some() });
+        let start = tokio::spawn(async move {
+            waiting.start_permit(run, Stage::Proposal, &clock).await;
+            true
+        });
         tokio::time::timeout(Duration::from_secs(5), async {
             while runner.waiting_for_memory(run).is_none() {
                 tokio::task::yield_now().await;
@@ -2269,10 +2464,13 @@ mod tests {
         let runner = CheckRunner::new(permits);
         let started = tokio::time::timeout(
             Duration::from_secs(5),
-            runner.start_permit(CheckRunId::from_number(1).unwrap(), &clock()),
+            runner.start_permit(
+                CheckRunId::from_number(1).unwrap(),
+                Stage::Proposal,
+                &clock(),
+            ),
         )
-        .await
-        .unwrap();
-        assert!(started.is_some());
+        .await;
+        assert!(started.is_ok(), "the run starts");
     }
 }

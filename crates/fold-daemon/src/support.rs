@@ -38,6 +38,24 @@ pub(crate) fn confine_git(command: &mut tokio::process::Command, fold_dir: &std:
     command.env("GIT_CEILING_DIRECTORIES", fold_dir);
 }
 
+/// Starts the process of `command` `nice` steps below the daemon's own priority, at most at the lowest, 19, so the daemon keeps its own priority while its children run lower; 0 leaves the command as it is. The priority is set in the child before it runs the program, so every process it starts inherits it. A failed read of the daemon's priority or a failed change leaves the child at the daemon's priority and never stops the start.
+pub(crate) fn lower_priority(command: &mut tokio::process::Command, nice: u8) {
+    if nice == 0 {
+        return;
+    }
+    let Ok(own) = rustix::process::getpriority_process(None) else {
+        return;
+    };
+    let target = own.saturating_add(i32::from(nice)).min(19);
+    // SAFETY: the closure runs in the forked child before `exec`. It only makes the `setpriority` system call, which is async-signal-safe, allocates nothing and takes no lock, and it ignores the result, so no state of the parent is touched.
+    unsafe {
+        command.pre_exec(move || {
+            let _ = rustix::process::setpriority_process(None, target);
+            Ok(())
+        });
+    }
+}
+
 /// The error for a failed read or write of `.fold/config.toml`.
 pub(crate) fn config_io(error: &std::io::Error) -> fold_core::FoldError {
     fold_core::FoldError::new(

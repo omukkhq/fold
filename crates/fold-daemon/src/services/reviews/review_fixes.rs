@@ -285,7 +285,10 @@ impl ReviewService {
             if let Some(workspace) = run.workspace {
                 self.checks.setup_finished(workspace).await;
             }
-            let permit = self.checks.start_permit(run.id, &*self.clock).await;
+            let permit = self
+                .checks
+                .start_permit(run.id, run.stage, &*self.clock)
+                .await;
             let dir = self.workspaces.workspace_dir(&checkout);
             let owner = self
                 .checks

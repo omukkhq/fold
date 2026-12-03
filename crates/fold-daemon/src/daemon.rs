@@ -165,7 +165,7 @@ impl Daemon {
         .await
     }
 
-    /// Takes the host lock, opens the registry, binds the HTTP listener, opens every registered project through its start-up sequence, binds the socket, queues the workers of every project in the shared resume groups, starts the jobs and the HTTP server, and only then runs the first group, so a resumed worker's adapter finds the socket; the live job runs each later group once its gap has passed. A failed bind leaves no socket file, no worker and no open project database behind. `clock` goes to every project handle; `launcher` names the programs every worker process runs, and `environment` what the caller found about the environment they run in, and `started_by` what started this process; `folder_files` writes the program's own files into each project folder as the project opens; `checks` limits the check runs of every project.
+    /// Takes the host lock, opens the registry, binds the HTTP listener, opens every registered project through its start-up sequence, binds the socket, queues the workers of every project in the shared resume groups, starts the jobs and the HTTP server, and only then runs the first group, so a resumed worker's adapter finds the socket; the live job runs each later group once its gap has passed. A failed bind leaves no socket file, no worker and no open project database behind. `clock` goes to every project handle; `launcher` names the programs every worker process runs, and `environment` what the caller found about the environment they run in, and `started_by` what started this process; `folder_files` writes the program's own files into each project folder as the project opens; `checks` limits the check runs of every project and sets how much lower than the daemon's priority every check and worker process starts.
     pub async fn start_with_checks(
         config: DaemonConfig,
         clock: Arc<dyn Clock>,
@@ -181,9 +181,12 @@ impl Daemon {
             started_by,
         };
         raise_open_file_limit();
-        let launcher = launcher
-            .with_own_binary()
-            .with_tools(crate::mcp::tool_schema_hashes());
+        let launcher = Launcher {
+            nice: checks.nice,
+            ..launcher
+                .with_own_binary()
+                .with_tools(crate::mcp::tool_schema_hashes())
+        };
         if let Some(dir) = launcher.accounts.clone() {
             let removed =
                 tokio::task::spawn_blocking(move || accounts::remove_leftovers(&dir)).await;
