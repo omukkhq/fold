@@ -16,6 +16,7 @@ use thiserror::Error;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::serve::{self, Dirs};
+use crate::shared_project::{self, SharedError};
 use crate::{init, output};
 
 /// The branch a remote without a default branch is synced on.
@@ -71,6 +72,20 @@ pub struct PushArgs {
 /// `fld pull` takes the same arguments as `fld push`.
 pub type PullArgs = PushArgs;
 
+impl RemoteArgs {
+    /// The folder `--project` names.
+    pub(crate) fn project(&self) -> Option<&Path> {
+        self.project.as_deref()
+    }
+}
+
+impl PushArgs {
+    /// The folder `--project` names.
+    pub(crate) fn project(&self) -> Option<&Path> {
+        self.project.as_deref()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum RemoteError {
     #[error(transparent)]
@@ -83,6 +98,8 @@ pub enum RemoteError {
     Init(#[from] init::InitError),
     #[error(transparent)]
     Client(#[from] ClientError),
+    #[error(transparent)]
+    Shared(#[from] SharedError),
     #[error("{message}{}", hint.as_ref().map(|hint| format!(" ({hint})")).unwrap_or_default())]
     Refused {
         code: String,
@@ -107,6 +124,7 @@ impl RemoteError {
             Self::Project(error) => error.code(),
             Self::Serve(error) => error.code(),
             Self::Init(error) => error.code(),
+            Self::Shared(error) => error.code(),
             Self::Refused { code, .. } => Some(code),
             Self::Client(_) | Self::Answer | Self::Cwd(_) | Self::Runtime(_) | Self::Write(_) => {
                 None
@@ -119,6 +137,7 @@ impl RemoteError {
         match self {
             Self::Fold(error) | Self::Project(ProjectError::Fold(error)) => error.hint(),
             Self::Init(error) => error.hint(),
+            Self::Shared(error) => error.hint(),
             _ => None,
         }
     }
@@ -511,7 +530,7 @@ pub(crate) fn request_project(
     request_project_with(socket, project, method, action, None)
 }
 
-/// [`request_project`] with a JSON body.
+/// [`request_project`] with a JSON body. In a project that another user owns, the request goes to the project's own socket, which that user's daemon serves, and never starts a daemon.
 pub(crate) fn request_project_with(
     socket: Option<&Path>,
     project: Option<&Path>,
@@ -523,6 +542,10 @@ pub(crate) fn request_project_with(
     let host = init::host_paths(&dirs)?;
     let start = project.map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let dir = std::fs::canonicalize(&start).map_err(RemoteError::Cwd)?;
+    if let Some(shared) = shared_project::locate(&dir)? {
+        let runtime = serve::current_thread_runtime().map_err(RemoteError::Runtime)?;
+        return Ok(runtime.block_on(shared.request_project(method, action, body))?);
+    }
     let config = serve::client_config(socket, &dirs)?;
     let client = DaemonClient::new(config, crate::fold_name::current());
     let runtime = serve::current_thread_runtime().map_err(RemoteError::Runtime)?;

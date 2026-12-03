@@ -206,7 +206,7 @@ const FOLD_TOOLS: [&str; 109] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 201] = [
+const FOLD_ERROR_CODES: [&str; 204] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -408,6 +408,9 @@ const FOLD_ERROR_CODES: [&str; 201] = [
     "git_host_key_unknown",
     "git_repository_not_found",
     "git_network_unreachable",
+    "daemon_unreachable",
+    "project_not_shared",
+    "shared_command_refused",
 ];
 
 /// The codes of `FOLD_ERROR_CODES` that `fold_core::codes` does not define yet. A code leaves this list in the change that adds it.

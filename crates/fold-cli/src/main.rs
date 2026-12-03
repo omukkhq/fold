@@ -16,6 +16,7 @@ mod restart;
 mod seed;
 mod serve;
 mod service;
+mod shared_project;
 mod shell_env;
 mod shell_targets;
 mod status;
@@ -23,6 +24,7 @@ mod token;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::Path;
 
 use clap::{Parser, Subcommand};
 
@@ -134,10 +136,50 @@ enum Failure {
     #[cfg(feature = "dev-seed")]
     Seed(seed::SeedError),
     Account(commands::account::AccountError),
+    Shared(shared_project::SharedError),
+}
+
+/// The name of each host command, which only a project's owner runs in its folder, and the folder it acts on when it names one; `None` for the other commands, which a shared project's socket serves or refuses itself.
+fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
+    Some(match command {
+        Command::Init(args) => ("init", args.dir.as_deref()),
+        Command::Serve(_) => ("serve", None),
+        Command::Mcp(_) => ("mcp", None),
+        Command::Restart(_) => ("restart", None),
+        Command::Setup(_) => ("setup", None),
+        Command::Gc(_) => ("gc", None),
+        Command::Claude(_) => ("claude", None),
+        Command::New(_) => ("new", None),
+        Command::Token(_) => ("token", None),
+        Command::Account(args) => ("account", args.project()),
+        Command::Remote(args) => ("remote", args.project()),
+        Command::Push(args) => ("push", args.project()),
+        Command::Pull(args) => ("pull", args.project()),
+        Command::Pause(args) => ("pause", args.project()),
+        Command::Resume(args) => ("resume", args.project()),
+        _ => return None,
+    })
 }
 
 fn run(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> Result<(), Failure> {
-    match Cli::try_parse_from(args).map_err(Failure::Parse)?.command {
+    run_as(args, out, shared_project::caller_uid())
+}
+
+/// [`run`] for the user `caller_uid`. A host command in a project that another user owns is refused before it reads or sends anything else.
+fn run_as(
+    args: impl IntoIterator<Item = OsString>,
+    out: &mut impl Write,
+    caller_uid: u32,
+) -> Result<(), Failure> {
+    let command = Cli::try_parse_from(args).map_err(Failure::Parse)?.command;
+    if let Some((name, dir)) = command.as_ref().and_then(host_command) {
+        let cwd = std::env::current_dir().ok();
+        if let Some(dir) = dir.or(cwd.as_deref()) {
+            shared_project::refuse_host_command_as(name, dir, caller_uid)
+                .map_err(Failure::Shared)?;
+        }
+    }
+    match command {
         Some(Command::Init(args)) => {
             init::run(&args, &serve::Dirs::from_env(), out).map_err(Failure::Init)
         }
@@ -287,6 +329,7 @@ coded!(commands::remote::RemoteError, hint);
 #[cfg(feature = "dev-seed")]
 coded!(seed::SeedError, hint);
 coded!(commands::account::AccountError, hint);
+coded!(shared_project::SharedError, hint);
 
 /// The error and every cause in its chain that its own message does not already hold, joined with `: `. Most of the CLI's errors name their cause in their message, which the chain would print a second time.
 fn message_with_causes(error: &dyn std::error::Error) -> String {
@@ -340,6 +383,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(feature = "dev-seed")]
         Err(Failure::Seed(error)) => Err(failure_message(&error)),
         Err(Failure::Account(error)) => Err(failure_message(&error)),
+        Err(Failure::Shared(error)) => Err(failure_message(&error)),
     }
 }
 
@@ -470,6 +514,103 @@ mod tests {
                 reference.contains(&format!("`fld {path}`"))
                     || reference.contains(&format!("`fld {path} ")),
                 "REFERENCE.md does not name `fld {path}`"
+            );
+        }
+    }
+
+    fn parsed(args: &[&str]) -> Command {
+        Cli::try_parse_from(args).unwrap().command.unwrap()
+    }
+
+    #[test]
+    fn the_host_commands_are_the_ones_only_the_owner_runs() {
+        for name in [
+            "init", "serve", "mcp", "restart", "setup", "gc", "claude", "new", "pause", "resume",
+            "remote", "push", "pull",
+        ] {
+            let command = parsed(&["fld", name]);
+            assert_eq!(host_command(&command), Some((name, None)), "{name}");
+        }
+        assert_eq!(
+            host_command(&parsed(&["fld", "token", "list"])),
+            Some(("token", None))
+        );
+        assert_eq!(
+            host_command(&parsed(&[
+                "fld",
+                "account",
+                "use",
+                "work",
+                "--project",
+                "/srv/app"
+            ])),
+            Some(("account", Some(Path::new("/srv/app"))))
+        );
+        assert_eq!(
+            host_command(&parsed(&["fld", "init", "/srv/app/new"])),
+            Some(("init", Some(Path::new("/srv/app/new"))))
+        );
+        for args in [
+            &["fld", "status"][..],
+            &["fld", "log"],
+            &["fld", "web"],
+            &["fld", "record"],
+            &["fld", "stash"],
+            &["fld", "doctor"],
+            &["fld", "cost"],
+            &["fld", "worker", "restart", "w"],
+        ] {
+            assert_eq!(host_command(&parsed(args)), None, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_host_command_in_another_users_project_is_refused_before_any_request() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join(".fold")).unwrap();
+        std::fs::write(dir.path().join(".fold/fold.db"), b"").unwrap();
+        let socket = dir.path().join("daemon.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (project, socket) = (dir.path().to_str().unwrap(), socket.to_str().unwrap());
+        let other = shared_project::caller_uid() + 1;
+        for args in [
+            vec!["fld", "pause", "--project", project, "--socket", socket],
+            vec!["fld", "resume", "--project", project, "--socket", socket],
+            vec!["fld", "push", "--project", project, "--socket", socket],
+            vec!["fld", "pull", "--project", project, "--socket", socket],
+            vec!["fld", "remote", "list", "--project", project],
+            vec![
+                "fld",
+                "account",
+                "use",
+                "work",
+                "--project",
+                project,
+                "--socket",
+                socket,
+            ],
+            vec!["fld", "init", project],
+        ] {
+            let mut out = Vec::new();
+            let result = run_as(args.iter().map(OsString::from), &mut out, other);
+            let Err(Failure::Shared(error)) = result else {
+                panic!("{args:?}: expected the host command refusal, got {result:?}");
+            };
+            assert!(
+                matches!(error, shared_project::SharedError::HostCommand { .. }),
+                "{error:?}"
+            );
+            let shown = failure_message(&error).to_string();
+            assert!(
+                shown.starts_with("shared_command_refused: only "),
+                "{shown}"
+            );
+            assert!(out.is_empty());
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock,
+                "{args:?} sent a request"
             );
         }
     }

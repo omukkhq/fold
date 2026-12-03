@@ -7,8 +7,8 @@ use fold_core::Timestamp;
 use hyper::Method;
 
 use super::remote::{RemoteError, refusal};
-use crate::output;
 use crate::serve::{self, Dirs};
+use crate::{output, shared_project};
 
 #[derive(Args, Debug)]
 pub struct WebArgs {
@@ -17,13 +17,24 @@ pub struct WebArgs {
     socket: Option<PathBuf>,
 }
 
-/// Asks the daemon, starting it when none runs, for a one-time sign-in link for the human in the environment, and prints it.
+/// Asks the daemon, starting it when none runs, for a one-time sign-in link for the human in the environment, and prints it. In a project that another user owns, it asks that user's daemon through the project's socket for a link for the caller's own account, and starts no daemon.
 pub fn run(args: &WebArgs, out: &mut impl Write) -> Result<(), RemoteError> {
-    let response = sign_in_link(
-        args.socket.as_deref(),
-        &Dirs::from_env(),
-        crate::fold_name::current(),
-    )?;
+    let shared = std::env::current_dir()
+        .ok()
+        .map(|dir| shared_project::locate(&dir))
+        .transpose()?
+        .flatten();
+    let response = match shared {
+        Some(shared) => {
+            let runtime = serve::current_thread_runtime().map_err(RemoteError::Runtime)?;
+            runtime.block_on(shared.sign_in_link())?
+        }
+        None => sign_in_link(
+            args.socket.as_deref(),
+            &Dirs::from_env(),
+            crate::fold_name::current(),
+        )?,
+    };
     for line in summary(&response)? {
         output::line(out, &line)?;
     }

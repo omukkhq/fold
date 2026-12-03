@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use fold_cli::daemon_client::Response;
@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::remote::{RemoteError, git_chain, git_names, refusal, request_project};
 use crate::output::{self, Item};
+use crate::shared_project;
 
 /// The most tracked files that ignore rules match the command lists; the rest are counted.
 const LISTED_PATHS: usize = 10;
@@ -44,12 +45,27 @@ pub fn run_status(args: &StatusArgs, out: &mut impl Write) -> Result<(), RemoteE
         let remotes = git_names(args.project.as_deref())
             .map(|(_, remotes)| remotes)
             .unwrap_or_default();
-        status_lines(&response, &remotes, &output::local_time)?
+        let mut lines = status_lines(&response, &remotes, &output::local_time)?;
+        if let Some(line) = served_line(args.project.as_deref()) {
+            lines.insert(0, line);
+        }
+        lines
     };
     for line in lines {
         output::line(out, &line)?;
     }
     Ok(())
+}
+
+/// The first line in a project that another user shares with the caller: whose daemon serves it, through which socket, and the human the caller acts as.
+fn served_line(project: Option<&Path>) -> Option<String> {
+    let dir = std::fs::canonicalize(project.unwrap_or_else(|| Path::new("."))).ok()?;
+    let (shared, view) = shared_project::served_at(
+        &dir,
+        shared_project::caller_uid(),
+        std::time::Duration::from_secs(2),
+    )?;
+    Some(shared.served_line(&view.ok()?))
 }
 
 fn text<'a>(body: &'a Value, key: &str) -> Result<&'a str, RemoteError> {

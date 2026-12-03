@@ -810,6 +810,7 @@ fn client_code(error: &ClientError) -> &'static str {
         | ClientError::Io { .. }
         | ClientError::Http(_)
         | ClientError::Body => codes::DAEMON_UNREACHABLE,
+        ClientError::ForeignPeer { .. } => codes::PROJECT_NOT_SHARED,
     }
 }
 

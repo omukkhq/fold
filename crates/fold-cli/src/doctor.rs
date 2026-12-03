@@ -351,7 +351,20 @@ pub(crate) fn collect(
     sections[0]
         .checks
         .extend(daemon::shell_verdict(start, &files, now));
+    let shared = args
+        .project
+        .clone()
+        .or_else(|| std::env::current_dir().ok())
+        .and_then(|dir| {
+            crate::shared_project::served_at(
+                &dir,
+                crate::shared_project::caller_uid(),
+                CONNECT_TIMEOUT,
+            )
+        });
     let projects = match &args.project {
+        // Another user's project is checked only through its socket: its files are that user's.
+        Some(_) if shared.is_some() => Vec::new(),
         Some(dir) => {
             let root = absolute_dir(dir);
             vec![(root.display().to_string(), root)]
@@ -410,6 +423,11 @@ pub(crate) fn collect(
             ));
         }
         checks.push(push::push_check(socket.as_deref(), slug.as_deref()));
+        checks.push(sharing::shared_socket_check(
+            &root,
+            answering,
+            slug.as_deref(),
+        ));
         checks.push(workers::workers_check(
             answering,
             slug.as_deref(),
@@ -418,6 +436,12 @@ pub(crate) fn collect(
         sections.push(Section {
             title: format!("project {label}"),
             checks,
+        });
+    }
+    if let Some((shared, view)) = shared {
+        sections.push(Section {
+            title: format!("shared project {}", shared.root.display()),
+            checks: vec![sharing::sharing_verdict(&shared, &view)],
         });
     }
     Ok(Report { header, sections })
@@ -1581,6 +1605,7 @@ mod git_branch;
 mod inotify;
 mod preflight;
 mod push;
+mod sharing;
 mod unit;
 mod workers;
 

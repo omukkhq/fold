@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use fold_cli::daemon_client::Response;
@@ -15,6 +15,13 @@ pub struct PauseArgs {
     /// The project directory or a directory inside it; defaults to the current directory
     #[arg(long, value_name = "DIR")]
     project: Option<PathBuf>,
+}
+
+impl PauseArgs {
+    /// The folder `--project` names.
+    pub(crate) fn project(&self) -> Option<&Path> {
+        self.project.as_deref()
+    }
 }
 
 /// Asks the daemon to pause every agent of the project, starting the daemon when none runs.
