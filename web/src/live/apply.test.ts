@@ -173,6 +173,35 @@ describe("patch rules", () => {
     expect(invalidated).toEqual(onlyActivity);
   });
 
+  it("patches a task's status and blocked flag in the cached task list with no refetch", () => {
+    client.setQueryData(keys.taskList(slug), [
+      { task: "T-1", status: "todo", title: "x" },
+      { task: "T-2", status: "todo", title: "y" },
+    ]);
+    applyEvent(
+      client,
+      slug,
+      ev("task.status_changed", {
+        task: "T-1",
+        data: { from: "todo", to: "done" },
+      }),
+    );
+    applyEvent(
+      client,
+      slug,
+      ev("task.blocked_changed", {
+        task: "T-2",
+        data: { blocked: true, blocked_by: ["T-1"] },
+      }),
+    );
+    expect(client.getQueryData(keys.taskList(slug))).toEqual([
+      { task: "T-1", status: "done", title: "x" },
+      { task: "T-2", status: "todo", title: "y", blocked: true },
+    ]);
+    // Each of the two events refreshes the activity list and nothing else.
+    expect(invalidated).toEqual([...onlyActivity, ...onlyActivity]);
+  });
+
   it("leaves an uncached task and board alone", () => {
     applyEvent(
       client,
@@ -184,6 +213,7 @@ describe("patch rules", () => {
     );
     expect(client.getQueryData(keys.task(slug, "T-1"))).toBeUndefined();
     expect(client.getQueryData(keys.board(slug))).toBeUndefined();
+    expect(client.getQueryData(keys.taskList(slug))).toBeUndefined();
     expect(invalidated).toEqual(onlyActivity);
   });
 
@@ -1093,6 +1123,35 @@ describe("invalidation rules", () => {
       ]) {
         expect(hit(key)).toBe(true);
       }
+    }
+  });
+
+  it("reads the plans again only when a task is created or deleted, since no plan event exists", () => {
+    for (const type of ["task.created", "task.deleted"]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, { task: "T-3" }));
+      expect(refreshes(keys.taskPlans(slug)), type).toBe(true);
+      expect(refreshes(keys.taskPlan(slug, "T-1")), type).toBe(true);
+    }
+    for (const type of ["task.updated", "task.archived", "task.hold_set"]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, { task: "T-3" }));
+      expect(refreshes(keys.taskPlans(slug)), type).toBe(false);
+    }
+  });
+
+  it("reads the task list again when a task is created, changed, archived, held or marked", () => {
+    for (const type of [
+      "task.created",
+      "task.updated",
+      "task.archived",
+      "task.deleted",
+      "task.hold_set",
+      "task.human_review_set",
+    ]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, { task: "T-3" }));
+      expect(hit(keys.taskList(slug)), type).toBe(true);
     }
   });
 

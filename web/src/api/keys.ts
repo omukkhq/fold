@@ -81,6 +81,12 @@ export const keys = {
   taskReaders: (slug: string, task: string) =>
     [slug, "agents", "readers", task] as const,
   labels: (slug: string) => [slug, "labels"] as const,
+  /** The prefix of the published plan reads; only a task created or deleted changes them. */
+  taskPlans: (slug: string) => [slug, "task-plans"] as const,
+  /** Under the plans prefix: the plan one task came from. */
+  taskPlan: (slug: string, task: string) => [slug, "task-plans", task] as const,
+  /** Every task that is not archived, outside the task read prefix. */
+  taskList: (slug: string) => [slug, "task-list"] as const,
   messages: (slug: string) => [slug, "messages"] as const,
   taskMessages: (slug: string, task: string) =>
     [slug, "messages", "task", task] as const,

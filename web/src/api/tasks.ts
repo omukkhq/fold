@@ -35,6 +35,7 @@ export type TaskReport = Schemas["TaskReport"];
 export type Hold = Schemas["HoldMark"];
 
 export type TaskDetail = Schemas["TaskView"];
+export type TaskSummary = Schemas["TaskSummary"];
 
 export type TaskReader = Schemas["TaskReader"];
 export type TaskReaders = Schemas["TaskReaders"];
@@ -64,6 +65,16 @@ export function getTask(slug: string, task: string): Promise<TaskDetail> {
       params: { path: { slug, id: task } },
     }),
   );
+}
+
+/** Every task that is not archived, in number order. */
+export async function listTasks(slug: string): Promise<TaskSummary[]> {
+  const { tasks } = await unwrap(
+    api.GET("/api/v1/projects/{slug}/tasks", {
+      params: { path: { slug } },
+    }),
+  );
+  return tasks;
 }
 
 /** Who the task's feedback box offers as readers, the default first. */
@@ -386,6 +397,14 @@ export const taskQuery = (slug: string, task: string) =>
   queryOptions({
     queryKey: keys.task(slug, task),
     queryFn: () => getTask(slug, task),
+    staleTime: Infinity,
+  });
+
+/** The event stream patches each task's status and blocked flag in it, and reads it again for the other task events. */
+export const taskListQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.taskList(slug),
+    queryFn: () => listTasks(slug),
     staleTime: Infinity,
   });
 

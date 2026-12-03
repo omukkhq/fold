@@ -36,6 +36,7 @@ import { Mono } from "@/components/mono/Mono";
 import { Markdown } from "@/components/text/Markdown";
 import { taskPath } from "@/features/board/card";
 import { TaskCostSection } from "@/features/cost/TaskCostSection";
+import { TaskPlanGroup } from "@/features/plans/TaskPlanGroup";
 import { formatAge } from "@/format/time";
 import { cn } from "@/lib/cn";
 import { focusRing, insetFocusRing } from "@/lib/focus";
@@ -960,6 +961,7 @@ function Links({
   const canAdd = canEditDependencies(task.status) && !adding;
   return (
     <SideCard title="Links">
+      <TaskPlanGroup slug={slug} task={task.task} />
       <Hold
         slug={slug}
         task={task}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { idHref, projectPath, withQuery } from "./paths";
+import { idHref, planPath, projectPath, withQuery } from "./paths";
 
 describe("projectPath", () => {
   it("joins the slug and the segments below /p", () => {
@@ -11,6 +11,13 @@ describe("projectPath", () => {
 
   it("encodes each segment, so a slash or a space stays inside one", () => {
     expect(projectPath("my app", "t", "a/b")).toBe("/p/my%20app/t/a%2Fb");
+  });
+});
+
+describe("planPath", () => {
+  it("keeps a name with a slash, a space or non-ASCII letters one segment", () => {
+    expect(planPath("demo", "billing-v2")).toBe("/p/demo/plans/billing-v2");
+    expect(planPath("demo", "a/b é")).toBe("/p/demo/plans/a%2Fb%20%C3%A9");
   });
 });
 

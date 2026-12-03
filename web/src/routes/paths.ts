@@ -14,6 +14,11 @@ export function withQuery(
   return text === "" ? path : `${path}?${text}`;
 }
 
+/** The view of a published plan, which lists the tasks it created. */
+export function planPath(slug: string, name: string): string {
+  return projectPath(slug, "plans", name);
+}
+
 /** The screen of a public id; a workspace and a checkpoint open as the diff against them. */
 export function idHref(slug: string, kind: IdKind, id: string): string {
   switch (kind) {

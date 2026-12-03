@@ -289,6 +289,7 @@ function registerDaemon(): void {
   const known = (call: Call) => tasks.has(call.params.id ?? "");
   const missing = refuse(404, "task_not_found");
   daemon.on(`GET ${P}/:slug/board`, () => ok(board()));
+  daemon.on(`GET ${P}/:slug/tasks/:id/plan`, () => ok({ plan: null }));
   daemon.on(`GET ${P}/:slug/tasks/:id`, (call) =>
     known(call) ? ok(view(call.params.id ?? "")) : missing,
   );

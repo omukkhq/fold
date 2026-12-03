@@ -11,6 +11,17 @@ describe("missingState", () => {
     });
   });
 
+  it("names a missing plan by its name and leads back to the board", () => {
+    expect(missingState("demo", { kind: "plan", name: "billing-v9" })).toEqual({
+      title: "Plan billing-v9 not found",
+      text: expect.stringContaining(
+        "no published plan with this name",
+      ) as string,
+      href: "/p/demo/board",
+      linkText: "Back to board",
+    });
+  });
+
   it("leads a missing proposal or request back to its own list", () => {
     expect(missingState("demo", { kind: "proposal", id: "P-77" })).toEqual({
       title: "Proposal P-77 not found",

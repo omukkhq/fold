@@ -34,9 +34,10 @@ export function navPath(slug: string, entry: NavEntry): string {
   return projectPath(slug, entry.segment);
 }
 
-/** The task dialog route renders the board beneath it, so `t/...` belongs to Board; a review batch groups proposals, so `batches/...` belongs to Proposals. */
+/** The task dialog route renders the board beneath it, so `t/...` belongs to Board; a plan is a group of the board's tasks, so `plans/...` does too; a review batch groups proposals, so `batches/...` belongs to Proposals. */
 const SEGMENT_OWNER: Readonly<Record<string, NavId>> = {
   t: "board",
+  plans: "board",
   batches: "proposals",
 };
 

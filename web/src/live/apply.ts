@@ -231,8 +231,18 @@ function patchTask(
   queryClient.setQueryData(keys.task(slug, event.task), (old: unknown) =>
     patchRecord(old, taskPatch),
   );
+  const { task } = event;
+  queryClient.setQueryData(keys.taskList(slug), (old: unknown) =>
+    Array.isArray(old)
+      ? old.map((row: unknown) =>
+          isRecord(row) && row.task === task
+            ? patchRecord(row, taskPatch)
+            : row,
+        )
+      : old,
+  );
   if (patch.status !== undefined) {
-    patchOtherReads(queryClient, slug, event.task, patch.status);
+    patchOtherReads(queryClient, slug, task, patch.status);
   }
 }
 
@@ -379,6 +389,12 @@ const HOLD_CHANGES: ReadonlySet<string> = new Set([
   "task.hold_cleared",
 ]);
 
+/** A published plan has no event of its own: its tasks are created with it, and a deleted task leaves its plan. */
+const PLAN_CHANGES: ReadonlySet<string> = new Set([
+  "task.created",
+  "task.deleted",
+]);
+
 /** The events that add a proposal to the integration queue or take it out, or that change what a proposal in it waits for. */
 const QUEUE_MOVES: ReadonlySet<string> = new Set([
   "proposal.version_added",
@@ -434,12 +450,17 @@ function invalidationKeys(
     case "task": {
       // Needs you lists human tasks in To do and tasks on hold, which any task event can add or remove; the human review mark also decides which proposals wait for the human. A change of the labels can move the task to another area, whose lead reads its feedback.
       const readers = task === null ? [] : [keys.taskReaders(slug, task)];
+      const lists = [
+        keys.taskList(slug),
+        ...(PLAN_CHANGES.has(type) ? [keys.taskPlans(slug)] : []),
+      ];
       if (HOLD_CHANGES.has(type)) {
         return [
           board,
           keys.tasks(slug),
           ...taskKey,
           ...readers,
+          ...lists,
           keys.needsYou(slug),
         ];
       }
@@ -449,11 +470,12 @@ function invalidationKeys(
             board,
             ...taskKey,
             ...readers,
+            ...lists,
             keys.needsYou(slug),
             keys.proposals(slug),
             keys.proposalPages(slug),
           ]
-        : [board, ...taskKey, ...readers, keys.needsYou(slug)];
+        : [board, ...taskKey, ...readers, ...lists, keys.needsYou(slug)];
     }
     case "dependency":
       // A dependency edge changes which held tasks every dependent waits on, so each open task read is stale.

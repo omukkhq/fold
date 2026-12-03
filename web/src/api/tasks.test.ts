@@ -22,6 +22,8 @@ import {
   feedbackTo,
   getTask,
   getTaskReaders,
+  listTasks,
+  taskListQuery,
   getTaskMessages,
   labelsQuery,
   listLabels,
@@ -459,6 +461,32 @@ describe("the task's messages", () => {
     daemon.on(`GET ${P}/messages`, refuse(404, "project_not_found"));
     await expect(getTaskMessages("demo", "T-2")).rejects.toSatisfy(
       (e: unknown) => apiErrorCode(e) === "project_not_found",
+    );
+  });
+});
+
+describe("the task list", () => {
+  it("answers every task of the route under its own key", async () => {
+    const summary = {
+      task: "T-1",
+      title: "Session cookie",
+      status: "todo",
+      blocked: false,
+      labels: [],
+      areas_conflict: false,
+    };
+    daemon.on(`GET ${P}/tasks`, ok({ tasks: [summary] }));
+    expect(await listTasks("demo")).toEqual([summary]);
+    expect(taskListQuery("demo").queryKey).toEqual(keys.taskList("demo"));
+    expect(await new QueryClient().query(taskListQuery("demo"))).toEqual([
+      summary,
+    ]);
+  });
+
+  it("passes the daemon's refusal on", async () => {
+    daemon.on(`GET ${P}/tasks`, refuse(404, "project_not_found"));
+    await expect(listTasks("demo")).rejects.toSatisfy(
+      (error) => apiErrorCode(error) === "project_not_found",
     );
   });
 });

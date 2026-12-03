@@ -23,6 +23,7 @@ import { Route as PSlugRepositoryRouteImport } from './routes/p.$slug.repository
 import { Route as PSlugRequestsRouteImport } from './routes/p.$slug.requests'
 import { Route as PSlugSettingsRouteImport } from './routes/p.$slug.settings'
 import { Route as PSlugBatchesIdRouteImport } from './routes/p.$slug.batches.$id'
+import { Route as PSlugPlansNameRouteImport } from './routes/p.$slug.plans.$name'
 import { Route as PSlugProposalsIdRouteImport } from './routes/p.$slug.proposals_.$id'
 import { Route as PSlugRequestsIdRouteImport } from './routes/p.$slug.requests_.$id'
 import { Route as PSlugTTaskRouteImport } from './routes/p.$slug.t.$task'
@@ -98,6 +99,11 @@ const PSlugBatchesIdRoute = PSlugBatchesIdRouteImport.update({
   path: '/batches/$id',
   getParentRoute: () => PSlugRoute,
 } as any)
+const PSlugPlansNameRoute = PSlugPlansNameRouteImport.update({
+  id: '/plans/$name',
+  path: '/plans/$name',
+  getParentRoute: () => PSlugRoute,
+} as any)
 const PSlugProposalsIdRoute = PSlugProposalsIdRouteImport.update({
   id: '/proposals_/$id',
   path: '/proposals/$id',
@@ -134,6 +140,7 @@ export interface FileRoutesByFullPath {
   '/p/$slug/requests': typeof PSlugRequestsRoute
   '/p/$slug/settings': typeof PSlugSettingsRoute
   '/p/$slug/batches/$id': typeof PSlugBatchesIdRoute
+  '/p/$slug/plans/$name': typeof PSlugPlansNameRoute
   '/p/$slug/proposals/$id': typeof PSlugProposalsIdRoute
   '/p/$slug/requests/$id': typeof PSlugRequestsIdRoute
   '/p/$slug/t/$task': typeof PSlugTTaskRoute
@@ -154,6 +161,7 @@ export interface FileRoutesByTo {
   '/p/$slug/requests': typeof PSlugRequestsRoute
   '/p/$slug/settings': typeof PSlugSettingsRoute
   '/p/$slug/batches/$id': typeof PSlugBatchesIdRoute
+  '/p/$slug/plans/$name': typeof PSlugPlansNameRoute
   '/p/$slug/proposals/$id': typeof PSlugProposalsIdRoute
   '/p/$slug/requests/$id': typeof PSlugRequestsIdRoute
   '/p/$slug/t/$task': typeof PSlugTTaskRoute
@@ -175,6 +183,7 @@ export interface FileRoutesById {
   '/p/$slug/requests': typeof PSlugRequestsRoute
   '/p/$slug/settings': typeof PSlugSettingsRoute
   '/p/$slug/batches/$id': typeof PSlugBatchesIdRoute
+  '/p/$slug/plans/$name': typeof PSlugPlansNameRoute
   '/p/$slug/proposals_/$id': typeof PSlugProposalsIdRoute
   '/p/$slug/requests_/$id': typeof PSlugRequestsIdRoute
   '/p/$slug/t/$task': typeof PSlugTTaskRoute
@@ -197,6 +206,7 @@ export interface FileRouteTypes {
     | '/p/$slug/requests'
     | '/p/$slug/settings'
     | '/p/$slug/batches/$id'
+    | '/p/$slug/plans/$name'
     | '/p/$slug/proposals/$id'
     | '/p/$slug/requests/$id'
     | '/p/$slug/t/$task'
@@ -217,6 +227,7 @@ export interface FileRouteTypes {
     | '/p/$slug/requests'
     | '/p/$slug/settings'
     | '/p/$slug/batches/$id'
+    | '/p/$slug/plans/$name'
     | '/p/$slug/proposals/$id'
     | '/p/$slug/requests/$id'
     | '/p/$slug/t/$task'
@@ -237,6 +248,7 @@ export interface FileRouteTypes {
     | '/p/$slug/requests'
     | '/p/$slug/settings'
     | '/p/$slug/batches/$id'
+    | '/p/$slug/plans/$name'
     | '/p/$slug/proposals_/$id'
     | '/p/$slug/requests_/$id'
     | '/p/$slug/t/$task'
@@ -350,6 +362,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PSlugBatchesIdRouteImport
       parentRoute: typeof PSlugRoute
     }
+    '/p/$slug/plans/$name': {
+      id: '/p/$slug/plans/$name'
+      path: '/plans/$name'
+      fullPath: '/p/$slug/plans/$name'
+      preLoaderRoute: typeof PSlugPlansNameRouteImport
+      parentRoute: typeof PSlugRoute
+    }
     '/p/$slug/proposals_/$id': {
       id: '/p/$slug/proposals_/$id'
       path: '/proposals/$id'
@@ -392,6 +411,7 @@ interface PSlugRouteChildren {
   PSlugRequestsRoute: typeof PSlugRequestsRoute
   PSlugSettingsRoute: typeof PSlugSettingsRoute
   PSlugBatchesIdRoute: typeof PSlugBatchesIdRoute
+  PSlugPlansNameRoute: typeof PSlugPlansNameRoute
   PSlugProposalsIdRoute: typeof PSlugProposalsIdRoute
   PSlugRequestsIdRoute: typeof PSlugRequestsIdRoute
   PSlugTTaskRoute: typeof PSlugTTaskRoute
@@ -409,6 +429,7 @@ const PSlugRouteChildren: PSlugRouteChildren = {
   PSlugRequestsRoute: PSlugRequestsRoute,
   PSlugSettingsRoute: PSlugSettingsRoute,
   PSlugBatchesIdRoute: PSlugBatchesIdRoute,
+  PSlugPlansNameRoute: PSlugPlansNameRoute,
   PSlugProposalsIdRoute: PSlugProposalsIdRoute,
   PSlugRequestsIdRoute: PSlugRequestsIdRoute,
   PSlugTTaskRoute: PSlugTTaskRoute,

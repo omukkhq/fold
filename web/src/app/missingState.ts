@@ -1,8 +1,9 @@
 import { projectPath } from "@/routes/paths";
 
-/** What a not-found inside an open project names: an item by its id, or a page the project does not have. */
+/** What a not-found inside an open project names: an item by its id, a plan by its name, or a page the project does not have. */
 export type Missing =
   | { kind: "task" | "proposal" | "request" | "batch"; id: string }
+  | { kind: "plan"; name: string }
   | { kind: "page" };
 
 export interface MissingState {
@@ -20,12 +21,20 @@ const KINDS = {
   batch: { title: "Batch", noun: "review batch", list: "proposals" },
 } as const;
 
-/** The not-found state inside an open project, for a malformed id and for an id the daemon does not have alike. Each item leads back to the list where it is found; a task and a page lead back to the board. */
+/** The not-found state inside an open project, for a malformed id and for an id or a name the daemon does not have alike. Each item leads back to the list where it is found; a task, a plan and a page lead back to the board. */
 export function missingState(slug: string, missing: Missing): MissingState {
   if (missing.kind === "page") {
     return {
       title: "Page not found",
       text: "This project has no page at this address. Open the board to continue.",
+      href: projectPath(slug, "board"),
+      linkText: "Back to board",
+    };
+  }
+  if (missing.kind === "plan") {
+    return {
+      title: `Plan ${missing.name} not found`,
+      text: "This project has no published plan with this name. The name may be mistyped, or the link may come from another project. Open the board to continue.",
       href: projectPath(slug, "board"),
       linkText: "Back to board",
     };
