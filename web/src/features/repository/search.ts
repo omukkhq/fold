@@ -8,9 +8,43 @@ export interface RepositorySearch {
   path?: string;
   /** The 1-based line of `path` to select and show, such as the first line a request was made on. */
   line?: number;
+  /** The view under the header; absent for Files, so every older link opens the files. */
+  view?: "history";
 }
 
-/** Keeps `revision` only when it is exactly one revision id, `path` only when it is relative and normalised, and `line` only as a positive whole number beside a path; any other value is ignored. */
+/** The two views of the repository screen, as the tabs name them. */
+export type RepositoryView = "files" | "history";
+
+export function isRepositoryView(value: string): value is RepositoryView {
+  return value === "files" || value === "history";
+}
+
+/** The view a search opens. */
+export function viewOf(search: RepositorySearch): RepositoryView {
+  return search.view ?? "files";
+}
+
+/** The search after a tab switch: the revision and the open file at its line stay, so switching back finds them again. */
+export function viewSearch(
+  search: RepositorySearch,
+  view: RepositoryView,
+): RepositorySearch {
+  const rest: RepositorySearch = { ...search };
+  delete rest.view;
+  return view === "history" ? { ...rest, view } : rest;
+}
+
+/** The search after a revision pick: the view stays, and the open file and line go, because the file may not exist at that revision. */
+export function revisionSearch(
+  search: RepositorySearch,
+  revision: string,
+): RepositorySearch {
+  return search.view === undefined
+    ? { revision }
+    : { revision, view: search.view };
+}
+
+/** Keeps `revision` only when it is exactly one revision id, `path` only when it is relative and normalised, `line` only as a positive whole number beside a path, and `view` only as `history`; any other value is ignored. */
 export function parseRepositorySearch(
   search: Record<string, unknown>,
 ): RepositorySearch {
@@ -23,6 +57,7 @@ export function parseRepositorySearch(
       : {}),
     ...(cleanPath === null ? {} : { path: cleanPath }),
     ...(line === null ? {} : { line }),
+    ...(search.view === "history" ? { view: "history" as const } : {}),
   };
 }
 

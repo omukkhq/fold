@@ -26,7 +26,7 @@ const REASONS = {
   invalid: "Choose two revisions.",
 } as const;
 
-// The comparison is one button in the tree's bar, so the two choices sit inline at the button's height.
+// The comparison is one button in the repository header, so the two choices sit inline at the button's height.
 const SELECT = cn(
   controlClasses,
   focusRing,

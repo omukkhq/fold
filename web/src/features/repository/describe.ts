@@ -86,7 +86,7 @@ export function folderWaits(state: RepositoryState | undefined): boolean {
   );
 }
 
-/** The note under the tree, from main's head, the project folder and the revision it holds as the repository route names them; null until that read arrives or while main has no revision. */
+/** The note of the project folder panel, from main's head, the project folder and the revision it holds as the repository route names them; null until that read arrives or while main has no revision. */
 export function mainCopyText(
   state: RepositoryState | undefined,
 ): string | null {
@@ -129,7 +129,7 @@ export function fileState(file: FileView): FileState {
   return { kind: "text", text: file.text ?? "" };
 }
 
-/** `14.2 KB` style sizes for the tree and the binary notice. */
+/** `14.2 KB` style sizes for the tree, the file header and the binary notice. */
 export function formatSize(bytes: number): string {
   if (bytes < 1024) {
     return `${String(bytes)} B`;

@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   folderAt,
+  isRepositoryView,
   parentDirs,
   parentOf,
   parseRepositorySearch,
+  revisionSearch,
+  viewOf,
+  viewSearch,
 } from "./search";
 
 describe("parseRepositorySearch", () => {
@@ -93,5 +97,42 @@ describe("folderAt", () => {
     expect(folderAt(entries, "web/src")).toBe(true);
     expect(folderAt(entries, "web/app.ts")).toBe(false);
     expect(folderAt(entries, "web/gone")).toBeNull();
+  });
+});
+
+describe("the view", () => {
+  it("keeps only history, so an older link opens the files", () => {
+    expect(parseRepositorySearch({ view: "history" })).toEqual({
+      view: "history",
+    });
+    for (const view of ["files", "History", "", 1, null]) {
+      expect(parseRepositorySearch({ view })).toEqual({});
+    }
+    expect(viewOf({})).toBe("files");
+    expect(viewOf({ view: "history" })).toBe("history");
+  });
+
+  it("names the two tabs and nothing else", () => {
+    expect(isRepositoryView("files")).toBe(true);
+    expect(isRepositoryView("history")).toBe(true);
+    expect(isRepositoryView("changes")).toBe(false);
+  });
+
+  it("keeps the revision and the open file at its line across a tab switch", () => {
+    const open = { revision: "r4", path: "a/b.ts", line: 12 };
+    expect(viewSearch(open, "history")).toEqual({ ...open, view: "history" });
+    expect(viewSearch({ ...open, view: "history" }, "files")).toEqual(open);
+  });
+
+  it("keeps the view and drops the open file on a revision pick", () => {
+    expect(
+      revisionSearch(
+        { revision: "r4", path: "a/b.ts", line: 12, view: "history" },
+        "r2",
+      ),
+    ).toEqual({ revision: "r2", view: "history" });
+    expect(revisionSearch({ path: "a/b.ts" }, "r2")).toEqual({
+      revision: "r2",
+    });
   });
 });
