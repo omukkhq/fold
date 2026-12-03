@@ -203,7 +203,7 @@ const FOLD_TOOLS: [&str; 109] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 3] = ["publish_task_plan", "get_task_plan", "discard_task_plan"];
+const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 197] = [
