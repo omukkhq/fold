@@ -564,6 +564,45 @@ fn every_task_tool_input_field_has_a_description() {
     }
 }
 
+#[test]
+fn the_publish_tool_puts_the_dry_run_before_the_ok_and_the_publication_after_it() {
+    let tools = fold_daemon::mcp::tasks::tools();
+    let publish = tools
+        .iter()
+        .find(|tool| tool.name == "publish_task_plan")
+        .unwrap();
+    let in_order = |text: &str, steps: &[&str]| {
+        let places: Vec<usize> = steps
+            .iter()
+            .map(|step| {
+                text.find(step)
+                    .unwrap_or_else(|| panic!("no {step:?} in {text}"))
+            })
+            .collect();
+        assert!(places.is_sorted(), "{text}");
+    };
+    in_order(
+        publish.description.as_deref().unwrap(),
+        &[
+            "dry_run true before the user's OK",
+            "task count and the problems",
+            "show the user the plan summary",
+            "with summary and the user's words as approval, only after the user's OK",
+        ],
+    );
+    in_order(
+        publish.input_schema["properties"]["dry_run"]["description"]
+            .as_str()
+            .unwrap(),
+        &[
+            "true before the user's OK",
+            "task count and the problems",
+            "show the user the plan summary",
+            "to publish, which you do only after the user's OK",
+        ],
+    );
+}
+
 #[tokio::test]
 async fn a_plan_publishes_only_final_readiness_with_parent_links_and_review_marks() {
     let fx = Fixture::new().await;

@@ -233,7 +233,7 @@ pub struct CreateTaskPlanInput {
 pub struct PublishTaskPlanInput {
     /// The draft to publish, by the name create_task_plan gave it.
     pub draft: String,
-    /// True checks the whole draft and creates nothing: the result lists every problem, or ready true. Leave it out to publish.
+    /// Set it to true before the user's OK: the call checks the whole draft, creates nothing and gives the task count and the problems, with ready true when there are none. Then show the user the plan summary. Leave it out to publish, which you do only after the user's OK.
     #[serde(default)]
     pub dry_run: bool,
     /// What the plan does, in a few lines, stored on the plan record. Needed unless dry_run.
@@ -367,12 +367,12 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CREATE_TASK_PLAN,
-            "Publish an approved plan atomically: create all tasks, dependencies, parent links, human review marks, holds and plain checklist items before workers receive ready notices. Each task has kind proposal, no_proposal or human. A refusal creates nothing. Re-read the graph before retrying an uncertain result. With draft, the tasks go into that draft plan instead, as one part of up to 100 tasks; publish the whole draft with publish_task_plan.",
+            "Publish an approved plan atomically: create all tasks, dependencies, parent links, human review marks, holds and plain checklist items before workers receive ready notices. Each task has kind proposal, no_proposal or human. A refusal creates nothing. Re-read the graph before retrying an uncertain result. With draft, the tasks go into that draft plan instead, as one part of up to 100 tasks. A draft is no work yet, so add its parts before the user's OK; publish_task_plan checks and publishes the whole draft.",
             schema_for_type::<CreateTaskPlanInput>(),
         ),
         Tool::new(
             PUBLISH_TASK_PLAN,
-            "Publish a draft plan of up to 1000 tasks in one step: check the whole draft, then create every task, dependency, parent link, human review mark, hold and checklist item, and store the plan record with the summary and the approval. Any problem creates nothing and keeps the draft (invalid_draft lists the problems). Call it with dry_run true first, after the user's OK. The same planners as for create_task_plan may publish.",
+            "Publish a draft plan of up to 1000 tasks in one step: check the whole draft, then create every task, dependency, parent link, human review mark, hold and checklist item, and store the plan record with the summary and the approval. Any problem creates nothing and keeps the draft (invalid_draft lists the problems). Call it with dry_run true before the user's OK to check the whole draft: it creates nothing and gives the task count and the problems. Then show the user the plan summary. Call it without dry_run, with summary and the user's words as approval, only after the user's OK to publish. The same planners as for create_task_plan may publish.",
             schema_for_type::<PublishTaskPlanInput>(),
         ),
         Tool::new(
