@@ -226,6 +226,8 @@ define_codes! {
     GIT_HOST_KEY_UNKNOWN = "git_host_key_unknown",
     GIT_REPOSITORY_NOT_FOUND = "git_repository_not_found",
     GIT_NETWORK_UNREACHABLE = "git_network_unreachable",
+    PROJECT_NOT_SHARED = "project_not_shared",
+    SHARED_COMMAND_REFUSED = "shared_command_refused",
 }
 
 /// The error every transport reports. The message and details name ids, never content.
