@@ -176,29 +176,41 @@ impl MessageService {
         Ok(read)
     }
 
-    /// The Stop hook's text for `agent`: the messages to its worker that no inbox, notice or wait has shown yet, as many as fit, with the ids it carries, or `None` when there is none. Nothing is marked: the hook may not get the answer to its session in time, so it reports the ids it used with [`MessageService::mark_carried`].
-    pub async fn carry_for_stop(
-        &self,
-        agent: &AgentName,
-    ) -> Result<Option<StopCarry>, MessageError> {
+    /// What the Stop hook of `agent` gets: how many messages that another sender sent to its worker are unacknowledged, and the text that carries those of them that no inbox, notice or wait has shown yet, as many as fit. A message the worker sent itself is in neither. Nothing is marked: the hook may not get the answer to its session in time, so it reports the ids it used with [`MessageService::mark_carried`].
+    pub async fn carry_for_stop(&self, agent: &AgentName) -> Result<StopCarry, MessageError> {
         let mut conn = self
             .store
             .read()
             .acquire()
             .await
             .map_err(StoreError::from)?;
-        let Some(worker) = agent_worker(&mut conn, agent).await? else {
-            return Ok(None);
+        let Some(row) = agents::find_agent(&mut *conn, agent).await? else {
+            return Err(FoldError::new(
+                codes::AGENT_NOT_REGISTERED,
+                format!("agent {agent} is not registered"),
+            )
+            .with_hint("call register_agent")
+            .into());
         };
-        let rows = to_carry(&mut conn, &worker).await?;
+        let Some(worker) = agents::main_worker(&mut *conn, row.id).await? else {
+            return Ok(StopCarry::default());
+        };
+        let mut from_others = messages::inbox(&mut conn, &[worker.id]).await?;
+        from_others.retain(|row| !sent_to_itself(row));
+        let unread = from_others.len() as u64;
+        let rows = to_carry(&mut conn, &worker, from_others).await?;
         let Some(head) = new_messages_head(&rows) else {
-            return Ok(None);
+            return Ok(StopCarry {
+                unread,
+                ..StopCarry::default()
+            });
         };
         let carried = carry_rows(&head, &rows);
-        Ok(Some(StopCarry {
-            text: carried.text,
+        Ok(StopCarry {
+            unread,
+            text: Some(carried.text),
             messages: carried.messages.into_iter().map(|(id, _)| id).collect(),
-        }))
+        })
     }
 
     /// Marks `agent`'s rows of `messages` delivered, as an inbox read does, once the Stop hook has given its text to the session. Rows read or acknowledged since keep their times; an id the agent has no unacknowledged row of is skipped. Returns how many rows it marked.
@@ -359,9 +371,11 @@ pub(crate) async fn record_pushed(
         .await?)
 }
 
-/// The Stop hook's text and the messages it carries, which count as delivered once the hook reports that it used them.
+/// The unread count the Stop hook blocks on, its text and the messages the text carries, which count as delivered once the hook reports that it used them.
+#[derive(Default)]
 pub struct StopCarry {
-    pub text: String,
+    pub unread: u64,
+    pub text: Option<String>,
     pub messages: Vec<MessageId>,
 }
 
@@ -384,7 +398,8 @@ pub(crate) async fn carry_for_push(
     let Some(worker) = agent_worker(&mut conn, agent).await? else {
         return Ok(about.is_none().then(|| carry_rows(head, &[])));
     };
-    let rows = to_carry(&mut conn, &worker).await?;
+    let inbox = messages::inbox(&mut conn, &[worker.id]).await?;
+    let rows = to_carry(&mut conn, &worker, inbox).await?;
     if about.is_some_and(|about| !rows.iter().any(|row| row.message.id == about)) {
         return Ok(None);
     }
@@ -407,7 +422,8 @@ async fn carry_in_tx(
     worker: &WorkerRow,
     now: Timestamp,
 ) -> Result<Option<String>, MessageError> {
-    let rows = to_carry(tx.conn(), worker).await?;
+    let inbox = messages::inbox(tx.conn(), &[worker.id]).await?;
+    let rows = to_carry(tx.conn(), worker, inbox).await?;
     let Some(head) = new_messages_head(&rows) else {
         return Ok(None);
     };
@@ -426,31 +442,31 @@ fn new_messages_head(rows: &[InboxRow]) -> Option<String> {
     }
 }
 
-/// The rows of `worker`'s inbox that a push, a wait or the Stop hook carries, by the rule of [`undelivered`]. The main agent gets a message marked `no_reply` in its digest of notices that need no action, so none of them carries it: it stays unread until `get_inbox` or `get_thread`.
+/// The rows of `inbox`, the unacknowledged rows of `worker`, that a push, a wait or the Stop hook carries, by the rule of [`undelivered`]. The main agent gets a message marked `no_reply` in its digest of notices that need no action, so none of them carries it: it stays unread until `get_inbox` or `get_thread`.
 async fn to_carry(
     conn: &mut SqliteConnection,
     worker: &WorkerRow,
+    inbox: Vec<InboxRow>,
 ) -> Result<Vec<InboxRow>, StoreError> {
     let main = agents::standing(&mut *conn, &worker.name.agent())
         .await?
         .holds_main;
-    Ok(undelivered(
-        messages::inbox(&mut *conn, &[worker.id]).await?,
-        &worker.name,
-    )
-    .into_iter()
-    .filter(|row| !(main && row.message.no_reply))
-    .collect())
+    Ok(undelivered(inbox)
+        .into_iter()
+        .filter(|row| !(main && row.message.no_reply))
+        .collect())
 }
 
-/// A wake carries only the rows no inbox, notice or wait has shown: a delivered message that waits for its acknowledgement, such as fold's note of an integration, would fill the text before the message that caused the wake. A message `reader` sent itself is never carried back to it.
-fn undelivered(rows: Vec<InboxRow>, reader: &WorkerName) -> Vec<InboxRow> {
+/// A wake carries only the rows no inbox, notice or wait has shown: a delivered message that waits for its acknowledgement, such as fold's note of an integration, would fill the text before the message that caused the wake. A message its reader sent itself is never carried back to it.
+fn undelivered(rows: Vec<InboxRow>) -> Vec<InboxRow> {
     rows.into_iter()
-        .filter(|row| {
-            row.delivered_at.is_none()
-                && !matches!(&row.message.sender, Sender::Worker(sender) if sender == reader)
-        })
+        .filter(|row| row.delivered_at.is_none() && !sent_to_itself(row))
         .collect()
+}
+
+/// A message its reader sent itself, such as a note for its next session: no wake carries it and it never keeps a turn going, while the inbox and the footer count it like any other.
+fn sent_to_itself(row: &InboxRow) -> bool {
+    matches!(&row.message.sender, Sender::Worker(sender) if *sender == row.worker)
 }
 
 /// One entry per row of one worker's inbox, in its order.

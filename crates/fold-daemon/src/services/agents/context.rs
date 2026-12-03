@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use fold_core::requests::Requester;
 use fold_core::text::shorten;
-use fold_core::{AgentName, FoldError, RequestId, TaskId, Timestamp, codes};
+use fold_core::{AgentName, RequestId, TaskId, Timestamp, codes};
 use fold_store::agents::{self, ClaimKind};
 use fold_store::messages;
 use fold_store::tasks::requests;
@@ -216,19 +216,5 @@ impl AgentService {
             }
         }
         self.session_context(project, agent, tasks).await
-    }
-
-    /// The unacknowledged messages of `agent`'s worker, for the stop hook.
-    pub async fn unread_of(&self, agent: &AgentName) -> Result<u64, AgentError> {
-        let row = agents::find_agent(self.store.read(), agent)
-            .await?
-            .ok_or_else(|| {
-                FoldError::new(
-                    codes::AGENT_NOT_REGISTERED,
-                    format!("agent {agent} is not registered"),
-                )
-                .with_hint("call register_agent")
-            })?;
-        Ok(messages::unread_count(self.store.read(), row.id).await?)
     }
 }

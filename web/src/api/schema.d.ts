@@ -64,7 +64,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** The Claude Code stop hook of an agent: how many messages the agent has not acknowledged, and the text that carries those it has not seen yet. Nothing is marked here, because the hook may give up on the answer; the hook reports what it used to `/api/v1/hooks/stop/delivered`. Socket only. A process under a worker names only that worker's own agent. */
+        /** The Claude Code stop hook of an agent: how many messages from other senders the agent has not acknowledged, and the text that carries those it has not seen yet. A message the agent sent itself is in neither, so it never keeps a turn going. Nothing is marked here, because the hook may give up on the answer; the hook reports what it used to `/api/v1/hooks/stop/delivered`. Socket only. A process under a worker names only that worker's own agent. */
         post: operations["hook_stop"];
         delete?: never;
         options?: never;
@@ -6206,7 +6206,7 @@ export interface components {
             reason: string | null;
             /**
              * Format: int64
-             * @description The unacknowledged messages of the agent's worker.
+             * @description The unacknowledged messages of the agent's worker, without those it sent itself.
              */
             unread: number;
         };

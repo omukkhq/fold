@@ -5,7 +5,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use fold_core::{
-    Actor, Address, AgentActor, AgentName, HumanName, MessageBody, RequestId, Role,
+    Actor, Address, AgentActor, AgentName, HumanName, MAIN_TAG, MessageBody, RequestId, Role, Tag,
     TaskDescription, TaskId, TaskTitle, WorkerName, codes,
 };
 use fold_daemon::daemon::{AppState, DaemonState};
@@ -141,17 +141,24 @@ impl Fixture {
     }
 
     async fn send_text_to_frontend(&self, body: &str) {
-        let messages = MessageService::new(
+        self.send("backend", "frontend", body).await;
+    }
+
+    fn messages(&self) -> MessageService {
+        MessageService::new(
             self.handle.store.clone(),
             self.project.registry().clone(),
             self.handle.bus.clone(),
             self.handle.clock.clone(),
-        );
-        messages
+        )
+    }
+
+    async fn send(&self, from: &str, to: &str, body: &str) {
+        self.messages()
             .send(
-                &agent("backend"),
+                &agent(from),
                 SendMessage {
-                    to: Address::parse_all(&["frontend"]).unwrap(),
+                    to: Address::parse_all(&[to]).unwrap(),
                     body: MessageBody::parse(body).unwrap(),
                     task: None,
                     proposal: None,
@@ -380,6 +387,62 @@ async fn the_stop_route_counts_unread_messages_and_refuses_a_directory_outside_t
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer["error"]["code"], codes::INVALID_NAME);
+}
+
+#[tokio::test]
+async fn the_stop_route_leaves_out_what_the_agent_sent_itself_and_the_inbox_keeps_it() {
+    let fixture = Fixture::new().await;
+    let agents = fixture.handle.agents();
+    let mut ctx = agents.start_session(1).await.unwrap();
+    agents
+        .register_agent(&mut ctx, &name("main"), &[Tag::parse(MAIN_TAG).unwrap()])
+        .await
+        .unwrap();
+    let socket = socket_router(fixture.state.clone());
+    let path = "/api/v1/hooks/stop";
+    let body = json!({"cwd": fixture.root, "agent": "main"});
+    fixture.send("main", "main", "note").await;
+    assert_eq!(
+        post(socket.clone(), path, &body).await,
+        (
+            StatusCode::OK,
+            json!({"unread": 0, "reason": null, "messages": []})
+        )
+    );
+
+    fixture.send("backend", "main", "text").await;
+    assert_eq!(
+        post(socket.clone(), path, &body).await,
+        (
+            StatusCode::OK,
+            json!({
+                "unread": 1,
+                "reason": "fold: 1 new message. [m-2 from backend] \"text\"",
+                "messages": ["m-2"],
+            })
+        )
+    );
+    let used = json!({"cwd": fixture.root, "agent": "main", "messages": ["m-2"]});
+    assert_eq!(
+        post(socket, "/api/v1/hooks/stop/delivered", &used).await,
+        (StatusCode::OK, json!({"delivered": 1}))
+    );
+
+    let context = agents
+        .session_context("demo", &name("main"), &fixture.handle.tasks)
+        .await
+        .unwrap();
+    assert!(context.contains("Unread messages: 2."), "{context}");
+    fixture.advance_minutes(1.0);
+    let inbox = fixture.messages().inbox(&agent("main")).await.unwrap();
+    let note = &inbox[0];
+    assert_eq!(note.id.to_string(), "m-1");
+    assert_eq!(
+        note.delivered_at,
+        fixture.project.now(),
+        "no stop marked the note delivered, so this read is the first"
+    );
+    assert_eq!(inbox.len(), 2);
 }
 
 #[tokio::test]

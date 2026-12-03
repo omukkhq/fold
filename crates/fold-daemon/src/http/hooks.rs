@@ -52,7 +52,7 @@ pub struct StopHook {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct StopUnread {
-    /// The unacknowledged messages of the agent's worker.
+    /// The unacknowledged messages of the agent's worker, without those it sent itself.
     pub unread: u64,
     /// The hook's reason to keep the turn going: the messages that no inbox, notice or wait has shown the agent yet, oldest first, up to 16 KB of text, then how many more there are. `null` when there is none.
     #[schema(required = true)]
@@ -112,7 +112,7 @@ pub async fn session_start(
     Ok(Json(SessionStartContext { context }))
 }
 
-/// The Claude Code stop hook of an agent: how many messages the agent has not acknowledged, and the text that carries those it has not seen yet. Nothing is marked here, because the hook may give up on the answer; the hook reports what it used to `/api/v1/hooks/stop/delivered`. Socket only. A process under a worker names only that worker's own agent.
+/// The Claude Code stop hook of an agent: how many messages from other senders the agent has not acknowledged, and the text that carries those it has not seen yet. A message the agent sent itself is in neither, so it never keeps a turn going. Nothing is marked here, because the hook may give up on the answer; the hook reports what it used to `/api/v1/hooks/stop/delivered`. Socket only. A process under a worker names only that worker's own agent.
 #[utoipa::path(
     post,
     path = "/api/v1/hooks/stop",
@@ -136,26 +136,14 @@ pub async fn stop(
     let agent = AgentName::parse(&request.agent).map_err(FoldError::from)?;
     let handle = projects::open_for_dir(&state, Path::new(&request.cwd)).await?;
     peers::require_peer_agent(&state.projects, pid(peer), &handle.slug, &agent).await?;
-    let unread = handle.agents().unread_of(&agent).await?;
-    let carried = if unread == 0 {
-        None
-    } else {
-        handle
-            .messages(&state.registry)
-            .carry_for_stop(&agent)
-            .await?
-    };
-    Ok(Json(match carried {
-        Some(carried) => StopUnread {
-            unread,
-            reason: Some(carried.text),
-            messages: carried.messages.iter().map(ToString::to_string).collect(),
-        },
-        None => StopUnread {
-            unread,
-            reason: None,
-            messages: Vec::new(),
-        },
+    let carried = handle
+        .messages(&state.registry)
+        .carry_for_stop(&agent)
+        .await?;
+    Ok(Json(StopUnread {
+        unread: carried.unread,
+        reason: carried.text,
+        messages: carried.messages.iter().map(ToString::to_string).collect(),
     }))
 }
 
