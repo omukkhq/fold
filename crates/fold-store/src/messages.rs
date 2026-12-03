@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use fold_core::reviews::Side;
 use fold_core::{
-    AddressedAs, AgentName, Choice, Directory, DirectoryAgent, EventActor, HumanName, MessageId,
-    ProposalId, Recipient, RequestId, Sender, SetQuestion, Tag, Target, TaskId, Timestamp,
-    WorkerName,
+    AddressedAs, AgentName, Choice, Directory, DirectoryAgent, DirectoryArea, EventActor,
+    HumanName, MessageId, ProposalId, Recipient, RequestId, Sender, SetQuestion, Tag, Target,
+    TaskId, Timestamp, WorkerName,
 };
 use sqlx::{SqliteConnection, SqliteExecutor};
 
@@ -385,6 +385,14 @@ pub async fn directory(
     for (agent_id, tag) in agents::all_tags(&mut *conn).await? {
         tags_of.entry(agent_id).or_default().push(tag);
     }
+    let areas = agents::list_areas(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|area| DirectoryArea {
+            name: area.name,
+            lead: area.lead,
+        })
+        .collect();
     Ok(Directory {
         agents: rows
             .into_iter()
@@ -394,6 +402,7 @@ pub async fn directory(
             })
             .collect(),
         humans,
+        areas,
     })
 }
 

@@ -1708,3 +1708,36 @@ async fn a_reviewer_gets_each_area_of_its_proposals_once_in_name_order_without_m
         ["web"]
     );
 }
+
+#[tokio::test]
+async fn the_message_directory_lists_each_area_with_its_lead() {
+    let (_dir, store) = seeded().await;
+    let (web, api) = (
+        fold_core::AreaName::parse("web").unwrap(),
+        fold_core::AreaName::parse("api").unwrap(),
+    );
+    store
+        .write(async |tx| {
+            let led = agents::insert_area(tx, &web, 11, "main", at(1)).await?;
+            agents::insert_area(tx, &api, 12, "main", at(1)).await?;
+            agents::set_area_lead(tx, led, 1).await
+        })
+        .await
+        .unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    let directory = fold_store::messages::directory(&mut conn, Vec::new())
+        .await
+        .unwrap();
+    let lead_of = |area: &fold_core::AreaName| {
+        directory
+            .areas
+            .iter()
+            .find(|listed| &listed.name == area)
+            .map(|listed| listed.lead.clone())
+    };
+    assert_eq!(
+        lead_of(&web),
+        Some(Some(AgentName::parse("web-lead").unwrap()))
+    );
+    assert_eq!(lead_of(&api), Some(None));
+}

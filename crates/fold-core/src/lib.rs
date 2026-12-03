@@ -51,8 +51,8 @@ pub use layout::{
     task_workspace_path,
 };
 pub use messages::{
-    Address, AddressError, AddressedAs, Choice, Directory, DirectoryAgent, MessageBody,
-    MessageChoices, QuestionSet, Recipient, ResolveError, Sender, SetQuestion, Target,
+    Address, AddressError, AddressedAs, Choice, Directory, DirectoryAgent, DirectoryArea,
+    MessageBody, MessageChoices, QuestionSet, Recipient, ResolveError, Sender, SetQuestion, Target,
 };
 pub use policy::PolicyDenied;
 pub use projects::{choose_slug, slugify};

@@ -30,7 +30,7 @@ pub const LIST_OPEN_ASKS: &str = "list_open_asks";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SendMessageInput {
-    /// The recipients: an agent, tag:<tag>, all, human:<name> or humans.
+    /// The recipients: an agent, the name of an area for its lead, tag:<tag>, all, human:<name> or humans.
     pub to: Vec<String>,
     /// The message text. It is stored as plain text and never logged. In message text `#` names a fold item (#T-12) and `@` names a file (@web/src/board.ts); the daemon parses nothing.
     pub body: String,
@@ -151,10 +151,10 @@ pub struct GetInboxInput {}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetThreadInput {
-    /// The id of the thread's first message, such as m-31. Any message of the thread also names it. Give thread or request, not both.
+    /// The id of the thread's first message, such as m-31. Any message of the thread also names it. With request too, it must be a message of that request's clarification thread.
     #[serde(default)]
     pub thread: Option<String>,
-    /// A request, such as RQ-4, to read its clarification thread; it has no messages before anyone wrote about it.
+    /// A request, such as RQ-4, to read its clarification thread; it has no messages before anyone wrote about it. Give thread, request or both when they name the same thread.
     #[serde(default)]
     pub request: Option<String>,
 }
@@ -184,7 +184,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_THREAD,
-            "Read every message of a thread, or of a request's clarification thread, in id order. Your messages in it count as read and leave your inbox.",
+            "Read every message of a thread, or of a request's clarification thread, in id order: give thread, request, or both when the thread is that request's, else invalid_request with details.reason thread_request_mismatch. Your messages in it count as read and leave your inbox.",
             schema_for_type::<GetThreadInput>(),
         ),
         Tool::new(
@@ -425,26 +425,13 @@ pub async fn get_inbox(server: &FoldServer, arguments: &JsonObject) -> Result<Va
 pub async fn get_thread(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let input: GetThreadInput = parse(arguments)?;
     let actor = server.actor().await?;
-    let messages = match (input.thread.as_deref(), input.request.as_deref()) {
-        (Some(thread), None) => server
-            .messages
-            .read_thread(&actor, message_id(thread)?)
-            .await
-            .map_err(from_message)?,
-        (None, Some(request)) => server
-            .messages
-            .read_request_thread(&actor, request.parse()?)
-            .await
-            .map_err(from_message)?,
-        _ => {
-            return Err(
-                FoldError::new(codes::INVALID_REQUEST, "give thread or request, not both")
-                    .with_hint(
-                        "call get_thread with a thread such as m-31 or a request such as RQ-4",
-                    ),
-            );
-        }
-    };
+    let thread = input.thread.as_deref().map(message_id).transpose()?;
+    let request = input.request.as_deref().map(str::parse).transpose()?;
+    let messages = server
+        .messages
+        .read_named_thread(&actor, thread, request)
+        .await
+        .map_err(from_message)?;
     Ok(json!({ "messages": messages.iter().map(thread_json).collect::<Vec<_>>() }))
 }
 

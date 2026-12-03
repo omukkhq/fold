@@ -295,7 +295,7 @@ pub struct FeedbackRequest {
     /// The message to answer, such as `m-31`. The reply joins its thread and takes its task and request.
     #[serde(default)]
     pub reply_to: Option<String>,
-    /// The recipients, as an agent, `tag:<tag>`, `all`, `human:<name>` or `humans`. Feedback on a task takes only the task's readers, and left out it goes to the first of them; left out, a request message to the request's drafter and a reply to the parent's sender.
+    /// The recipients, as an agent, the name of an area for its lead, `tag:<tag>`, `all`, `human:<name>` or `humans`. Feedback on a task takes only the task's readers, and left out it goes to the first of them; left out, a request message to the request's drafter and a reply to the parent's sender.
     #[serde(default)]
     pub to: Option<Vec<String>>,
 }

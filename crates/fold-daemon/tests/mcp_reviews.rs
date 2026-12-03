@@ -1879,6 +1879,65 @@ async fn a_pass_on_changed_files_marks_no_failure_flaky() {
     assert_eq!(listed, json!({"days": 1, "checks": []}));
 }
 
+/// The object a schema value stands for, with a `$ref` into `$defs` of `root` followed and a nullable `anyOf` unwrapped.
+#[cfg(test)]
+fn resolved<'a>(root: &'a Value, schema: &'a Value) -> &'a Value {
+    if let Some(reference) = schema["$ref"].as_str() {
+        let name = reference.trim_start_matches("#/$defs/");
+        return &root["$defs"][name];
+    }
+    if let Some(object) = schema["anyOf"]
+        .as_array()
+        .and_then(|variants| variants.iter().find(|variant| variant["type"] != "null"))
+    {
+        return resolved(root, object);
+    }
+    schema
+}
+
+#[tokio::test]
+async fn the_intent_schema_carries_the_limits_the_check_uses() {
+    use fold_core::reviews::{
+        MAX_ENTRIES, MAX_ENTRY_CHARS, MAX_PART_CHARS, MAX_PART_NAME_CHARS, MAX_PARTS,
+        MAX_SUMMARY_CHARS,
+    };
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let tools = frontend.list_all_tools().await.unwrap();
+    for name in ["create_proposal", "update_proposal", "submit_review_fix"] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let schema = serde_json::to_value(tool.input_schema.as_ref()).unwrap();
+        let intent = resolved(&schema, &schema["properties"]["intent"]);
+        let fields = &intent["properties"];
+        assert_eq!(fields["summary"]["maxLength"], MAX_SUMMARY_CHARS, "{name}");
+        assert_eq!(fields["parts"]["minItems"], 1, "{name}");
+        assert_eq!(fields["parts"]["maxItems"], MAX_PARTS, "{name}");
+        let part = resolved(&schema, &fields["parts"]["items"]);
+        assert_eq!(
+            part["properties"]["name"]["maxLength"], MAX_PART_NAME_CHARS,
+            "{name}"
+        );
+        assert_eq!(
+            part["properties"]["does"]["maxLength"], MAX_PART_CHARS,
+            "{name}"
+        );
+        let contracts = resolved(&schema, &fields["contracts"]);
+        let lists = [
+            &fields["decisions"],
+            &fields["not_changed"],
+            &contracts["properties"]["routes"],
+            &contracts["properties"]["commands"],
+        ];
+        for list in lists {
+            assert_eq!(list["maxItems"], MAX_ENTRIES, "{name}: {list}");
+            assert_eq!(
+                list["items"]["maxLength"], MAX_ENTRY_CHARS,
+                "{name}: {list}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn only_the_main_agent_cleans_the_check_directory_through_mcp() {
     let fx = Fixture::new().await;

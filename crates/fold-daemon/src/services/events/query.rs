@@ -51,23 +51,15 @@ pub(super) fn parse_filter(
     task: Option<&str>,
     proposal: Option<&str>,
 ) -> Result<EventFilter, FoldError> {
-    let types = types
-        .iter()
-        .map(|name| {
-            EventType::parse(name).map_err(|_| {
-                let declared = EventType::ALL.iter().map(|declared| declared.as_str());
-                invalid("an event type in types is not declared").with_details([
-                    ("type", json!(name)),
-                    ("nearest", json!(nearest_name(name, declared.clone()))),
-                    (
-                        "closest",
-                        json!(nearest_names(name, declared, CLOSEST_TYPES)),
-                    ),
-                    ("declared_count", json!(EventType::ALL.len())),
-                ])
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut matched = Vec::new();
+    for name in types {
+        for event_type in event_types_of(name)? {
+            if !matched.contains(&event_type) {
+                matched.push(event_type);
+            }
+        }
+    }
+    let types = matched;
     let task = task
         .map(|id| id.parse::<TaskId>())
         .transpose()
@@ -81,6 +73,54 @@ pub(super) fn parse_filter(
         task,
         proposal,
     })
+}
+
+/// Names agents often guess for a declared event type, each with the type it means. An alias names one type whose meaning is the same, never a type that also fires for something else.
+pub const EVENT_ALIASES: [(&str, EventType); 6] = [
+    ("proposal.created", types::PROPOSAL_OPENED),
+    ("proposal.updated", types::PROPOSAL_VERSION_ADDED),
+    ("proposal.merged", types::PROPOSAL_INTEGRATED),
+    ("task.done", types::TASK_COMPLETED),
+    ("checks.completed", types::CHECKS_FINISHED),
+    ("message.received", types::MESSAGE_SENT),
+];
+
+/// The declared types that one entry of `types` names: a declared type, `<domain>.*` for every declared type of that domain, or an alias of [`EVENT_ALIASES`]. Anything else, also a prefix that matches no declared type, is `invalid_event_filter` with the nearest declared types.
+fn event_types_of(name: &str) -> Result<Vec<EventType>, FoldError> {
+    if let Ok(declared) = EventType::parse(name) {
+        return Ok(vec![declared]);
+    }
+    if let Some((_, declared)) = EVENT_ALIASES.iter().find(|(alias, _)| *alias == name) {
+        return Ok(vec![*declared]);
+    }
+    if let Some(domain) = name.strip_suffix(".*") {
+        let of_domain: Vec<EventType> = EventType::ALL
+            .iter()
+            .copied()
+            .filter(|declared| {
+                declared
+                    .as_str()
+                    .split_once('.')
+                    .is_some_and(|(prefix, _)| prefix == domain)
+            })
+            .collect();
+        if !of_domain.is_empty() {
+            return Ok(of_domain);
+        }
+    }
+    let declared = EventType::ALL.iter().map(|declared| declared.as_str());
+    Err(invalid(
+        "an event type in types is not declared, a <domain>.* prefix of declared types or a known alias",
+    )
+    .with_details([
+        ("type", json!(name)),
+        ("nearest", json!(nearest_name(name, declared.clone()))),
+        (
+            "closest",
+            json!(nearest_names(name, declared, CLOSEST_TYPES)),
+        ),
+        ("declared_count", json!(EventType::ALL.len())),
+    ]))
 }
 
 /// How many declared types an `invalid_event_filter` refusal lists in `closest`; the whole list has about 150.

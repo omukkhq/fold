@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use fold_core::messages::resolve;
 use fold_core::{
-    Actor, Address, AddressedAs, AgentActor, AgentName, Directory, DirectoryAgent, FoldError,
-    HumanName, MessageBody, Recipient, ResolveError, Sender, Tag, Target, WorkerName, codes,
+    Actor, Address, AddressedAs, AgentActor, AgentName, AreaName, Directory, DirectoryAgent,
+    DirectoryArea, FoldError, HumanName, MessageBody, Recipient, ResolveError, Sender, Tag, Target,
+    WorkerName, codes,
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -23,7 +24,7 @@ fn addresses(entries: &[&str]) -> Vec<Address> {
     Address::parse_all(entries).unwrap()
 }
 
-/// Agents `backend` (tag api), `frontend` (tags ui, review) and `review` (tag review); humans `ana` and `tanim`.
+/// Agents `backend` (tag api), `frontend` (tags ui, review) and `review` (tag review); humans `ana` and `tanim`; areas `web` led by `frontend`, `review` led by `backend` and `docs` without a lead.
 #[cfg(test)]
 fn directory() -> Directory {
     let agent = |name: &str, tags: &[&str]| DirectoryAgent {
@@ -37,6 +38,19 @@ fn directory() -> Directory {
             agent("review", &["review"]),
         ],
         humans: vec![human("ana"), human("tanim")],
+        areas: vec![
+            area("web", Some("frontend")),
+            area("review", Some("backend")),
+            area("docs", None),
+        ],
+    }
+}
+
+#[cfg(test)]
+fn area(name: &str, lead: Option<&str>) -> DirectoryArea {
+    DirectoryArea {
+        name: AreaName::parse(name).unwrap(),
+        lead: lead.map(|lead| AgentName::parse(lead).unwrap()),
     }
 }
 
@@ -263,6 +277,7 @@ fn an_empty_expansion_is_recipient_not_found_listing_every_entry() {
             tags: Vec::new(),
         }],
         humans: vec![human("tanim")],
+        areas: Vec::new(),
     };
     let sender = Sender::Worker(worker("frontend"));
     let error = resolve(&addresses(&["tag:review", "all"]), &lonely, &sender).unwrap_err();
@@ -720,4 +735,53 @@ fn the_first_line_of_an_ask_skips_blank_lines_and_is_cut_short() {
     assert_eq!(cut.chars().count(), FIRST_LINE_LEN);
     assert!(cut.ends_with('…'));
     assert_eq!(first_line(""), "");
+}
+
+#[test]
+fn an_area_name_reaches_the_areas_lead_at_send_time() {
+    let sender = Sender::Worker(worker("backend"));
+    let rows = resolve(&addresses(&["web"]), &directory(), &sender).unwrap();
+    assert_eq!(rows, [to_worker("frontend", AddressedAs::Agent)]);
+}
+
+#[test]
+fn an_agent_name_wins_over_an_area_of_the_same_name() {
+    let sender = Sender::Worker(worker("frontend"));
+    let rows = resolve(&addresses(&["review"]), &directory(), &sender).unwrap();
+    assert_eq!(rows, [to_worker("review", AddressedAs::Agent)]);
+}
+
+#[test]
+fn an_area_and_its_leads_own_name_deliver_once() {
+    let sender = Sender::Worker(worker("backend"));
+    let rows = resolve(&addresses(&["web", "frontend"]), &directory(), &sender).unwrap();
+    assert_eq!(rows, [to_worker("frontend", AddressedAs::Agent)]);
+}
+
+#[test]
+fn an_area_without_a_lead_is_recipient_not_found_naming_the_main_agent() {
+    let sender = Sender::Worker(worker("backend"));
+    let error = resolve(&addresses(&["docs"]), &directory(), &sender).unwrap_err();
+    assert_eq!(
+        error,
+        ResolveError::AreaWithoutLead {
+            to: "docs".to_owned()
+        }
+    );
+    let error = FoldError::from(error);
+    assert_eq!(error.code(), codes::RECIPIENT_NOT_FOUND);
+    assert_eq!(error.details().unwrap()["reason"], "area_without_lead");
+    assert!(error.hint().unwrap().contains("only the main agent"));
+}
+
+#[test]
+fn a_name_that_is_no_agent_and_no_area_is_unknown() {
+    let sender = Sender::Worker(worker("backend"));
+    let error = resolve(&addresses(&["mobile"]), &directory(), &sender).unwrap_err();
+    assert_eq!(
+        error,
+        ResolveError::UnknownRecipient {
+            to: "mobile".to_owned()
+        }
+    );
 }

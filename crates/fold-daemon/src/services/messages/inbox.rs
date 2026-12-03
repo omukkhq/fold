@@ -4,7 +4,7 @@ use fold_core::carry::{CarriedLines, CarriedMessage, carry};
 use fold_core::events::types;
 use fold_core::{
     Actor, AddressedAs, AgentActor, AgentName, Choice, FoldError, MessageId, NewEvent, ProposalId,
-    RequestId, Sender, TaskId, Timestamp, WorkerName, policy,
+    RequestId, Sender, TaskId, Timestamp, WorkerName, codes, policy,
 };
 use fold_store::agents::WorkerRow;
 use fold_store::messages::{self, InboxRow, MessageLines};
@@ -242,6 +242,44 @@ impl MessageService {
         let views = self.thread(message).await?;
         self.mark_shown(actor, &views).await?;
         Ok(views)
+    }
+
+    /// The thread a reader names by a message of it, by a request whose clarification thread it is, or by both, read as [`MessageService::read_thread`] and [`MessageService::read_request_thread`] read it. Both name one thread only when that message lies in the request's clarification thread; otherwise, and when neither is given, the read is `invalid_request`.
+    pub async fn read_named_thread(
+        &self,
+        actor: &Actor,
+        thread: Option<MessageId>,
+        request: Option<RequestId>,
+    ) -> Result<Vec<MessageView>, MessageError> {
+        match (thread, request) {
+            (Some(message), None) => self.read_thread(actor, message).await,
+            (None, Some(request)) => self.read_request_thread(actor, request).await,
+            (Some(message), Some(request)) => {
+                let views = self.thread(message).await?;
+                if views.first().and_then(|view| view.request) != Some(request) {
+                    return Err(FoldError::new(
+                        codes::INVALID_REQUEST,
+                        format!("{message} is not in the clarification thread of {request}"),
+                    )
+                    .with_details([
+                        ("reason", json!("thread_request_mismatch")),
+                        ("thread", json!(message.to_string())),
+                        ("request", json!(request.to_string())),
+                    ])
+                    .with_hint("call get_thread with the thread alone or the request alone")
+                    .into());
+                }
+                self.mark_shown(actor, &views).await?;
+                Ok(views)
+            }
+            (None, None) => Err(
+                FoldError::new(codes::INVALID_REQUEST, "give thread or request")
+                    .with_hint(
+                        "call get_thread with a thread such as m-31 or a request such as RQ-4",
+                    )
+                    .into(),
+            ),
+        }
     }
 
     /// [`MessageService::request_thread`]'s messages for `actor`, marked read as [`MessageService::read_thread`] marks them; empty when nobody wrote about the request yet.

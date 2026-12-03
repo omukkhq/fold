@@ -7,8 +7,8 @@ use fold_core::{
 };
 use fold_daemon::services::agents::AgentService;
 use fold_daemon::services::events::{
-    EventBuffer, EventBus, EventPage, EventQuery, EventService, EventsError, MAX_LIMIT, query,
-    read_since_cursor,
+    EVENT_ALIASES, EventBuffer, EventBus, EventPage, EventQuery, EventService, EventsError,
+    MAX_LIMIT, query, read_since_cursor,
 };
 use fold_daemon::services::tasks::{CreateTask, TaskService};
 use fold_store::agents::WorkerRow;
@@ -547,4 +547,87 @@ async fn new_events_count_only_what_concerns_the_agent() {
     ])
     .await;
     assert_eq!(count().await.unwrap(), 0, "a released claim stops the news");
+}
+
+#[tokio::test]
+async fn a_domain_prefix_and_each_alias_select_their_declared_types() {
+    let fx = Fixture::new().await;
+    let start = fx.head().await;
+    let added = fx
+        .commit(vec![
+            new_event(types::PROPOSAL_OPENED, "frontend").proposal(p(1)),
+            new_event(types::PROPOSAL_INTEGRATED, "fold").proposal(p(1)),
+            new_event(types::TASK_COMPLETED, "fold").task(t(1)),
+            new_event(types::REVIEW_SUBMITTED, "review").proposal(p(1)),
+            new_event(types::PROPOSAL_VERSION_ADDED, "frontend").proposal(p(1)),
+            new_event(types::CHECKS_FINISHED, "fold").task(t(1)),
+            new_event(types::MESSAGE_SENT, "frontend").task(t(1)),
+            new_event(types::CLAIM_ACQUIRED, "review").task(t(1)),
+        ])
+        .await;
+    let read = |types: &[&str]| EventQuery {
+        after: Some(start),
+        types: types.iter().map(|name| (*name).to_owned()).collect(),
+        ..EventQuery::default()
+    };
+    let proposals = query(fx.store(), &read(&["proposal.*"])).await.unwrap();
+    assert_eq!(seqs(&proposals), [added[0], added[1], added[4]]);
+    let mixed = query(
+        fx.store(),
+        &read(&["task.done", "proposal.created", "proposal.opened"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(seqs(&mixed), [added[0], added[2]]);
+    let expected = [
+        ("proposal.created", "proposal.opened", added[0]),
+        ("proposal.updated", "proposal.version_added", added[4]),
+        ("proposal.merged", "proposal.integrated", added[1]),
+        ("task.done", "task.completed", added[2]),
+        ("checks.completed", "checks.finished", added[5]),
+        ("message.received", "message.sent", added[6]),
+    ];
+    assert_eq!(
+        EVENT_ALIASES.map(|(alias, declared)| (alias, declared.as_str())),
+        expected.map(|(alias, declared, _)| (alias, declared))
+    );
+    for (alias, declared) in EVENT_ALIASES {
+        assert!(EventType::ALL.contains(&declared), "{alias}");
+        assert!(
+            EventType::parse(alias).is_err(),
+            "{alias} is declared itself"
+        );
+    }
+    for (alias, _, seq) in expected {
+        let by_alias = query(fx.store(), &read(&[alias])).await.unwrap();
+        assert_eq!(seqs(&by_alias), [seq], "{alias}");
+    }
+    for unknown in ["nothing.*", "proposal.approved", "task.claimed", "*", ".*"] {
+        let error = refusal(query(fx.store(), &read(&[unknown])).await.unwrap_err());
+        assert_eq!(error.code(), codes::INVALID_EVENT_FILTER, "{unknown}");
+        assert!(
+            error.details().unwrap()["closest"]
+                .as_array()
+                .is_some_and(|closest| !closest.is_empty()),
+            "{unknown}"
+        );
+    }
+}
+
+#[test]
+fn the_event_tools_name_every_alias_in_their_types_field() {
+    for tool in fold_daemon::mcp::events::tools() {
+        let Some(types) = tool
+            .input_schema
+            .get("properties")
+            .and_then(|properties| properties.get("types"))
+        else {
+            continue;
+        };
+        let text = types["description"].as_str().unwrap();
+        assert!(text.contains("proposal.*"), "{}", tool.name);
+        for (alias, _) in EVENT_ALIASES {
+            assert!(text.contains(alias), "{}: {alias}", tool.name);
+        }
+    }
 }

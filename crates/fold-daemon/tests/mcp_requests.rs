@@ -443,14 +443,14 @@ async fn a_clarification_joins_the_request_thread_and_a_reply_keeps_it() {
     )
     .await;
     assert_eq!(error["code"], "request_not_found");
-    let error = err(
+    let both = ok(
         &h,
         "frontend",
         "get_thread",
         json!({"thread": first, "request": "RQ-1"}),
     )
     .await;
-    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(both["messages"].as_array().unwrap().len(), 2);
     let error = err(&h, "frontend", "get_thread", json!({"request": "RQ-7"})).await;
     assert_eq!(error["code"], "request_not_found");
 
@@ -609,4 +609,70 @@ async fn a_card_carries_its_kind_and_its_needed_tasks_into_the_approved_task() {
     assert_eq!(task["kind"], "human");
     assert_eq!(task["status"], "backlog");
     assert_eq!(task["needs"][0]["id"], json!(existing));
+}
+
+#[tokio::test]
+async fn a_message_to_an_area_name_reaches_its_lead() {
+    let h = harness().await;
+    let sent = ok(
+        &h,
+        "review",
+        "send_message",
+        json!({"to": ["frontend-work", "frontend"], "body": "Your area?"}),
+    )
+    .await;
+    assert_eq!(sent["recipients"], json!(["frontend"]));
+    let unknown = err(
+        &h,
+        "review",
+        "send_message",
+        json!({"to": ["mobile-work"], "body": "x"}),
+    )
+    .await;
+    assert_eq!(unknown["code"], "recipient_not_found");
+}
+
+#[tokio::test]
+async fn get_thread_takes_a_thread_and_a_request_that_name_the_same_thread() {
+    let h = harness().await;
+    ok(&h, "frontend", "create_request", json!({"body": "slow"})).await;
+    let asked = ok(
+        &h,
+        "backend",
+        "send_message",
+        json!({"to": ["frontend"], "body": "Which board?", "request": "RQ-1"}),
+    )
+    .await;
+    let by_request = ok(&h, "frontend", "get_thread", json!({"request": "RQ-1"})).await;
+    let both = ok(
+        &h,
+        "frontend",
+        "get_thread",
+        json!({"thread": asked["id"], "request": "RQ-1"}),
+    )
+    .await;
+    assert_eq!(both, by_request);
+    let other = ok(
+        &h,
+        "backend",
+        "send_message",
+        json!({"to": ["frontend"], "body": "Unrelated."}),
+    )
+    .await;
+    for request in ["RQ-1", "RQ-7"] {
+        let error = err(
+            &h,
+            "frontend",
+            "get_thread",
+            json!({"thread": other["id"], "request": request}),
+        )
+        .await;
+        assert_eq!(error["code"], "invalid_request", "{request}");
+        assert_eq!(
+            error["details"]["reason"], "thread_request_mismatch",
+            "{request}"
+        );
+    }
+    let neither = err(&h, "frontend", "get_thread", json!({})).await;
+    assert_eq!(neither["code"], "invalid_request");
 }

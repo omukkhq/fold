@@ -4,8 +4,9 @@ use fold_core::policy::{Gate, GateState, GateStatus};
 use fold_core::reviews::lanes::LanePlace;
 use fold_core::reviews::plans::{PlanCandidate, plan_hint};
 use fold_core::reviews::{
-    Contracts, HumanReviewMark, IntentPart, ProposalIntent, ReviewScope, ReviewScopeRecord,
-    ScopeChoice, Side, Verdict, misshapen_intent, missing_intent,
+    Contracts, HumanReviewMark, IntentPart, MAX_ENTRIES, MAX_ENTRY_CHARS, MAX_PART_CHARS,
+    MAX_PART_NAME_CHARS, MAX_PARTS, MAX_SUMMARY_CHARS, ProposalIntent, ReviewScope,
+    ReviewScopeRecord, ScopeChoice, Side, Verdict, misshapen_intent, missing_intent,
 };
 use fold_core::text::shorten;
 use fold_core::{
@@ -76,17 +77,21 @@ pub struct CreateProposalInput {
 #[serde(deny_unknown_fields)]
 pub struct IntentInput {
     /// How the change works in the code, in 2 to 4 sentences of at most 1200 characters: the flow, the states and the rules it adds or changes, in the terms of the code (functions, tables, routes), not the task's words.
+    #[schemars(length(min = 1, max = MAX_SUMMARY_CHARS))]
     pub summary: String,
     /// The parts of the diff, 1 to 12, in reading order. Every file the version changes against its base, generated files too, belongs to exactly one part, and no part names another file. A small fix has one part.
+    #[schemars(length(min = 1, max = MAX_PARTS))]
     pub parts: Vec<IntentPartInput>,
     /// Only the kinds of contract the change adds or changes, each a list of entries, such as routes ["POST /v1/cases"] or errors ["case_open"]. Leave out a kind, or the whole field, that the change does not touch.
     #[serde(default)]
     pub contracts: Option<ContractsInput>,
     /// The choices you made and why, and the open questions with the message that asks them (m-12): up to 20 one-line entries of at most 300 characters. Leave it out when there are none.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub decisions: Vec<String>,
     /// What a reader may think the change touches but it does not: up to 20 one-line entries of at most 300 characters. Leave it out when nothing applies.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub not_changed: Vec<String>,
 }
 
@@ -95,8 +100,10 @@ pub struct IntentInput {
 #[serde(deny_unknown_fields)]
 pub struct IntentPartInput {
     /// A short name of the part, one line of at most 80 characters, such as "Case model and migration" or "Generated API client". Each part has its own name.
+    #[schemars(length(min = 1, max = MAX_PART_NAME_CHARS))]
     pub name: String,
     /// What this part of the code does, at most 800 characters: the functions, tables and rules it adds or changes.
+    #[schemars(length(min = 1, max = MAX_PART_CHARS))]
     pub does: String,
     /// The changed files of this part, as get_proposal_diff or the workspace diff lists them (a renamed file by its new path).
     pub files: Vec<String>,
@@ -108,24 +115,31 @@ pub struct IntentPartInput {
 pub struct ContractsInput {
     /// HTTP or other routes added or changed, such as "POST /v1/cases (staff only)".
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub routes: Vec<String>,
     /// Tables, columns, indexes, migrations and enum values added or changed.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub database: Vec<String>,
     /// Rights or roles added or changed, and who may now do what.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub rights: Vec<String>,
     /// Configuration keys or environment variables added or changed, with their defaults.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub config: Vec<String>,
     /// Error codes added or changed.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub errors: Vec<String>,
     /// Events or messages added or changed.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub events: Vec<String>,
     /// CLI commands, tools or scripts added or changed.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub commands: Vec<String>,
 }
 
