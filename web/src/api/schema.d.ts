@@ -553,6 +553,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/exclude": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The patterns of the project's `.fold/exclude`, the local rules of what is never recorded, imported or proposed and that Git leaves out too. */
+        get: operations["list_exclude_patterns"];
+        put?: never;
+        /** Adds patterns to the project's `.fold/exclude` with the checks of the `add_exclude_patterns` tool: the next scan of every workspace and the next `fld record` leave the paths out, and Git does too. Socket only; the human comes from `x-fold-human`. */
+        post: operations["add_exclude_patterns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/exclude/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Takes patterns out of the project's `.fold/exclude`, with the checks of an add: the next scan of every workspace and the next `fld record` see the paths again. fold's own `/.fold/` line always stays. Socket only; the human comes from `x-fold-human`. */
+        post: operations["remove_exclude_patterns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/feedback": {
         parameters: {
             query?: never;
@@ -1267,6 +1302,23 @@ export interface paths {
         put?: never;
         /** The requester writes the next draft version instead of asking for changes. */
         post: operations["edit_request_draft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts the project again with its setup, as `fld init --reset` asks: the daemon stops the project's workers and closes it, moves the old `.fold/` data (database, objects, workspaces, checks, sessions and worker folders) into a new dated backup folder inside `.fold/`, and makes a new project from the folder, which must hold main. `.fold/config.toml` with the remotes and the account, the exclude patterns, the shared paths and the role prompts stay, and so do the slug, the name and the project's humans. The backup is never deleted. A stop part-way is undone when the project opens again, so the old project or the new one is whole. Only a named human resets, over the socket. */
+        post: operations["reset_project"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3537,6 +3589,30 @@ export interface components {
             before: number | null;
             events: components["schemas"]["DurableEvent"][];
         };
+        ExcludeAdded: {
+            /** @description The patterns added to `.fold/exclude`, in the order given; a pattern the file lists already is left out. */
+            added: string[];
+        };
+        /** @description The patterns an add or a remove names. */
+        ExcludePatternsRequest: {
+            /** @description 1 to 50 patterns, each one line of `.gitignore` syntax of at most 500 bytes, such as `build/` or `*.log`. */
+            patterns: string[];
+        };
+        ExcludeRemoved: {
+            /** @description The patterns taken out of `.fold/exclude`, in file order; a pattern the file does not list is left out. */
+            removed: string[];
+        };
+        /** @description The project's local ignore rules in `.fold/exclude`. */
+        ExcludeView: {
+            /**
+             * @description The patterns in file order, each one line of `.gitignore` syntax; fold's own `/.fold/` line, blank lines and comments are left out.
+             * @example [
+             *       "build/",
+             *       "*.log"
+             *     ]
+             */
+            patterns: string[];
+        };
         /** @description A human's feedback on a task, message in a request's clarification thread, or reply to a message. */
         FeedbackRequest: {
             /** @description Plain text with some visible character. In message text `#` names a fold item and `@` names a file; the daemon parses nothing. */
@@ -4886,6 +4962,40 @@ export interface components {
              * @description UTC milliseconds of the pause of the project's agents, while they are paused; null otherwise.
              */
             paused_since: number | null;
+        };
+        /** @description What a project reset did. */
+        ProjectResetResult: {
+            /**
+             * @description The backup folder relative to the project folder, such as `.fold/backup-2026-12-03T09-30-00Z`: the old database, objects, workspaces and checks, never deleted.
+             * @example .fold/backup-2026-12-03T09-30-00Z
+             */
+            backup: string;
+            /** @description Whether Git sync is on in the new project, as it was in the old one. */
+            git_sync: boolean;
+            /**
+             * @description The entries of `.fold/` that stayed: `config.toml` with the remotes and the account, `exclude`, `shared`, `shared-excludes`, `roles`, lock files and earlier backups.
+             * @example [
+             *       "config.toml",
+             *       "exclude",
+             *       "shared"
+             *     ]
+             */
+            kept: string[];
+            /**
+             * @description The entries of `.fold/` that moved into the backup, in name order.
+             * @example [
+             *       "checks",
+             *       "fold.db",
+             *       "objects",
+             *       "ws"
+             *     ]
+             */
+            moved: string[];
+            /**
+             * @description The newest revision of the new project, which the folder holds.
+             * @example r1
+             */
+            revision: string;
         };
         ProjectSummary: {
             /** @description False while the project failed to open or has not been opened yet, and for a project a person removed. */
@@ -10080,6 +10190,236 @@ export interface operations {
             };
         };
     };
+    list_exclude_patterns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The patterns */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExcludeView"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The slug is not registered */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_exclude_patterns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExcludePatternsRequest"];
+            };
+        };
+        responses: {
+            /** @description The patterns are in `.fold/exclude` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExcludeAdded"];
+                };
+            };
+            /** @description `invalid_request`: no pattern or more than 50 are named (`field` `patterns`), a pattern is not one line of `.gitignore` syntax of at most 500 bytes (`index`), or a `!` pattern would bring `.fold` back into Git (`index`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`: the request names no human; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or the slug is not registered */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_exclude_patterns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExcludePatternsRequest"];
+            };
+        };
+        responses: {
+            /** @description The patterns are out of `.fold/exclude` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExcludeRemoved"];
+                };
+            };
+            /** @description A refusal of the add, or a pattern is the line of a shared folder (`reason` `shared_path`, `index`): unshare the folder instead */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`: the request names no human; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or the slug is not registered */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     send_feedback: {
         parameters: {
             query?: never;
@@ -14214,6 +14554,101 @@ export interface operations {
                 };
             };
             /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reset_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The new project is open; the old data is in the backup */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectResetResult"];
+                };
+            };
+            /** @description `invalid_request`: Git sync is on but the folder is no Git repository (`reason` `no_repository`), or a refusal of `fld init --with-git` for its repository */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`: the request names no human; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`: only a human resets the project; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or the slug is not registered */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `integration_running`: an integration or a direct change runs or waits; `unrecorded_changes`: the folder holds changes main does not record (`reason` `folder_changes` or `uncommitted_changes`), the stash holds entries (`reason` `stash_entries`), or, without Git sync, main tracks a file that an ignore rule matches (`reason` `ignored_tracked`) or that the read skips (`reason` `skipped_tracked`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error, or the data could not be moved (`workspace_io`); the moves are undone */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description A Git command failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open, its reset or an init of its folder runs (`reason` `resetting`), or git is not on PATH */
             503: {
                 headers: {
                     [name: string]: unknown;

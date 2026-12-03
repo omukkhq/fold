@@ -12,8 +12,8 @@ use super::{Project, SocketOnly};
 use crate::daemon::{AppState, StartedBy};
 use crate::services::agents::{FolderDecision, FolderKeep, WorkerFolder};
 use crate::services::projects::{
-    self, PullOutcome, PushOutcome, RecordOutcome, RemoteTarget, ResetOutcome, ResetScope,
-    StashDrop, StashEntry, StashOutcome, UnstashOutcome,
+    self, ProjectReset, PullOutcome, PushOutcome, RecordOutcome, RemoteTarget, ResetOutcome,
+    ResetScope, StashDrop, StashEntry, StashOutcome, UnstashOutcome,
 };
 use crate::services::workspaces::{ClosedDecision, ClosedDirectory, KeepReason, RemovalReason};
 use fold_core::{Presence, TaskStatus, Timestamp};
@@ -40,6 +40,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(drop_stash_entry))
         .routes(routes!(show_folder))
         .routes(routes!(reset_folder))
+        .routes(routes!(reset_project))
         .routes(routes!(restore_folder_paths))
         .routes(routes!(unstash))
         .routes(routes!(untrack))
@@ -1873,6 +1874,65 @@ pub async fn reset_folder(
     let outcome =
         projects::reset(&handle, &human.actor(), &Git::default(), ResetScope::Folder).await?;
     Ok(Json(outcome.into()))
+}
+
+/// What a project reset did.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectResetResult {
+    /// The backup folder relative to the project folder, such as `.fold/backup-2026-12-03T09-30-00Z`: the old database, objects, workspaces and checks, never deleted.
+    #[schema(example = ".fold/backup-2026-12-03T09-30-00Z")]
+    pub backup: String,
+    /// The entries of `.fold/` that moved into the backup, in name order.
+    #[schema(example = json!(["checks", "fold.db", "objects", "ws"]))]
+    pub moved: Vec<String>,
+    /// The entries of `.fold/` that stayed: `config.toml` with the remotes and the account, `exclude`, `shared`, `shared-excludes`, `roles`, lock files and earlier backups.
+    #[schema(example = json!(["config.toml", "exclude", "shared"]))]
+    pub kept: Vec<String>,
+    /// The newest revision of the new project, which the folder holds.
+    #[schema(example = "r1")]
+    pub revision: String,
+    /// Whether Git sync is on in the new project, as it was in the old one.
+    pub git_sync: bool,
+}
+
+impl From<ProjectReset> for ProjectResetResult {
+    fn from(reset: ProjectReset) -> Self {
+        Self {
+            backup: reset.backup,
+            moved: reset.moved,
+            kept: reset.kept,
+            revision: reset.revision.to_string(),
+            git_sync: reset.git_sync,
+        }
+    }
+}
+
+/// Starts the project again with its setup, as `fld init --reset` asks: the daemon stops the project's workers and closes it, moves the old `.fold/` data (database, objects, workspaces, checks, sessions and worker folders) into a new dated backup folder inside `.fold/`, and makes a new project from the folder, which must hold main. `.fold/config.toml` with the remotes and the account, the exclude patterns, the shared paths and the role prompts stay, and so do the slug, the name and the project's humans. The backup is never deleted. A stop part-way is undone when the project opens again, so the old project or the new one is whole. Only a named human resets, over the socket.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/reset",
+    operation_id = "reset_project",
+    params(("slug" = String, Path, description = "The project slug")),
+    responses(
+        (status = 200, description = "The new project is open; the old data is in the backup", body = ProjectResetResult),
+        (status = 400, description = "`invalid_request`: Git sync is on but the folder is no Git repository (`reason` `no_repository`), or a refusal of `fld init --with-git` for its repository", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`: the request names no human", body = ErrorEnvelope),
+        (status = 403, description = "`human_required`: only a human resets the project", body = ErrorEnvelope),
+        (status = 404, description = "Not on the socket, or the slug is not registered", body = ErrorEnvelope),
+        (status = 409, description = "`integration_running`: an integration or a direct change runs or waits; `unrecorded_changes`: the folder holds changes main does not record (`reason` `folder_changes` or `uncommitted_changes`), the stash holds entries (`reason` `stash_entries`), or, without Git sync, main tracks a file that an ignore rule matches (`reason` `ignored_tracked`) or that the read skips (`reason` `skipped_tracked`)", body = ErrorEnvelope),
+        (status = 502, description = "A Git command failed", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open, its reset or an init of its folder runs (`reason` `resetting`), or git is not on PATH", body = ErrorEnvelope),
+        (status = 500, description = "Internal error, or the data could not be moved (`workspace_io`); the moves are undone", body = ErrorEnvelope),
+    )
+)]
+pub async fn reset_project(
+    _socket: SocketOnly,
+    human: Human,
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<Json<ProjectResetResult>, ApiError> {
+    let reset = projects::reset_project(&state, &human.actor(), &slug, &Git::default()).await?;
+    Ok(Json(reset.into()))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

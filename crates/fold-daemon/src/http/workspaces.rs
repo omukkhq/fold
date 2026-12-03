@@ -40,6 +40,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(unshare))
         .routes(routes!(dismiss_shared_changes))
         .routes(routes!(changed_shared_files))
+        .routes(routes!(list_exclude_patterns, add_exclude_patterns))
+        .routes(routes!(remove_exclude_patterns))
 }
 
 pub(super) fn service(project: &Project) -> WorkspaceService {
@@ -1020,6 +1022,110 @@ pub async fn unshare(
         .unshare_paths(&human.actor(), body.paths)
         .await?;
     Ok(Json(SharedRemoved { removed }))
+}
+
+/// The project's local ignore rules in `.fold/exclude`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ExcludeView {
+    /// The patterns in file order, each one line of `.gitignore` syntax; fold's own `/.fold/` line, blank lines and comments are left out.
+    #[schema(example = json!(["build/", "*.log"]))]
+    pub patterns: Vec<String>,
+}
+
+/// The patterns an add or a remove names.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExcludePatternsRequest {
+    /// 1 to 50 patterns, each one line of `.gitignore` syntax of at most 500 bytes, such as `build/` or `*.log`.
+    pub patterns: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ExcludeAdded {
+    /// The patterns added to `.fold/exclude`, in the order given; a pattern the file lists already is left out.
+    pub added: Vec<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ExcludeRemoved {
+    /// The patterns taken out of `.fold/exclude`, in file order; a pattern the file does not list is left out.
+    pub removed: Vec<String>,
+}
+
+const EXCLUDE_REFUSALS: &str = "`invalid_request`: no pattern or more than 50 are named (`field` `patterns`), a pattern is not one line of `.gitignore` syntax of at most 500 bytes (`index`), or a `!` pattern would bring `.fold` back into Git (`index`)";
+
+/// The patterns of the project's `.fold/exclude`, the local rules of what is never recorded, imported or proposed and that Git leaves out too.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/exclude",
+    operation_id = "list_exclude_patterns",
+    params(("slug" = String, Path, description = "The project slug")),
+    responses(
+        (status = 200, description = "The patterns", body = ExcludeView),
+        (status = 404, description = "The slug is not registered", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn list_exclude_patterns(project: Project) -> Result<Json<ExcludeView>, ApiError> {
+    let patterns = service(&project).exclude_patterns().await?;
+    Ok(Json(ExcludeView { patterns }))
+}
+
+/// Adds patterns to the project's `.fold/exclude` with the checks of the `add_exclude_patterns` tool: the next scan of every workspace and the next `fld record` leave the paths out, and Git does too. Socket only; the human comes from `x-fold-human`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/exclude",
+    operation_id = "add_exclude_patterns",
+    params(("slug" = String, Path, description = "The project slug")),
+    request_body = ExcludePatternsRequest,
+    responses(
+        (status = 200, description = "The patterns are in `.fold/exclude`", body = ExcludeAdded),
+        (status = 400, description = EXCLUDE_REFUSALS, body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`: the request names no human", body = ErrorEnvelope),
+        (status = 404, description = "Not on the socket, or the slug is not registered", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn add_exclude_patterns(
+    _socket: SocketOnly,
+    human: Human,
+    project: Project,
+    ApiJson(body): ApiJson<ExcludePatternsRequest>,
+) -> Result<Json<ExcludeAdded>, ApiError> {
+    let added = service(&project)
+        .add_exclude_patterns(&human.actor(), body.patterns)
+        .await?;
+    Ok(Json(ExcludeAdded { added }))
+}
+
+/// Takes patterns out of the project's `.fold/exclude`, with the checks of an add: the next scan of every workspace and the next `fld record` see the paths again. fold's own `/.fold/` line always stays. Socket only; the human comes from `x-fold-human`.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/exclude/remove",
+    operation_id = "remove_exclude_patterns",
+    params(("slug" = String, Path, description = "The project slug")),
+    request_body = ExcludePatternsRequest,
+    responses(
+        (status = 200, description = "The patterns are out of `.fold/exclude`", body = ExcludeRemoved),
+        (status = 400, description = "A refusal of the add, or a pattern is the line of a shared folder (`reason` `shared_path`, `index`): unshare the folder instead", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`: the request names no human", body = ErrorEnvelope),
+        (status = 404, description = "Not on the socket, or the slug is not registered", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn remove_exclude_patterns(
+    _socket: SocketOnly,
+    human: Human,
+    project: Project,
+    ApiJson(body): ApiJson<ExcludePatternsRequest>,
+) -> Result<Json<ExcludeRemoved>, ApiError> {
+    let removed = service(&project)
+        .remove_exclude_patterns(&human.actor(), body.patterns)
+        .await?;
+    Ok(Json(ExcludeRemoved { removed }))
 }
 
 /// What a changed shared path is in the project folder now.

@@ -740,6 +740,8 @@ pub struct Projects {
     folder_files: FolderFiles,
     /// The folder of the project folders' locks that `fld init` shares; `None` closes a handle without one.
     closing: Option<PathBuf>,
+    /// The projects whose reset runs: no open makes a handle on their files until the reset ends.
+    resetting: RwLock<HashSet<String>>,
     /// Who the daemon shares its projects with, and how it learns who a shared socket's peer is.
     sharing: Sharing,
     /// The daemon state whose routes each shared project socket serves; unset for a state that serves no socket, such as a test's.
@@ -917,6 +919,11 @@ impl Projects {
             Ok(None) => {}
             Err(InitRunning) => return Err(unopened(&row.slug, root).await),
         }
+        if self.is_resetting(&row.slug) {
+            return Err(crate::services::projects::resetting(&row.slug));
+        }
+        // A reset that a stop cut short is undone before anything reads the folder, so the old project opens whole.
+        crate::services::projects::recover_reset(root).await?;
         // Read again under the open lock, which a removal holds too, so an open that read the row before a person removed it does not open the project again.
         if self.removed_by_person(&row.slug).await {
             return Err(removed_by_person(&row.slug, root));
@@ -1131,6 +1138,26 @@ impl Projects {
         }
         tracing::info!(project = %slug, "a person removed the project from fold");
         Ok(true)
+    }
+
+    /// Takes the project `slug` out for a project reset, under the open lock: it is marked as resetting, so no open makes a handle on its files until [`Projects::end_reset`], and its open handle closes with its workers, live state, jobs and store and leaves the slot, as the daemon's stop closes a project.
+    pub async fn begin_reset(&self, slug: &str) {
+        let _opening = self.opening.lock().await;
+        unpoisoned(self.resetting.write()).insert(slug.to_owned());
+        let slot = unpoisoned(self.slots.write()).remove(slug);
+        if let Some(Slot::Open(handle)) = slot {
+            handle.close().await;
+        }
+    }
+
+    /// Ends the mark of [`Projects::begin_reset`], so the next open of `slug` opens its files again.
+    pub fn end_reset(&self, slug: &str) {
+        unpoisoned(self.resetting.write()).remove(slug);
+    }
+
+    /// True while a reset of `slug` runs.
+    pub fn is_resetting(&self, slug: &str) -> bool {
+        unpoisoned(self.resetting.read()).contains(slug)
     }
 
     /// The root of `slug` when fold removed that project because its `.fold/` was gone and no answer for the slug has told it yet.

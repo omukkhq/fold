@@ -116,11 +116,7 @@ fn write_exclude(fold_dir: &Path, text: &str) -> io::Result<()> {
 pub fn exclude_claude_files(fold_dir: &Path) -> Result<Vec<String>, FoldError> {
     let io = |error: io::Error| repository_io(&error);
     let _writing = crate::lock(&EXCLUDE_WRITES);
-    let current = match fs::read_to_string(fold_dir.join("exclude")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(io(error)),
-    };
+    let current = read_exclude(fold_dir).map_err(io)?.unwrap_or_default();
     let mut lines: Vec<String> = current.lines().map(str::to_owned).collect();
     if !lines.iter().any(|line| line == crate::ignore::EXCLUDE_NOTE) {
         lines.insert(0, crate::ignore::EXCLUDE_NOTE.to_owned());
@@ -140,11 +136,7 @@ pub fn add_exclude_patterns(
 ) -> Result<Vec<String>, FoldError> {
     let io = |error: io::Error| repository_io(&error);
     let _writing = crate::lock(&EXCLUDE_WRITES);
-    let current = match fs::read_to_string(fold_dir.join("exclude")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(io(error)),
-    };
+    let current = read_exclude(fold_dir).map_err(io)?.unwrap_or_default();
     let mut lines: Vec<String> = current.lines().map(str::to_owned).collect();
     let added = push_missing(&mut lines, patterns);
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
@@ -154,17 +146,15 @@ pub fn add_exclude_patterns(
     Ok(added)
 }
 
-/// Removes each line of `patterns` from the project's `.fold/exclude`, except fold's own `/.fold/` line, and returns the lines it removed. A caller removes only lines it added itself, never one of the user's.
+/// Removes each line of `patterns` from the project's `.fold/exclude`, except fold's own `/.fold/` line, and returns the lines it removed. An agent's caller removes only lines it added itself, never one of the user's; a human removes any.
 pub fn remove_exclude_patterns(
     fold_dir: &Path,
     patterns: &[String],
 ) -> Result<Vec<String>, FoldError> {
     let io = |error: io::Error| repository_io(&error);
     let _writing = crate::lock(&EXCLUDE_WRITES);
-    let current = match fs::read_to_string(fold_dir.join("exclude")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(io(error)),
+    let Some(current) = read_exclude(fold_dir).map_err(io)? else {
+        return Ok(Vec::new());
     };
     let mut removed = Vec::new();
     let mut text = String::new();
@@ -180,6 +170,27 @@ pub fn remove_exclude_patterns(
         write_exclude(fold_dir, &text).map_err(io)?;
     }
     Ok(removed)
+}
+
+/// The patterns of the project's `.fold/exclude` in `fold_dir`, in file order: every line but fold's own [`EXCLUDE_LINE`], blank lines and `#` comments, so each one listed is a line [`remove_exclude_patterns`] takes out. A missing file lists none. Blocking.
+pub fn read_exclude_patterns(fold_dir: &Path) -> Result<Vec<String>, FoldError> {
+    let text = read_exclude(fold_dir)
+        .map_err(|error| repository_io(&error))?
+        .unwrap_or_default();
+    Ok(text
+        .lines()
+        .filter(|line| *line != EXCLUDE_LINE && !line.trim().is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The text of `.fold/exclude` in `fold_dir`; `None` when the file is missing.
+fn read_exclude(fold_dir: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(fold_dir.join("exclude")) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Pushes [`EXCLUDE_LINE`] and each of `patterns` that `lines` does not hold yet, and returns the patterns it pushed.

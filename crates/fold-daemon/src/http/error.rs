@@ -97,6 +97,8 @@ fn status_of(code: &str) -> Option<StatusCode> {
             Some(StatusCode::SERVICE_UNAVAILABLE)
         }
         codes::GC_IN_PROGRESS
+        | codes::INTEGRATION_RUNNING
+        | codes::UNRECORDED_CHANGES
         | codes::REMOTE_NOT_SET
         | codes::REMOTE_AHEAD
         | codes::EXPORT_DIVERGED
@@ -371,6 +373,8 @@ mod tests {
             (codes::INVALID_STATE_REF, StatusCode::BAD_REQUEST),
             (codes::PROJECT_UNAVAILABLE, StatusCode::SERVICE_UNAVAILABLE),
             (codes::GC_IN_PROGRESS, StatusCode::CONFLICT),
+            (codes::INTEGRATION_RUNNING, StatusCode::CONFLICT),
+            (codes::UNRECORDED_CHANGES, StatusCode::CONFLICT),
             (codes::WORKSPACE_NOT_ACTIVE, StatusCode::CONFLICT),
             (codes::WORKSPACE_IO, StatusCode::INTERNAL_SERVER_ERROR),
             (codes::AGENT_NOT_FOUND, StatusCode::NOT_FOUND),

@@ -9,7 +9,8 @@ use fold_vcs::git_export::{ExportBase, ExportRevision, ExportTarget, Signature, 
 use fold_vcs::git_remote::{
     EXCLUDE_LINK, add_exclude_patterns, branch_ref, checked_out_branch, create_local_remote,
     default_branch, exclude_fold_dir, fetch_branch, is_ancestor, merge_base, operation_in_progress,
-    prepare_mirror, push_branch, remote_ref, remove_remote, rename_branch, set_ref,
+    prepare_mirror, push_branch, read_exclude_patterns, remote_ref, remove_exclude_patterns,
+    remove_remote, rename_branch, set_ref,
 };
 use fold_vcs::git_sync_map::SYNC_MAP_FILE;
 use fold_vcs::objects::ObjectStore;
@@ -708,6 +709,50 @@ fn info_exclude_becomes_a_link_to_the_fold_exclude_file_and_keeps_its_lines() {
     std::fs::write(&file, "a\n").unwrap();
     add_exclude_patterns(&root.join(".fold"), &["b".to_owned()]).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\n/.fold/\nb\n");
+}
+
+#[test]
+fn the_read_lists_the_patterns_a_remove_takes_out() {
+    let fixture = Fixture::new();
+    let fold_dir = fixture.path("project/.fold");
+    std::fs::create_dir_all(&fold_dir).unwrap();
+    // A missing file lists none.
+    assert!(read_exclude_patterns(&fold_dir).unwrap().is_empty());
+    std::fs::write(
+        fold_dir.join("exclude"),
+        "# a comment\n\n/.fold/\nsecrets/\n  \n*.log\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_exclude_patterns(&fold_dir).unwrap(),
+        ["secrets/", "*.log"]
+    );
+
+    let added = add_exclude_patterns(&fold_dir, &["build/".to_owned()]).unwrap();
+    assert_eq!(added, ["build/"]);
+    assert_eq!(
+        read_exclude_patterns(&fold_dir).unwrap(),
+        ["secrets/", "*.log", "build/"]
+    );
+    let removed = remove_exclude_patterns(
+        &fold_dir,
+        &[
+            "secrets/".to_owned(),
+            "/.fold/".to_owned(),
+            "absent/".to_owned(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(removed, ["secrets/"]);
+    assert_eq!(
+        read_exclude_patterns(&fold_dir).unwrap(),
+        ["*.log", "build/"]
+    );
+    // The comment, the blank lines and fold's own line stay in the file.
+    assert_eq!(
+        std::fs::read_to_string(fold_dir.join("exclude")).unwrap(),
+        "# a comment\n\n/.fold/\n  \n*.log\nbuild/\n"
+    );
 }
 
 #[test]

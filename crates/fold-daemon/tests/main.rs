@@ -92,6 +92,7 @@ mod acceptance_79_shared_project_socket;
 mod acceptance_7_conflicting_proposals;
 mod acceptance_80_setup_preflight;
 mod acceptance_81_draft_plan_publish;
+mod acceptance_82_project_reset;
 mod acceptance_83_a_check_shows_its_output_and_keeps_its_whole_log;
 mod acceptance_8_restart_recovery;
 mod acceptance_9_offline;
@@ -209,6 +210,8 @@ mod presence_events;
 mod project_folder;
 mod project_git;
 mod project_pause;
+#[cfg(feature = "failpoints")]
+mod project_reset_failpoints;
 mod projects;
 mod proposals;
 mod pull;

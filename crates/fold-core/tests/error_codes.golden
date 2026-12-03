@@ -216,3 +216,4 @@ project_owned_by_other_user
 setup_preflight_failed
 setup_preflight_running
 setup_preflight_pending
+integration_running

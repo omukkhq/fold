@@ -102,6 +102,19 @@ impl IntegrationLock {
         }
     }
 
+    /// A turn at once, or `None` while an integration or a direct change runs or waits for its turn. The guard holds the queue too, so no integration starts until it drops.
+    pub fn try_lock(&self) -> Option<IntegrationTurn> {
+        if *self.first.borrow() > 0 {
+            return None;
+        }
+        let queue = Arc::clone(&self.queue).try_lock_owned().ok()?;
+        let turn = Arc::clone(&self.turn).try_lock_owned().ok()?;
+        Some(IntegrationTurn {
+            _turn: turn,
+            _queue: Some(queue),
+        })
+    }
+
     /// How many direct changes wait for their turn now.
     #[must_use]
     pub fn waiting_first(&self) -> usize {
@@ -174,6 +187,27 @@ mod tests {
         })
         .await
         .expect("the turns are taken")
+    }
+
+    #[tokio::test]
+    async fn a_try_takes_no_turn_while_an_integration_runs_or_a_direct_change_waits() {
+        let lock = Arc::new(IntegrationLock::default());
+        let held = lock.try_lock().expect("a free lock gives a turn");
+        assert!(lock.try_lock().is_none());
+        let order = Arc::new(StdMutex::new(Vec::new()));
+        let (queued, end_queued) = caller(&lock, TurnKind::Queued, "queued", &order);
+        drop(held);
+        assert_eq!(turns_taken(&order, 1).await, ["queued"]);
+        assert!(lock.try_lock().is_none(), "an integration runs");
+        let (first, end_first) = caller(&lock, TurnKind::First, "first", &order);
+        first_waiting(&lock, 1).await;
+        assert!(lock.try_lock().is_none(), "a direct change waits");
+        end_queued.send(()).unwrap();
+        assert_eq!(turns_taken(&order, 2).await, ["queued", "first"]);
+        end_first.send(()).unwrap();
+        queued.await.unwrap();
+        first.await.unwrap();
+        assert!(lock.try_lock().is_some());
     }
 
     #[tokio::test]

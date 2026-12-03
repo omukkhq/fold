@@ -232,6 +232,7 @@ define_codes! {
     SETUP_PREFLIGHT_FAILED = "setup_preflight_failed",
     SETUP_PREFLIGHT_RUNNING = "setup_preflight_running",
     SETUP_PREFLIGHT_PENDING = "setup_preflight_pending",
+    INTEGRATION_RUNNING = "integration_running",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

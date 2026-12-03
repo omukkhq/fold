@@ -134,20 +134,28 @@ pub fn can_remove_project(actor: &Actor) -> Result<(), PolicyDenied> {
     }
 }
 
-/// `.fold/exclude` holds the human's local rules of what is never recorded, imported or proposed. The human writes it directly; of the agents only the main agent, which talks with the human, adds a pattern, so no worker can hide files from review by excluding them.
-pub fn can_add_exclude_patterns(starter: &Starter) -> Result<(), PolicyDenied> {
+/// `.fold/exclude` holds the human's local rules of what is never recorded, imported or proposed. Only the human and the main agent, which talks with the human, add or remove a pattern, so no worker can hide files from review by excluding them.
+pub fn can_change_exclude_patterns(starter: &Starter) -> Result<(), PolicyDenied> {
     match starter {
-        Starter::MainAgent => Ok(()),
-        Starter::Human => Err(PolicyDenied {
-            code: codes::MAIN_AGENT_REQUIRED,
-            message: "a human writes .fold/exclude directly",
-            hint: "add the pattern to .fold/exclude in the project folder, one per line",
-        }),
+        Starter::MainAgent | Starter::Human => Ok(()),
         _ => Err(PolicyDenied {
             code: codes::MAIN_AGENT_REQUIRED,
-            message: "only the main agent adds patterns to .fold/exclude",
+            message: "only the main agent and a human change .fold/exclude",
             hint: "ask the main agent, which asks the user",
         }),
+    }
+}
+
+/// A project reset closes the project and moves its data into a backup folder, so only a named human starts one; an agent that thinks the project should start again asks the human.
+pub fn can_reset_project(actor: &Actor) -> Result<(), PolicyDenied> {
+    if actor.is_human() {
+        Ok(())
+    } else {
+        Err(PolicyDenied {
+            code: codes::HUMAN_REQUIRED,
+            message: "only a human resets the project",
+            hint: "ask a human to reset the project from the project folder",
+        })
     }
 }
 
@@ -369,26 +377,42 @@ mod tests {
     }
 
     #[test]
-    fn only_the_main_agent_adds_exclude_patterns() {
+    fn only_the_main_agent_or_a_human_changes_exclude_patterns() {
         use crate::agents::AreaName;
-        assert!(can_add_exclude_patterns(&Starter::MainAgent).is_ok());
+        for starter in [Starter::MainAgent, Starter::Human] {
+            assert!(can_change_exclude_patterns(&starter).is_ok(), "{starter:?}");
+        }
         for starter in [
-            Starter::Human,
             Starter::Unsupervised,
             Starter::AreaLead(AreaName::parse("web").unwrap()),
             Starter::ReviewLead,
             Starter::ShortLived,
             Starter::System,
         ] {
-            let denied = can_add_exclude_patterns(&starter).unwrap_err();
+            let denied = can_change_exclude_patterns(&starter).unwrap_err();
             assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert!(denied.hint().contains("main agent"), "{starter:?}");
         }
-        assert!(
-            can_add_exclude_patterns(&Starter::Human)
-                .unwrap_err()
-                .hint()
-                .contains(".fold/exclude")
-        );
+    }
+
+    #[test]
+    fn only_a_human_resets_the_project() {
+        assert!(can_reset_project(&Actor::human(HumanName::parse("ana").unwrap())).is_ok());
+        let main = Actor::Agent(AgentActor {
+            agent: AgentName::parse("main").unwrap(),
+            worker: WorkerName::parse("main").unwrap(),
+            tags: vec![crate::agents::Tag::parse("main").unwrap()],
+        });
+        let worker = Actor::Agent(AgentActor {
+            agent: AgentName::parse("backend").unwrap(),
+            worker: WorkerName::parse("backend-1").unwrap(),
+            tags: Vec::new(),
+        });
+        for actor in [main, worker, Actor::System] {
+            let denied = can_reset_project(&actor).unwrap_err();
+            assert_eq!(denied.code(), codes::HUMAN_REQUIRED);
+            assert!(denied.hint().contains("ask a human"));
+        }
     }
 
     #[test]
