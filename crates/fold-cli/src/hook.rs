@@ -37,7 +37,7 @@ pub struct HookArgs {
 enum HookCommand {
     /// Claude Code SessionStart hook: give the session its fold context, starting the daemon when needed
     SessionStart(HookOptions),
-    /// Claude Code Stop hook: keep the turn going once while the agent has unread fold messages
+    /// Claude Code Stop hook: keep the turn going once while the agent has unread fold messages from others; a message it sent to itself does not count
     Stop(HookOptions),
     /// Claude Code PreToolUse hook for the file tools: refuse an edit of the project folder outside the workspaces in .fold/ws/, and an edit of a review checkout other than the session's own; for a worker in its start folder, also a shell command that would run in the project folder outside the workspaces
     PreToolUse(HookOptions),
