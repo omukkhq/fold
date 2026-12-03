@@ -197,7 +197,7 @@ fn worker_claim_denied() -> PolicyDenied {
     }
 }
 
-/// A push publishes main to a shared Git remote with the user's own Git credentials, so a human runs it, or the daemon itself when it pushes after an integration. An agent never pushes.
+/// A push publishes main to a shared Git remote and runs as the daemon user, with that user's Git credentials and SSH key, so a human runs it, or the daemon itself when it pushes after an integration. An agent never pushes.
 pub fn can_push(actor: &Actor) -> Result<(), PolicyDenied> {
     match actor {
         Actor::Human { .. } | Actor::System => Ok(()),
