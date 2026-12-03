@@ -120,8 +120,10 @@ idle_minutes = 15                    # task_worker and reviewer only: an idle wo
 mcp = ["fold", "pencil"]             # the servers the role may load: fold and servers of the project's .mcp.json
 
 [roles.review_lead]
-handoff_at = 50                      # area_lead, review_lead and main only: the percent of the context window past which fold refreshes the lead through a hand-off note; without it, 40% for the review lead, and for the others 85% of the window below 220k tokens and 60% from 220k
+handoff_at = 50                      # area_lead, review_lead and main only: when fold asks for a hand-off note, as a whole percent of the context window (1 to 99) or as a token count such as "600k"; without it, 40% of the window for the review lead, and for the others 85% of the window below 220k tokens and 60% from 220k
 ```
+
+- The context window that `handoff_at` applies to: for a worker that fold starts, the window its model reports; for the interactive main session of `fld claude`, Claude Code's auto-compact window: `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, else the first of `.claude/settings.local.json`, `.claude/settings.json` and the user's settings that sets `autoCompactWindow`, under `modelSettings` for the session's model or at the top level. fold takes that setting as written, while Claude Code caps it at the model's own window, so `autoCompactWindow = "1m"` on a 200k model gives a note that never comes. Without one (or with `auto`), 1M applies when the transcript's model name ends in `[1m]`, or when `ANTHROPIC_MODEL`, else the first `model` setting of those files, ends in `[1m]` and names the transcript's model (such as `opus[1m]` for `claude-opus-5-5`); a `--model` flag that chose another model gives no 1M. Else the window is 200k while the context fits in it and 1M past that. A token count such as `"600k"` is at least 1k and does not depend on the window.
 
 - The top-level numbers must be whole numbers above 0. A worker limit has no upper bound, and 0 lets no worker of its role start; the leads are outside the limits, and a lower limit never stops a running worker.
 - `automatic = true` integrates a proposal once a reviewer, the main agent or a human approved it, nothing asks for changes, a human approved it when the task is marked, and every prerequisite task is Done.

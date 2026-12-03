@@ -1,6 +1,7 @@
 mod claude;
 mod claude_setup;
 mod commands;
+mod context_window;
 mod doctor;
 mod fold_name;
 mod git_identity;

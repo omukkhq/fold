@@ -1506,7 +1506,7 @@ fn config_keys() -> BTreeSet<(String, String)> {
             cache_ttl: Some(fold_core::roles::CacheTtl::FiveMinutes),
             idle_minutes: Some(1),
             mcp: Some(vec!["fold".to_owned()]),
-            handoff_at: Some(1),
+            handoff_at: Some(fold_core::roles::HandoffAt::Percent(1)),
         },
     );
     let table = toml::Table::try_from(config).unwrap();

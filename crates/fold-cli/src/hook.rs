@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use fold_core::{AgentName, ProjectConfig, ProjectPaths, codes};
 use hyper::Method;
 use serde_json::{Value, json};
 
+use crate::context_window::{WindowSources, session_window};
 use crate::init::project_root_at_or_above;
 use crate::serve::{self, Dirs};
 use crate::{claude, output};
@@ -251,20 +253,25 @@ impl MainSession {
         self.record.with_extension("handoff")
     }
 
-    /// Whether this turn gets the hand-off note: the session's context in `transcript` has reached the main role's `handoff_at`, and the session has not had the note. A due note is marked first, and a marker that cannot be written gives no note, so the note never comes on every turn. Any failure to read gives no note.
-    fn handoff_due(&self, transcript: Option<&Path>) -> bool {
+    /// Whether this turn gets the hand-off note: the session's context in `transcript` has reached the main role's `handoff_at` in the session's window, which [`session_window`] finds with the environment `var`, and the session has not had the note. A due note is marked first, and a marker that cannot be written gives no note, so the note never comes on every turn. Any failure to read gives no note.
+    fn handoff_due(
+        &self,
+        transcript: Option<&Path>,
+        var: impl Fn(&str) -> Option<OsString>,
+    ) -> bool {
         let marker = self.handoff_marker();
         if std::fs::read_to_string(&marker).is_ok_and(|text| text.trim() == self.session) {
             return false;
         }
-        let Some(context) = transcript.and_then(transcript_context) else {
+        let Some(call) = transcript.and_then(transcript_context) else {
             return false;
         };
         let Some(at) = main_handoff_at(&self.root) else {
             return false;
         };
-        handoff_due(context, assumed_window(context), at)
-            && std::fs::write(&marker, &self.session).is_ok()
+        let sources = WindowSources::read(&self.root, var);
+        let window = session_window(&sources, call.model.as_deref(), call.context);
+        handoff_due(call.context, window, at) && std::fs::write(&marker, &self.session).is_ok()
     }
 }
 
@@ -297,7 +304,7 @@ fn user_prompt_submit(agent: &str) -> Result<Option<Value>, String> {
     let transcript = input["transcript_path"].as_str().map(Path::new);
     Ok(prompt_answer(
         reload.as_deref(),
-        main.handoff_due(transcript),
+        main.handoff_due(transcript, |name| std::env::var_os(name)),
     ))
 }
 
@@ -320,20 +327,7 @@ fn prompt_answer(reload: Option<&str>, handoff: bool) -> Option<Value> {
 /// The most bytes of the transcript's end that the hand-off check reads: the newest assistant entry lies near the end, and a long transcript is never read whole on each turn.
 const TRANSCRIPT_TAIL: u64 = 1 << 20;
 
-/// The windows Claude Code's models have. The transcript does not record the window of a session, so the check takes the smallest one that holds the context.
-const SMALL_WINDOW: u64 = 200_000;
-const LARGE_WINDOW: u64 = 1_000_000;
-
-/// The window of a session whose context is `context` tokens: [`SMALL_WINDOW`] while the context fits in it, else [`LARGE_WINDOW`].
-fn assumed_window(context: u64) -> u64 {
-    if context <= SMALL_WINDOW {
-        SMALL_WINDOW
-    } else {
-        LARGE_WINDOW
-    }
-}
-
-/// One transcript line, read only for its type and the token counts of its model call; serde skips every other field, the content too.
+/// One transcript line, read only for its type, the model and the token counts of its model call; serde skips every other field, the content too.
 #[derive(serde::Deserialize)]
 struct TranscriptEntry {
     #[serde(rename = "type")]
@@ -345,7 +339,17 @@ struct TranscriptEntry {
 
 #[derive(serde::Deserialize)]
 struct EntryMessage {
+    model: Option<String>,
     usage: Option<EntryUsage>,
+}
+
+/// The newest model call of the session's own thread.
+#[derive(Debug, PartialEq, Eq)]
+struct ModelCall {
+    /// The context size, counted as the daemon counts a worker's: input, cache writes and cache reads.
+    context: u64,
+    /// The model id the call names, such as `claude-opus-5-5`.
+    model: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -358,8 +362,8 @@ struct EntryUsage {
     cache_read_input_tokens: u64,
 }
 
-/// The context size of the newest model call of the session's own thread in the transcript at `path`, counted as the daemon counts a worker's: input, cache writes and cache reads. `None` when the file cannot be read or holds no such entry.
-fn transcript_context(path: &Path) -> Option<u64> {
+/// The newest model call of the session's own thread in the transcript at `path` that used any context. `None` when the file cannot be read or holds no such entry.
+fn transcript_context(path: &Path) -> Option<ModelCall> {
     use std::io::{Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
@@ -374,12 +378,16 @@ fn transcript_context(path: &Path) -> Option<u64> {
         if entry.kind != "assistant" || entry.sidechain {
             return None;
         }
-        let usage = entry.message?.usage?;
+        let message = entry.message?;
+        let usage = message.usage?;
         let context = usage
             .input_tokens
             .saturating_add(usage.cache_creation_input_tokens)
             .saturating_add(usage.cache_read_input_tokens);
-        (context > 0).then_some(context)
+        (context > 0).then_some(ModelCall {
+            context,
+            model: message.model,
+        })
     })
 }
 
@@ -1264,9 +1272,13 @@ mod tests {
     }
 
     fn assistant(context: u64) -> String {
+        assistant_of(None, context)
+    }
+
+    fn assistant_of(model: Option<&str>, context: u64) -> String {
         json!({
             "type": "assistant",
-            "message": {"role": "assistant", "content": [{"type": "text", "text": "secret words"}], "usage": {
+            "message": {"role": "assistant", "model": model, "content": [{"type": "text", "text": "secret words"}], "usage": {
                 "input_tokens": 10,
                 "cache_creation_input_tokens": 990,
                 "cache_read_input_tokens": context - 1000,
@@ -1310,7 +1322,25 @@ mod tests {
                 "not json".to_owned(),
             ],
         );
-        assert_eq!(transcript_context(&path), Some(120_000));
+        assert_eq!(
+            transcript_context(&path),
+            Some(ModelCall {
+                context: 120_000,
+                model: None
+            })
+        );
+        let synthetic = json!({"type": "assistant", "message": {"model": "<synthetic>", "usage": {"input_tokens": 0}}}).to_string();
+        let modelled = write_transcript(
+            dir.path(),
+            &[assistant_of(Some("claude-opus-5-5"), 90_000), synthetic],
+        );
+        assert_eq!(
+            transcript_context(&modelled),
+            Some(ModelCall {
+                context: 90_000,
+                model: Some("claude-opus-5-5".to_owned())
+            })
+        );
         assert_eq!(transcript_context(&dir.path().join("missing.jsonl")), None);
         let none = write_transcript(dir.path(), &[json!({"type": "user"}).to_string()]);
         assert_eq!(transcript_context(&none), None);
@@ -1321,39 +1351,132 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let filler = "x".repeat(usize::try_from(TRANSCRIPT_TAIL).unwrap());
         let path = write_transcript(dir.path(), &[assistant(30_000), filler, assistant(40_000)]);
-        assert_eq!(transcript_context(&path), Some(40_000));
+        assert_eq!(
+            transcript_context(&path).map(|call| call.context),
+            Some(40_000)
+        );
+    }
+
+    /// An environment without any variable, so no user settings file and no window variable reach the check.
+    fn no_env(_: &str) -> Option<OsString> {
+        None
+    }
+
+    impl MainSession {
+        fn handoff_due_bare(&self, transcript: Option<&Path>) -> bool {
+            self.handoff_due(transcript, no_env)
+        }
     }
 
     #[test]
-    fn the_window_is_the_smallest_that_holds_the_context() {
-        assert_eq!(assumed_window(1), SMALL_WINDOW);
-        assert_eq!(assumed_window(SMALL_WINDOW), SMALL_WINDOW);
-        assert_eq!(assumed_window(SMALL_WINDOW + 1), LARGE_WINDOW);
+    fn a_session_without_window_information_gets_the_note_as_it_did() {
+        let (dir, main) = main_session(MAIN_SESSION);
+        let opus = Some("claude-opus-5-5");
+        let below = write_transcript(dir.path(), &[assistant_of(opus, 169_999)]);
+        assert!(!main.handoff_due_bare(Some(&below)));
+        let at = write_transcript(dir.path(), &[assistant_of(opus, 170_000)]);
+        assert!(
+            main.handoff_due_bare(Some(&at)),
+            "85% of an assumed 200k window"
+        );
+    }
+
+    #[test]
+    fn a_session_with_a_1m_window_gets_no_note_at_200k() {
+        let (dir, main) = main_session(MAIN_SESSION);
+        let opus = Some("claude-opus-5-5");
+        std::fs::create_dir_all(main.root.join(".claude")).unwrap();
+        std::fs::write(
+            main.root.join(".claude/settings.local.json"),
+            r#"{"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": 1000000}}}"#,
+        )
+        .unwrap();
+        let at_200k = write_transcript(dir.path(), &[assistant_of(opus, 200_000)]);
+        assert!(!main.handoff_due_bare(Some(&at_200k)));
+        let at_599k = write_transcript(dir.path(), &[assistant_of(opus, 599_999)]);
+        assert!(!main.handoff_due_bare(Some(&at_599k)));
+        let at_600k = write_transcript(dir.path(), &[assistant_of(opus, 600_000)]);
+        assert!(main.handoff_due_bare(Some(&at_600k)), "60% of 1M");
+
+        let (dir, main) = main_session(MAIN_SESSION);
+        let marked = write_transcript(dir.path(), &[assistant_of(Some("opus[1m]"), 200_000)]);
+        assert!(!main.handoff_due_bare(Some(&marked)), "a [1m] model name");
+        let model = |name: &str| (name == "ANTHROPIC_MODEL").then(|| OsString::from("opus[1m]"));
+        let started = write_transcript(dir.path(), &[assistant_of(opus, 200_000)]);
+        assert!(!main.handoff_due(Some(&started), model), "ANTHROPIC_MODEL");
+        let env = |name: &str| {
+            (name == "CLAUDE_CODE_AUTO_COMPACT_WINDOW").then(|| OsString::from("1000000"))
+        };
+        let plain = write_transcript(dir.path(), &[assistant_of(opus, 200_000)]);
+        assert!(!main.handoff_due(Some(&plain), env), "the window variable");
+        assert!(
+            main.handoff_due_bare(Some(&plain)),
+            "the same call without it"
+        );
+    }
+
+    #[test]
+    fn a_1m_model_in_the_settings_holds_the_note_back_only_for_that_model() {
+        let (dir, main) = main_session(MAIN_SESSION);
+        std::fs::create_dir_all(main.root.join(".claude")).unwrap();
+        std::fs::write(
+            main.root.join(".claude/settings.json"),
+            r#"{"model": "opus[1m]"}"#,
+        )
+        .unwrap();
+        let opus = write_transcript(
+            dir.path(),
+            &[assistant_of(Some("claude-opus-5-5"), 200_000)],
+        );
+        assert!(!main.handoff_due_bare(Some(&opus)));
+        let sonnet = write_transcript(
+            dir.path(),
+            &[assistant_of(Some("claude-sonnet-5-5"), 170_000)],
+        );
+        assert!(
+            main.handoff_due_bare(Some(&sonnet)),
+            "a --model flag chose another model: 85% of 200k"
+        );
+    }
+
+    #[test]
+    fn a_token_count_handoff_at_fires_at_that_count() {
+        let (dir, main) = main_session(MAIN_SESSION);
+        std::fs::write(
+            main.root.join(".fold/config.toml"),
+            "[roles.main]\nhandoff_at = \"300k\"\n",
+        )
+        .unwrap();
+        let opus = Some("claude-opus-5-5");
+        let below = write_transcript(dir.path(), &[assistant_of(opus, 299_999)]);
+        assert!(!main.handoff_due_bare(Some(&below)));
+        let at = write_transcript(dir.path(), &[assistant_of(opus, 300_000)]);
+        assert!(main.handoff_due_bare(Some(&at)));
     }
 
     #[test]
     fn a_large_context_gets_the_note_once_per_session() {
         let (dir, main) = main_session(MAIN_SESSION);
         let small = write_transcript(dir.path(), &[assistant(169_999)]);
-        assert!(!main.handoff_due(Some(&small)), "below 85% of 200k");
+        assert!(!main.handoff_due_bare(Some(&small)), "below 85% of 200k");
         assert!(!main.handoff_marker().exists());
         let large = write_transcript(dir.path(), &[assistant(170_000)]);
-        assert!(main.handoff_due(Some(&large)));
+        assert!(main.handoff_due_bare(Some(&large)));
         assert_eq!(
             std::fs::read_to_string(main.handoff_marker()).unwrap(),
             MAIN_SESSION
         );
-        assert!(!main.handoff_due(Some(&large)), "the note comes once");
+        assert!(!main.handoff_due_bare(Some(&large)), "the note comes once");
         let larger = write_transcript(dir.path(), &[assistant(400_000)]);
-        assert!(!main.handoff_due(Some(&larger)));
+        assert!(!main.handoff_due_bare(Some(&larger)));
 
         let cleared = MainSession {
             session: "a-new-session".to_owned(),
             ..main
         };
-        assert!(!cleared.handoff_due(Some(&small)));
+        assert!(!cleared.handoff_due_bare(Some(&small)));
         assert!(
-            cleared.handoff_due(Some(&large)),
+            cleared.handoff_due_bare(Some(&large)),
             "a new session can get it again"
         );
     }
@@ -1367,31 +1490,31 @@ mod tests {
         )
         .unwrap();
         let path = write_transcript(dir.path(), &[assistant(40_000)]);
-        assert!(main.handoff_due(Some(&path)));
+        assert!(main.handoff_due_bare(Some(&path)));
     }
 
     #[test]
     fn a_missing_or_unreadable_input_gives_no_note() {
         let (dir, main) = main_session(MAIN_SESSION);
         let large = write_transcript(dir.path(), &[assistant(190_000)]);
-        assert!(!main.handoff_due(None));
-        assert!(!main.handoff_due(Some(&dir.path().join("missing.jsonl"))));
+        assert!(!main.handoff_due_bare(None));
+        assert!(!main.handoff_due_bare(Some(&dir.path().join("missing.jsonl"))));
         let config = main.root.join(".fold/config.toml");
         std::fs::write(&config, "not = [valid").unwrap();
         assert!(
-            !main.handoff_due(Some(&large)),
+            !main.handoff_due_bare(Some(&large)),
             "a config that does not parse"
         );
         std::fs::remove_file(&config).unwrap();
         std::fs::create_dir(&config).unwrap();
         assert!(
-            !main.handoff_due(Some(&large)),
+            !main.handoff_due_bare(Some(&large)),
             "a config that cannot be read"
         );
         std::fs::remove_dir(&config).unwrap();
         std::fs::remove_dir_all(main.root.join(".fold/sessions")).unwrap();
         assert!(
-            !main.handoff_due(Some(&large)),
+            !main.handoff_due_bare(Some(&large)),
             "a marker that cannot be written"
         );
         assert!(!main.handoff_marker().exists());
