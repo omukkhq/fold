@@ -84,6 +84,44 @@ fn paths(body: &Value) -> Result<Vec<String>, RemoteError> {
         .ok_or(RemoteError::Answer)
 }
 
+/// One change that `fld record` would record, as `fld status` and `fld record --dry-run` name it: its kind and escaped path, the entry kind when it is no plain file, and whether main holds it or a worker changed it.
+pub(super) fn change_line(change: &Value) -> Result<String, RemoteError> {
+    let path = output::escape_control(text(change, "path")?);
+    let entry = text(change, "entry")?;
+    let kind = text(change, "kind")?;
+    let mut line = match kind {
+        "added" => format!("added: {path}"),
+        "modified" => format!("modified: {path}"),
+        "deleted" => format!("deleted: {path}"),
+        "type_changed" => format!(
+            "type changed: {path} (now {})",
+            if entry == "symlink" {
+                "a symlink"
+            } else {
+                "a file"
+            }
+        ),
+        _ => return Err(RemoteError::Answer),
+    };
+    if kind != "type_changed" && entry != "file" {
+        line.push_str(&format!(" ({entry})"));
+    }
+    if change["held"].as_bool().ok_or(RemoteError::Answer)? {
+        line.push_str(", held by main");
+    }
+    let agents: Vec<&str> = change["agents"]
+        .as_array()
+        .map(|agents| agents.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if !agents.is_empty() {
+        line.push_str(&format!(
+            ", changed while {} worked",
+            output::escape_control(&agents.join(", "))
+        ));
+    }
+    Ok(line)
+}
+
 /// The lines `fld status` prints for the daemon's answer, or the error it carries: the folder against main, what `fld record` would record, each blocker with its next step, the stash, then a summary line. A folder with nothing to record or to show says so on one head line, with the chain from fold main through the local branch to the `remotes` below it while Git sync is on. Tracked files that ignore rules match are counted on the head item, and listed only when one of them has a change, since a project may keep such files tracked on purpose. Paths are escaped, since agents name files too.
 fn status_lines(
     response: &Response,
@@ -189,41 +227,16 @@ fn status_lines(
             output::count(changes.len(), "file", "files")
         ));
         for change in changes {
-            let path = output::escape_control(text(change, "path")?);
-            let entry = text(change, "entry")?;
-            let mut line = match text(change, "kind")? {
-                "added" => format!("added: {path}"),
-                "modified" => format!("modified: {path}"),
-                "deleted" => format!("deleted: {path}"),
-                "type_changed" => format!(
-                    "type changed: {path} (now {})",
-                    if entry == "symlink" {
-                        "a symlink"
-                    } else {
-                        "a file"
-                    }
-                ),
-                _ => return Err(RemoteError::Answer),
-            };
-            if text(change, "kind")? != "type_changed" && entry != "file" {
-                line.push_str(&format!(" ({entry})"));
-            }
             if change["held"].as_bool().ok_or(RemoteError::Answer)? {
                 held += 1;
-                line.push_str(", held by main");
             }
-            let agents: Vec<&str> = change["agents"]
+            if change["agents"]
                 .as_array()
-                .map(|agents| agents.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            if !agents.is_empty() {
+                .is_some_and(|agents| !agents.is_empty())
+            {
                 from_agents += 1;
-                line.push_str(&format!(
-                    ", changed while {} worked",
-                    output::escape_control(&agents.join(", "))
-                ));
             }
-            record.detail(line);
+            record.detail(change_line(change)?);
         }
         record.detail("Next: `fld record` records them on main; `fld stash` puts them aside");
         if from_agents > 0 {

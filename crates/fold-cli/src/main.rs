@@ -37,7 +37,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create a project in a directory and register it
+    /// Create a project in a directory and register it; fld init --reset starts the project again with its setup, after it says what it keeps and moves into a backup and asks
     Init(init::InitArgs),
     /// Run the daemon in the foreground
     Serve(serve::ServeArgs),
@@ -78,10 +78,12 @@ enum Command {
     Pause(commands::pause::PauseArgs),
     /// Resume the agents of a paused project: each stopped worker runs again in its own session
     Resume(commands::pause::PauseArgs),
-    /// Record your changes in the project folder on main as one change of yours; a conflict with the agents' work waits for the main agent
+    /// Record your changes in the project folder on main as one change of yours; a conflict with the agents' work waits for the main agent. It names new files and new top-level folders and asks first; fld record --dry-run only shows the change
     Record(commands::record::RecordArgs),
     /// Stop tracking files of the project folder, as git rm --cached does: one revision of yours removes them from main from now on and leaves them on disk. Older revisions keep them, so a leaked secret still needs to be changed. Add them to .foldignore, or fld record records them again. fold's own lines in .fold/exclude leave out its skills and .claude/settings.local.json; a ! line in .foldignore, such as !/.claude/skills/fold/, keeps one of them tracked
     Untrack(commands::untrack::UntrackArgs),
+    /// Leave paths out of fold and Git on this machine through .fold/exclude: fld exclude <path-or-pattern>... adds the line of each path or the pattern as it is, fld exclude --list lists the lines, fld exclude --remove <line>... takes them out
+    Exclude(commands::exclude::ExcludeArgs),
     /// Share ignored files or folders, such as design files, with every workspace through read-only links; fld share --list lists them with the ignored paths workers cannot see. Many ignored files are secrets, so fold shares only the paths you name
     Share(commands::share::ShareArgs),
     /// Stop sharing paths with the workspaces; each workspace drops its link at its next sync
@@ -180,6 +182,9 @@ fn run_as(
         }
     }
     match command {
+        Some(Command::Init(args)) if args.reset => {
+            commands::project_reset::run(&args, out).map_err(Failure::Remote)
+        }
         Some(Command::Init(args)) => {
             init::run(&args, &serve::Dirs::from_env(), out).map_err(Failure::Init)
         }
@@ -239,6 +244,9 @@ fn run_as(
         }
         Some(Command::Untrack(args)) => {
             commands::untrack::run_untrack(&args, out).map_err(Failure::Remote)
+        }
+        Some(Command::Exclude(args)) => {
+            commands::exclude::run_exclude(&args, out).map_err(Failure::Remote)
         }
         Some(Command::Share(args)) => {
             commands::share::run_share(&args, out).map_err(Failure::Remote)
@@ -421,6 +429,36 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::DisplayVersion);
         assert_eq!(error.to_string().trim(), "fld 0.9.6");
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn the_flags_of_record_exclude_and_init_reset_refuse_their_conflicts() {
+        for args in [
+            &["fld", "record", "--yes", "--dry-run"][..],
+            &["fld", "init", "--reset", "--with-git"],
+            &["fld", "init", "--reset", "--refresh"],
+            &["fld", "init", "--reset", "--name", "x"],
+            &["fld", "exclude", "--list", "/data/"],
+            &["fld", "exclude", "--list", "--remove"],
+        ] {
+            assert_eq!(
+                parse_kind(run_with(args).0),
+                ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
+        for args in [&["fld", "exclude"][..], &["fld", "exclude", "--remove"]] {
+            assert_eq!(
+                parse_kind(run_with(args).0),
+                ErrorKind::MissingRequiredArgument,
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            host_command(&parsed(&["fld", "init", "--reset", "/srv/app"])),
+            Some(("init", Some(Path::new("/srv/app"))))
+        );
+        assert_eq!(host_command(&parsed(&["fld", "exclude", "--list"])), None);
     }
 
     #[test]

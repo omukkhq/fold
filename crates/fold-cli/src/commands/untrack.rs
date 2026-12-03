@@ -28,10 +28,7 @@ const LISTED_PATHS: usize = 20;
 
 /// Asks the daemon to remove the paths from main in one revision of the human, leaving the files in the project folder, starting the daemon when none runs.
 pub fn run_untrack(args: &UntrackArgs, out: &mut impl Write) -> Result<(), RemoteError> {
-    let cwd = std::env::current_dir().map_err(RemoteError::Cwd)?;
-    let start = args.project.clone().unwrap_or_else(|| cwd.clone());
-    let root = std::fs::canonicalize(find_project(&start)).map_err(RemoteError::Cwd)?;
-    let cwd = std::fs::canonicalize(&cwd).map_err(RemoteError::Cwd)?;
+    let (root, cwd) = root_and_cwd(args.project.as_deref())?;
     let paths = args
         .paths
         .iter()
@@ -49,6 +46,15 @@ pub fn run_untrack(args: &UntrackArgs, out: &mut impl Write) -> Result<(), Remot
         output::line(out, &line)?;
     }
     Ok(())
+}
+
+/// The project folder at or above `project`, else at or above the current directory, and the current directory, both with symbolic links resolved, as [`project_path`] takes them.
+pub(super) fn root_and_cwd(project: Option<&Path>) -> Result<(PathBuf, PathBuf), RemoteError> {
+    let cwd = std::env::current_dir().map_err(RemoteError::Cwd)?;
+    let root =
+        std::fs::canonicalize(find_project(project.unwrap_or(&cwd))).map_err(RemoteError::Cwd)?;
+    let cwd = std::fs::canonicalize(&cwd).map_err(RemoteError::Cwd)?;
+    Ok((root, cwd))
 }
 
 /// `path`, given relative to `cwd` or absolute, as a path relative to the project folder `root`, with `.` and `..` resolved by name and no file read, so a deleted file can be named.

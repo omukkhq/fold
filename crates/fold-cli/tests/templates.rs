@@ -206,7 +206,7 @@ const FOLD_TOOLS: [&str; 109] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 204] = [
+const FOLD_ERROR_CODES: [&str; 205] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -315,6 +315,7 @@ const FOLD_ERROR_CODES: [&str; 204] = [
     "head_moved",
     "integration_conflicted",
     "integration_failed",
+    "integration_running",
     "request_not_found",
     "request_not_open",
     "requester_required",
@@ -417,7 +418,7 @@ const FOLD_ERROR_CODES: [&str; 204] = [
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 19] = [
+const INVALID_REQUEST_REASONS: [&str; 20] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -437,6 +438,7 @@ const INVALID_REQUEST_REASONS: [&str; 19] = [
     "integration_run",
     "branch_exists",
     "folder_held",
+    "shared_path",
 ];
 
 const NON_TOOL_NAMES: [&str; 89] = [

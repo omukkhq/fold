@@ -182,6 +182,7 @@ fn seed(args: &SeedArgs, dirs: &Dirs, out: &mut impl Write) -> Result<(), SeedEr
         with_git: true,
         socket: Some(socket.clone()),
         refresh: false,
+        reset: false,
         git_name: Some("Demo".to_owned()),
         git_email: Some("demo@example.com".to_owned()),
     };
