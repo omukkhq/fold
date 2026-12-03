@@ -209,7 +209,7 @@ fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-/// Acceptance 79: the owner's project folder is group-writable, so the daemon serves it to the folder's group on `.fold/fold.sock`, mode 0660 with the folder's group. pia connects there: fold knows her only by the uid the kernel reports, makes her human with that uid, and every request acts as her whatever name the human header gives. Her `fld record` and `fld reset` work on the project, and the file fold writes back keeps the group-write bit, so the owner and the group can both change it.
+/// Acceptance 79: the owner's project folder is group-writable, so the daemon serves it to the folder's group on `.fold/fold.sock`, mode 0660 with the folder's group. pia connects there: fold knows her only by the uid the kernel reports, makes her human with that uid, and every request acts as her whatever name the human header gives. Her `fld record` and `fld reset` work on the project, she reads the root of main's head as `fld record` does to find new top-level folders, and the file fold writes back keeps the group-write bit, so the owner and the group can both change it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn acceptance_79_a_group_member_works_on_the_shared_project_as_herself() {
     let host = Host::start(0o775).await;
@@ -264,6 +264,32 @@ async fn acceptance_79_a_group_member_works_on_the_shared_project_as_herself() {
         "{actors:?}"
     );
     assert!(!actors.iter().any(|actor| actor.contains("mallory")));
+
+    std::fs::create_dir(host.root.join("data")).unwrap();
+    std::fs::write(host.root.join("data").join("a.csv"), "1\n").unwrap();
+    let (status, folder) = host
+        .shared("GET", "/api/v1/projects/app/folder", None, "")
+        .await;
+    assert_eq!(status, 200, "{folder}");
+    assert_eq!(folder["changes"][0]["path"], "data/a.csv", "{folder}");
+    let head = folder["head"].as_str().unwrap();
+    let (status, tree) = host
+        .shared(
+            "GET",
+            &format!("/api/v1/projects/app/revisions/{head}/tree"),
+            None,
+            "",
+        )
+        .await;
+    assert_eq!(status, 200, "{tree}");
+    let root: Vec<&str> = tree["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert!(root.contains(&"notes.md"), "{tree}");
+    assert!(!root.contains(&"data"), "{tree}");
 
     std::fs::write(host.root.join("notes.md"), "a slip\n").unwrap();
     let (status, reset) = host
@@ -334,6 +360,14 @@ async fn acceptance_79_the_shared_socket_serves_only_its_own_projects_listed_com
         ("POST", "/api/v1/projects/app/pause"),
         ("GET", "/api/v1/nothing-here"),
         ("PUT", "/api/v1/projects/app/record"),
+        ("GET", "/api/v1/projects/other/revisions/r1/tree"),
+        ("POST", "/api/v1/projects/app/revisions/r1/tree"),
+        ("GET", "/api/v1/projects/app/revisions/r1/file"),
+        ("GET", "/api/v1/projects/app/revisions/r1/tree/"),
+        ("GET", "/api/v1/projects/app/revisions/r1/tree/notes.md"),
+        ("GET", "/api/v1/projects/app/revisions/r1/treex"),
+        ("GET", "/api/v1/projects/app/revisions/r1/tree/../file"),
+        ("GET", "/api/v1/projects/app/revisions/r1/file?x=/tree"),
     ] {
         let (status, refused) = host.shared(method, path, None, "{}").await;
         assert_eq!(
@@ -342,6 +376,10 @@ async fn acceptance_79_the_shared_socket_serves_only_its_own_projects_listed_com
             "{method} {path}"
         );
     }
+    let (status, _) = host
+        .shared("HEAD", "/api/v1/projects/app/revisions/r1/tree", None, "")
+        .await;
+    assert_eq!(status, 403, "HEAD on the tree of a revision");
 
     let stream = UnixStream::connect(host.shared_socket()).await.unwrap();
     let (read, mut write) = stream.into_split();

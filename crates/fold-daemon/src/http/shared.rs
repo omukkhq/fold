@@ -188,7 +188,9 @@ pub fn classify(
     let project_route = route.strip_prefix("/api/v1/projects/{slug}");
     match (method.as_str(), project_route) {
         ("GET", Some("/folder" | "/agents")) => SocketCommand::Status,
-        ("GET", Some("/revisions" | "/revisions/{r}")) => SocketCommand::Log,
+        ("GET", Some("/revisions" | "/revisions/{r}" | "/revisions/{r}/tree")) => {
+            SocketCommand::Log
+        }
         ("GET", Some("/check-runs/{id}" | "/checks/flaky")) => SocketCommand::Checks,
         ("GET", Some("/cost" | "/cost/tasks/{id}")) => SocketCommand::Cost,
         ("GET", Some("/workers")) => SocketCommand::Transcript,
@@ -224,6 +226,7 @@ mod tests {
         ("GET", "/api/v1/projects/{slug}/agents"),
         ("GET", "/api/v1/projects/{slug}/revisions"),
         ("GET", "/api/v1/projects/{slug}/revisions/{r}"),
+        ("GET", "/api/v1/projects/{slug}/revisions/{r}/tree"),
         ("GET", "/api/v1/projects/{slug}/check-runs/{id}"),
         ("GET", "/api/v1/projects/{slug}/checks/flaky"),
         ("GET", "/api/v1/projects/{slug}/cost"),
@@ -299,6 +302,30 @@ mod tests {
             None,
         );
         assert_eq!(command, SocketCommand::OtherProject);
+    }
+
+    #[test]
+    fn the_tree_of_a_revision_is_read_only_and_only_of_the_own_project() {
+        let ana = HumanName::parse("ana").unwrap();
+        let route = "/api/v1/projects/{slug}/revisions/{r}/tree";
+        for method in [
+            Method::HEAD,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ] {
+            let command = classify(&method, route, Some("app"), "app", None);
+            assert!(
+                policy::can_run_shared_command(&ana, &command).is_err(),
+                "{method} {route}"
+            );
+        }
+        assert_eq!(
+            classify(&Method::GET, route, Some("other"), "app", None),
+            SocketCommand::OtherProject
+        );
     }
 
     #[test]
