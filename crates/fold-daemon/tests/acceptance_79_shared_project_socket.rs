@@ -46,6 +46,11 @@ impl Host {
     }
 
     async fn start_as(mode: u32, owner_uid: u32) -> Self {
+        Self::start_with(mode, owner_uid, |_| {}).await
+    }
+
+    /// As [`Host::start_as`], with `prepare` run on the project's `.fold/` folder before the daemon starts.
+    async fn start_with(mode: u32, owner_uid: u32, prepare: impl FnOnce(&Path)) -> Self {
         let dir = TempDir::new().unwrap();
         let config = DaemonConfig {
             listen: "127.0.0.1:0".parse().unwrap(),
@@ -65,6 +70,7 @@ impl Host {
         .await;
         let root = project.paths().root().canonicalize().unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        prepare(&root.join(".fold"));
         let registry = Store::open_registry(&config.registry_path()).await.unwrap();
         let row = ProjectRow {
             slug: "app".to_owned(),
@@ -408,6 +414,56 @@ async fn acceptance_79_the_shared_socket_serves_only_its_own_projects_listed_com
     host.become_a_worker().await;
     let (status, refused) = host.shared("POST", links, None, "").await;
     assert_eq!((status, code(&refused)), (403, "worker_peer_refused"));
+    host.daemon.shutdown().await;
+}
+
+/// Acceptance 79: a group-shared project's `.fold/` is setgid and often has a default ACL for the group, which a new folder inherits. The daemon still opens the shared socket, mode 0660 with the folder's group, and no ACL entry gives another user or group access to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_79_a_setgid_fold_folder_with_a_default_acl_gets_the_shared_socket() {
+    let own = rustix::process::getuid().as_raw();
+    let mut acl = false;
+    let host = Host::start_with(0o775, own, |fold| {
+        std::fs::set_permissions(fold, std::fs::Permissions::from_mode(0o2775)).unwrap();
+        acl = std::process::Command::new("setfacl")
+            .args([
+                "-d",
+                "-m",
+                &format!("g:{}:rwx", rustix::process::getgid().as_raw()),
+            ])
+            .arg(fold)
+            .status()
+            .is_ok_and(|status| status.success());
+    })
+    .await;
+    if !acl {
+        eprintln!(
+            "setfacl is missing or the file system has no ACLs: the default ACL part of this test is skipped"
+        );
+    }
+    let fold = host.root.join(".fold");
+    assert_eq!(mode(&fold) & 0o2000, 0o2000, ".fold/ keeps its setgid bit");
+    let (status, state) = host
+        .owner("GET", "/api/v1/projects/app/shared-socket")
+        .await;
+    assert_eq!((status, &state), (200, &json!({"state": "serving"})));
+    let socket = host.shared_socket();
+    let meta = std::fs::symlink_metadata(&socket).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o660);
+    assert_eq!(meta.gid(), std::fs::metadata(&host.root).unwrap().gid());
+    assert!(
+        !fold.join(".sk").exists(),
+        "the private bind folder is gone"
+    );
+    if acl {
+        assert_eq!(
+            rustix::fs::lgetxattr(&socket, "system.posix_acl_access", &mut [0_u8; 0]),
+            Err(rustix::io::Errno::NODATA),
+            "the socket has no ACL entries"
+        );
+    }
+    host.seam.set(PIA, Some("pia"));
+    let (status, named) = host.shared("GET", "/api/v1/shared-project", None, "").await;
+    assert_eq!(status, 200, "{named}");
     host.daemon.shutdown().await;
 }
 

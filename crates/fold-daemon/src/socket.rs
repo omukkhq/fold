@@ -199,24 +199,58 @@ fn make_private_dir(private: &Path) -> io::Result<rustix::fd::OwnedFd> {
     open_private_dir(private)
 }
 
+/// The setgid bit, which a new folder inherits from a setgid parent such as the `.fold/` of a group-shared project.
+const SETGID: u32 = 0o2000;
+
+/// Opens the private folder and checks it as [`make_private_dir`] describes. A folder that differs from mode `0700` only by an inherited setgid bit is accepted: the bit is cleared on the open folder, so the socket bound in it gets the daemon's own group until [`publish`] gives it the project's group. The mode's group bits are also the mask of an inherited access ACL, so a folder that passes gives no ACL entry access.
 fn open_private_dir(private: &Path) -> io::Result<rustix::fd::OwnedFd> {
-    use rustix::fs::{FileType, Mode, OFlags};
+    use rustix::fs::{Mode, OFlags};
     let dir = rustix::fs::open(
         private,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
     let stat = rustix::fs::fstat(&dir)?;
-    let own = FileType::from_raw_mode(stat.st_mode) == FileType::Directory
-        && stat.st_uid == rustix::process::getuid().as_raw()
-        && stat.st_mode & 0o7777 == 0o700;
-    if !own {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the private folder of the shared socket is not the daemon's own",
-        ));
+    if !is_own_dir(&stat, stat.st_mode & 0o7777 & !SETGID) {
+        return Err(not_own());
     }
+    if stat.st_mode & SETGID != 0 {
+        rustix::fs::fchmod(&dir, Mode::from_raw_mode(0o700))?;
+        let cleared = rustix::fs::fstat(&dir)?;
+        if !is_own_dir(&cleared, cleared.st_mode & 0o7777) {
+            return Err(not_own());
+        }
+    }
+    drop_default_acl(&dir)?;
     Ok(dir)
+}
+
+fn is_own_dir(stat: &rustix::fs::Stat, mode: u32) -> bool {
+    rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Directory
+        && stat.st_uid == rustix::process::getuid().as_raw()
+        && mode == 0o700
+}
+
+fn not_own() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the private folder of the shared socket is not the daemon's own",
+    )
+}
+
+/// Removes the default ACL that the private folder inherits from `.fold/`. The socket bound in the folder would take its entries, and `chmod` to `0660` only lowers their mask, so a user or group that the ACL names would keep access to the socket beside the project's group. A file system without ACLs has nothing to remove.
+#[cfg(target_os = "linux")]
+fn drop_default_acl(dir: &rustix::fd::OwnedFd) -> io::Result<()> {
+    use rustix::io::Errno;
+    match rustix::fs::fremovexattr(dir, "system.posix_acl_default") {
+        Ok(()) | Err(Errno::NODATA | Errno::NOTSUP) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn drop_default_acl(_dir: &rustix::fd::OwnedFd) -> io::Result<()> {
+    Ok(())
 }
 
 /// Binds the socket in the private folder `dir`, opened from `private`, gives it its mode and group and renames it to `path`. Each step after the bind names the socket through `dir`, never through a path: when `private` no longer names `dir`, the bound socket is not in `dir` and the step fails, so the mode, the group and the rename never reach a file that someone else put there.
@@ -503,6 +537,104 @@ mod tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&private, &link).unwrap();
         assert!(open_private_dir(&link).is_err());
+        for mode in [0o2770, 0o2710, 0o4700, 0o1700] {
+            let special = dir.path().join(format!("special-{mode:o}"));
+            std::fs::create_dir(&special).unwrap();
+            std::fs::set_permissions(&special, std::fs::Permissions::from_mode(mode)).unwrap();
+            let refused = open_private_dir(&special).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{mode:o}");
+            assert_eq!(
+                std::fs::metadata(&special).unwrap().permissions().mode() & 0o7777,
+                mode,
+                "a refused folder keeps its mode"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    /// A folder that is setgid, as the `.fold/` of a group-shared project is, and that has a default ACL for the group when the file system supports one.
+    fn shared_fold_dir() -> (tempfile::TempDir, bool) {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o2775)).unwrap();
+        let acl = std::process::Command::new("setfacl")
+            .args(["-d", "-m", &format!("g:{}:rwx", own_gid())])
+            .arg(dir.path())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !acl {
+            eprintln!(
+                "setfacl is missing or the file system has no ACLs: the default ACL part of this test is skipped"
+            );
+        }
+        let probe = dir.path().join("probe");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&probe)
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&probe).unwrap().permissions().mode() & 0o7777,
+            0o2700,
+            "a new folder inherits the setgid bit"
+        );
+        if acl {
+            assert!(has_xattr(&probe, "system.posix_acl_default"));
+        }
+        std::fs::remove_dir(&probe).unwrap();
+        (dir, acl)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_xattr(path: &Path, name: &str) -> bool {
+        match rustix::fs::lgetxattr(path, name, &mut [0_u8; 0]) {
+            Ok(_) => true,
+            Err(rustix::io::Errno::NODATA) => false,
+            Err(error) => panic!("reading {name}: {error}"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_private_folder_in_a_setgid_folder_loses_its_setgid_bit_and_default_acl() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, acl) = shared_fold_dir();
+        let private = dir.path().join(PRIVATE_DIR);
+        let checked = make_private_dir(&private).unwrap();
+        let stat = rustix::fs::fstat(&checked).unwrap();
+        assert_eq!(stat.st_mode & 0o7777, 0o700);
+        assert_eq!(
+            std::fs::metadata(&private).unwrap().permissions().mode() & 0o7777,
+            0o700
+        );
+        if acl {
+            assert!(!has_xattr(&private, "system.posix_acl_default"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_shared_socket_in_a_setgid_folder_gets_its_mode_and_group_alone() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let (dir, acl) = shared_fold_dir();
+        let path = dir.path().join("fold.sock");
+        let (_stop, shutdown) = watch::channel(false);
+        let handshake: HandshakeHandler = Arc::new(|_, _| Box::pin(async {}));
+        let server =
+            SocketServer::bind_shared(&path, own_gid(), Router::new(), handshake, shutdown)
+                .await
+                .unwrap();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o660);
+        assert_eq!(meta.gid(), own_gid());
+        if acl {
+            assert!(
+                !has_xattr(&path, "system.posix_acl_access"),
+                "no ACL entry gives another user or group access to the socket"
+            );
+        }
+        assert!(!dir.path().join(PRIVATE_DIR).exists());
+        assert!(UnixStream::connect(&path).await.is_ok());
+        drop(server);
     }
 
     #[tokio::test]
