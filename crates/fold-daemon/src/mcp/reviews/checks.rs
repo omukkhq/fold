@@ -18,6 +18,7 @@ pub const RUN_CHECKS: &str = "run_checks";
 pub const GET_CHECK_RUN: &str = "get_check_run";
 pub const CANCEL_CHECK_RUN: &str = "cancel_check_run";
 pub const LIST_FLAKY_CHECKS: &str = "list_flaky_checks";
+pub const CLEAN_CHECK_DIR: &str = "clean_check_dir";
 
 /// The most lines of a failed result's log that `get_check_run` returns with `detail: full`.
 const RESULT_TAIL_LINES: usize = 200;
@@ -75,6 +76,14 @@ pub struct CancelCheckRunInput {
     pub run: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct CleanCheckDirInput {
+    /// 1 to 100 ignored files or folders to remove, each relative to the project folder, such as node_modules. Leave it out to remove every ignored file of the check directory.
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
+}
+
 pub fn tools() -> Vec<Tool> {
     vec![
         Tool::new(
@@ -97,6 +106,11 @@ pub fn tools() -> Vec<Tool> {
             "List the project's flaky checks: a check whose failure passed in a later run on the same tree, by the number of such failures in the runs of the last days days (14 when left out), the most first, with the failed runs. Read a run with get_check_run, whose results mark each flaky failure. A flaky check gets a create_request to fix its test, not a silent rerun.",
             schema_for_type::<ListFlakyChecksInput>(),
         ),
+        Tool::new(
+            CLEAN_CHECK_DIR,
+            "Remove the ignored files of fold's check directory .fold/checks/main, where the integration checks run, such as a stale node_modules that makes them fail only at integration: every ignored file, or only the given paths. Main's tracked files, fold's .fold folder and the links of the shared paths stay; the next integration's setup installs again what its checks need. Only the main agent, when the user asks, and a human; others get main_agent_required. While an integration's checks or the setup preflight use the directory it is refused with checks_running and removes nothing: try again when they end. A path that is not ignored there is invalid_request with details.reason not_ignored. A removal that fails part way stops with workspace_io, whose details name the path and how many paths were removed before it. Gives the removed paths (a folder with / at its end, at most 200) and count.",
+            schema_for_type::<CleanCheckDirInput>(),
+        ),
     ]
 }
 
@@ -112,6 +126,7 @@ pub async fn run(
         GET_CHECK_RUN => get_check_run(reviews, arguments).await?,
         CANCEL_CHECK_RUN => cancel_check_run(reviews, actor, arguments).await?,
         LIST_FLAKY_CHECKS => list_flaky_checks(reviews, arguments).await?,
+        CLEAN_CHECK_DIR => clean_check_dir(reviews, actor, arguments).await?,
         _ => return Ok(None),
     };
     Ok(Some(value))
@@ -160,6 +175,19 @@ async fn cancel_check_run(
         .await
         .map_err(from_review)?;
     Ok(json!({"run": run, "state": "failed", "reason": "cancelled"}))
+}
+
+async fn clean_check_dir(
+    reviews: &ReviewService,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: CleanCheckDirInput = parse(arguments)?;
+    let cleaned = reviews
+        .clean_check_dir(actor, input.paths)
+        .await
+        .map_err(from_review)?;
+    Ok(json!({"removed": cleaned.removed, "count": cleaned.count}))
 }
 
 async fn list_flaky_checks(

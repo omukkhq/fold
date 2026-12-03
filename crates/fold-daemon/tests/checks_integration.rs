@@ -8,7 +8,7 @@ use fold_core::policy::SessionPeer;
 use fold_core::reviews::Verdict;
 use fold_core::reviews::checks::{RunState, Stage};
 use fold_core::roles::Role;
-use fold_core::{TaskDescription, TaskStatus, TaskTitle};
+use fold_core::{FoldError, TaskDescription, TaskStatus, TaskTitle, codes};
 use fold_daemon::services::agents::peers;
 use fold_daemon::services::reviews::{IntegrationOutcome, Turn};
 use fold_daemon::services::tasks::{CreateTask, TaskPatch};
@@ -982,5 +982,265 @@ async fn an_integration_run_names_its_task_proposal_and_stage_and_shows_on_the_c
         assert_eq!(event.task, Some(t(1)), "{name}");
         assert_eq!(event.proposal, Some(p(proposal)), "{name}");
         assert_eq!(event.data["run"], going.run.to_string(), "{name}");
+    }
+}
+
+/// Adds `lines` to the project's `.fold/exclude`, whose rules fold's check directory follows.
+#[cfg(test)]
+fn exclude(fx: &Fixture, lines: &str) {
+    let path = fx.project.paths().fold_dir().join("exclude");
+    let mut rules = std::fs::read_to_string(&path).unwrap_or_default();
+    rules.push_str(lines);
+    std::fs::write(&path, rules).unwrap();
+}
+
+/// Writes `files` into fold's check directory, as a check run leaves them.
+#[cfg(test)]
+fn leave_in_check_dir(fx: &Fixture, files: &[&str]) {
+    let dir = fx.project.paths().checks_dir();
+    for file in files {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "left").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_clean_removes_the_ignored_files_of_the_check_directory_and_keeps_main() {
+    let fx = Fixture::new().await;
+    exclude(&fx, "node_modules/\n*.log\n");
+    let dir = fx.project.paths().checks_dir();
+    let none = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(none.count, 0);
+    assert!(!dir.exists(), "a clean makes no check directory");
+    leave_in_check_dir(
+        &fx,
+        &["node_modules/react/index.js", "build.log", "src/out.log"],
+    );
+    std::fs::write(dir.join("README.md"), "changed by a check").unwrap();
+    let cleaned = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(
+        cleaned.removed,
+        ["build.log", "node_modules/", "src/out.log"]
+    );
+    assert_eq!(cleaned.count, 3);
+    assert!(!dir.join("node_modules").exists());
+    assert!(dir.join("src/lib.rs").is_file(), "tracked files stay");
+    assert_ne!(
+        std::fs::read_to_string(dir.join("README.md")).unwrap(),
+        "changed by a check",
+        "the directory holds main's tracked files"
+    );
+    let again = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(again.count, 0);
+}
+
+#[tokio::test]
+async fn a_clean_of_named_paths_removes_only_those_and_refuses_a_tracked_one() {
+    let fx = Fixture::new().await;
+    exclude(&fx, "node_modules/\n*.log\n");
+    leave_in_check_dir(&fx, &["node_modules/react/index.js", "build.log"]);
+    let dir = fx.project.paths().checks_dir();
+    for paths in [
+        vec!["src/lib.rs"],
+        vec!["node_modules", "src"],
+        vec!["../x"],
+        vec!["/etc"],
+        vec![".fold/x"],
+    ] {
+        let refused = fx
+            .reviews
+            .clean_check_dir(
+                &human(),
+                Some(paths.iter().map(|path| (*path).to_owned()).collect()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            FoldError::from(refused).code(),
+            codes::INVALID_REQUEST,
+            "{paths:?}"
+        );
+        assert!(
+            dir.join("node_modules/react/index.js").is_file(),
+            "{paths:?}"
+        );
+    }
+    let refused = fx
+        .reviews
+        .clean_check_dir(&human(), Some(Vec::new()))
+        .await
+        .unwrap_err();
+    assert_eq!(FoldError::from(refused).code(), codes::INVALID_REQUEST);
+    let cleaned = fx
+        .reviews
+        .clean_check_dir(
+            &human(),
+            Some(vec![
+                "node_modules/".to_owned(),
+                "node_modules/react".to_owned(),
+                "gone.log".to_owned(),
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleaned.removed, ["node_modules/"]);
+    assert!(
+        dir.join("build.log").is_file(),
+        "an ignored file not named stays"
+    );
+}
+
+#[tokio::test]
+async fn only_a_human_or_the_main_agent_cleans_the_check_directory() {
+    let fx = Fixture::new().await;
+    let refused = fx
+        .reviews
+        .clean_check_dir(&by(&fx.frontend.worker), None)
+        .await
+        .unwrap_err();
+    assert_eq!(FoldError::from(refused).code(), codes::MAIN_AGENT_REQUIRED);
+}
+
+#[tokio::test]
+async fn a_clean_is_refused_while_an_integration_checks_in_the_directory_and_the_next_run_installs_again()
+ {
+    let fx = Fixture::new().await;
+    give_role(fx.project.store(), "review", Role::Reviewer, None).await;
+    second_task_to_frontend(&fx).await;
+    exclude(&fx, "node_modules/\ngo\n");
+    let go = fx.project.paths().fold_dir().join("go");
+    let first = approved(&fx, 1, |dir| {
+        std::fs::write(
+            dir.join("fold-checks.toml"),
+            "[setup]\nrun = \"mkdir -p node_modules && touch node_modules/installed\"\n\n[[check]]\nname = \"e2e\"\nrun = \"test -f node_modules/installed && until [ -f ../../go ]; do sleep 0.05; done\"\nstage = \"integration\"\n",
+        )
+        .unwrap();
+    })
+    .await;
+    fx.reviews
+        .integrate_proposal(&human(), p(first), Some(1))
+        .await
+        .unwrap();
+    let dir = fx.project.paths().checks_dir();
+    let installed = dir.join("node_modules/installed");
+    eventually(
+        WAIT,
+        async || if installed.is_file() { Ok(()) } else { Err(()) },
+    )
+    .await;
+    let busy = fx
+        .reviews
+        .clean_check_dir(&human(), None)
+        .await
+        .unwrap_err();
+    let busy = FoldError::from(busy);
+    assert_eq!(busy.code(), codes::CHECKS_RUNNING);
+    assert_eq!(busy.details().unwrap()["reason"], "check_dir_busy");
+    assert!(installed.is_file(), "a refused clean removes nothing");
+    std::fs::write(&go, "").unwrap();
+    integrated(&fx, first).await;
+    // After the integration the directory follows main in the background, which holds it too.
+    fx.checks.wait_idle().await;
+    let cleaned = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(cleaned.removed, ["node_modules/"]);
+    let second = approved(&fx, 2, |dir| {
+        std::fs::write(dir.join("README.md"), "second").unwrap();
+    })
+    .await;
+    fx.reviews
+        .integrate_proposal(&human(), p(second), Some(1))
+        .await
+        .unwrap();
+    integrated(&fx, second).await;
+    assert!(
+        dir.join("node_modules/installed").is_file(),
+        "the setup installed again"
+    );
+}
+
+#[tokio::test]
+async fn a_clean_removes_an_ignored_symlink_as_a_link_and_refuses_a_path_below_it() {
+    let fx = Fixture::new().await;
+    exclude(&fx, "linked\n");
+    let outside = fx.project.paths().fold_dir().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("keep"), "keep").unwrap();
+    let dir = fx.project.paths().checks_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+    let below = fx
+        .reviews
+        .clean_check_dir(&human(), Some(vec!["linked/keep".to_owned()]))
+        .await
+        .unwrap_err();
+    let below = FoldError::from(below);
+    assert_eq!(below.code(), codes::INVALID_REQUEST);
+    assert_eq!(below.details().unwrap()["reason"], "not_ignored");
+    let cleaned = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(cleaned.removed, ["linked"]);
+    assert!(std::fs::symlink_metadata(dir.join("linked")).is_err());
+    assert!(outside.join("keep").is_file(), "the link's target stays");
+}
+
+#[tokio::test]
+async fn a_clean_keeps_the_links_of_the_shared_paths_and_refuses_to_name_them() {
+    let fx = Fixture::new().await;
+    exclude(&fx, "design\n");
+    let root = fx.project.paths().root();
+    std::fs::create_dir_all(root.join("design")).unwrap();
+    std::fs::write(root.join("design/logo.svg"), "logo").unwrap();
+    fold_vcs::shared::write_shared(
+        &fx.project.paths().fold_dir(),
+        &[fold_vcs::paths::RepoPath::parse(b"design").unwrap()],
+    )
+    .unwrap();
+    let dir = fx.project.paths().checks_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for named in ["design", "design/logo.svg"] {
+        let refused = fx
+            .reviews
+            .clean_check_dir(&human(), Some(vec![named.to_owned()]))
+            .await
+            .unwrap_err();
+        let refused = FoldError::from(refused);
+        assert_eq!(
+            refused.details().unwrap()["reason"],
+            "not_ignored",
+            "{named}"
+        );
+    }
+    let cleaned = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(cleaned.count, 0);
+    assert!(
+        std::fs::symlink_metadata(dir.join("design"))
+            .unwrap()
+            .is_symlink(),
+        "the shared path keeps its link"
+    );
+    assert!(root.join("design/logo.svg").is_file());
+}
+
+#[tokio::test]
+async fn a_clean_that_cannot_remove_a_path_names_it_and_the_paths_removed_before_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new().await;
+    exclude(&fx, "node_modules/\n");
+    leave_in_check_dir(&fx, &["node_modules/react/index.js"]);
+    let react = fx.project.paths().checks_dir().join("node_modules/react");
+    let mode = |bits| std::fs::Permissions::from_mode(bits);
+    std::fs::set_permissions(&react, mode(0o555)).unwrap();
+    // A root user writes in the folder anyway, and the check has nothing to prove then.
+    let denied = std::fs::write(react.join("probe"), "").is_err();
+    let _ = std::fs::remove_file(react.join("probe"));
+    let result = fx.reviews.clean_check_dir(&human(), None).await;
+    std::fs::set_permissions(&react, mode(0o755)).unwrap();
+    if denied {
+        let failed = FoldError::from(result.unwrap_err());
+        assert_eq!(failed.code(), codes::WORKSPACE_IO);
+        let details = failed.details().unwrap();
+        assert_eq!(details["path"], "node_modules");
+        assert_eq!(details["removed"], 0);
+        assert!(react.join("index.js").is_file());
     }
 }

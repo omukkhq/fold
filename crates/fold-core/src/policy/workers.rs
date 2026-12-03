@@ -322,6 +322,22 @@ pub fn can_change_main_directly(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// fold's check directory holds the ignored files that the integration checks of every proposal share, such as installed dependencies, so only a named human or the main agent, which asks the human, removes them. A worker that removed them could change the result of another proposal's integration.
+pub fn can_clean_check_dir(starter: &Starter) -> Result<(), PolicyDenied> {
+    match starter {
+        Starter::Human | Starter::MainAgent => Ok(()),
+        Starter::Unsupervised
+        | Starter::AreaLead(_)
+        | Starter::ReviewLead
+        | Starter::ShortLived
+        | Starter::System => Err(PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: "only the main agent or a human removes the ignored files of fold's check directory",
+            hint: "ask the main agent, which asks the user",
+        }),
+    }
+}
+
 /// An agent that fold does not supervise leaves the plan of the whole project to the main agent, which `fld claude` starts, whether or not it runs now. `hint` names the call the main agent makes instead.
 fn not_the_main_agent(hint: &'static str) -> PolicyDenied {
     PolicyDenied {
@@ -394,6 +410,23 @@ mod tests {
             assert_eq!(refused.code(), codes::CHECK_CANCEL_DENIED, "{starter:?}");
         }
         assert!(can_cancel_check_run(&Starter::AreaLead(area("daemon")), false, &[]).is_err());
+    }
+
+    #[test]
+    fn only_a_human_and_the_main_agent_clean_the_check_directory() {
+        for starter in [Starter::Human, Starter::MainAgent] {
+            assert!(can_clean_check_dir(&starter).is_ok(), "{starter:?}");
+        }
+        for starter in [
+            Starter::Unsupervised,
+            Starter::AreaLead(area("daemon")),
+            Starter::ReviewLead,
+            Starter::ShortLived,
+            Starter::System,
+        ] {
+            let refused = can_clean_check_dir(&starter).unwrap_err();
+            assert_eq!(refused.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+        }
     }
 
     #[test]

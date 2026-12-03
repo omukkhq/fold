@@ -30,6 +30,7 @@ use crate::services::tasks::{TaskError, closed_refusal, proposal_kind_refusal, t
 use crate::services::workspaces::ProposalSnapshot;
 
 mod cancel;
+mod clean;
 mod integration;
 mod logs;
 pub mod memory;
@@ -37,6 +38,7 @@ mod runner;
 mod setup;
 
 pub use cancel::CancelTarget;
+pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS};
 pub(crate) use integration::{
     Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
     direct_fold_failed_refusal, fold_failed_refusal,

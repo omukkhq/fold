@@ -382,6 +382,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/check-directory/clean": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A named human removes the ignored files of fold's check directory `.fold/checks/main`, where the integration checks run, such as a stale `node_modules` that breaks them: every ignored file, or only the given paths. Main's tracked files stay, and the next integration's setup installs again what its checks need. */
+        post: operations["clean_check_directory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/check-runs/cancel": {
         parameters: {
             query?: never;
@@ -2853,6 +2870,28 @@ export interface components {
         };
         /** @enum {string} */
         ClaimKind: "implementation";
+        /** @description The ignored files of fold's check directory to remove. */
+        CleanCheckDirectoryBody: {
+            /**
+             * @description 1 to 100 ignored files or folders, each relative to the project folder, such as `node_modules`. Leave it out to remove every ignored file.
+             * @example [
+             *       "node_modules"
+             *     ]
+             */
+            paths?: string[] | null;
+        };
+        /** @description What a clean of fold's check directory removed. */
+        CleanedCheckDirectory: {
+            /** @description The number of all removed paths. */
+            count: number;
+            /**
+             * @description The removed paths in path order, at most 200; a folder ends with `/` and counts once.
+             * @example [
+             *       "node_modules/"
+             *     ]
+             */
+            removed: string[];
+        };
         CloseRequestBody: {
             /** @description Why the request is closed. `#` names a fold item and `@` names a file; the daemon parses nothing. */
             reason: string;
@@ -8995,6 +9034,96 @@ export interface operations {
                 };
             };
             /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    clean_check_directory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CleanCheckDirectoryBody"];
+            };
+        };
+        responses: {
+            /** @description The removed paths */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanedCheckDirectory"];
+                };
+            };
+            /** @description `invalid_request`: no 1 to 100 valid paths, or `details.reason` `not_ignored` for a path that is not ignored there */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `checks_running` with `details.reason` `check_dir_busy`: a run uses the directory now */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `workspace_io`: a removal failed part way; `details.path` names the path and `details.removed` how many paths went before it */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
             503: {
                 headers: {
                     [name: string]: unknown;

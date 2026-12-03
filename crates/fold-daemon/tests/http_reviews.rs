@@ -1577,3 +1577,38 @@ async fn the_board_shows_each_proposals_queue_place_or_why_it_waits() {
     );
     assert_board_matches_reads(&fx, &board.body).await;
 }
+
+#[tokio::test]
+async fn a_human_cleans_the_ignored_files_of_the_check_directory() {
+    let fx = Fixture::new().await;
+    let paths = &fx.handle.paths;
+    std::fs::write(paths.fold_dir().join("exclude"), "node_modules/\n").unwrap();
+    let modules = paths.checks_dir().join("node_modules/react");
+    std::fs::create_dir_all(&modules).unwrap();
+    std::fs::write(modules.join("index.js"), "old").unwrap();
+    let tracked = send(
+        &fx,
+        Method::POST,
+        "/check-directory/clean",
+        Some(json!({"paths": ["src/lib.rs"]})),
+        Some(TANIM),
+    )
+    .await;
+    assert_eq!(tracked.status, StatusCode::BAD_REQUEST, "{}", tracked.body);
+    assert_eq!(tracked.body["error"]["details"]["reason"], "not_ignored");
+    let cleaned = send(
+        &fx,
+        Method::POST,
+        "/check-directory/clean",
+        Some(json!({})),
+        Some(TANIM),
+    )
+    .await;
+    assert_eq!(cleaned.status, StatusCode::OK, "{}", cleaned.body);
+    assert_eq!(
+        cleaned.body,
+        json!({"removed": ["node_modules/"], "count": 1})
+    );
+    assert!(!paths.checks_dir().join("node_modules").exists());
+    assert!(paths.checks_dir().join("src/lib.rs").is_file());
+}

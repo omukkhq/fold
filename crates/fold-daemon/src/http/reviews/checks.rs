@@ -15,7 +15,8 @@ use super::service;
 use crate::daemon::AppState;
 pub use crate::live::CheckPurpose;
 use crate::services::reviews::checks::{
-    CancelTarget, CheckRunView, FLAKY_DAYS_DEFAULT, LogLines, LogQuery, RunningOutput, VersionRun,
+    CancelTarget, CheckRunView, CleanedCheckDir, FLAKY_DAYS_DEFAULT, LogLines, LogQuery,
+    RunningOutput, VersionRun,
 };
 use fold_store::reviews::checks::FlakyCheck as FlakyCheckRow;
 
@@ -24,6 +25,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_check_run))
         .routes(routes!(cancel_check_runs))
         .routes(routes!(list_flaky_checks))
+        .routes(routes!(clean_check_directory))
 }
 
 /// When a check runs.
@@ -466,6 +468,66 @@ pub async fn cancel_check_runs(
     Ok(Json(CancelledCheckRuns {
         cancelled: cancelled.iter().map(ToString::to_string).collect(),
     }))
+}
+
+/// The ignored files of fold's check directory to remove.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CleanCheckDirectoryBody {
+    /// 1 to 100 ignored files or folders, each relative to the project folder, such as `node_modules`. Leave it out to remove every ignored file.
+    #[serde(default)]
+    #[schema(example = json!(["node_modules"]))]
+    pub paths: Option<Vec<String>>,
+}
+
+/// What a clean of fold's check directory removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CleanedCheckDirectory {
+    /// The removed paths in path order, at most 200; a folder ends with `/` and counts once.
+    #[schema(example = json!(["node_modules/"]))]
+    pub removed: Vec<String>,
+    /// The number of all removed paths.
+    pub count: usize,
+}
+
+impl From<CleanedCheckDir> for CleanedCheckDirectory {
+    fn from(cleaned: CleanedCheckDir) -> Self {
+        Self {
+            removed: cleaned.removed,
+            count: cleaned.count,
+        }
+    }
+}
+
+/// A named human removes the ignored files of fold's check directory `.fold/checks/main`, where the integration checks run, such as a stale `node_modules` that breaks them: every ignored file, or only the given paths. Main's tracked files stay, and the next integration's setup installs again what its checks need.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/check-directory/clean",
+    operation_id = "clean_check_directory",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+    ),
+    request_body = CleanCheckDirectoryBody,
+    responses(
+        (status = 200, description = "The removed paths", body = CleanedCheckDirectory),
+        (status = 400, description = "`invalid_request`: no 1 to 100 valid paths, or `details.reason` `not_ignored` for a path that is not ignored there", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`checks_running` with `details.reason` `check_dir_busy`: a run uses the directory now", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "`workspace_io`: a removal failed part way; `details.path` names the path and `details.removed` how many paths went before it", body = ErrorEnvelope),
+    )
+)]
+pub async fn clean_check_directory(
+    State(state): State<AppState>,
+    human: Human,
+    project: Project,
+    ApiJson(body): ApiJson<CleanCheckDirectoryBody>,
+) -> Result<Json<CleanedCheckDirectory>, ApiError> {
+    let cleaned = service(&state, &project)
+        .clean_check_dir(&human.actor(), body.paths)
+        .await?;
+    Ok(Json(cleaned.into()))
 }
 
 /// The window of the flaky checks.

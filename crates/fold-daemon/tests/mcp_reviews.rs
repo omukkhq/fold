@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 /// The fixed count always puts the unread part on the footer line; real counts can add to it.
 const FOOTER: &str = "fold: ";
 
-const REVIEW_TOOLS: [&str; 20] = [
+const REVIEW_TOOLS: [&str; 21] = [
     "create_proposal",
     "list_proposals",
     "get_proposal",
@@ -40,6 +40,7 @@ const REVIEW_TOOLS: [&str; 20] = [
     "get_check_run",
     "cancel_check_run",
     "list_flaky_checks",
+    "clean_check_dir",
     "set_review_scope",
 ];
 
@@ -1876,4 +1877,17 @@ async fn a_pass_on_changed_files_marks_no_failure_flaky() {
     assert_eq!(events["events"], json!([]));
     let listed = ok(&frontend, "list_flaky_checks", json!({"days": 1})).await;
     assert_eq!(listed, json!({"days": 1, "checks": []}));
+}
+
+#[tokio::test]
+async fn only_the_main_agent_cleans_the_check_directory_through_mcp() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let refused = err(&frontend, "clean_check_dir", json!({})).await;
+    assert_eq!(refused["code"], "main_agent_required");
+    let main = main_reviewer(&fx).await;
+    let bad = err(&main, "clean_check_dir", json!({"paths": ["../up"]})).await;
+    assert_eq!(bad["code"], "invalid_request");
+    let cleaned = ok(&main, "clean_check_dir", json!({})).await;
+    assert_eq!(cleaned, json!({"removed": [], "count": 0}));
 }
