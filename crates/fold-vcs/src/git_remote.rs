@@ -889,7 +889,7 @@ pub fn set_ref(
     Ok(())
 }
 
-/// Pushes `commit` of the project's repository `mirror` to the `branch` of the remote `name`, never with force. A push the remote rejects because its branch moved is `remote_ahead`; any other failure is `git_failed`. Blocking.
+/// Pushes `commit` of the project's repository `mirror` to the `branch` of the remote `name`, never with force. A push the remote rejects because its branch moved is `remote_ahead`. When Git exits with an error whose cause fold names, it is `git_key_refused`, `git_host_key_unknown`, `git_repository_not_found` or `git_network_unreachable`; any other push that Git starts and that does not succeed is `git_failed`. Blocking.
 pub fn push_branch(
     git: &Git,
     mirror: &Path,
