@@ -57,6 +57,11 @@ pub(super) fn shared_socket_verdict(group_writable: bool, state: Option<&Value>)
             "another daemon answers on .fold/fold.sock, so this daemon serves no shared socket",
             format!("stop the other daemon, then {restart}"),
         ),
+        Some("unsupported") => Check::warn(
+            SOCKET_NAME,
+            "the folder is group-writable, but fold shares a project only on Linux, so no other user reaches it",
+            "use a Linux host to share the project, or remove group write from the folder",
+        ),
         Some("failed") => Check::warn(
             SOCKET_NAME,
             format!(
@@ -137,6 +142,14 @@ mod tests {
                 Status::Warn,
                 "the path of .fold/fold.sock is too long for a socket, so no other user reaches the project".to_owned(),
                 Some("move the project to a shorter path".to_owned())
+            )
+        );
+        assert_eq!(
+            shown(true, Some(json!({"state": "unsupported"}))),
+            (
+                Status::Warn,
+                "the folder is group-writable, but fold shares a project only on Linux, so no other user reaches it".to_owned(),
+                Some("use a Linux host to share the project, or remove group write from the folder".to_owned())
             )
         );
         assert_eq!(
