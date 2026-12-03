@@ -135,8 +135,9 @@ impl Sandbox {
         self.fold(&args)
     }
 
-    /// `fld remote add <name> <url> [<branch>]` in `project`.
+    /// `fld remote add <name> <url> [<branch>]` in `project`, tested by the daemon on the sandbox socket.
     fn add_remote(&self, project: &Path, name: &str, url: &Path, branch: Option<&str>) -> Output {
+        let socket = self.socket();
         let mut args = vec![
             "remote",
             "add",
@@ -144,6 +145,8 @@ impl Sandbox {
             url.to_str().unwrap(),
             "--project",
             project.to_str().unwrap(),
+            "--socket",
+            socket.to_str().unwrap(),
         ];
         args.extend(branch);
         self.fold(&args)
@@ -205,7 +208,14 @@ fn remote_add_writes_a_named_section_keeps_the_rest_and_configures_the_mirror() 
     let output = sandbox
         .command(
             &system_path(),
-            &["remote", "add", "origin", "../../first.git", "main"],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "../../first.git",
+                "main",
+                "--no-check",
+            ],
         )
         .current_dir(project.join("sub"))
         .output()
@@ -242,6 +252,7 @@ fn remote_add_writes_a_named_section_keeps_the_rest_and_configures_the_mirror() 
         "trunk",
         "--project",
         project_arg,
+        "--no-check",
     ]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -317,6 +328,7 @@ fn push_goes_through_the_daemon_and_needs_git_on_its_path() {
         "main",
         "--project",
         project.to_str().unwrap(),
+        "--no-check",
     ]);
     assert!(added.status.success(), "{added:?}");
 
@@ -388,18 +400,23 @@ fn remote_add_without_a_branch_takes_the_remote_default_branch_or_main() {
         &["push", "--quiet", trunk.to_str().unwrap(), "trunk"],
     );
 
+    // The daemon reads the remote's HEAD; its environment names no user.
+    let _daemon = sandbox.serve(&system_path());
+    let reached = "the remote answers to the user the daemon runs as, whose Git credentials push and pull use\n";
     let output = sandbox.add_remote(&project, "origin", &trunk, None);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         stdout(&output),
-        "remote origin added: fold main → local branch `main` → origin/`trunk`\nthe remote branch `trunk` has another name than the local branch `main`; `fld git branch trunk` gives the local branch the same name\n"
+        format!(
+            "remote origin added: fold main → local branch `main` → origin/`trunk`\nthe remote branch `trunk` has another name than the local branch `main`; `fld git branch trunk` gives the local branch the same name\n{reached}"
+        )
     );
-    // A new empty repository and a path that does not exist yet have no default branch.
+    // A new empty repository and a path that does not exist yet have no default branch; the path is not tested, because the first push creates it.
     let empty = sandbox.remote("empty.git");
     let output = sandbox.add_remote(&project, "empty", &empty, None);
     assert_eq!(
         stdout(&output),
-        "remote empty added: fold main → local branch `main` → empty/`main`\n"
+        format!("remote empty added: fold main → local branch `main` → empty/`main`\n{reached}")
     );
     let absent = sandbox.path("absent.git");
     let output = sandbox.add_remote(&project, "absent", &absent, None);
@@ -465,6 +482,168 @@ fn remote_add_without_a_branch_takes_the_remote_default_branch_or_main() {
         project.to_str().unwrap(),
     ]);
     assert!(!old.status.success(), "{old:?}");
+}
+
+#[test]
+fn remote_add_refuses_a_remote_the_daemon_cannot_read_and_asks_about_a_suspect_address() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    let config_path = project.join(".fold/config.toml");
+    let before = fs::read_to_string(&config_path).unwrap();
+    let _daemon = sandbox.serve(&system_path());
+
+    // A folder that is no repository: the daemon's ls-remote fails with the cause's code and hint.
+    let folder = sandbox.path("folder");
+    fs::create_dir(&folder).unwrap();
+    let output = sandbox.add_remote(&project, "origin", &folder, None);
+    assert!(!output.status.success(), "{output:?}");
+    let refusal = stderr(&output);
+    assert!(refusal.contains("git_repository_not_found"), "{refusal}");
+    assert!(
+        refusal.contains("`fld remote add --no-check` adds the remote without this test"),
+        "{refusal}"
+    );
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), before);
+    assert_eq!(git(&project.join(".git"), &["remote"]), "");
+
+    let socket = sandbox.socket();
+    let add = |name: &str, url: &str, flag: &str| {
+        sandbox.fold(&[
+            "remote",
+            "add",
+            name,
+            url,
+            "--project",
+            project.to_str().unwrap(),
+            "--socket",
+            socket.to_str().unwrap(),
+            flag,
+        ])
+    };
+    let output = add("origin", folder.to_str().unwrap(), "--no-check");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        "remote origin added: fold main → local branch `main` → origin/`main`\n"
+    );
+
+    // An SSH address without the colon is a local path to Git; without a terminal it is refused, and --yes adds it.
+    let config = fs::read_to_string(&config_path).unwrap();
+    let output = sandbox
+        .command(
+            &system_path(),
+            &[
+                "remote",
+                "add",
+                "backup",
+                "git@example.com/org/app.git",
+                "--socket",
+                socket.to_str().unwrap(),
+            ],
+        )
+        .current_dir(&project)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let refusal = stderr(&output);
+    assert!(refusal.contains("invalid_request"), "{refusal}");
+    assert!(
+        refusal.contains("an SSH address is written as `git@example.com:org/app.git`"),
+        "{refusal}"
+    );
+    assert!(
+        refusal.contains("is inside the project folder"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("or pass --yes"), "{refusal}");
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), config);
+    let output = sandbox
+        .command(
+            &system_path(),
+            &[
+                "remote",
+                "add",
+                "backup",
+                "git@example.com/org/app.git",
+                "--yes",
+                "--socket",
+                socket.to_str().unwrap(),
+            ],
+        )
+        .current_dir(&project)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let printed = stdout(&output);
+    assert!(
+        printed.starts_with("warning: `git@example.com/org/app.git` looks like an SSH address"),
+        "{printed}"
+    );
+    assert!(printed.contains("remote backup added"), "{printed}");
+
+    // fld doctor tests each remote through the daemon. Its PATH holds git alone, so no Claude Code runs.
+    let good = sandbox.remote("good.git");
+    assert!(
+        sandbox
+            .add_remote(&project, "good", &good, None)
+            .status
+            .success()
+    );
+    let git_bin = sandbox.path("git-bin");
+    fs::create_dir(&git_bin).unwrap();
+    let real_git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    std::os::unix::fs::symlink(
+        String::from_utf8(real_git.stdout).unwrap().trim(),
+        git_bin.join("git"),
+    )
+    .unwrap();
+    let output = sandbox.fold_with_path(
+        git_bin.to_str().unwrap(),
+        &[
+            "doctor",
+            "--project",
+            project.to_str().unwrap(),
+            "--socket",
+            socket.to_str().unwrap(),
+        ],
+    );
+    let report = stdout(&output);
+    let line = |remote: &str| {
+        report
+            .lines()
+            .find(|line| line.contains(&format!("remote: `{remote}`")))
+            .unwrap_or_else(|| panic!("no line of {remote}: {report}"))
+            .to_owned()
+    };
+    let good = line("good");
+    assert!(
+        good.starts_with("  ok   remote: `good` answers to "),
+        "{good}"
+    );
+    assert!(
+        good.ends_with(", the user the daemon runs as, whose Git credentials push and pull use; it has no HEAD branch yet"),
+        "{good}"
+    );
+    let origin = line("origin");
+    assert!(
+        origin.starts_with("  warn remote: `origin` does not answer to "),
+        "{origin}"
+    );
+    assert!(
+        origin.contains(
+            "the user the daemon runs as: git_repository_not_found: git ls-remote failed"
+        ),
+        "{origin}"
+    );
+    assert!(
+        report.contains("       fix: for `origin`: check the URL of the remote"),
+        "{report}"
+    );
 }
 
 #[test]

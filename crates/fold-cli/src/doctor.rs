@@ -423,6 +423,13 @@ pub(crate) fn collect(
             ));
         }
         checks.push(push::push_check(socket.as_deref(), slug.as_deref()));
+        checks.extend(remotes::remote_checks(
+            answering,
+            slug.as_deref(),
+            &root,
+            host.user.clone(),
+            runtime,
+        ));
         checks.push(sharing::shared_socket_check(
             &root,
             answering,
@@ -1605,6 +1612,7 @@ mod git_branch;
 mod inotify;
 mod preflight;
 mod push;
+mod remotes;
 mod sharing;
 mod unit;
 mod workers;

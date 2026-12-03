@@ -277,7 +277,14 @@ fn with_git_sync_fld_status_shows_the_branch_a_path_held_by_main_and_a_moved_hea
     );
     let _daemon = sandbox.serve();
     let added = sandbox
-        .command(&["remote", "add", "origin", origin.to_str().unwrap()])
+        .command(&[
+            "remote",
+            "add",
+            "origin",
+            origin.to_str().unwrap(),
+            "--socket",
+            sandbox.socket().to_str().unwrap(),
+        ])
         .current_dir(&project)
         .output()
         .unwrap();
