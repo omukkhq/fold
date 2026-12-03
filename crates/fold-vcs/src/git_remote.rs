@@ -233,7 +233,7 @@ pub fn index_to(git: &Git, paths: &ProjectPaths, commit: &CommitId) -> Result<()
         &in_folder(paths, &["read-tree", commit.as_str()]),
         "read-tree",
     )?;
-    let refreshed = git.status(
+    let (refreshed, stderr) = git.status(
         root,
         &in_folder(paths, &["update-index", "-q", "--refresh"]),
         "update-index",
@@ -241,7 +241,7 @@ pub fn index_to(git: &Git, paths: &ProjectPaths, commit: &CommitId) -> Result<()
     // 1 names a path whose file differs from the index, such as one the import skipped.
     match refreshed.code() {
         Some(0 | 1) => Ok(()),
-        _ => Err(failed("update-index", refreshed)),
+        _ => Err(failed("update-index", refreshed, &stderr)),
     }
 }
 
@@ -249,11 +249,11 @@ pub fn index_to(git: &Git, paths: &ProjectPaths, commit: &CommitId) -> Result<()
 pub fn rename_branch(git: &Git, repo: &Path, from: &str, to: &str) -> Result<(), FoldError> {
     check_branch(from)?;
     check_branch(to)?;
-    let status = git.status(repo, &["branch", "-m", "--", from, to], "branch -m")?;
+    let (status, stderr) = git.status(repo, &["branch", "-m", "--", from, to], "branch -m")?;
     if status.success() {
         Ok(())
     } else {
-        Err(failed("branch -m", status))
+        Err(failed("branch -m", status, &stderr))
     }
 }
 
@@ -708,7 +708,7 @@ fn write_index_info(git: &Git, paths: &ProjectPaths, info: &[u8]) -> Result<(), 
     command
         .args(in_folder(paths, &["update-index", "-z", "--index-info"]))
         .stdin(Stdio::piped());
-    let mut child = Git::spawn(&mut command, "update-index")?;
+    let (mut child, stderr) = Git::spawn(&mut command, "update-index")?;
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write as _;
         stdin
@@ -721,20 +721,20 @@ fn write_index_info(git: &Git, paths: &ProjectPaths, info: &[u8]) -> Result<(), 
     if status.success() {
         Ok(())
     } else {
-        Err(failed("update-index", status))
+        Err(failed("update-index", status, &stderr))
     }
 }
 
 /// Refreshes the file stats of the folder's index; a path whose file differs from its entry is no failure. Blocking.
 fn refresh_index(git: &Git, paths: &ProjectPaths) -> Result<(), FoldError> {
-    let refreshed = git.status(
+    let (refreshed, stderr) = git.status(
         paths.root(),
         &in_folder(paths, &["update-index", "-q", "--refresh"]),
         "update-index",
     )?;
     match refreshed.code() {
         Some(0 | 1) => Ok(()),
-        _ => Err(failed("update-index", refreshed)),
+        _ => Err(failed("update-index", refreshed, &stderr)),
     }
 }
 
@@ -786,7 +786,7 @@ pub fn fetch_branch(
     check_branch(branch)?;
     let head = format!("refs/heads/{branch}");
     let tracking = remote_ref(name, branch);
-    let listed = git.network_status(
+    let (listed, stderr) = git.network_status(
         mirror,
         &["ls-remote", "--exit-code", "--heads", name, &head],
         "ls-remote",
@@ -798,7 +798,7 @@ pub fn fetch_branch(
             git.output(mirror, &["update-ref", "-d", &tracking], "update-ref")?;
             return Ok(None);
         }
-        _ => return Err(failed("ls-remote", listed)),
+        _ => return Err(failed("ls-remote", listed, &stderr)),
     }
     let refspec = format!("+{head}:{tracking}");
     git.network_output(
@@ -893,7 +893,7 @@ pub fn push_branch(
     command
         .args(["push", "--porcelain", name, &refspec])
         .stdout(Stdio::piped());
-    let (status, stdout) = git.network_run(command, "push")?;
+    let (status, stdout, stderr) = git.network_run(command, "push")?;
     if status.success() {
         return Ok(());
     }
@@ -901,7 +901,7 @@ pub fn push_branch(
     if rejected(&stdout) {
         return Err(remote_ahead(branch, None));
     }
-    Err(failed("push", status))
+    Err(failed("push", status, &stderr))
 }
 
 /// Whether a porcelain ref line reports a push the remote refused because it is not a fast-forward of its branch.

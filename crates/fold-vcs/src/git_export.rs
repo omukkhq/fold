@@ -182,7 +182,7 @@ fn run_fast_import(
         .arg("--quiet")
         .arg(marks_arg)
         .stdin(Stdio::piped());
-    let mut child = Git::spawn(&mut command, "fast-import")?;
+    let (mut child, stderr) = Git::spawn(&mut command, "fast-import")?;
     let written = match child.stdin.take() {
         Some(stdin) => write_stream(objects, stdin, target.refname, base, revisions),
         None => Err(StreamError::Pipe),
@@ -197,7 +197,7 @@ fn run_fast_import(
         .wait()
         .map_err(|error| wait_error(&error, "fast-import"))?;
     if !status.success() {
-        return Err(failed("fast-import", status));
+        return Err(failed("fast-import", status, &stderr));
     }
     if written.is_err() {
         return Err(unexpected_output("fast-import"));

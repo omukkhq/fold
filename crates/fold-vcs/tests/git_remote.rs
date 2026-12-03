@@ -303,13 +303,13 @@ fn a_deleted_remote_branch_counts_as_empty_and_clears_the_tracking_ref() {
 }
 
 #[test]
-fn an_unreachable_remote_is_git_failed_and_a_missing_git_is_git_not_found() {
+fn a_missing_remote_repository_is_not_found_and_a_missing_git_is_git_not_found() {
     let fixture = Fixture::new();
     let mirror = fixture.mirror();
     let absent = fixture.path("absent.git");
     prepare_mirror(&fixture.git, &mirror, "origin", absent.to_str().unwrap()).unwrap();
     let error = fetch_branch(&fixture.git, &mirror, "origin", "main").unwrap_err();
-    assert_eq!(error.code(), codes::GIT_FAILED);
+    assert_eq!(error.code(), codes::GIT_REPOSITORY_NOT_FOUND);
     assert_eq!(error.details().unwrap()["command"], "ls-remote");
     fixture.write(None, &[fixture.revision(1, b"one\n")]);
     let error = push_branch(
@@ -320,7 +320,7 @@ fn an_unreachable_remote_is_git_failed_and_a_missing_git_is_git_not_found() {
         "main",
     )
     .unwrap_err();
-    assert_eq!(error.code(), codes::GIT_FAILED);
+    assert_eq!(error.code(), codes::GIT_REPOSITORY_NOT_FOUND);
     assert_eq!(error.details().unwrap()["command"], "push");
     assert_eq!(
         fetch_branch(&fixture.git, &mirror, "origin", "a..b")
@@ -537,7 +537,7 @@ fn remotes_are_named_and_removed_and_a_new_local_path_becomes_a_repository() {
         )
         .unwrap_err()
         .code(),
-        codes::GIT_FAILED
+        codes::GIT_REPOSITORY_NOT_FOUND
     );
 
     remove_remote(&fixture.git, &mirror, "backup").unwrap();
@@ -576,6 +576,51 @@ fn git_commands_that_talk_to_a_remote_stop_at_the_deadline() {
     let error = push_branch(&git, &mirror, "origin", &fixture.main_commit(), "main").unwrap_err();
     assert_eq!(error.details().unwrap()["timed_out"], true);
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
+}
+
+#[test]
+fn a_failed_remote_names_its_cause_and_keeps_the_end_of_stderr() {
+    let fixture = Fixture::new();
+    let mirror = fixture.mirror();
+    let absent = fixture.path("absent.git");
+    prepare_mirror(&fixture.git, &mirror, "origin", absent.to_str().unwrap()).unwrap();
+    let error = fetch_branch(&fixture.git, &mirror, "origin", "main").unwrap_err();
+    assert_eq!(error.code(), codes::GIT_REPOSITORY_NOT_FOUND);
+    assert!(
+        error
+            .message()
+            .contains("does not appear to be a git repository"),
+        "{error}"
+    );
+    assert!(error.hint().is_some());
+    assert_eq!(error.details().unwrap()["command"], "ls-remote");
+
+    // Nothing listens on port 1 of the loopback address.
+    let refused = "http://127.0.0.1:1/x.git";
+    let error = default_branch(&fixture.git, &mirror, refused).unwrap_err();
+    assert_eq!(error.code(), codes::GIT_NETWORK_UNREACHABLE);
+    assert!(error.message().contains("Connection refused"), "{error}");
+
+    // Any other failure keeps `git_failed` with the end of Git's message.
+    let error = checked_out_branch(&fixture.git, &fixture.path("absent")).unwrap_err();
+    assert_eq!(error.code(), codes::GIT_FAILED);
+    assert!(error.message().contains("fatal:"), "{error}");
+}
+
+#[test]
+fn a_url_with_a_token_never_reaches_an_error() {
+    let fixture = Fixture::new();
+    let mirror = fixture.mirror();
+    let url = "http://alice:ghp_SECRET9token@127.0.0.1:1/x.git";
+    let error = default_branch(&fixture.git, &mirror, url).unwrap_err();
+    assert_eq!(error.code(), codes::GIT_NETWORK_UNREACHABLE);
+    let all = format!("{error} {:?} {:?}", error.hint(), error.details());
+    assert!(all.contains("127.0.0.1"), "{all}");
+    assert!(!all.contains("SECRET9") && !all.contains("alice"), "{all}");
+    prepare_mirror(&fixture.git, &mirror, "origin", url).unwrap();
+    let error = fetch_branch(&fixture.git, &mirror, "origin", "main").unwrap_err();
+    let all = format!("{error} {:?} {:?}", error.hint(), error.details());
+    assert!(!all.contains("SECRET9") && !all.contains("alice"), "{all}");
 }
 
 #[test]

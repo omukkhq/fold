@@ -4,6 +4,7 @@ pub mod clock;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod git_failure;
 pub mod ids;
 pub mod layout;
 pub mod messages;

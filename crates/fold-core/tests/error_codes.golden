@@ -206,3 +206,7 @@ database_replaced
 daemon_restarting
 main_session_taken_over
 invalid_permission_rule
+git_key_refused
+git_host_key_unknown
+git_repository_not_found
+git_network_unreachable

@@ -222,6 +222,10 @@ define_codes! {
     DAEMON_RESTARTING = "daemon_restarting",
     MAIN_SESSION_TAKEN_OVER = "main_session_taken_over",
     INVALID_PERMISSION_RULE = "invalid_permission_rule",
+    GIT_KEY_REFUSED = "git_key_refused",
+    GIT_HOST_KEY_UNKNOWN = "git_host_key_unknown",
+    GIT_REPOSITORY_NOT_FOUND = "git_repository_not_found",
+    GIT_NETWORK_UNREACHABLE = "git_network_unreachable",
 }
 
 /// The error every transport reports. The message and details name ids, never content.
