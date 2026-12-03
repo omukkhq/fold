@@ -485,6 +485,25 @@ async fn acceptance_79_no_socket_without_group_write_and_none_after_the_stop() {
     assert!(!socket.exists(), "the stop removes the shared socket");
 }
 
+/// Acceptance 79: on a platform other than Linux a shared folder gets no socket, because the inherited ACL entries of a new file there cannot be removed. The state route says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_79_a_shared_folder_gets_no_socket_on_a_platform_other_than_linux() {
+    let host = Host::start(0o775).await;
+    let handle = host.handle();
+    handle.shared_socket.close().await;
+    assert!(!host.shared_socket().exists());
+    fold_daemon::shared_socket::open_on(host.daemon.state(), &handle, false).await;
+    assert!(!host.shared_socket().exists());
+    assert!(!host.root.join(".fold").join(".sk").exists());
+    let (status, state) = host
+        .owner("GET", "/api/v1/projects/app/shared-socket")
+        .await;
+    assert_eq!((status, &state), (200, &json!({"state": "unsupported"})));
+    fold_daemon::shared_socket::open_on(host.daemon.state(), &handle, true).await;
+    assert!(host.shared_socket().exists());
+    host.daemon.shutdown().await;
+}
+
 /// Acceptance 79: a daemon never opens a project whose database another user owns, so a second user's daemon cannot take over the project it reaches through the group.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn acceptance_79_a_database_of_another_user_is_not_opened() {

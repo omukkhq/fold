@@ -6236,6 +6236,9 @@ export interface components {
             /** @enum {string} */
             state: "another_daemon";
         } | {
+            /** @enum {string} */
+            state: "unsupported";
+        } | {
             reason: string;
             /** @enum {string} */
             state: "failed";

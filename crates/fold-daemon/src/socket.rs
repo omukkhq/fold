@@ -248,9 +248,10 @@ fn drop_default_acl(dir: &rustix::fd::OwnedFd) -> io::Result<()> {
     }
 }
 
+/// Fails closed: only Linux can remove the inherited entries, so no other platform binds a shared socket.
 #[cfg(not(target_os = "linux"))]
 fn drop_default_acl(_dir: &rustix::fd::OwnedFd) -> io::Result<()> {
-    Ok(())
+    Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 /// Binds the socket in the private folder `dir`, opened from `private`, gives it its mode and group and renames it to `path`. Each step after the bind names the socket through `dir`, never through a path: when `private` no longer names `dir`, the bound socket is not in `dir` and the step fails, so the mode, the group and the rename never reach a file that someone else put there.

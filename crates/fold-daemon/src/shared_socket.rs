@@ -33,6 +33,8 @@ pub enum SharedSocketState {
     PathTooLong,
     /// Another daemon answers at the socket's path, so this daemon left it alone.
     AnotherDaemon,
+    /// The platform is not Linux, where fold cannot remove inherited ACL entries from the socket, so no socket was made.
+    Unsupported,
     /// The socket could not be made; `reason` is the kind of the I/O error.
     Failed { reason: String },
 }
@@ -99,8 +101,13 @@ impl SharedSocketSlot {
     }
 }
 
-/// Opens the shared socket of `handle`'s project when its folder is shared, as [`policy::is_shared`] decides, and records what became of it in the handle. The socket serves only that project, through [`http::shared_router`], and refuses every MCP handshake.
+/// Opens the shared socket of `handle`'s project when its folder is shared, as [`policy::is_shared`] decides, and records what became of it in the handle. The socket serves only that project, through [`http::shared_router`], and refuses every MCP handshake. Only Linux opens one.
 pub async fn open(state: &AppState, handle: &Arc<ProjectHandle>) {
+    open_on(state, handle, cfg!(target_os = "linux")).await;
+}
+
+/// As [`open`], with `linux` telling whether the platform is Linux. On another platform a shared folder gets no socket and the state [`SharedSocketState::Unsupported`], because the inherited ACL entries of a new file there cannot be removed.
+pub async fn open_on(state: &AppState, handle: &Arc<ProjectHandle>, linux: bool) {
     let sharing = state.projects.sharing().clone();
     let root = handle.paths.root().to_owned();
     let facts = blocking(move || folder_facts(&root).map_err(|error| io_error(&error))).await;
@@ -112,6 +119,13 @@ pub async fn open(state: &AppState, handle: &Arc<ProjectHandle>) {
         handle.shared_socket.set_state(SharedSocketState::NotShared);
         return;
     };
+    if !linux {
+        tracing::info!(project = %handle.slug, "the shared project socket needs Linux, so none was opened");
+        handle
+            .shared_socket
+            .set_state(SharedSocketState::Unsupported);
+        return;
+    }
     let path = handle.paths.fold_dir().join(SHARED_SOCKET_FILE);
     let (stop, shutdown) = watch::channel(false);
     let bound = SocketServer::bind_shared(
