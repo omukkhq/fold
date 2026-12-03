@@ -42,6 +42,7 @@ mod reviews_schema;
 mod revision_reads;
 mod revisions;
 mod schema;
+mod setup_preflights_schema;
 mod start_queue_schema;
 mod store;
 mod store_rules;

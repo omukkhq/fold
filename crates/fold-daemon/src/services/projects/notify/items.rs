@@ -25,6 +25,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         | NeedsYouKind::HeadMoved
         | NeedsYouKind::UnstashConflicted
         | NeedsYouKind::ChecksFileInvalidOnMain
+        | NeedsYouKind::SetupPreflightFailed
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
@@ -45,6 +46,7 @@ fn public_id(item: &NeedsYouItem) -> Option<String> {
         | NeedsYouKind::FolderHeld
         | NeedsYouKind::UnstashConflicted
         | NeedsYouKind::ChecksFileInvalidOnMain
+        | NeedsYouKind::SetupPreflightFailed
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
@@ -89,6 +91,9 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::FolderHeld => "The project folder waits on your changes".to_owned(),
         NeedsYouKind::UnstashConflicted => "An unstash left conflict markers".to_owned(),
         NeedsYouKind::ChecksFileInvalidOnMain => "The checks file on main is not valid".to_owned(),
+        NeedsYouKind::SetupPreflightFailed => {
+            "The setup of the checks file failed on main".to_owned()
+        }
         NeedsYouKind::WorkerUnreachable => format!("{agent} cannot reach fold"),
         NeedsYouKind::WorkerModelUnreachable => match &item.agent {
             Some(_) => format!("{agent} cannot reach the model"),
@@ -148,6 +153,7 @@ fn path(item: &NeedsYouItem) -> String {
         | NeedsYouKind::FolderHeld
         | NeedsYouKind::UnstashConflicted
         | NeedsYouKind::ChecksFileInvalidOnMain
+        | NeedsYouKind::SetupPreflightFailed
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged => "repository".to_owned(),
         NeedsYouKind::WorkerUnreachable
@@ -327,6 +333,7 @@ mod tests {
             NeedsYouKind::FolderHeld,
             NeedsYouKind::UnstashConflicted,
             NeedsYouKind::ChecksFileInvalidOnMain,
+            NeedsYouKind::SetupPreflightFailed,
             NeedsYouKind::WorkerUnreachable,
             NeedsYouKind::WorkerModelUnreachable,
             NeedsYouKind::ClaudeNotFound,

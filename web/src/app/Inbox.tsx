@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   Unplug,
   UserRound,
+  Wrench,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -86,6 +87,7 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   folder_held: FolderClock,
   unstash_conflicted: FileWarning,
   checks_file_invalid_on_main: FileX,
+  setup_preflight_failed: Wrench,
   worker_unreachable: Unplug,
   worker_model_unreachable: CloudOff,
   claude_not_found: SearchX,

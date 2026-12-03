@@ -47,6 +47,8 @@ pub enum NeedsYouKind {
     UnstashConflicted,
     /// The checks file on main is not valid, so fold holds the integrations of proposals until a revision of main fixes it; `title` states the file, the line and the problem, and `paths` names the file.
     ChecksFileInvalidOnMain,
+    /// The newest setup preflight of main failed and no human let task workers start anyway, so fold refuses task worker starts: `title` names the revision and the exit code, `log` holds the end of the setup's log, `paths` names the checks file, `reason` what the human does and `actions` the run again and the override. A preflight that passes, a checks file without `[setup]` on main or the override ends the item.
+    SetupPreflightFailed,
     /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker.
     WorkerUnreachable,
     /// A worker's turns failed [`fold_core::turn_errors::MODEL_UNREACHABLE_TURNS`] times in a row before any token reached the model, so it does no work until a human fixes what Claude Code needs, such as its sign-in: `title` holds Claude Code's error and `reason` what to check. The same kind without an `agent` is the project's one item for the turns that could not reach the model at all: `agents` names the workers whose turn waits, `title` holds Claude Code's newest error and `reason` says that fold runs each turn again once the model answers, which ends the item. The item ends when a turn of the worker reaches the model, with or without an error, or when the worker is stopped. A worker whose process failed cannot be stopped, so it keeps the item until `resume_worker` runs it again and a turn reaches the model; a start that runs a stopped worker again shows the item again until then.
@@ -76,6 +78,10 @@ pub enum NeedsYouAction {
     Pause,
     /// Make another of the host's accounts the project's, which runs the waiting turns again on it.
     SwitchAccount(fold_core::accounts::AccountName),
+    /// Run the setup preflight of main again.
+    RunSetupAgain,
+    /// Let task workers start despite the failed setup preflight.
+    LetStartsContinue,
 }
 
 /// The screen on which a human answers an item.
@@ -106,6 +112,7 @@ impl NeedsYouKind {
             NeedsYouKind::FolderHeld => "folder_held",
             NeedsYouKind::UnstashConflicted => "unstash_conflicted",
             NeedsYouKind::ChecksFileInvalidOnMain => "checks_file_invalid_on_main",
+            NeedsYouKind::SetupPreflightFailed => "setup_preflight_failed",
             NeedsYouKind::WorkerUnreachable => "worker_unreachable",
             NeedsYouKind::WorkerModelUnreachable => "worker_model_unreachable",
             NeedsYouKind::ClaudeNotFound => "claude_not_found",
@@ -134,6 +141,7 @@ impl NeedsYouKind {
             | NeedsYouKind::FolderHeld
             | NeedsYouKind::UnstashConflicted
             | NeedsYouKind::ChecksFileInvalidOnMain
+            | NeedsYouKind::SetupPreflightFailed
             | NeedsYouKind::AgentChange
             | NeedsYouKind::SharedChanged => Screen::Repository,
             NeedsYouKind::WorkerUnreachable
@@ -168,6 +176,7 @@ impl NeedsYouKind {
             | NeedsYouKind::FolderHeld
             | NeedsYouKind::UnstashConflicted
             | NeedsYouKind::ChecksFileInvalidOnMain
+            | NeedsYouKind::SetupPreflightFailed
             | NeedsYouKind::WorkerUnreachable
             | NeedsYouKind::WorkerModelUnreachable
             | NeedsYouKind::ClaudeNotFound
@@ -265,7 +274,7 @@ pub struct NeedsYouItem {
     pub commit: Option<String>,
     /// The paths of a `HumanChange` that conflict with main, those of a `FolderHeld` that keep the folder where it is, or those of an `UnstashConflicted` that hold the conflict, in path order.
     pub paths: Vec<String>,
-    /// What a project folder item is about, the same for as long as it is the same item and across a daemon restart: the tree of a `HumanChange` or of an `UnstashConflicted` stash entry, the time main's checks file started to hold integrations for a `ChecksFileInvalidOnMain`, or a digest of the hint of a `HeadMoved`, which names the commit fold left or the branch to go back to. `None` for every other kind: the project folder waits as one `FolderHeld` item whatever paths hold it.
+    /// What a project folder item is about, the same for as long as it is the same item and across a daemon restart: the tree of a `HumanChange` or of an `UnstashConflicted` stash entry, the time main's checks file started to hold integrations for a `ChecksFileInvalidOnMain`, the end of the failed preflight of a `SetupPreflightFailed`, or a digest of the hint of a `HeadMoved`, which names the commit fold left or the branch to go back to. `None` for every other kind: the project folder waits as one `FolderHeld` item whatever paths hold it.
     pub about: Option<String>,
     /// The notice target of a `NotifyTargetOff`.
     pub target: Option<fold_core::NotifyTargetId>,
@@ -285,6 +294,8 @@ pub struct NeedsYouItem {
     pub action: Option<PersonAction>,
     /// The project's account of a `UsageLimit` when fold lists the item, and the account whose login the API refused in the newest turn of a `LoginRefused`; `default` for Claude Code's own login.
     pub account: Option<fold_core::accounts::AccountName>,
+    /// The end of the setup's log of a `SetupPreflightFailed`.
+    pub log: Option<String>,
 }
 
 impl NeedsYouItem {
@@ -335,7 +346,29 @@ impl NeedsYouItem {
             actions: Vec::new(),
             action: None,
             account: None,
+            log: None,
         }
+    }
+
+    /// The `SetupPreflightFailed` item of the failed preflight `row`.
+    pub fn setup_preflight_failed(row: fold_store::reviews::preflight::PreflightRow) -> Self {
+        let mut item = Self::new(NeedsYouKind::SetupPreflightFailed, row.finished_at);
+        item.about = Some(row.finished_at.as_millis().to_string());
+        let exit = row
+            .exit_code
+            .map_or_else(String::new, |code| format!(" (exit {code})"));
+        item.title = Some(format!(
+            "The [setup] of {CHECKS_FILE} failed on main {}{exit}",
+            row.revision
+        ));
+        item.reason = Some(crate::services::reviews::checks::SETUP_PREFLIGHT_NEXT.to_owned());
+        item.paths = vec![CHECKS_FILE.to_owned()];
+        item.actions = vec![
+            NeedsYouAction::RunSetupAgain,
+            NeedsYouAction::LetStartsContinue,
+        ];
+        item.log = Some(row.log);
+        item
     }
 
     /// The `WorkerStalled` item of the worker `agent` on `task`, whose stall `activity` shows, titled with what fold saw at `now` and with the command that starts it again in a new session.
@@ -632,6 +665,11 @@ pub async fn needs_you(store: &Store) -> Result<Vec<NeedsYouItem>, StoreError> {
         item.title = Some(held_title(&problem));
         item.paths = vec![CHECKS_FILE.to_owned()];
         items.push(item);
+    }
+    if let Some(row) = reviews::preflight::latest_preflight(&mut *conn).await?
+        && row.refuses_starts()
+    {
+        items.push(NeedsYouItem::setup_preflight_failed(row));
     }
     let human_tasks = tasks::ready_human_tasks(&mut *conn).await?;
     let held = tasks::held_tasks(&mut *conn).await?;

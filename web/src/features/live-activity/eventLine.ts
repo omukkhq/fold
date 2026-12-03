@@ -29,6 +29,7 @@ import {
   TriangleAlert,
   Undo2,
   Upload,
+  Wrench,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -1039,6 +1040,20 @@ const SPECS: Record<EventType, Spec> = {
       e.revision === null
         ? "held the integrations: fold-checks.toml on main is not valid"
         : `held the integrations: fold-checks.toml on ${e.revision} is not valid`,
+  },
+  "setup.preflight_finished": {
+    icon: Wrench,
+    text: (e) => {
+      const on = e.revision ?? "main";
+      return text(e.data.result) === "no_setup"
+        ? `found no setup in fold-checks.toml on ${on}`
+        : `ran the setup of fold-checks.toml on ${on}: ${text(e.data.result) ?? "ended"}`;
+    },
+  },
+  "setup.preflight_overridden": {
+    icon: Wrench,
+    text: (e) =>
+      `let task workers start despite the failed setup on ${e.revision ?? "main"}`,
   },
   "worker.model_unreachable": {
     icon: TriangleAlert,

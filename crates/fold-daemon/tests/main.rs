@@ -88,6 +88,7 @@ mod acceptance_76_a_direct_change_runs_the_integration_checks;
 mod acceptance_77_a_worker_in_review_gives_up_its_place;
 mod acceptance_78_a_message_that_needs_no_reply_waits_in_the_digest;
 mod acceptance_7_conflicting_proposals;
+mod acceptance_80_setup_preflight;
 mod acceptance_83_a_check_shows_its_output_and_keeps_its_whole_log;
 mod acceptance_8_restart_recovery;
 mod acceptance_9_offline;

@@ -21,6 +21,7 @@ mod human_edits;
 mod integrations;
 pub(crate) mod intents;
 pub mod plans;
+pub mod preflight;
 mod scopes;
 mod summaries;
 

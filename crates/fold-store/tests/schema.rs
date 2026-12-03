@@ -206,6 +206,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "revision_commits",
         "revisions",
         "sessions",
+        "setup_preflights",
         "shared_changes",
         "task_labels",
         "task_plan_draft_checklist_items",

@@ -212,3 +212,6 @@ git_repository_not_found
 git_network_unreachable
 project_not_shared
 shared_command_refused
+setup_preflight_failed
+setup_preflight_running
+setup_preflight_pending

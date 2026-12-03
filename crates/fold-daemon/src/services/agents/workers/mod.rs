@@ -152,6 +152,11 @@ pub(super) fn is_paused_refusal(error: &AgentError) -> bool {
     matches!(error, AgentError::Fold(error) if error.code() == codes::PROJECT_PAUSED)
 }
 
+/// Whether `error` is a task worker start that the setup preflight of main refused: it failed, or its result is not there yet.
+pub(super) fn is_preflight_refusal(error: &AgentError) -> bool {
+    matches!(error, AgentError::Fold(error) if error.code() == codes::SETUP_PREFLIGHT_FAILED || error.code() == codes::SETUP_PREFLIGHT_PENDING)
+}
+
 /// Whether `error` is a start that the worker limits refused.
 pub(super) fn is_limit_refusal(error: &AgentError) -> bool {
     matches!(error, AgentError::Fold(error) if error.code() == codes::WORKER_LIMIT_REACHED)
@@ -424,6 +429,17 @@ impl AgentService {
             .ok_or_else(|| not_supervised(agent))
     }
 
+    /// Whether a task worker start waits for the setup preflight of main: one runs now, or main's checks file has no stored result, which this starts in the background. A service without the review service reads only the running preflight; its queued starts run again when the result is stored.
+    async fn setup_preflight_due(&self) -> Result<bool, AgentError> {
+        if let Some(reviews) = &self.reviews {
+            return Ok(reviews.setup_preflight_due().await?);
+        }
+        Ok(self
+            .preflight
+            .as_ref()
+            .is_some_and(|lock| lock.try_lock().is_err()))
+    }
+
     /// The live task workspaces of `tasks` that a new task worker may adopt, each with its operation lock held, taken before the start's transaction as `claim_task` takes it: the adoption then waits for a sync, restore or record of the old owner. Only a task worker is started for tasks.
     async fn lock_task_workspaces(
         &self,
@@ -450,7 +466,7 @@ impl AgentService {
         Ok(held)
     }
 
-    /// Starts a worker agent: the agent and its main worker, its process row in state `starting`, its binding and its claims, in one transaction with `worker.started`; then its Claude Code process with its first turn. Only a lead claims, so the start gives the new worker its work: a task worker the implementation claim on each of its tasks (see [`assign_in_tx`]), a reviewer the review claim on its one proposal or a batch of its two or more (see [`assign_reviews_in_tx`]); a reviewer started for a review plan gets the plan's open proposals, the plan's waiting tasks leave it, and the plan records the reviewer and the batch with `review.plan_started`. A claim that cannot be given refuses the whole start, so no worker runs without its claims. A task worker is refused for a human task (`task_needs_human`) and for a task on hold (`task_on_hold`). An agent's start of a task worker or a reviewer that would take a place a resume fold owes waits for is refused with `worker_limit_reached` and the reason `owed_resume_waits`, so the owed resumes go first; a person's start obeys only the limits. A lead whose area or role already has a stopped or failed lead resumes that lead instead, under its own name whatever name the start asked for, and starts it in a new session when its old one is gone; [`StartedWorker`] says so.
+    /// Starts a worker agent: the agent and its main worker, its process row in state `starting`, its binding and its claims, in one transaction with `worker.started`; then its Claude Code process with its first turn. Only a lead claims, so the start gives the new worker its work: a task worker the implementation claim on each of its tasks (see [`assign_in_tx`]), a reviewer the review claim on its one proposal or a batch of its two or more (see [`assign_reviews_in_tx`]); a reviewer started for a review plan gets the plan's open proposals, the plan's waiting tasks leave it, and the plan records the reviewer and the batch with `review.plan_started`. A claim that cannot be given refuses the whole start, so no worker runs without its claims. A task worker is refused for a human task (`task_needs_human`) and for a task on hold (`task_on_hold`). A task worker's start is refused at once with `setup_preflight_pending` while the setup preflight of main runs or has no result for main's checks file, which the start then runs in the background, and with `setup_preflight_failed` while the newest result is a failure that no human let pass. An agent's start of a task worker or a reviewer that would take a place a resume fold owes waits for is refused with `worker_limit_reached` and the reason `owed_resume_waits`, so the owed resumes go first; a person's start obeys only the limits. A lead whose area or role already has a stopped or failed lead resumes that lead instead, under its own name whatever name the start asked for, and starts it in a new session when its old one is gone; [`StartedWorker`] says so.
     pub async fn start_worker(
         &self,
         actor: &Actor,
@@ -489,6 +505,9 @@ impl AgentService {
         let now = self.clock.now();
         let limits = config.workers.limits();
         let lease_minutes = self.lease_minutes().await?;
+        if role == Role::TaskWorker && self.setup_preflight_due().await? {
+            return Err(crate::services::reviews::checks::setup_preflight_pending().into());
+        }
         let held = self.lock_task_workspaces(role, &request.tasks).await?;
         let own = match actor {
             Actor::Agent(agent) => Some(&agent.agent),
@@ -546,6 +565,15 @@ impl AgentService {
                                 .map(|label| label.name)
                                 .collect();
                             facts.push((*task, labels));
+                        }
+                        if let Some(row) =
+                            fold_store::reviews::preflight::latest_preflight(tx.conn()).await?
+                            && row.refuses_starts()
+                        {
+                            return Err(crate::services::reviews::checks::setup_preflight_refusal(
+                                &row,
+                            )
+                            .into());
                         }
                         if let Some(task) = outside_area(&label, &facts) {
                             return Err(FoldError::new(

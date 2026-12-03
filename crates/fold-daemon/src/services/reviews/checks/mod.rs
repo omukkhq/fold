@@ -52,7 +52,8 @@ pub use runner::{
     MEMORY_TICK, RunGate, RunLimits, SlotTicket, commands, run_commands, run_commands_for,
     run_gated_commands, run_gated_commands_for,
 };
-pub use setup::SetupState;
+pub use setup::{SETUP_PREFLIGHT_NEXT, SetupState};
+pub(crate) use setup::{setup_preflight_pending, setup_preflight_refusal};
 
 /// The most lines of a failed command's log a result message carries.
 const TAIL_LINES: usize = 30;

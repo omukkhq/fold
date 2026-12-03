@@ -847,6 +847,21 @@ describe("eventLine", () => {
     );
   });
 
+  it("names the revision and the result of a setup preflight", () => {
+    const on = (data: Record<string, unknown>) => ({ revision: "r7", data });
+    expect(
+      eventLine(event("setup.preflight_finished", on({ result: "failed" })))
+        .text,
+    ).toBe("ran the setup of fold-checks.toml on r7: failed");
+    expect(
+      eventLine(event("setup.preflight_finished", on({ result: "no_setup" })))
+        .text,
+    ).toBe("found no setup in fold-checks.toml on r7");
+    expect(
+      eventLine(event("setup.preflight_overridden", { revision: null })).text,
+    ).toBe("let task workers start despite the failed setup on main");
+  });
+
   it("names the proposal of a queued integration and of its end", () => {
     expect(eventLine(event("integration.queued")).text).toBe(
       "queued the integration of P-4",

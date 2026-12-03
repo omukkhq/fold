@@ -234,6 +234,8 @@ pub struct CheckRunner {
     setups: Arc<Mutex<HashMap<WorkspaceId, tokio::sync::watch::Receiver<bool>>>>,
     /// The project's places for runs under `[runs] max_parallel_runs`.
     slots: Arc<RunSlots>,
+    /// Held while the setup preflight of main runs, so one runs at a time.
+    preflight: Arc<tokio::sync::Mutex<()>>,
     /// The commands of the running runs and the output of the one that runs, by run.
     outputs: Outputs,
     /// Where the log files and the `checks.output` events of the project's runs go; `None` keeps neither, as in a runner without a project.
@@ -540,9 +542,22 @@ impl CheckRunner {
             cancels: Arc::default(),
             setups: Arc::default(),
             slots: Arc::default(),
+            preflight: Arc::default(),
             outputs: Arc::default(),
             sink: None,
         }
+    }
+
+    /// The lock of the setup preflight of main.
+    pub(crate) fn preflight(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.preflight)
+    }
+
+    /// The runner with `lock` as the lock of the setup preflight of main, so the project's runners share one.
+    #[must_use]
+    pub(crate) fn with_preflight(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
+        self.preflight = lock;
+        self
     }
 
     /// The runner that writes the log file of each command of a run under the project folder `root` and tells `bus` of new output of a running command.

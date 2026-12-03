@@ -158,7 +158,10 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::AGENT_APPROVAL_REQUIRED
         | codes::PROJECT_PAUSED
         | codes::TASK_ON_HOLD
-        | codes::TASK_NEEDS_HUMAN => Some(StatusCode::CONFLICT),
+        | codes::TASK_NEEDS_HUMAN
+        | codes::SETUP_PREFLIGHT_FAILED
+        | codes::SETUP_PREFLIGHT_RUNNING
+        | codes::SETUP_PREFLIGHT_PENDING => Some(StatusCode::CONFLICT),
         codes::CHECK_RUN_NOT_FOUND => Some(StatusCode::NOT_FOUND),
         codes::CHECK_RUN_ENDED => Some(StatusCode::CONFLICT),
         codes::CHECK_CANCEL_DENIED => Some(StatusCode::FORBIDDEN),
@@ -446,6 +449,9 @@ mod tests {
             (codes::NOT_WORKSPACE_OWNER, StatusCode::CONFLICT),
             (codes::FILE_NOT_EDITABLE, StatusCode::UNPROCESSABLE_ENTITY),
             (codes::TASK_ON_HOLD, StatusCode::CONFLICT),
+            (codes::SETUP_PREFLIGHT_FAILED, StatusCode::CONFLICT),
+            (codes::SETUP_PREFLIGHT_RUNNING, StatusCode::CONFLICT),
+            (codes::SETUP_PREFLIGHT_PENDING, StatusCode::CONFLICT),
             (codes::TASK_NEEDS_HUMAN, StatusCode::CONFLICT),
             (codes::MAIN_SUPERVISED, StatusCode::CONFLICT),
             (codes::MAIN_INTERACTIVE, StatusCode::CONFLICT),

@@ -14,7 +14,10 @@ use serde_json::json;
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
 use super::limits::{Turn, check_running};
-use super::{AgentError, AgentService, StartWorker, StartedWorker, binding_area, is_limit_refusal};
+use super::{
+    AgentError, AgentService, StartWorker, StartedWorker, binding_area, is_limit_refusal,
+    is_preflight_refusal,
+};
 use crate::services::events::{BusMessage, EventBuffer, EventBus};
 use crate::services::messages::tell_actor_in_tx;
 use crate::services::projects::load_config;
@@ -282,7 +285,7 @@ fn role_full(error: &AgentError) -> bool {
 }
 
 impl AgentService {
-    /// [`AgentService::start_worker`] that, with `queue`, puts a task worker's or a reviewer's start that the worker limits refuse in the queue instead: see [`AgentService::queue_start`]. A refusal of the limits names `queue: true` in its hint. `queue` with review scopes is refused with `invalid_request`, since the queue does not keep scopes.
+    /// [`AgentService::start_worker`] that, with `queue`, puts a task worker's or a reviewer's start that the worker limits or a failed setup preflight of main refuse in the queue instead: see [`AgentService::queue_start`]. A refusal of the limits names `queue: true` in its hint. `queue` with review scopes is refused with `invalid_request`, since the queue does not keep scopes.
     pub async fn start_or_queue_worker(
         &self,
         actor: &Actor,
@@ -300,10 +303,11 @@ impl AgentService {
         }
         match self.start_worker(actor, request.clone()).await {
             Ok(started) => Ok(StartOutcome::Started(Box::new(started))),
-            Err(error) if queue && is_limit_refusal(&error) => self
-                .queue_start(actor, &request, None)
-                .await
-                .map(StartOutcome::Queued),
+            Err(error) if queue && (is_limit_refusal(&error) || is_preflight_refusal(&error)) => {
+                self.queue_start(actor, &request, None)
+                    .await
+                    .map(StartOutcome::Queued)
+            }
             Err(error) => Err(with_queue_hint(error, "start_worker")),
         }
     }
@@ -616,6 +620,8 @@ impl AgentService {
                 role_full: role_full(&error),
             }),
             Err(error) if super::is_paused_refusal(&error) => Ok(Ran::Waits { role_full: true }),
+            // Every task worker start waits until the setup preflight passes or a human lets starts continue.
+            Err(error) if is_preflight_refusal(&error) => Ok(Ran::Waits { role_full: true }),
             Err(AgentError::Fold(error))
                 if error.code() == codes::INVALID_REQUEST
                     && error
@@ -744,7 +750,7 @@ fn drop_words(reason: DropReason) -> &'static str {
     }
 }
 
-/// The stored events after which a queued start may run or drop: a worker that started, resumed or restarted outside the queue, which can make a queued restart drop or leave a place an owed resume did not take, a worker process that ended, new limits, the end of a pause, a new queued start, and a task or proposal that a start waits for that was claimed, Done, archived or ended.
+/// The stored events after which a queued start may run or drop: a worker that started, resumed or restarted outside the queue, which can make a queued restart drop or leave a place an owed resume did not take, a worker process that ended, new limits, the end of a pause, a new queued start, a task or proposal that a start waits for that was claimed, Done, archived or ended, and a setup preflight of main that ended or that a human let pass.
 fn moves_the_queue(event: &fold_core::Event) -> bool {
     [
         types::WORKER_STARTED,
@@ -761,6 +767,8 @@ fn moves_the_queue(event: &fold_core::Event) -> bool {
         types::TASK_DELETED,
         types::PROPOSAL_CLOSED,
         types::PROPOSAL_INTEGRATED,
+        types::SETUP_PREFLIGHT_FINISHED,
+        types::SETUP_PREFLIGHT_OVERRIDDEN,
     ]
     .contains(&event.event_type)
 }

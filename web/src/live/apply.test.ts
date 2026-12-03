@@ -676,6 +676,19 @@ describe("invalidation rules", () => {
     }
   });
 
+  it("refreshes Needs you and the workers, and not the board, for every event of the setup preflight", () => {
+    for (const type of [
+      "setup.preflight_finished",
+      "setup.preflight_overridden",
+    ]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type));
+      expect(hit(keys.needsYou(slug)), type).toBe(true);
+      expect(hit(keys.workers(slug)), type).toBe(true);
+      expect(hit(keys.board(slug)), type).toBe(false);
+    }
+  });
+
   it("invalidates repository and board, and no proposal key, for a pull integration", () => {
     for (const type of [
       "integration.succeeded",

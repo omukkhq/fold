@@ -41,6 +41,7 @@ const DOMAINS = new Set([
   "notify",
   "folder",
   "shared",
+  "setup",
 ]);
 
 export function domainOf(type: string): string | null {
@@ -584,6 +585,9 @@ function invalidationKeys(
       return [keys.needsYou(slug), keys.shared(slug)];
     case "project":
       return [keys.project(slug), keys.workers(slug), keys.agents(slug)];
+    // A failed setup preflight of main opens its Needs you item, and a pass or a human's override ends it and lets the queued task worker starts run.
+    case "setup":
+      return [keys.needsYou(slug), keys.workers(slug)];
     // A host target's change reaches every open project. The notify key is the prefix of each target's send log, and fold turning a target off or on opens or ends its Needs you item.
     case "notify":
       return [keys.notify(slug), keys.needsYou(slug)];

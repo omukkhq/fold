@@ -137,7 +137,7 @@ describe("needsYouGroups", () => {
     expect(new Set(Object.values(GROUP_OF))).toEqual(
       new Set(["ask", "wait", "project"]),
     );
-    expect(Object.keys(GROUP_OF)).toHaveLength(21);
+    expect(Object.keys(GROUP_OF)).toHaveLength(22);
   });
 
   it("drops an empty group and words a missing tool", () => {
@@ -428,6 +428,35 @@ describe("needsYouGroups", () => {
       title: "fold-checks.toml line 12: unknown field \\`tiemout\\`",
       text: "Integrations wait until the checks file on main is fixed",
       href: null,
+    });
+  });
+
+  it("shows a failed setup preflight after main's checks file in Project, with no action of its own", () => {
+    const groups = needsYouGroups("demo", [
+      needsItem({
+        kind: "setup_preflight_failed",
+        screen: "repository",
+        title: "The [setup] of fold-checks.toml failed on main r1 (exit 4)",
+        paths: ["fold-checks.toml"],
+        actions: [
+          { action: "run_setup_again" },
+          { action: "let_starts_continue" },
+        ],
+      }),
+      needsItem({ kind: "checks_file_invalid_on_main", paths: ["a.toml"] }),
+    ]);
+    expect(groups.map((g) => g.title)).toEqual(["Project"]);
+    expect(lineKinds(groups)).toEqual([
+      "checks_file_invalid_on_main",
+      "setup_preflight_failed",
+    ]);
+    expect(allLines(groups)[1]).toMatchObject({
+      person: null,
+      chip: null,
+      task: null,
+      text: "Task workers wait until the setup passes",
+      href: null,
+      actions: [],
     });
   });
 

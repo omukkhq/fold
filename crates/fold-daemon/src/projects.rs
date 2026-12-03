@@ -250,7 +250,11 @@ impl ProjectHandle {
             bus.subscribe(),
         ));
         let presence = SeenPresence::new();
+        let checks = CheckRunner::default()
+            .with_project(&row.slug)
+            .with_output(paths.root(), bus.clone());
         let queue_service = AgentService::new(store.clone(), bus.clone(), clock.clone())
+            .with_preflight_lock(checks.preflight())
             .with_project_config(paths.clone())
             .with_seen_presence(presence.clone())
             .with_push_targets(push.clone())
@@ -268,9 +272,6 @@ impl ProjectHandle {
             bus.subscribe(),
             cleanup_due.clone(),
         ));
-        let checks = CheckRunner::default()
-            .with_project(&row.slug)
-            .with_output(paths.root(), bus.clone());
         Ok(Self {
             slug: row.slug.clone(),
             name: row.name.clone(),
@@ -503,7 +504,8 @@ impl ProjectHandle {
     pub fn with_check_permits(mut self, permits: CheckPermits) -> Self {
         self.checks = CheckRunner::new(permits)
             .with_project(&self.slug)
-            .with_output(self.paths.root(), self.bus.clone());
+            .with_output(self.paths.root(), self.bus.clone())
+            .with_preflight(self.checks.preflight());
         self
     }
 }
@@ -928,6 +930,7 @@ impl Projects {
                 )
                 .with_checks(handle.checks.clone()),
             };
+            reviews.follow_setup_preflight();
             if let Err(error) = reviews.requeue_integrations().await {
                 tracing::error!(project = %row.slug, code = error.log_code(), "could not queue again the integrations a stop left waiting");
             }

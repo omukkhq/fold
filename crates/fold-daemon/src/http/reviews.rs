@@ -36,11 +36,13 @@ use crate::services::reviews::{
 
 pub mod batches;
 pub mod checks;
+pub mod preflight;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(batches::routes())
         .merge(checks::routes())
+        .merge(preflight::routes())
         .routes(routes!(set_human_review, clear_human_review))
         .routes(routes!(list_proposals))
         .routes(routes!(get_proposal))

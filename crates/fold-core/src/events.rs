@@ -186,6 +186,8 @@ define_event_types! {
     WORKER_START_QUEUED = "worker.start_queued",
     WORKER_QUEUED_START_DROPPED = "worker.queued_start_dropped",
     CHECKS_FLAKY = "checks.flaky",
+    SETUP_PREFLIGHT_FINISHED = "setup.preflight_finished",
+    SETUP_PREFLIGHT_OVERRIDDEN = "setup.preflight_overridden",
     CHECKS_OUTPUT = "checks.output",
 }
 

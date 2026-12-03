@@ -187,11 +187,37 @@ pub fn can_share_paths(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// A failed setup preflight usually needs something outside the tree, such as a `.env` file or a running service, which only a person knows is there; so only a named human runs the preflight again or lets task workers start despite the failure.
+pub fn can_act_on_setup_preflight(actor: &Actor) -> Result<(), PolicyDenied> {
+    if actor.is_human() {
+        Ok(())
+    } else {
+        Err(PolicyDenied {
+            code: codes::HUMAN_REQUIRED,
+            message: "only a human runs the setup preflight again or lets task workers start despite it",
+            hint: "ask a human to fix the setup and use the item in Needs you",
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::actor::AgentActor;
     use crate::agents::{AgentName, HumanName, WorkerName};
+
+    #[test]
+    fn only_a_human_acts_on_the_setup_preflight() {
+        assert!(
+            can_act_on_setup_preflight(&Actor::human(HumanName::parse("ana").unwrap())).is_ok()
+        );
+        assert_eq!(
+            can_act_on_setup_preflight(&Actor::System)
+                .unwrap_err()
+                .code(),
+            codes::HUMAN_REQUIRED
+        );
+    }
 
     #[test]
     fn only_a_human_removes_a_project_or_adds_it_back() {

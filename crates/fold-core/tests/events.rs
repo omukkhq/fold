@@ -157,6 +157,8 @@ fn all_equals_the_plans_event_types() {
         "worker.start_queued",
         "worker.queued_start_dropped",
         "checks.flaky",
+        "setup.preflight_finished",
+        "setup.preflight_overridden",
         "checks.output",
     ]);
     assert_eq!(declared, expected);

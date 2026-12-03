@@ -81,6 +81,7 @@ const KIND_ORDER: readonly NeedsYouKind[] = [
   "folder_held",
   "unstash_conflicted",
   "checks_file_invalid_on_main",
+  "setup_preflight_failed",
   "worker_unreachable",
   "worker_model_unreachable",
   "claude_not_found",
@@ -106,6 +107,7 @@ export const GROUP_OF: Readonly<Record<NeedsYouKind, NeedsYouGroupId>> = {
   folder_held: "project",
   unstash_conflicted: "project",
   checks_file_invalid_on_main: "project",
+  setup_preflight_failed: "project",
   worker_unreachable: "project",
   worker_model_unreachable: "project",
   claude_not_found: "project",
@@ -377,6 +379,17 @@ function lineOf(
         title: titleText(item.title),
         text: "Integrations wait until the checks file on main is fixed",
         href: null,
+      };
+    case "setup_preflight_failed":
+      return {
+        ...base,
+        person: null,
+        chip: null,
+        task: null,
+        title: titleText(item.title),
+        text: "Task workers wait until the setup passes",
+        href: null,
+        actions: [],
       };
     case "worker_unreachable":
       return {
