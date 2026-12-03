@@ -89,6 +89,23 @@ describe("remoteLine", () => {
       remoteLine(remote({ failed: { code: "other", at: 2 } })).status,
     ).toBe("push failed");
   });
+
+  it.each([
+    ["git_key_refused", "the remote refused the SSH key"],
+    ["git_host_key_unknown", "the remote's host key is unknown or changed"],
+    ["git_repository_not_found", "the remote repository was not found"],
+    ["git_network_unreachable", "the remote cannot be reached"],
+  ])("gives the reason for %s", (code, reason) => {
+    expect(remoteLine(remote({ failed: { code, at: 2 } })).status).toBe(
+      `push failed: ${reason}`,
+    );
+  });
+
+  it("gives no reason for git_failed", () => {
+    expect(
+      remoteLine(remote({ failed: { code: "git_failed", at: 2 } })).status,
+    ).toBe("push failed");
+  });
 });
 
 describe("gitSummary", () => {
