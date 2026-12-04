@@ -167,7 +167,7 @@ async fn a_fix_that_starts_after_the_integration_plan_keeps_the_older_version_of
             .unwrap()
         {
             FixOutcome::Checking { run, .. } => run,
-            FixOutcome::Fixed(_) => panic!("expected a run"),
+            FixOutcome::Fixed(_) | FixOutcome::Pending { .. } => panic!("expected a run"),
         }
     })
     .await;

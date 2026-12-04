@@ -726,6 +726,14 @@ pub(super) async fn add_version_in_tx(
         fixed_in_checkout: None,
     };
     reviews::add_version(tx, proposal, version, &new, version_at).await?;
+    super::pending_fixes::drop_in_tx(
+        tx,
+        buffer,
+        proposal,
+        super::pending_fixes::DropReason::NewVersion,
+        now,
+    )
+    .await?;
     let event = NewEvent::new(types::PROPOSAL_VERSION_ADDED, EventActor::worker(&author))?
         .task(row.task)
         .proposal(proposal)

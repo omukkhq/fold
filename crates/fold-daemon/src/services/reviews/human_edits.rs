@@ -1,7 +1,8 @@
 use fold_core::events::types;
 use fold_core::reviews::{ProposalIntent, missing_intent, proposal_intent};
 use fold_core::{
-    Actor, CheckpointId, FoldError, HumanName, NewEvent, ProposalId, WorkerState, codes, policy,
+    Actor, CheckpointId, FoldError, HumanName, NewEvent, ProposalId, WorkerName, WorkerState,
+    codes, policy,
 };
 use fold_store::reviews::{self, NewVersion, ProposalRow, VersionRow};
 use fold_store::workspaces::{self, CheckpointReason, WorkspaceRow};
@@ -9,6 +10,7 @@ use fold_store::{SqliteConnection, StoreError, agents};
 use fold_vcs::browse::FileContent;
 use serde_json::json;
 
+use super::pending_fixes::DropReason;
 use super::proposals::{ProposalDetail, is_human_edit, require_open, usable_workspace};
 use super::verdicts::require_version;
 use super::{ReviewError, ReviewService};
@@ -144,6 +146,14 @@ impl ReviewService {
                     fixed_in_checkout: None,
                 };
                 reviews::add_version(tx, proposal, next, &new, version_at).await?;
+                super::pending_fixes::drop_in_tx(
+                    tx,
+                    &mut buffer,
+                    proposal,
+                    DropReason::NewVersion,
+                    now,
+                )
+                .await?;
                 let kept = reviews::keep_approvals(tx, proposal, current.version, next, version_at)
                     .await?;
                 let event = NewEvent::new(types::PROPOSAL_HUMAN_EDITED, by)?
@@ -267,14 +277,33 @@ pub(super) async fn idle_checks(
     workspace: &WorkspaceRow,
     current: &VersionRow,
 ) -> Result<(), ReviewError> {
-    if let Some(process) = agents::find_worker_process(&mut *conn, &row.author.agent()).await?
-        && matches!(
-            process.state,
-            WorkerState::Starting | WorkerState::Working | WorkerState::Stopping
-        )
-    {
+    if author_working(&mut *conn, &row.author).await? {
         return Err(busy(workspace, "working"));
     }
+    workspace_checks(conn, workspace, current).await
+}
+
+/// Whether the worker process of `author`'s agent is starting, working or stopping, so it may be changing its task workspace now.
+pub(super) async fn author_working(
+    conn: &mut SqliteConnection,
+    author: &WorkerName,
+) -> Result<bool, ReviewError> {
+    Ok(agents::find_worker_process(conn, &author.agent())
+        .await?
+        .is_some_and(|process| {
+            matches!(
+                process.state,
+                WorkerState::Starting | WorkerState::Working | WorkerState::Stopping
+            )
+        }))
+}
+
+/// The refusals of [`idle_checks`] that no end of the author's turn clears: a sync or restore that has not finished, and work that `current` does not hold.
+pub(super) async fn workspace_checks(
+    conn: &mut SqliteConnection,
+    workspace: &WorkspaceRow,
+    current: &VersionRow,
+) -> Result<(), ReviewError> {
     if let Some(mark) = workspaces::sync_checkpoint(&mut *conn, workspace.id).await? {
         let pending = workspaces::get_checkpoint(&mut *conn, mark).await?;
         let earlier_edit = pending.is_some_and(|checkpoint| {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM pending_review_fixes\n         WHERE proposal_id = (SELECT p.id FROM proposals p WHERE p.number = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "66baa51a6112395e37db7f42d7cb869deaaf2ee7d0e1af91f3ce1f231e7dc74a"
+}

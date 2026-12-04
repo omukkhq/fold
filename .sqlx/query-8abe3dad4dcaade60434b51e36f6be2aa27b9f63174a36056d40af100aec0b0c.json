@@ -1,0 +1,158 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.number AS \"proposal!: i64\", f.version AS \"version!: i64\",\n                  w.number AS \"checkout!: i64\", f.worker_id AS \"worker_id!: i64\",\n                  k.name AS \"worker!: String\", r.number AS \"base!: i64\",\n                  f.tree_hash AS \"tree!: String\", f.evidence AS \"evidence!: String\",\n                  f.intent AS \"intent?: String\", f.files AS \"files!: String\",\n                  f.checks_changed AS \"checks_changed!: bool\", f.created_at AS \"created_at!: i64\"\n           FROM pending_review_fixes f\n           JOIN proposals p ON p.id = f.proposal_id\n           JOIN workspaces w ON w.id = f.checkout_id\n           JOIN workers k ON k.id = f.worker_id\n           JOIN revisions r ON r.id = f.base_revision_id\n           WHERE (?1 IS NULL OR p.number = ?1)\n             AND (?2 IS NULL OR EXISTS (\n                   SELECT 1 FROM workers a JOIN agents g ON g.id = a.agent_id\n                   WHERE a.id = p.author_worker_id AND g.name = ?2))\n           ORDER BY p.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "proposal!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pending_review_fixes",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "checkout!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "worker_id!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pending_review_fixes",
+            "name": "worker_id"
+          }
+        }
+      },
+      {
+        "name": "worker!: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "base!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "tree!: String",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_review_fixes",
+            "name": "tree_hash"
+          }
+        }
+      },
+      {
+        "name": "evidence!: String",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_review_fixes",
+            "name": "evidence"
+          }
+        }
+      },
+      {
+        "name": "intent?: String",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_review_fixes",
+            "name": "intent"
+          }
+        }
+      },
+      {
+        "name": "files!: String",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pending_review_fixes",
+            "name": "files"
+          }
+        }
+      },
+      {
+        "name": "checks_changed!: bool",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pending_review_fixes",
+            "name": "checks_changed"
+          }
+        }
+      },
+      {
+        "name": "created_at!: i64",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "pending_review_fixes",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8abe3dad4dcaade60434b51e36f6be2aa27b9f63174a36056d40af100aec0b0c"
+}

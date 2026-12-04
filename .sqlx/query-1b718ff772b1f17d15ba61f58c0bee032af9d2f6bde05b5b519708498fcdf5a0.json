@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pending_review_fixes (proposal_id, version, checkout_id, worker_id, base_revision_id,\n                                           tree_hash, evidence, intent, files, checks_changed, created_at)\n         SELECT p.id, ?2, w.id, ?4, r.id, ?6, ?7, ?8, ?9, ?10, ?11\n         FROM proposals p, workspaces w, revisions r\n         WHERE p.number = ?1 AND w.number = ?3 AND r.number = ?5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": []
+  },
+  "hash": "1b718ff772b1f17d15ba61f58c0bee032af9d2f6bde05b5b519708498fcdf5a0"
+}

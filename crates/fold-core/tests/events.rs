@@ -164,6 +164,8 @@ fn all_equals_the_plans_event_types() {
         "needs_you.changed",
         "checks.dir_cleaned",
         "task.reopened",
+        "proposal.review_fix_pending",
+        "proposal.review_fix_dropped",
     ]);
     assert_eq!(declared, expected);
 }

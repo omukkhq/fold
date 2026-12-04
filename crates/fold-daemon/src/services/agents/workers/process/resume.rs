@@ -550,6 +550,79 @@ impl Supervisor {
         }
     }
 
+    /// Resumes the stopped reviewer whose pending fix of `version` fold dropped for a refusal, with the notice as its turn; the message from fold alone starts no worker. The reviewer is the owner of the review checkout `checkout` that held the fix. A running reviewer has the message already, and a reviewer that another agent parked waits for that agent's go, whose turn names the message. A drop for a new version needs none of this: the new version resumes the reviewer through its owed review.
+    pub(super) async fn resume_for_dropped_fix(
+        self,
+        proposal: ProposalId,
+        version: u32,
+        checkout: WorkspaceId,
+        reason: String,
+    ) {
+        if let Err(error) = self
+            .resume_fix_reviewer(proposal, version, checkout, &reason)
+            .await
+        {
+            tracing::warn!(%proposal, code = crate::services::agents::code_of(&error), "could not resume a reviewer for its dropped review fix");
+        }
+    }
+
+    async fn resume_fix_reviewer(
+        &self,
+        proposal: ProposalId,
+        version: u32,
+        checkout: WorkspaceId,
+        reason: &str,
+    ) -> Result<(), AgentError> {
+        if !self.start_ticket().await {
+            return Ok(());
+        }
+        let resuming = self.inner.resuming.lock().await;
+        let mut conn = self
+            .inner
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let Some(owner) = workspaces::get_workspace(&mut *conn, checkout)
+            .await?
+            .and_then(|row| row.worker)
+        else {
+            return Ok(());
+        };
+        let agent = owner.agent();
+        let Some(worker) = agents::find_worker_process(&mut conn, &agent).await? else {
+            return Ok(());
+        };
+        drop(conn);
+        if worker.role != Role::Reviewer
+            || worker.state.is_running()
+            || self.held_by_park(&worker).await?
+        {
+            return Ok(());
+        }
+        let turn = format!(
+            "{} Call get_inbox.",
+            crate::services::reviews::dropped_notice(proposal, version, reason)
+        );
+        match self
+            .resume_as(&agent, turn.clone(), "submit_review_fix", false)
+            .await
+        {
+            Ok(_) => {}
+            Err(error) if is_paused_refusal(&error) => {}
+            Err(AgentError::Fold(error)) if error.code() == codes::WORKER_LIMIT_REACHED => {}
+            Err(AgentError::Fold(error)) if error.code() == codes::WORKER_EXISTS => {
+                if let Some(run) = lock(&self.inner.running).get(&agent) {
+                    let _ = run.input.send(Input::Turn(turn));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        drop(resuming);
+        Ok(())
+    }
+
     /// `worker.resumed` of reason `new_version` for each version, once the resumed reviewer's session runs.
     async fn record_reviewer_resumed(
         &self,

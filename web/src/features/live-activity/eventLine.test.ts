@@ -231,6 +231,23 @@ describe("eventLine", () => {
       "fixed P-4 in review as v3",
     );
     expect(line("proposal.reviewer_fixed")).toBe("fixed P-4 in review");
+    expect(line("proposal.review_fix_pending", { version: 3 })).toBe(
+      "holds a review fix of v3 of P-4 until the author's turn ends",
+    );
+    expect(
+      line("proposal.review_fix_dropped", {
+        version: 3,
+        reason: "new_version",
+      }),
+    ).toBe(
+      "dropped a review fix of v3 of P-4: the author sent a new version first",
+    );
+    expect(
+      line("proposal.review_fix_dropped", {
+        version: 3,
+        reason: "worker_busy",
+      }),
+    ).toBe("dropped a review fix of v3 of P-4");
     expect(
       line("review.scope_chosen", { scope: "full", version: 3, reason: "API" }),
     ).toBe("chose a full review of P-4 v3");

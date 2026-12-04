@@ -567,7 +567,7 @@ pub fn tools() -> Vec<Tool> {
     ));
     tools.push(Tool::new(
         SUBMIT_REVIEW_FIX,
-        "Reviewer only: send the fixes you made in your review checkout as the next version of the proposal, under your name, with each changed file and its reason, the checks you ran and the intent of the fixed version, written as for create_proposal and covering every file the fixed version changes against its base. Fix only what the task's agreed scope settles. Send work that the task still misses back with request_changes, describe new work outside the task with create_request (the proposal can still be approved), and ask the humans with asks_human for a product decision or a conflict with a settled decision. When fold-checks.toml has proposal checks for the fixed files, it returns at once with checks running and a run id: fold runs them in your checkout and makes the version only when they pass; the result comes as a message from fold. Until the run ends, an approve or an integration of the version you fixed is refused with update_checks_running. The version starts without approvals and your checkout then holds it: build it, run the required checks, then approve it with submit_review. The author's agent gets a push to sync its workspace. A fix in a checkout merged onto main after a conflict takes that main as the new version's base, names the files that differ from the merged checkout as it was made, and is refused with unresolved_conflicts while a conflicted path holds a marker or its .fold-main file. A batch checkout never becomes a version: fix a member in its own create_review_checkout. Refusals: review_claim_required, author_cannot_review, review_lead_delegates (the review lead never reviews), stale_version, version_unchanged, worker_busy, workspace_not_found (no checkout of that version), invalid_request with reason fixes_mismatch (details list the unlisted and unchanged files) and invalid_intent with the reasons of create_proposal.",
+        "Reviewer only: send the fixes you made in your review checkout as the next version of the proposal, under your name, with each changed file and its reason, the checks you ran and the intent of the fixed version, written as for create_proposal and covering every file the fixed version changes against its base. Fix only what the task's agreed scope settles. Send work that the task still misses back with request_changes, describe new work outside the task with create_request (the proposal can still be approved), and ask the humans with asks_human for a product decision or a conflict with a settled decision. When fold-checks.toml has proposal checks for the fixed files, it returns at once with checks running and a run id: fold runs them in your checkout and makes the version only when they pass; the result comes as a message from fold. Until the run ends, an approve or an integration of the version you fixed is refused with update_checks_running. The version starts without approvals and your checkout then holds it: build it, run the required checks, then approve it with submit_review. The author's agent gets a push to sync its workspace. While the author's worker works, the fix is not refused: the result is pending true, fold holds the fix, makes it the next version when the author's turn ends and tells you with a message from fold, or drops it with a message when the author sends a new version first or a refusal stops it. A fix in a checkout merged onto main after a conflict takes that main as the new version's base, names the files that differ from the merged checkout as it was made, and is refused with unresolved_conflicts while a conflicted path holds a marker or its .fold-main file. A batch checkout never becomes a version: fix a member in its own create_review_checkout. Refusals: review_claim_required, author_cannot_review, review_lead_delegates (the review lead never reviews), stale_version, version_unchanged, worker_busy (the task workspace waits for a sync or holds newer work; reason fix_pending while a fix of the proposal waits), workspace_not_found (no checkout of that version), invalid_request with reason fixes_mismatch (details list the unlisted and unchanged files) and invalid_intent with the reasons of create_proposal.",
         schema_for_type::<SubmitReviewFixInput>(),
     ));
     tools.extend(checks::tools());
@@ -1357,6 +1357,19 @@ async fn submit_review_fix(
                 "checkout": checkout,
                 "checks": "running",
                 "run": run,
+            }));
+        }
+        FixOutcome::Pending {
+            proposal,
+            version: fixed,
+            checkout,
+        } => {
+            return Ok(json!({
+                "pending": true,
+                "proposal": proposal,
+                "version": version(fixed),
+                "checkout": checkout,
+                "reason": "working",
             }));
         }
     };

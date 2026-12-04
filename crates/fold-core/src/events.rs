@@ -193,6 +193,8 @@ define_event_types! {
     NEEDS_YOU_CHANGED = "needs_you.changed",
     CHECKS_DIR_CLEANED = "checks.dir_cleaned",
     TASK_REOPENED = "task.reopened",
+    PROPOSAL_REVIEW_FIX_PENDING = "proposal.review_fix_pending",
+    PROPOSAL_REVIEW_FIX_DROPPED = "proposal.review_fix_dropped",
 }
 
 /// Types that record what the machinery does, not what the work needs: sessions, workers, claims, checkpoints, workspace upkeep and acknowledgements. They never concern an agent, even on one of its tasks.

@@ -33,6 +33,7 @@ mod main_workspaces_schema;
 mod messages_schema;
 mod notify_outbox;
 mod owed_starts;
+mod pending_review_fixes_schema;
 mod proposals_schema;
 mod registry;
 mod removal;

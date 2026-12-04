@@ -392,6 +392,7 @@ impl Supervisor {
             })
             .await?;
         self.inner.bus.publish(buffer);
+        self.turn_ended(agent);
         if let Some(wait) = wait {
             tracing::info!(%agent, reason = wait.group().reason.as_str(), "a worker's turn waits for a cause outside it");
             self.owed_turns_changed(Vec::new());
@@ -604,12 +605,34 @@ pub(super) async fn watch_done(
         {
             tokio::spawn(supervisor.clone().resume_sent_back(task));
         }
-        // A version that waits for a reviewer that has ended resumes that reviewer, which still holds the review claim.
+        // A version that waits for a reviewer that has ended resumes that reviewer, which still holds the review claim; a reviewer's own fix version that fold applied after its turn ended is one.
         if (event.event_type == types::PROPOSAL_VERSION_ADDED
-            || event.event_type == types::PROPOSAL_REVIEW_AGAIN_REQUESTED)
+            || event.event_type == types::PROPOSAL_REVIEW_AGAIN_REQUESTED
+            || event.event_type == types::PROPOSAL_REVIEWER_FIXED)
             && let Some(proposal) = event.proposal
         {
             tokio::spawn(supervisor.clone().resume_owed_reviewers(Some(proposal)));
+        }
+        // fold's message of a fix it dropped for a refusal starts no worker, so the reviewer that waits stopped hears of it here; a drop for a new version resumes the reviewer through its owed review above.
+        if event.event_type == types::PROPOSAL_REVIEW_FIX_DROPPED
+            && let (Some(proposal), Some(checkout)) = (event.proposal, event.workspace)
+            && let Some(version) = event
+                .data
+                .get("version")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|version| u32::try_from(version).ok())
+            && let Some(reason) = event
+                .data
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .filter(|reason| *reason != "new_version")
+        {
+            tokio::spawn(supervisor.clone().resume_for_dropped_fix(
+                proposal,
+                version,
+                checkout,
+                reason.to_owned(),
+            ));
         }
         if let Some(agent) = super::message::answering_agent(&event) {
             supervisor.stop_if_answered(&agent).await;

@@ -985,6 +985,9 @@ impl Projects {
                 .with_checks(handle.checks.clone()),
             };
             reviews.follow_setup_preflight();
+            let (turn_ends, ended) = tokio::sync::mpsc::unbounded_channel();
+            handle.workers.set_turn_ends(turn_ends);
+            reviews.follow_pending_fixes(ended);
             if let Err(error) = reviews.requeue_integrations().await {
                 tracing::error!(project = %row.slug, code = error.log_code(), "could not queue again the integrations a stop left waiting");
             }

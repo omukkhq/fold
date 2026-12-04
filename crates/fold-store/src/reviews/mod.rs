@@ -20,6 +20,7 @@ mod claims;
 mod human_edits;
 mod integrations;
 pub(crate) mod intents;
+pub mod pending_fixes;
 pub mod plans;
 pub mod preflight;
 mod scopes;

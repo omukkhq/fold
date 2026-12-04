@@ -181,6 +181,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "notify_outbox",
         "notify_sends",
         "notify_state",
+        "pending_review_fixes",
         "project_pause",
         "proposal_intent_entries",
         "proposal_intent_files",

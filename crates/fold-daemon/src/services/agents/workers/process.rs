@@ -241,6 +241,8 @@ struct Inner {
     main_waking: Mutex<Option<main::MainWaking>>,
     /// Wakes the project's removal of closed workspace directories, which follows only stored events: the supervised main's turn ends with none, and its closed workspaces become due once it is idle.
     cleanup_due: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// Told the agent of each worker whose turn ended, so the review service applies the pending review fixes of that author.
+    turn_ends: Mutex<Option<tokio::sync::mpsc::UnboundedSender<AgentName>>>,
     /// The workers' tool calls that can write files, which place a change of the project folder in a worker's call.
     tool_windows: Arc<ToolWindows>,
     /// What each running process wrote last and which of its calls are open, for the stall rule.
@@ -328,6 +330,7 @@ impl Supervisor {
                 main_gate: Mutex::new(main::MainGate::default()),
                 main_waking: Mutex::new(None),
                 cleanup_due: Mutex::new(None),
+                turn_ends: Mutex::new(None),
                 tool_windows: Arc::default(),
                 streams: Arc::default(),
                 switching: Mutex::new(HashSet::new()),
@@ -417,6 +420,18 @@ impl Supervisor {
     /// The notifier of the project's removal of closed workspace directories, which the end of each turn of the supervised main wakes.
     pub fn set_cleanup_due(&self, due: Arc<tokio::sync::Notify>) {
         *lock(&self.inner.cleanup_due) = Some(due);
+    }
+
+    /// Where the end of each worker's turn is told, by the worker's agent: the review service applies the pending review fixes of that author.
+    pub fn set_turn_ends(&self, ends: tokio::sync::mpsc::UnboundedSender<AgentName>) {
+        *lock(&self.inner.turn_ends) = Some(ends);
+    }
+
+    /// Tells the receiver of [`Supervisor::set_turn_ends`] that `agent`'s turn ended.
+    fn turn_ended(&self, agent: &AgentName) {
+        if let Some(ends) = lock(&self.inner.turn_ends).as_ref() {
+            let _ = ends.send(agent.clone());
+        }
     }
 
     /// Where the workers' Claude Code keeps the transcript of each session of `sessions`, each an id with the agent and role of its worker, in the order of `sessions`: the folder of the launcher's environment, a relative one in the folder where the worker runs, which is followed to its real path as Claude Code names it. A worker that starts apart from the project folder runs in its start folder; a session it began in the project folder, before fold started workers there, keeps its transcript in the project folder's. Each is `None` when fold cannot tell; see [`transcript_path`].

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT w.number AS \"number!: i64\", w.path, w.closed_at AS \"closed_at!: i64\",\n                  w.removal_started_at IS NOT NULL AS \"removal_started!: bool\",\n                  o.name AS \"owner?: String\",\n                  EXISTS (\n                    SELECT 1 FROM workers k JOIN worker_processes p ON p.agent_id = k.agent_id\n                    WHERE k.id = w.worker_id AND p.state NOT IN ('stopped', 'failed')\n                      AND NOT (p.role = 'main' AND p.state = 'idle')) AS \"process!: bool\",\n                  EXISTS (\n                    SELECT 1 FROM workers k JOIN sessions s ON s.agent_id = k.agent_id\n                    WHERE k.id = w.worker_id AND s.ended_at IS NULL\n                      AND NOT EXISTS (\n                        SELECT 1 FROM worker_processes p\n                        WHERE p.agent_id = k.agent_id AND p.role = 'main' AND p.state = 'idle')) AS \"session!: bool\",\n                  COALESCE(w.closed_at < ?2, 0) AS \"past_window!: bool\"\n           FROM workspaces w\n           LEFT JOIN workers o ON o.id = w.worker_id\n           WHERE w.state IN ('archived', 'abandoned') AND w.closed_at IS NOT NULL\n             AND w.directory_removed_at IS NULL\n             AND (?1 IS NULL OR w.number = ?1)\n           ORDER BY w.number",
+  "query": "SELECT w.number AS \"number!: i64\", w.path, w.closed_at AS \"closed_at!: i64\",\n                  w.removal_started_at IS NOT NULL AS \"removal_started!: bool\",\n                  o.name AS \"owner?: String\",\n                  EXISTS (\n                    SELECT 1 FROM workers k JOIN worker_processes p ON p.agent_id = k.agent_id\n                    WHERE k.id = w.worker_id AND p.state NOT IN ('stopped', 'failed')\n                      AND NOT (p.role = 'main' AND p.state = 'idle')) AS \"process!: bool\",\n                  EXISTS (\n                    SELECT 1 FROM workers k JOIN sessions s ON s.agent_id = k.agent_id\n                    WHERE k.id = w.worker_id AND s.ended_at IS NULL\n                      AND NOT EXISTS (\n                        SELECT 1 FROM worker_processes p\n                        WHERE p.agent_id = k.agent_id AND p.role = 'main' AND p.state = 'idle')) AS \"session!: bool\",\n                  COALESCE(w.closed_at < ?2, 0) AS \"past_window!: bool\"\n           FROM workspaces w\n           LEFT JOIN workers o ON o.id = w.worker_id\n           WHERE w.state IN ('archived', 'abandoned') AND w.closed_at IS NOT NULL\n             AND w.directory_removed_at IS NULL\n             AND NOT EXISTS (SELECT 1 FROM pending_review_fixes f WHERE f.checkout_id = w.id)\n             AND (?1 IS NULL OR w.number = ?1)\n           ORDER BY w.number",
   "describe": {
     "columns": [
       {
@@ -86,5 +86,5 @@
       false
     ]
   },
-  "hash": "570936b66ea537b0f62a20e6dc85abcdcfce04be0a68c6194829271b0c063767"
+  "hash": "f411b2fa816bde614011ae44d4a11c180fde283e4558d777ab8350bbbda83bfc"
 }

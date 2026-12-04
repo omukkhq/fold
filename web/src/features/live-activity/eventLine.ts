@@ -675,6 +675,28 @@ const SPECS: Record<EventType, Spec> = {
         : `fixed ${proposalOf(e)} in review as v${String(version)}`;
     },
   },
+  "proposal.review_fix_pending": {
+    icon: Hourglass,
+    text: (e) => {
+      const version = count(e.data.version);
+      return version === null
+        ? `holds a review fix of ${proposalOf(e)} until the author's turn ends`
+        : `holds a review fix of v${String(version)} of ${proposalOf(e)} until the author's turn ends`;
+    },
+  },
+  "proposal.review_fix_dropped": {
+    icon: Undo2,
+    text: (e) => {
+      const version = count(e.data.version);
+      const fix =
+        version === null
+          ? `a review fix of ${proposalOf(e)}`
+          : `a review fix of v${String(version)} of ${proposalOf(e)}`;
+      return e.data.reason === "new_version"
+        ? `dropped ${fix}: the author sent a new version first`
+        : `dropped ${fix}`;
+    },
+  },
   "proposal.review_again_requested": {
     icon: RotateCcw,
     text: (e) => {

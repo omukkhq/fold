@@ -26,6 +26,7 @@ mod human_review;
 mod integrate;
 mod lanes;
 mod notify;
+mod pending_fixes;
 mod plans;
 mod proposals;
 mod questions;
@@ -66,6 +67,7 @@ pub use integrate::{
     PullIntegration, PullOutcome, RecordAuthor, RecordIntegration,
 };
 pub use lanes::LaneListing;
+pub(crate) use pending_fixes::dropped_notice;
 pub use plans::{
     AwaitedTask, DEFAULT_PLAN_LIST, MAX_PLAN_LIST, PlanChange, ProposalPlan, RelatedTaskView,
     ReviewPlanView, proposal_plan, proposal_plans, related_plan_tasks,
