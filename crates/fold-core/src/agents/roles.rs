@@ -888,6 +888,26 @@ mod tests {
     }
 
     #[test]
+    fn request_makers_close_a_duplicate_request_and_read_flaky_checks_after_create_request() {
+        for role in [Role::TaskWorker, Role::Reviewer, Role::AreaLead] {
+            let prompt = role.prompt();
+            assert!(
+                prompt.contains(
+                    "After `create_request`, read `similar` and `flaky` when its result has them: when an item in `similar` names the same work, close your new request with `close_request` and the reason that it duplicates that item, and send what is new with `send_message` on that task or request; when `flaky` names the check, read `list_flaky_checks` before you act on the failure."
+                ),
+                "{role}"
+            );
+            assert_eq!(
+                prompt.matches("read `similar` and `flaky`").count(),
+                1,
+                "{role}"
+            );
+        }
+        assert!(!shared_prompt().contains("`similar`"));
+        assert!(!main_prompt().contains("`similar`"));
+    }
+
+    #[test]
     fn workers_read_with_tools_run_one_shell_command_and_keep_the_intent_limits() {
         use crate::reviews::{
             MAX_ENTRY_CHARS, MAX_PART_CHARS, MAX_REASON_CHARS, MAX_SUMMARY_CHARS,
