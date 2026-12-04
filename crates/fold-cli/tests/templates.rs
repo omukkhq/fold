@@ -4,6 +4,7 @@ use fold_cli::claude_files::{
     self, ON_DEMAND_FILES, ON_DEMAND_TEXTS, SKILL_FILES, SKILL_TEXTS, role_skill_file,
 };
 use fold_core::roles::Role;
+use fold_daemon::services::reviews::HumanApproval;
 
 /// The rules every skill ends with.
 const SHARED: &str = include_str!("../templates/parts/shared.md");
@@ -445,7 +446,9 @@ const INVALID_REQUEST_REASONS: [&str; 20] = [
     "shared_path",
 ];
 
-const NON_TOOL_NAMES: [&str; 90] = [
+const NON_TOOL_NAMES: [&str; 92] = [
+    "human_approval",
+    "not_required",
     "waits_for",
     "next_offset",
     "file_count",
@@ -1293,6 +1296,35 @@ fn the_main_skill_states_the_rules_of_the_main_prompt() {
     }
 }
 
+#[test]
+fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
+    for (name, text) in skill_files()
+        .into_iter()
+        .chain([("REFERENCE.md", REFERENCE), ("AGENTS.md", AGENTS_SECTION)])
+    {
+        assert!(!text.contains("human_approved"), "{name}");
+    }
+    for approval in [
+        HumanApproval::NotRequired,
+        HumanApproval::Waiting,
+        HumanApproval::Approved,
+    ] {
+        let value = format!("`{}`", approval.as_str());
+        assert!(REFERENCE.contains(&value), "REFERENCE.md lacks {value}");
+    }
+    for rule in [
+        "give `human_approval`",
+        "`met`; `unmet`, with the refusal's `code`; `checked_at_integration`, for `merge`; or `not_required`",
+        "With the mark, `human_review` is `met` or `unmet`",
+    ] {
+        assert!(REFERENCE.contains(rule), "{rule}");
+    }
+    assert!(
+        role_skill(Role::Main)
+            .contains("`human_approval` and gate `human_review` are then `not_required`")
+    );
+}
+
 /// A session loads its role skill whole on every start, so each one stays short: the rarer procedures are in the on-demand files.
 #[test]
 fn each_role_skill_stays_within_its_size() {
@@ -1546,7 +1578,8 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 16] = [
+const REFERENCE_NAMES: [&str; 17] = [
+    "checked_at_integration",
     "session_days",
     "check_runs",
     "check_memory_gb",
