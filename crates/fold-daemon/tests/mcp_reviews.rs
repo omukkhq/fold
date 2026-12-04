@@ -2218,6 +2218,20 @@ async fn a_failure_that_passes_on_the_same_files_is_marked_flaky_with_an_event()
         listed,
         json!({"days": 14, "checks": [{"check": "unit", "count": 1, "runs": [first["run"]]}]})
     );
+    let named = ok(
+        &frontend,
+        "create_request",
+        json!({"body": "The `unit` check failed again."}),
+    )
+    .await;
+    assert_eq!(named["flaky"], json!([{"check": "unit", "count": 1}]));
+    let unnamed = ok(
+        &frontend,
+        "create_request",
+        json!({"body": "The units of the chart are wrong."}),
+    )
+    .await;
+    assert!(unnamed.get("flaky").is_none(), "{unnamed}");
     let bad = err(&frontend, "list_flaky_checks", json!({"days": 0})).await;
     assert_eq!(bad["code"], "invalid_request");
     assert_eq!(bad["details"]["field"], "days");

@@ -4,6 +4,7 @@ use fold_core::requests::{
     CodeAnchor, CodeRef, DraftCard, DraftEdge, MAX_ATTACHMENT_BYTES, RequestKind, RequestState,
     Requester,
 };
+use fold_core::tasks::similar::CandidateId;
 use fold_core::{
     Actor, AreaName, FoldError, LabelName, RequestId, TaskId, TaskKind, WorkspaceId, codes,
 };
@@ -17,8 +18,8 @@ use super::super::error::{from_task, from_workspace};
 use super::super::parse;
 use super::super::{FoldServer, Reply};
 use crate::services::tasks::{
-    DEFAULT_REQUEST_LIST, NewRequestAttachment, RequestAttachment, RequestDetail, RequestFilter,
-    RequestView, SubmitDraft,
+    CreatedRequest, DEFAULT_REQUEST_LIST, NewRequestAttachment, RequestAttachment, RequestDetail,
+    RequestFilter, RequestView, SubmitDraft,
 };
 use crate::support::blocking;
 
@@ -209,7 +210,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool::new(
             CREATE_REQUEST,
-            "Ask for work: a bug, a feature or a question, written as a message with optional files from your workspace. fold tells the lead of its area first, by default the area of your worker; a request in no area, or one that its lead does not claim within request_escalate_minutes, goes to the main agent and every area lead. The one who claims it sorts and names it, then drafts the cards.",
+            "Ask for work: a bug, a feature or a question, written as a message with optional files from your workspace. fold tells the lead of its area first, by default the area of your worker; a request in no area, or one that its lead does not claim within request_escalate_minutes, goes to the main agent and every area lead. The one who claims it sorts and names it, then drafts the cards. The result lists in similar up to 5 open tasks and requests that share @path mentions or rare words with the message, and in flaky the checks of the last 14 days with flaky failures that the message names; read them before you wait on the request, because one may already cover it.",
             schema_for_type::<CreateRequestInput>(),
         ),
         Tool::new(
@@ -491,6 +492,42 @@ fn code_json(code: &CodeRef) -> Value {
     value
 }
 
+/// The new request, with `similar` and `flaky` only when they are not empty.
+fn created_json(created: &CreatedRequest, attachments: usize) -> Value {
+    let view = &created.request;
+    let mut reply = json!({
+        "id": view.id.to_string(),
+        "state": view.state.as_str(),
+        "attachments": attachments,
+    });
+    if let Some(area) = &view.area {
+        reply["area"] = json!(area.as_str());
+    }
+    if !created.similar.is_empty() {
+        reply["similar"] = created
+            .similar
+            .iter()
+            .map(|item| {
+                let (id, field) = match item.id {
+                    CandidateId::Task(task) => (task.to_string(), "status"),
+                    CandidateId::Request(request) => (request.to_string(), "state"),
+                };
+                let mut value = json!({"id": id, "title": item.title, "shared": item.shared});
+                value[field] = json!(item.status);
+                value
+            })
+            .collect();
+    }
+    if !created.flaky.is_empty() {
+        reply["flaky"] = created
+            .flaky
+            .iter()
+            .map(|check| json!({"check": check.check, "count": check.count}))
+            .collect();
+    }
+    reply
+}
+
 async fn create_request(
     server: &FoldServer,
     actor: &Actor,
@@ -510,20 +547,12 @@ async fn create_request(
         .into_iter()
         .map(|file| NewRequestAttachment::named(file.name, file.bytes))
         .collect();
-    let view = server
+    let created = server
         .tasks
-        .create_request_in(actor, &input.body, attachments, area)
+        .create_request_noting_similar(actor, &input.body, attachments, area)
         .await
         .map_err(from_task)?;
-    let mut reply = json!({
-        "id": view.id.to_string(),
-        "state": view.state.as_str(),
-        "attachments": input.attachments.len(),
-    });
-    if let Some(area) = &view.area {
-        reply["area"] = json!(area.as_str());
-    }
-    Ok(reply)
+    Ok(created_json(&created, input.attachments.len()))
 }
 
 async fn list_requests(

@@ -705,3 +705,76 @@ async fn get_thread_takes_a_thread_and_a_request_that_name_the_same_thread() {
     let neither = err(&h, "frontend", "get_thread", json!({})).await;
     assert_eq!(neither["code"], "invalid_request");
 }
+
+#[tokio::test]
+async fn a_second_request_about_the_same_file_lists_the_first() {
+    let h = harness().await;
+    let first = ok(
+        &h,
+        "frontend",
+        "create_request",
+        json!({"body": "Cards jump on reload; see @web/src/board.ts."}),
+    )
+    .await;
+    assert!(first.get("similar").is_none(), "{first}");
+    let task = h
+        .create_task("frontend", "Count the cards in @web/src/board.ts")
+        .await;
+
+    let second = ok(
+        &h,
+        "backend",
+        "create_request",
+        json!({"body": "Another bug in (@web/src/board.ts): the counts are wrong"}),
+    )
+    .await;
+    assert_eq!(second["id"], "RQ-2", "the request is still created");
+    assert_eq!(
+        second["similar"],
+        json!([
+            {"id": task, "title": "Count the cards in @web/src/board.ts", "status": "todo", "shared": ["@web/src/board.ts"]},
+            {"id": "RQ-1", "title": "Cards jump on reload; see @web/src/board.ts.", "state": "open", "shared": ["@web/src/board.ts"]},
+        ])
+    );
+    assert!(second.get("flaky").is_none(), "{second}");
+}
+
+#[tokio::test]
+async fn an_unrelated_or_closed_request_is_not_listed() {
+    let h = harness().await;
+    ok(
+        &h,
+        "frontend",
+        "create_request",
+        json!({"body": "The board test fails when the cards reload @web/src/board.ts"}),
+    )
+    .await;
+    let unrelated = ok(
+        &h,
+        "backend",
+        "create_request",
+        json!({"body": "The login page test needs a dark theme toggle"}),
+    )
+    .await;
+    assert_eq!(
+        unrelated,
+        json!({"id": "RQ-2", "state": "open", "attachments": 0, "area": "backend-work"}),
+        "an unrelated request has neither similar nor flaky"
+    );
+
+    ok(
+        &h,
+        "frontend",
+        "close_request",
+        json!({"id": "RQ-1", "reason": "Not needed."}),
+    )
+    .await;
+    let after_close = ok(
+        &h,
+        "backend",
+        "create_request",
+        json!({"body": "Same as before in @web/src/board.ts"}),
+    )
+    .await;
+    assert!(after_close.get("similar").is_none(), "{after_close}");
+}

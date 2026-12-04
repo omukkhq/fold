@@ -65,9 +65,9 @@ pub use ready::ReadyTask;
 pub use recompute::{Recomputed, recompute};
 pub(crate) use requests::request_missing;
 pub use requests::{
-    ApprovedRequest, DEFAULT_REQUEST_LIST, MAX_REQUEST_LIST, NewRequestAttachment,
+    ApprovedRequest, CreatedRequest, DEFAULT_REQUEST_LIST, MAX_REQUEST_LIST, NewRequestAttachment,
     RequestAttachment, RequestComment, RequestDetail, RequestDraft, RequestFilter, RequestThread,
-    RequestView, SubmitDraft,
+    RequestView, SimilarItem, SubmitDraft,
 };
 pub(crate) use views::readers_in;
 /// Whether `starter` may change what the human review mark says and clear it without the user's words, read for a task view to offer the human-review controls: only a human. The main agent clears a mark only with the user's words for that one clear and never changes what a mark says, so the clear right alone does not decide the controls.

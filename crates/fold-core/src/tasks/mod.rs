@@ -17,6 +17,7 @@ pub mod holds;
 mod plan;
 pub mod readiness;
 pub mod requests;
+pub mod similar;
 pub mod status;
 
 pub use plan::{

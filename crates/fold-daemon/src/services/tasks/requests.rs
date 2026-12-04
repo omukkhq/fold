@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use fold_core::events::types;
 use fold_core::messages::{line_excerpt, text_lines};
 use fold_core::object::{ObjectHash, ObjectKind};
@@ -7,12 +9,14 @@ use fold_core::requests::{
     request_text, request_title, validate_draft,
 };
 use fold_core::reviews::Side;
+use fold_core::tasks::similar::{Candidate, CandidateId, names_token, similar};
 use fold_core::tasks::{PlanRef, PlannedTask};
 use fold_core::tree::EntryKind;
 use fold_core::{
     Actor, AreaName, EventActor, FoldError, IdKind, MessageId, NewEvent, ProposalId, RequestId,
-    TaskDescription, TaskId, TaskKind, TaskTitle, Timestamp, WorkerName, codes, policy,
+    TaskDescription, TaskId, TaskKind, TaskStatus, TaskTitle, Timestamp, WorkerName, codes, policy,
 };
+use fold_store::reviews::checks::{FlakyCheck, flaky_checks};
 use fold_store::tasks::requests::{self, NewAttachment, NewRequest, RequestRow};
 pub use fold_store::tasks::requests::{AttachmentRow as RequestAttachment, RequestFilter};
 use fold_store::workspaces as revisions;
@@ -27,6 +31,7 @@ use super::{TaskError, TaskService, areas_of, require_labels, task_not_found, wo
 use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
 use crate::services::page_limit;
+use crate::services::reviews::checks::FLAKY_DAYS_DEFAULT;
 use crate::support::blocking;
 
 /// The most requests one list returns.
@@ -167,6 +172,28 @@ pub struct ApprovedRequest {
     pub tasks: Vec<TaskId>,
 }
 
+/// An open task or request whose text shares rare tokens with a new request's body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimilarItem {
+    pub id: CandidateId,
+    /// The task's title; for a request its title, or the start of its body while it has none.
+    pub title: String,
+    /// The task's status or the request's state.
+    pub status: &'static str,
+    /// The shared `@path` mentions and rare words, at most three.
+    pub shared: Vec<String>,
+}
+
+/// A new request with the open work that may already cover it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedRequest {
+    pub request: RequestView,
+    /// At most five open tasks and requests, the best match first.
+    pub similar: Vec<SimilarItem>,
+    /// The checks of the last [`FLAKY_DAYS_DEFAULT`] days with flaky failures whose name the body names as a whole token.
+    pub flaky: Vec<FlakyCheck>,
+}
+
 /// Request commands. A request belongs to the tasks domain because its approval creates tasks; messages about a request never move its state.
 impl TaskService {
     /// Creates an `open` request with no kind and no title: the requester writes only the message, in Markdown, with optional attachments. Mentions such as `#T-12` or `@web/src/board.ts` stay text in the body; nothing parses them. The attachment bytes are written to the object store under the project's object lock before the transaction that records them.
@@ -190,6 +217,92 @@ impl TaskService {
         let requester = policy::can_create_request(actor).map_err(FoldError::from)?;
         self.create(actor, requester, body, attachments, None, area)
             .await
+    }
+
+    /// [`TaskService::create_request_in`], with the open tasks and requests whose text matches the body by `fold_core::tasks::similar` and the flaky checks the body names. The matches are read before the request is written, so a failed read creates nothing and the new request is never its own match.
+    pub async fn create_request_noting_similar(
+        &self,
+        actor: &Actor,
+        body: &str,
+        attachments: Vec<NewRequestAttachment>,
+        area: Option<AreaName>,
+    ) -> Result<CreatedRequest, TaskError> {
+        policy::can_create_request(actor).map_err(FoldError::from)?;
+        let (similar, flaky) = self.similar_open_work(body).await?;
+        let request = self
+            .create_request_in(actor, body, attachments, area)
+            .await?;
+        Ok(CreatedRequest {
+            request,
+            similar,
+            flaky,
+        })
+    }
+
+    /// The open tasks and requests that match `body`, and the recently flaky checks it names, read in one read transaction. Done and archived tasks and approved and closed requests are left out.
+    async fn similar_open_work(
+        &self,
+        body: &str,
+    ) -> Result<(Vec<SimilarItem>, Vec<FlakyCheck>), TaskError> {
+        let window = Duration::from_secs(u64::from(FLAKY_DAYS_DEFAULT) * 86_400);
+        let since = self
+            .clock
+            .now()
+            .checked_sub(window)
+            .unwrap_or(Timestamp::EPOCH);
+        let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
+        let tasks = fold_store::tasks::list_conn(&mut tx, false).await?;
+        let requests = requests::list(&mut tx, &RequestFilter::default()).await?;
+        let flaky = flaky_checks(&mut *tx, since).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        let mut open: Vec<(SimilarItem, &str, &str)> = Vec::new();
+        for task in tasks.iter().filter(|task| task.status != TaskStatus::Done) {
+            let item = SimilarItem {
+                id: CandidateId::Task(task.id),
+                title: task.title.as_str().to_owned(),
+                status: task.status.as_str(),
+                shared: Vec::new(),
+            };
+            open.push((item, task.title.as_str(), task.description.as_str()));
+        }
+        for request in requests.iter().filter(|request| !request.state.is_final()) {
+            let item = SimilarItem {
+                id: CandidateId::Request(request.id),
+                title: request
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| excerpt(&request.body)),
+                status: request.state.as_str(),
+                shared: Vec::new(),
+            };
+            let title = request.title.as_deref().unwrap_or_default();
+            open.push((item, title, request.body.as_str()));
+        }
+        let candidates: Vec<Candidate<'_>> = open
+            .iter()
+            .map(|(item, title, body)| Candidate {
+                id: item.id,
+                title,
+                body,
+            })
+            .collect();
+        let matches = similar(body, &candidates);
+        let found = matches
+            .into_iter()
+            .filter_map(|found| {
+                open.iter()
+                    .find(|(item, _, _)| item.id == found.id)
+                    .map(|(item, _, _)| SimilarItem {
+                        shared: found.shared,
+                        ..item.clone()
+                    })
+            })
+            .collect();
+        let flaky = flaky
+            .into_iter()
+            .filter(|check| names_token(body, &check.check))
+            .collect();
+        Ok((found, flaky))
     }
 
     /// Creates an `open` request about lines a human selected in a revision of main or in one side of a proposal version, the same request as [`TaskService::create_request`] makes with the code location added. The path must be a relative, normalised path of a text file in that tree (`invalid_path`; `unknown_comment_path` with the reason `missing`, `not_a_file`, `binary` or `too_large`), and the lines must exist there (`invalid_comment_range`); the request keeps a short excerpt of them, read from the tree.
