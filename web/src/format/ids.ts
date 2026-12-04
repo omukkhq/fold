@@ -6,7 +6,8 @@ export type IdKind =
   | "workspace"
   | "checkpoint"
   | "message"
-  | "request";
+  | "request"
+  | "checkrun";
 
 export interface FoundId {
   kind: IdKind;

@@ -568,6 +568,10 @@ function invalidationKeys(
         keys.workers(slug),
         ...(run === null ? [] : [keys.checkRun(slug, run)]),
         ...(nextVersion ? [keys.reviewBatches(slug)] : []),
+        // The "Not in main yet" group shows main's direct change as integrating or as failed from the runs of this purpose.
+        ...(event.data.purpose === "integrate_direct"
+          ? [keys.waitingChanges(slug)]
+          : []),
       ];
     }
     case "integration":

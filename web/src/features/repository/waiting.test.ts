@@ -204,6 +204,56 @@ describe("waitingEntries", () => {
   });
 });
 
+describe("waitingEntries for main's direct change by its integration state", () => {
+  const change = [{ id: "C-41", created_at: AT, message: "Fix the README" }];
+  const entryOf = (
+    direct_integration: WaitingWorkspace["direct_integration"],
+  ) =>
+    waitingEntries("demo", [{ ...main(change), direct_integration }], NOW)[0];
+
+  it("keeps the gold chip and no run link while no integration ran", () => {
+    for (const state of [null, { state: "none" as const }]) {
+      const entry = entryOf(state);
+      expect(entry?.warn).toBe(true);
+      expect(entry?.chip).toBe("waits for the user's OK");
+      expect(entry?.run).toBeNull();
+      expect(segmentsText(entry?.head.detail ?? [])).toContain(
+        ", not submitted yet · recorded 14:06",
+      );
+    }
+  });
+
+  it("shows running checks without gold and links to the run", () => {
+    const entry = entryOf({ state: "running", check_run: "cr-5" });
+    expect(entry?.warn).toBe(false);
+    expect(entry?.chip).toBe("integrating, checks run");
+    expect(entry?.run).toEqual({ id: "cr-5", href: "/p/demo/runs/cr-5" });
+    expect(segmentsText(entry?.head.detail ?? [])).toBe(
+      "a direct change on main by @main · recorded 14:06",
+    );
+  });
+
+  it("shows failed checks that wait for the main agent without gold and links to the run", () => {
+    const entry = entryOf({
+      state: "failed",
+      reason: "checks_failed",
+      check_run: "cr-6",
+    });
+    expect(entry?.warn).toBe(false);
+    expect(entry?.chip).toBe("checks failed");
+    expect(entry?.run).toEqual({ id: "cr-6", href: "/p/demo/runs/cr-6" });
+    expect(segmentsText(entry?.head.detail ?? [])).toBe(
+      "a direct change on main by @main, waits for the main agent · recorded 14:06",
+    );
+  });
+
+  it("gives a task workspace no chip and no run", () => {
+    const [entry] = waitingEntries("demo", [workspace({})], NOW);
+    expect(entry?.chip).toBeNull();
+    expect(entry?.run).toBeNull();
+  });
+});
+
 describe("folderSummary", () => {
   it("counts the folder's changed files and is null when it holds its revision", () => {
     expect(folderSummary(0)).toBeNull();

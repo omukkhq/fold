@@ -1,10 +1,14 @@
 import type { CheckResult, CheckRun } from "@/api/proposals";
 
-/** A run as the Checks tab lists it, with the version it checked. */
+/** A run as the Checks view lists it, with the version it checked. */
 export interface RunItem {
   run: CheckRun;
-  /** The version whose proposal read listed the run; an integration run names its own. */
-  version: number;
+  /** The version whose proposal read listed the run; an integration run names its own. Null for a run read alone that names no version: the run of main's direct change, or a proposal-stage run on the screen of one check run. */
+  version: number | null;
+}
+
+function isDirect(run: CheckRun): boolean {
+  return run.purpose === "integrate_direct";
 }
 
 function runNumber(id: string): number {
@@ -30,16 +34,26 @@ export function allRuns(
   );
 }
 
-/** `v4 proposal checks`, `v4 integration checks on r52`, or `batch rb-2 integration checks on r52`. A batch's run checked every member together and is stored on the last of them, so on another member's page its version would name the wrong proposal. */
+/** `v4 proposal checks`, `v4 integration checks on r52`, `batch rb-2 integration checks on r52`, or `direct change integration checks on r52`; a run without a version reads `proposal checks` or `integration checks on r52`. A batch's run checked every member together and is stored on the last of them, so on another member's page its version would name the wrong proposal. */
 export function runTitle(item: RunItem): string {
-  if (item.run.stage !== "integration") {
-    return `v${String(item.version)} proposal checks`;
+  if (isDirect(item.run)) {
+    return `direct change integration checks on ${item.run.base}`;
   }
-  const who =
-    item.run.batch === null
-      ? `v${String(item.version)}`
-      : `batch ${item.run.batch}`;
-  return `${who} integration checks on ${item.run.base}`;
+  const version = item.version === null ? null : `v${String(item.version)}`;
+  if (item.run.stage !== "integration") {
+    return version === null ? "proposal checks" : `${version} proposal checks`;
+  }
+  const who = item.run.batch === null ? version : `batch ${item.run.batch}`;
+  const on = `integration checks on ${item.run.base}`;
+  return who === null ? on : `${who} ${on}`;
+}
+
+/** `run cr-4 on v4, base r52` beside a step's outcome; a run without a version, such as the run of a direct change, reads `run cr-4, base r52`. */
+export function runDetail(item: RunItem): string {
+  const { id, base } = item.run;
+  return item.version === null
+    ? `run ${id}, base ${base}`
+    : `run ${id} on v${String(item.version)}, base ${base}`;
 }
 
 export interface StepRef {

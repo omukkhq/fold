@@ -26,6 +26,7 @@ import { Route as PSlugBatchesIdRouteImport } from './routes/p.$slug.batches.$id
 import { Route as PSlugPlansNameRouteImport } from './routes/p.$slug.plans.$name'
 import { Route as PSlugProposalsIdRouteImport } from './routes/p.$slug.proposals_.$id'
 import { Route as PSlugRequestsIdRouteImport } from './routes/p.$slug.requests_.$id'
+import { Route as PSlugRunsIdRouteImport } from './routes/p.$slug.runs.$id'
 import { Route as PSlugTTaskRouteImport } from './routes/p.$slug.t.$task'
 import { Route as PSlugTNewRouteImport } from './routes/p.$slug.t.new'
 
@@ -114,6 +115,11 @@ const PSlugRequestsIdRoute = PSlugRequestsIdRouteImport.update({
   path: '/requests/$id',
   getParentRoute: () => PSlugRoute,
 } as any)
+const PSlugRunsIdRoute = PSlugRunsIdRouteImport.update({
+  id: '/runs/$id',
+  path: '/runs/$id',
+  getParentRoute: () => PSlugRoute,
+} as any)
 const PSlugTTaskRoute = PSlugTTaskRouteImport.update({
   id: '/t/$task',
   path: '/t/$task',
@@ -143,6 +149,7 @@ export interface FileRoutesByFullPath {
   '/p/$slug/plans/$name': typeof PSlugPlansNameRoute
   '/p/$slug/proposals/$id': typeof PSlugProposalsIdRoute
   '/p/$slug/requests/$id': typeof PSlugRequestsIdRoute
+  '/p/$slug/runs/$id': typeof PSlugRunsIdRoute
   '/p/$slug/t/$task': typeof PSlugTTaskRoute
   '/p/$slug/t/new': typeof PSlugTNewRoute
 }
@@ -164,6 +171,7 @@ export interface FileRoutesByTo {
   '/p/$slug/plans/$name': typeof PSlugPlansNameRoute
   '/p/$slug/proposals/$id': typeof PSlugProposalsIdRoute
   '/p/$slug/requests/$id': typeof PSlugRequestsIdRoute
+  '/p/$slug/runs/$id': typeof PSlugRunsIdRoute
   '/p/$slug/t/$task': typeof PSlugTTaskRoute
   '/p/$slug/t/new': typeof PSlugTNewRoute
 }
@@ -186,6 +194,7 @@ export interface FileRoutesById {
   '/p/$slug/plans/$name': typeof PSlugPlansNameRoute
   '/p/$slug/proposals_/$id': typeof PSlugProposalsIdRoute
   '/p/$slug/requests_/$id': typeof PSlugRequestsIdRoute
+  '/p/$slug/runs/$id': typeof PSlugRunsIdRoute
   '/p/$slug/t/$task': typeof PSlugTTaskRoute
   '/p/$slug/t/new': typeof PSlugTNewRoute
 }
@@ -209,6 +218,7 @@ export interface FileRouteTypes {
     | '/p/$slug/plans/$name'
     | '/p/$slug/proposals/$id'
     | '/p/$slug/requests/$id'
+    | '/p/$slug/runs/$id'
     | '/p/$slug/t/$task'
     | '/p/$slug/t/new'
   fileRoutesByTo: FileRoutesByTo
@@ -230,6 +240,7 @@ export interface FileRouteTypes {
     | '/p/$slug/plans/$name'
     | '/p/$slug/proposals/$id'
     | '/p/$slug/requests/$id'
+    | '/p/$slug/runs/$id'
     | '/p/$slug/t/$task'
     | '/p/$slug/t/new'
   id:
@@ -251,6 +262,7 @@ export interface FileRouteTypes {
     | '/p/$slug/plans/$name'
     | '/p/$slug/proposals_/$id'
     | '/p/$slug/requests_/$id'
+    | '/p/$slug/runs/$id'
     | '/p/$slug/t/$task'
     | '/p/$slug/t/new'
   fileRoutesById: FileRoutesById
@@ -383,6 +395,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PSlugRequestsIdRouteImport
       parentRoute: typeof PSlugRoute
     }
+    '/p/$slug/runs/$id': {
+      id: '/p/$slug/runs/$id'
+      path: '/runs/$id'
+      fullPath: '/p/$slug/runs/$id'
+      preLoaderRoute: typeof PSlugRunsIdRouteImport
+      parentRoute: typeof PSlugRoute
+    }
     '/p/$slug/t/$task': {
       id: '/p/$slug/t/$task'
       path: '/t/$task'
@@ -414,6 +433,7 @@ interface PSlugRouteChildren {
   PSlugPlansNameRoute: typeof PSlugPlansNameRoute
   PSlugProposalsIdRoute: typeof PSlugProposalsIdRoute
   PSlugRequestsIdRoute: typeof PSlugRequestsIdRoute
+  PSlugRunsIdRoute: typeof PSlugRunsIdRoute
   PSlugTTaskRoute: typeof PSlugTTaskRoute
   PSlugTNewRoute: typeof PSlugTNewRoute
 }
@@ -432,6 +452,7 @@ const PSlugRouteChildren: PSlugRouteChildren = {
   PSlugPlansNameRoute: PSlugPlansNameRoute,
   PSlugProposalsIdRoute: PSlugProposalsIdRoute,
   PSlugRequestsIdRoute: PSlugRequestsIdRoute,
+  PSlugRunsIdRoute: PSlugRunsIdRoute,
   PSlugTTaskRoute: PSlugTTaskRoute,
   PSlugTNewRoute: PSlugTNewRoute,
 }

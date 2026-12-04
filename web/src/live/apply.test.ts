@@ -1066,6 +1066,25 @@ describe("invalidation rules", () => {
     expect(hit(keys.proposals(slug))).toBe(false);
   });
 
+  it("refreshes the waiting-changes group when a direct integration's check run starts or ends, and for no other purpose", () => {
+    for (const type of ["checks.started", "checks.finished"]) {
+      invalidated = [];
+      applyEvent(
+        client,
+        slug,
+        ev(type, { data: { run: "cr-5", purpose: "integrate_direct" } }),
+      );
+      expect(hit(keys.waitingChanges(slug)), type).toBe(true);
+      invalidated = [];
+      applyEvent(
+        client,
+        slug,
+        ev(type, { task: "T-2", data: { run: "cr-6", purpose: "integrate" } }),
+      );
+      expect(hit(keys.waitingChanges(slug)), type).toBe(false);
+    }
+  });
+
   it("refreshes the agents and the workers, whose workspaces name the run that goes, when a check run starts or ends", () => {
     for (const type of ["checks.started", "checks.finished"]) {
       invalidated = [];

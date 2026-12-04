@@ -1,9 +1,10 @@
 import { projectPath } from "@/routes/paths";
 
-/** What a not-found inside an open project names: an item by its id, a plan by its name, or a page the project does not have. */
+/** What a not-found inside an open project names: an item by its id, a plan by its name, a check run by its id, or a page the project does not have. */
 export type Missing =
   | { kind: "task" | "proposal" | "request" | "batch"; id: string }
   | { kind: "plan"; name: string }
+  | { kind: "checkrun"; id: string }
   | { kind: "comparison" }
   | { kind: "page" };
 
@@ -22,7 +23,7 @@ const KINDS = {
   batch: { title: "Batch", noun: "review batch", list: "proposals" },
 } as const;
 
-/** The not-found state inside an open project, for a malformed id and for an id or a name the daemon does not have alike. Each item leads back to the list where it is found; a task, a plan and a page lead back to the board. */
+/** The not-found state inside an open project, for a malformed id and for an id or a name the daemon does not have alike. Each item leads back to the list where it is found; a task, a check run, a plan and a page lead back to the board. */
 export function missingState(slug: string, missing: Missing): MissingState {
   if (missing.kind === "page") {
     return {
@@ -36,6 +37,14 @@ export function missingState(slug: string, missing: Missing): MissingState {
     return {
       title: "Comparison not found",
       text: "This project lacks a state that this comparison names, such as a changeset, a checkpoint, a revision or a workspace. The id may be mistyped, or the link may come from another project. Open the board to continue.",
+      href: projectPath(slug, "board"),
+      linkText: "Back to board",
+    };
+  }
+  if (missing.kind === "checkrun") {
+    return {
+      title: `Check run ${missing.id} not found`,
+      text: "This project has no check run with this id. The id may be mistyped, or the link may come from another project. Open the board to continue.",
       href: projectPath(slug, "board"),
       linkText: "Back to board",
     };

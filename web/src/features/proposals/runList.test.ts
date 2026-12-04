@@ -7,6 +7,7 @@ import {
   isErrorLine,
   logLines,
   openingStep,
+  runDetail,
   runSteps,
   runTitle,
   stepMeta,
@@ -57,6 +58,46 @@ describe("allRuns", () => {
       "cr-6",
       "cr-5",
     ]);
+  });
+});
+
+describe("the run of main's direct change", () => {
+  const run = checkRun(91, {
+    stage: "integration",
+    purpose: "integrate_direct",
+    version: null,
+    base: "r9",
+  });
+
+  it("is titled by the direct change and carries no version in its detail", () => {
+    expect(runTitle({ run, version: null })).toBe(
+      "direct change integration checks on r9",
+    );
+    expect(runDetail({ run, version: null })).toBe("run cr-91, base r9");
+  });
+
+  it("names the version of every other run in its detail", () => {
+    expect(runDetail({ run: checkRun(92), version: 3 })).toBe(
+      "run cr-92 on v3, base r7",
+    );
+  });
+});
+
+describe("a run read alone that names no version", () => {
+  it("names no version in its title or its detail", () => {
+    const proposal = checkRun(93, { base: "r9" });
+    expect(runTitle({ run: proposal, version: null })).toBe("proposal checks");
+    expect(runDetail({ run: proposal, version: null })).toBe(
+      "run cr-93, base r9",
+    );
+    const integration = checkRun(94, {
+      stage: "integration",
+      purpose: "integrate",
+      base: "r9",
+    });
+    expect(runTitle({ run: integration, version: null })).toBe(
+      "integration checks on r9",
+    );
   });
 });
 

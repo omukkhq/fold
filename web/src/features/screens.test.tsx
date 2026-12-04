@@ -907,6 +907,7 @@ describe("Repository screen", () => {
               task: null,
               task_title: null,
               checkpoint: null,
+              direct_integration: null,
               changesets: [
                 { id: "C-41", created_at: at, message: "Fix the README\nBody" },
               ],
@@ -919,6 +920,7 @@ describe("Repository screen", () => {
               state: "active",
               task: "T-12",
               task_title: "Add the board filter",
+              direct_integration: null,
               checkpoint: {
                 id: "ck-88",
                 automatic: true,
@@ -964,6 +966,49 @@ describe("Repository screen", () => {
     expect(await within(group).findByText("NOTES.md")).toBeTruthy();
     await userEvent.click(within(group).getByRole("link", { name: /C-41/ }));
     expect(await screen.findByText("Diff")).toBeTruthy();
+  });
+
+  it("shows main's direct change without gold while its checks fail, with a link to the check run", async () => {
+    const at = REVISIONS[0]?.created_at ?? 0;
+    extraRoutes = {
+      "GET /api/v1/projects/demo/waiting-changes": {
+        body: {
+          workspaces: [
+            {
+              id: "ws-1",
+              base: "r5",
+              kind: "main",
+              owner: "main",
+              state: "active",
+              task: null,
+              task_title: null,
+              checkpoint: null,
+              direct_integration: {
+                state: "failed",
+                reason: "checks_failed",
+                check_run: "cr-6",
+              },
+              changesets: [
+                { id: "C-41", created_at: at, message: "Fix the README" },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    renderRepository();
+    await openHistory();
+    const group = await screen.findByRole("region", {
+      name: "Not in main yet",
+    });
+    expect(within(group).getByText("checks failed")).toBeTruthy();
+    expect(within(group).queryByText("waits for the user's OK")).toBeNull();
+    expect(group.textContent).toContain("waits for the main agent");
+    expect(
+      within(group)
+        .getByRole("link", { name: "Check run cr-6" })
+        .getAttribute("href"),
+    ).toBe("/p/demo/runs/cr-6");
   });
 
   it("says when the work not in main yet could not load", async () => {

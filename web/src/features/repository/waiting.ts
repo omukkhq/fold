@@ -2,6 +2,7 @@ import type { WaitingWorkspace } from "@/api/workspaces";
 import { formatAsOfMinute } from "@/format/time";
 import { idHref } from "@/routes/paths";
 import { actorSegment, seg, type Segments } from "@/people/segments";
+import { directIntegrationText } from "./directIntegration";
 
 /** One row of the "Not in main yet" group: an id that opens its page, a title and what it is. */
 export interface WaitingRow {
@@ -11,11 +12,13 @@ export interface WaitingRow {
   detail: Segments;
 }
 
-/** A workspace's rows: the head row names the workspace, or main's direct change; `warn` marks the direct change, which waits for the user's OK. */
+/** A workspace's rows: the head row names the workspace, or main's direct change. `warn` marks the direct change that waits for the user's OK; `chip` is its label and `run` the check run of its integration, which only main's direct change has. */
 export interface WaitingEntry {
   key: string;
   head: WaitingRow;
   warn: boolean;
+  chip: string | null;
+  run: { id: string; href: string } | null;
   /** The newest checkpoint, then the recorded changesets newest first. */
   rows: WaitingRow[];
 }
@@ -39,15 +42,25 @@ function mainEntry(
   if (change === undefined) return null;
   const by: Segments =
     workspace.owner === null ? [] : seg` by ${actorSegment(workspace.owner)}`;
+  const text = directIntegrationText(workspace.direct_integration);
+  const status: Segments = text.status === null ? [] : seg`, ${text.status}`;
   return {
     key: workspace.id,
     head: {
       id: change.id,
       href: idHref(slug, "changeset", change.id),
       title: changesetTitle(change.message, change.id),
-      detail: seg`a direct change on main${by}, not submitted yet · recorded ${formatAsOfMinute(now, change.created_at)}`,
+      detail: seg`a direct change on main${by}${status} · recorded ${formatAsOfMinute(now, change.created_at)}`,
     },
-    warn: true,
+    warn: text.warn,
+    chip: text.chip,
+    run:
+      text.checkRun === null
+        ? null
+        : {
+            id: text.checkRun,
+            href: idHref(slug, "checkrun", text.checkRun),
+          },
     rows: [],
   };
 }
@@ -98,6 +111,8 @@ function taskEntry(
       detail: workspaceDetail(workspace),
     },
     warn: false,
+    chip: null,
+    run: null,
     rows: [
       ...checkpointRows,
       ...workspace.changesets.map((change) => ({

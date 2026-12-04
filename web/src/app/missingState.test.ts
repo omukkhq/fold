@@ -11,6 +11,15 @@ describe("missingState", () => {
     });
   });
 
+  it("names a missing check run by its id and leads back to the board", () => {
+    expect(missingState("demo", { kind: "checkrun", id: "cr-9" })).toEqual({
+      title: "Check run cr-9 not found",
+      text: expect.stringContaining("no check run with this id") as string,
+      href: "/p/demo/board",
+      linkText: "Back to board",
+    });
+  });
+
   it("names a missing plan by its name and leads back to the board", () => {
     expect(missingState("demo", { kind: "plan", name: "billing-v9" })).toEqual({
       title: "Plan billing-v9 not found",

@@ -23,10 +23,12 @@ const DETAIL = "col-start-2 text-13 leading-normal text-text-2 tabular-nums";
 function RowLink({
   row,
   nested,
+  chip = null,
   warn = false,
 }: {
   row: WaitingRow;
   nested: boolean;
+  chip?: string | null;
   warn?: boolean;
 }) {
   return (
@@ -53,7 +55,9 @@ function RowLink({
         )}
       >
         <span className="min-w-0 truncate">{row.title}</span>
-        {warn ? <Chip tone="warn">waits for the user&apos;s OK</Chip> : null}
+        {chip === null ? null : (
+          <Chip tone={warn ? "warn" : "neutral"}>{chip}</Chip>
+        )}
       </span>
       <span className={cn(DETAIL, "mt-3")}>
         ↳ <ActorText segments={row.detail} />
@@ -65,7 +69,23 @@ function RowLink({
 function Entry({ entry }: { entry: WaitingEntry }) {
   return (
     <li className="flex flex-col">
-      <RowLink row={entry.head} nested={false} warn={entry.warn} />
+      <RowLink
+        row={entry.head}
+        nested={false}
+        chip={entry.chip}
+        warn={entry.warn}
+      />
+      {entry.run === null ? null : (
+        <HrefLink
+          href={entry.run.href}
+          className={cn(
+            "mb-4 ml-10 w-fit rounded-s py-3 pr-6 pl-24 text-13 text-text-2 hover:text-text",
+            focusRing,
+          )}
+        >
+          Check run {entry.run.id}
+        </HrefLink>
+      )}
       {entry.rows.map((row) => (
         <RowLink key={row.id} row={row} nested />
       ))}
@@ -112,7 +132,7 @@ function FolderEntry({
   );
 }
 
-/** The "Not in main yet" group above main's revisions: main's direct change that waits for the user's OK, each live task workspace with its newest checkpoint and changesets, and the project folder's unrecorded files. It shows nothing while it loads and when nothing waits. */
+/** The "Not in main yet" group above main's revisions: main's direct change with the state of its integration, each live task workspace with its newest checkpoint and changesets, and the project folder's unrecorded files. It shows nothing while it loads and when nothing waits. */
 export function WaitingChanges({ slug, now }: { slug: string; now: number }) {
   const headingId = useId();
   const waiting = useQuery(waitingChangesQuery(slug));
