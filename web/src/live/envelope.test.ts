@@ -139,6 +139,18 @@ describe("isEventEnvelope", () => {
     }
   });
 
+  it("accepts a needs_you_changed frame and refuses a malformed one", () => {
+    expect(
+      isEventEnvelope({ kind: "needs_you_changed", project: "demo" }),
+    ).toBe(true);
+    for (const bad of [
+      { kind: "needs_you_changed" },
+      { kind: "needs_you_changed", project: 1 },
+    ]) {
+      expect(isEventEnvelope(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
   it("accepts a checks_output frame and refuses a malformed one", () => {
     const output = {
       kind: "checks_output",

@@ -654,6 +654,15 @@ describe("patch rules", () => {
     expect(invalidated).toEqual([JSON.stringify(keys.waitingChanges(slug))]);
   });
 
+  it("refetches only the project's Needs you for a needs_you_changed frame", () => {
+    applyEvent(
+      client,
+      slug,
+      guarded({ kind: "needs_you_changed", project: slug }),
+    );
+    expect(invalidated).toEqual([JSON.stringify(keys.needsYou(slug))]);
+  });
+
   it("refetches the agents and the workers when a worker's turn starts or ends", () => {
     for (const step of ["init", "result", "result_error"]) {
       invalidated = [];

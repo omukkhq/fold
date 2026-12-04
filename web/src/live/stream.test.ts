@@ -87,6 +87,9 @@ const queued = () =>
     kind: "direct_change_queue_changed",
     changeset: "C-40",
   })}\n\n`;
+/** A `needs_you_changed` frame is live as well. */
+const waited = () =>
+  `data: ${JSON.stringify({ kind: "needs_you_changed", project: "demo" })}\n\n`;
 const snap = (seq: number) =>
   `data: ${JSON.stringify({ kind: "snapshot", seq, workspaces: [] })}\n\n`;
 const label = (e: EventEnvelope) => {
@@ -485,6 +488,24 @@ describe("startStream", () => {
       "queued C-40",
       "event 5",
       "queued C-40",
+    ]);
+    h.pipes[0]?.end();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.cursors).toEqual([null, 5]);
+    h.handle.stop();
+  });
+
+  it("delivers a needs_you_changed frame without moving the cursor", async () => {
+    const h = harness();
+    await vi.advanceTimersByTimeAsync(0);
+    h.pipes[0]?.push(frame(4) + waited() + frame(5) + waited());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.log).toEqual([
+      "open",
+      "event 4",
+      "needs you demo",
+      "event 5",
+      "needs you demo",
     ]);
     h.pipes[0]?.end();
     await vi.advanceTimersByTimeAsync(1000);

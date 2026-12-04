@@ -845,7 +845,9 @@ export function applyEvent(
     });
     return;
   }
+  // An item that appears only because time passed has no stored event to refresh Needs you.
   if (event.kind === "needs_you_changed") {
+    void queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) });
     return;
   }
   const durable: DurableEvent = {
