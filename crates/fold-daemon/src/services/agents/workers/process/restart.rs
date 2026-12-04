@@ -14,11 +14,12 @@ use fold_store::agents::{self, WorkerProcessRow};
 use fold_store::reviews::{self, ProposalRow, ProposalState};
 use fold_store::tasks::LabelRow;
 use fold_store::tasks::requests;
-use fold_store::{StoreError, messages, tasks};
+use fold_store::{StoreError, tasks};
 
 use super::{Supervisor, lock, resume, reviewer_batch};
 use crate::services::agents::AgentError;
 use crate::services::agents::workers::code_of;
+use crate::services::messages::unread_needing_turn;
 use crate::services::projects::load_config;
 
 /// The turn a worker that was working gets after a daemon restart resumed its session.
@@ -399,7 +400,7 @@ impl Supervisor {
             .collect();
         waiting.reverse();
         let unread = match unread {
-            Some(agent_id) => messages::unread_count(&mut *conn, agent_id).await?,
+            Some(agent_id) => unread_needing_turn(&mut conn, agent_id).await?,
             None => 0,
         };
         Ok(main_catch_up_turn(&MainCatchUp {

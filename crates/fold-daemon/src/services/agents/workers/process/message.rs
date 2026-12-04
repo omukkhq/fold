@@ -18,7 +18,9 @@ use super::{Input, Supervisor, lock};
 use crate::services::agents::AgentError;
 use crate::services::agents::workers::{code_of, is_limit_refusal, is_paused_refusal};
 use crate::services::events::EventBuffer;
-use crate::services::messages::{forward_in_tx, record_pushed, unshown_without_owed_work};
+use crate::services::messages::{
+    forward_in_tx, record_pushed, undelivered_needing_turn, unshown_without_owed_work,
+};
 use crate::services::projects::load_config;
 
 /// The failure reason of a worker whose session a start for a message found gone.
@@ -354,7 +356,7 @@ impl Supervisor {
         if self.inner.push.holds_owed_work(agent) {
             return Ok(unshown_without_owed_work(&self.inner.store, agent).await? == 0);
         }
-        if messages::undelivered_count(read, agent).await? > 0 {
+        if undelivered_needing_turn(&self.inner.store, agent).await? > 0 {
             return Ok(false);
         }
         let waiting = match row.role {

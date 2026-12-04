@@ -84,7 +84,9 @@ pub(crate) use waits::read_candidates;
 pub use waits::{
     ApprovedProposal, FOLD, HUMANS, WaitCandidates, WaitKind, WaitsFor, integration_wait,
 };
-pub use watches::{MAX_WATCHED, TaskWatches, WatchView, follow_task_watches};
+pub use watches::{
+    EACH_AT_MOST, MAX_WATCHED, TaskWatches, WatchNotify, WatchView, follow_task_watches,
+};
 
 /// Refusals carry a stable code; anything else is a database failure.
 #[derive(Debug, Error)]

@@ -35,7 +35,8 @@ pub(crate) use forward::{
 };
 pub use inbox::{Acknowledged, InboxItem, StopCarry, unread_count};
 pub(crate) use inbox::{
-    carry_for_push, is_owed_work_note, record_pushed, unshown_without_owed_work,
+    carry_for_push, is_owed_work_note, record_pushed, undelivered_needing_turn,
+    unread_needing_turn, unshown_without_owed_work,
 };
 pub use threads::{
     DEFAULT_THREAD_LIMIT, Feedback, MAX_THREAD_LIMIT, ThreadPage, ThreadQuery, ThreadView,
@@ -761,6 +762,30 @@ pub(crate) async fn send_from_fold_in_tx(
     body: &MessageBody,
     now: Timestamp,
 ) -> Result<MessageView, MessageError> {
+    write_from_fold(tx, buffer, recipients, links, body, false, now).await
+}
+
+/// [`send_from_fold_in_tx`] for a message marked `no_reply`, which reaches a main agent in its digest of notices that need no action and any other recipient as any message.
+pub(crate) async fn send_no_reply_from_fold_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    recipients: Vec<Recipient>,
+    links: (impl Into<Option<TaskId>>, Option<ProposalId>),
+    body: &MessageBody,
+    now: Timestamp,
+) -> Result<MessageView, MessageError> {
+    write_from_fold(tx, buffer, recipients, links, body, true, now).await
+}
+
+async fn write_from_fold(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    recipients: Vec<Recipient>,
+    links: (impl Into<Option<TaskId>>, Option<ProposalId>),
+    body: &MessageBody,
+    no_reply: bool,
+    now: Timestamp,
+) -> Result<MessageView, MessageError> {
     let draft = Draft {
         actor: &Actor::System,
         sender: &Sender::Fold,
@@ -773,7 +798,7 @@ pub(crate) async fn send_from_fold_in_tx(
         choices: None,
         questions: None,
         asks_human: false,
-        no_reply: false,
+        no_reply,
         lines: None,
         answers: None,
         recipients,

@@ -556,7 +556,7 @@ pub struct OwedMessage {
     pub sender: Sender,
 }
 
-/// Every [`OwedMessage`] in message number order, of `agent` alone when it is given. Only rows addressed to the agent by name count, also those to a row named `agent/name` that a project still holds, so a message to a tag or to every agent starts no stopped worker, and fold's own messages never do. An agent with a connected session, or with a session opened since its process stopped, such as one a person runs in a terminal of their own, is left out: that session takes the message, and a second process must not run beside it.
+/// Every [`OwedMessage`] in message number order, of `agent` alone when it is given. Only rows addressed to the agent by name count, also those to a row named `agent/name` that a project still holds, so a message to a tag or to every agent starts no stopped worker, and fold's own messages never do. A message marked `no_reply` to an agent with the `main` tag is not owed work: the main agent reads it in its digest of notices that need no action, and it stays unread until the main agent reads its inbox. An agent with a connected session, or with a session opened since its process stopped, such as one a person runs in a terminal of their own, is left out: that session takes the message, and a second process must not run beside it.
 pub async fn owed_to_stopped(
     executor: impl SqliteExecutor<'_>,
     agent: Option<&AgentName>,
@@ -577,6 +577,9 @@ pub async fn owed_to_stopped(
              AND r.addressed_as IN ('agent', 'worker') AND m.sender_kind <> 'fold'
              AND r.delivered_at IS NULL AND r.acked_at IS NULL AND r.pushed_at IS NULL
              AND r.forwarded_at IS NULL
+             AND NOT (m.no_reply = 1 AND EXISTS (
+                 SELECT 1 FROM agent_tags t WHERE t.agent_id = g.id AND t.tag = 'main'
+             ))
              AND NOT EXISTS (
                  SELECT 1 FROM sessions s
                  WHERE s.agent_id = g.id AND (s.ended_at IS NULL OR s.started_at > p.stopped_at)

@@ -22,7 +22,8 @@ use super::{full_detail, parse};
 use crate::services::agents::{AgentService, SessionContext};
 use crate::services::tasks::{
     ChecklistItemPatch, ClaimView, Claimed, CreateTask, DecisionFilter, DetailEdge, ItemContent,
-    LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchView, item_content,
+    LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchNotify, WatchView,
+    item_content,
 };
 use crate::services::tasks::{PlanContent, PublishMode, Published, problem_json};
 
@@ -138,6 +139,20 @@ pub struct CreateTaskInput {
 pub struct WatchTasksInput {
     /// The tasks to watch, such as ["T-12", "T-13"]: 1 to 100, each an existing task. A task named twice is watched once.
     pub tasks: Vec<String>,
+    /// How fold tells you that a watched task is Done: each or last. Leave it out for last when you name more than 3 tasks, else each. The last message, when every watched task is Done, comes either way. A task you watch already takes the notify of this call.
+    #[serde(default)]
+    pub notify: Option<WatchNotifyInput>,
+}
+
+/// How `watch_tasks` tells each Done task.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum WatchNotifyInput {
+    /// One message for each Done task.
+    Each,
+    /// No message for each Done task that starts a turn: the main agent gets each in its digest of notices that need no action, and every other agent gets none, only the last message.
+    Last,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -498,7 +513,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             WATCH_TASKS,
-            "Watch tasks without blocking your turn: fold sends you one message when each watched task is Done, and a last message when every one is, and the watch then ends. A task that is Done already is reported at once. A second call adds its tasks to your watch. Refused with task_not_found for an unknown task, with task_closed for an archived task that is not Done, and with invalid_request for more than 100 watched tasks. A watched task that is archived or deleted later leaves the watch without a message, and a watch whose last tasks leave that way ends without a last message. The watch lives in the daemon's memory: a restart of the daemon ends it, so call watch_tasks again after one.",
+            "Watch tasks without blocking your turn: with notify each, fold sends you one message when each watched task is Done; with notify last, it sends no such message that starts a turn (the main agent gets each in its digest, any other agent none). Without notify, a call that names more than 3 tasks watches them with last, else with each. Either way a last message comes when every watched task is Done, and the watch then ends. A task that is Done already is reported at once. A second call adds its tasks to your watch; each task keeps the notify of the last call that named it. Refused with task_not_found for an unknown task, with task_closed for an archived task that is not Done, and with invalid_request for more than 100 watched tasks. A watched task that is archived or deleted later leaves the watch without a message, and a watch whose last tasks leave that way ends without a last message. The watch lives in the daemon's memory: a restart of the daemon ends it, so call watch_tasks again after one.",
             schema_for_type::<WatchTasksInput>(),
         ),
         Tool::new(
@@ -1414,7 +1429,14 @@ async fn watch_tasks(
     let input: WatchTasksInput = parse(arguments)?;
     let view = server
         .tasks
-        .watch_tasks(actor, &task_ids(&input.tasks)?)
+        .watch_tasks(
+            actor,
+            &task_ids(&input.tasks)?,
+            input.notify.map(|notify| match notify {
+                WatchNotifyInput::Each => WatchNotify::Each,
+                WatchNotifyInput::Last => WatchNotify::Last,
+            }),
+        )
         .await
         .map_err(from_task)?;
     Ok(watch_json(&view))

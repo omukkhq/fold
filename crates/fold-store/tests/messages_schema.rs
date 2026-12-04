@@ -697,3 +697,36 @@ async fn a_set_keeps_its_questions_and_a_reply_that_answers_one_set_leaves_the_o
         assert_append_only(store, table).await;
     }
 }
+
+#[tokio::test]
+async fn a_no_reply_message_is_owed_to_a_stopped_agent_unless_it_holds_the_main_tag() {
+    let (_dir, _paths, store) = open().await;
+    for sql in [
+        "INSERT INTO agents (id, name, created_at) VALUES (1, 'main', 0), (2, 'review-lead', 0), (3, 'backend', 0)",
+        "INSERT INTO agent_tags (agent_id, tag, created_at) VALUES (1, 'main', 0)",
+        "INSERT INTO workers (id, agent_id, name, created_at) VALUES (1, 1, 'main', 0), (2, 2, 'review-lead', 0), (3, 3, 'backend', 0)",
+        "INSERT INTO worker_processes (agent_id, role, session_id, state, started_by, started_at, stopped_at) VALUES
+         (1, 'main', '00000000-0000-4000-9000-000000000001', 'stopped', 'main', 0, 1),
+         (2, 'review_lead', '00000000-0000-4000-9000-000000000002', 'stopped', 'main', 0, 1)",
+        "INSERT INTO messages (id, number, thread_id, sender_kind, sender_worker_id, body, no_reply, created_at) VALUES
+         (1, 1, 1, 'worker', 3, 'noted', 1, 2), (2, 2, 2, 'worker', 3, 'which checks?', 0, 3),
+         (3, 3, 3, 'worker', 3, 'noted', 1, 4)",
+        "INSERT INTO message_recipients (message_id, worker_id, addressed_as) VALUES (1, 1, 'agent'), (2, 1, 'agent'), (3, 2, 'agent')",
+    ] {
+        exec(&store, sql).await.unwrap();
+    }
+    let owed: Vec<(String, String)> = fold_store::messages::owed_to_stopped(store.read(), None)
+        .await
+        .unwrap()
+        .iter()
+        .map(|owed| (owed.agent.to_string(), owed.message.to_string()))
+        .collect();
+    assert_eq!(
+        owed,
+        [
+            ("main".to_owned(), "m-2".to_owned()),
+            ("review-lead".to_owned(), "m-3".to_owned()),
+        ],
+        "the no_reply m-1 waits in the main agent's digest, the plain m-2 is owed to the main agent and the no_reply m-3 to the review lead"
+    );
+}
