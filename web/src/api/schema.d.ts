@@ -3096,7 +3096,7 @@ export interface components {
         /** @description One side of a comparison as the daemon resolved its reference. */
         ComparedState: {
             /**
-             * @description The base revision of a workspace; null for every other kind.
+             * @description The base revision fold recorded for a workspace, a changeset or a checkpoint; null for every other kind, and for a checkpoint made before checkpoints recorded one.
              * @example r7
              */
             base: string | null;
@@ -9941,8 +9941,8 @@ export interface operations {
     get_diff: {
         parameters: {
             query: {
-                /** @description The old side: a revision `r17`, a changeset `C-40`, a checkpoint `ck-88` or the working files of a workspace `ws-9`. */
-                from: string;
+                /** @description The old side: a revision `r17`, a changeset `C-40`, a checkpoint `ck-88` or the working files of a workspace `ws-9`. Left out, a `to` that is a changeset or a checkpoint is compared with the base revision fold recorded for it; any other `to` needs `from`. */
+                from?: string;
                 /** @description The new side, in the same forms as `from`. A workspace is compared as its working files. */
                 to: string;
                 /** @description One changed file, such as `src/lib.rs`: its new path for a rename, its old path for a deletion. With it the answer holds that file's hunks; without it, the list of changed files. */
@@ -9966,7 +9966,7 @@ export interface operations {
                     "application/json": components["schemas"]["DiffView"];
                 };
             };
-            /** @description A reference or the path is not valid (`invalid_state_ref`, `invalid_path`) */
+            /** @description A reference or the path is not valid (`invalid_state_ref`, `invalid_path`), or `invalid_request` with `details.reason` `from_required` (`from` left out and `to` is a revision or a workspace) or `no_recorded_base` (`from` left out and `to` is a checkpoint without a recorded base) */
             400: {
                 headers: {
                     [name: string]: unknown;

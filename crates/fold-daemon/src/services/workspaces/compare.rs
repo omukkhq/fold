@@ -109,7 +109,7 @@ pub struct StateSummary {
     pub kind: StateKind,
     /// The public id, such as `r7`, `C-18`, `ck-31` or `ws-7`.
     pub label: String,
-    /// The base revision of a workspace; `None` for every other kind.
+    /// The base revision fold recorded for a changeset, a checkpoint or a workspace; `None` for every other kind, and for a checkpoint made before checkpoints recorded one.
     pub base: Option<RevisionId>,
     /// The task a changeset or a workspace belongs to.
     pub task: Option<TaskId>,
@@ -339,6 +339,21 @@ impl WorkspaceService {
         })
     }
 
+    /// The side to compare `to` with when the caller names none: the base revision fold recorded for a changeset or a checkpoint. An unknown number is `not_found`, as when the caller names both sides. Any other kind is `invalid_request` with reason `from_required`, and a checkpoint made before checkpoints recorded a base is `invalid_request` with reason `no_recorded_base`.
+    pub async fn recorded_base(&self, to: StateRef) -> Result<StateRef, WorkspaceError> {
+        let base = match to {
+            StateRef::Changeset(id) => changeset(&self.store, id).await?.base_revision,
+            StateRef::Checkpoint(id) => checkpoint(&self.store, id)
+                .await?
+                .base
+                .ok_or_else(|| no_recorded_base(id))?,
+            StateRef::Revision(_) | StateRef::Workspace(_) | StateRef::Tree(_) => {
+                return Err(from_required(to).into());
+            }
+        };
+        Ok(StateRef::Revision(base))
+    }
+
     /// The files that differ from `from` to `to`, with line counts. A read: it takes no actor and writes nothing.
     pub async fn compare_states(
         &self,
@@ -506,10 +521,12 @@ impl WorkspaceService {
             StateRef::Changeset(id) => {
                 let changeset = changeset(&self.store, id).await?;
                 summary.task = changeset.task;
+                summary.base = Some(changeset.base_revision);
                 Source::Tree(changeset.tree)
             }
             StateRef::Checkpoint(id) => {
                 let checkpoint = checkpoint(&self.store, id).await?;
+                summary.base = checkpoint.base;
                 summary.task = workspace(&self.store, checkpoint.workspace).await?.task;
                 Source::Tree(checkpoint.tree)
             }
@@ -545,6 +562,29 @@ async fn workspace(
                 .with_details([("workspace", json!(id))])
                 .into()
         })
+}
+
+fn from_required(to: StateRef) -> FoldError {
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        format!(
+            "{to} has no recorded base: only a changeset or a checkpoint can be compared without from"
+        ),
+    )
+    .with_details([("reason", json!("from_required")), ("to", json!(to.to_string()))])
+    .with_hint("pass from, such as the revision r17 to compare with")
+}
+
+fn no_recorded_base(id: CheckpointId) -> FoldError {
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        format!("checkpoint {id} was made before fold recorded a base revision for checkpoints"),
+    )
+    .with_details([
+        ("reason", json!("no_recorded_base")),
+        ("checkpoint", json!(id)),
+    ])
+    .with_hint("pass from, such as the revision r17 to compare with")
 }
 
 /// Only an active workspace with its directory has working files. fold removes a closed workspace's directory once it closes, and a missing one has lost it, so comparing either would show every file as deleted.
