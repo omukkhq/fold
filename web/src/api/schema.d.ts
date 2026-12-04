@@ -519,6 +519,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The entries of the Decisions section of every task, archived tasks too. It reads only. */
+        get: operations["list_decisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/diff": {
         parameters: {
             query?: never;
@@ -3398,6 +3415,30 @@ export interface components {
             started_by: components["schemas"]["DaemonStartedBy"];
             /** @description The fold version the daemon runs, such as `0.3.0`. */
             version: string;
+        };
+        DecisionEntry: {
+            by: string;
+            /**
+             * @description The day of the decision as YYYY-MM-DD, UTC.
+             * @example 2026-12-04
+             */
+            date: string;
+            decision: string;
+            /** @description The value the decision replaces; null when the entry names none. */
+            replaces: string | null;
+            source: string;
+        };
+        /** @description One item of a task's Decisions section: `entry` when it has the entry form, else `text` as written. */
+        DecisionItem: {
+            entry: components["schemas"]["DecisionEntry"] | null;
+            /** @example T-12 */
+            task: string;
+            text: string | null;
+            title: string;
+        };
+        /** @description The decisions in task number order, and in section order within a task. */
+        DecisionList: {
+            decisions: components["schemas"]["DecisionItem"][];
         };
         DefineAreaBody: {
             /** @description Claude Code Bash rules, such as `Bash(psql:*)`, that the area's workers may never run; leave it out for none. */
@@ -10143,6 +10184,90 @@ export interface operations {
                 };
             };
             /** @description `task_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_decisions: {
+        parameters: {
+            query?: {
+                /** @description Words that each occur in a listed decision, in any case; every decision when it is left out. */
+                query?: string;
+                /** @description Only the tasks that carry this area's label. */
+                area?: string;
+                /** @description A date as YYYY-MM-DD: leaves out the entries of an earlier date. A line without the entry form has no date and stays. */
+                since?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The decisions in task order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionList"];
+                };
+            };
+            /** @description `invalid_request`: `since` is not a date as YYYY-MM-DD; `invalid_name`: `area` is not an area name */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `area_not_found` or `project_not_found` */
             404: {
                 headers: {
                     [name: string]: unknown;

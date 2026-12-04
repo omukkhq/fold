@@ -143,6 +143,7 @@ mod crash_stash;
 #[cfg(feature = "failpoints")]
 mod crash_workspace_removal;
 mod daemon_shell;
+mod decision_lists;
 mod delete_archive;
 mod deleted_projects;
 #[cfg(feature = "failpoints")]

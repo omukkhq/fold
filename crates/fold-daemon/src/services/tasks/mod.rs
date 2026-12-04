@@ -22,6 +22,7 @@ use crate::services::workspaces::WorkspaceLocks;
 mod attention;
 mod checklists;
 mod claims;
+mod decisions;
 mod dependencies;
 mod drafts;
 mod hold;
@@ -46,6 +47,7 @@ pub(crate) use claims::{
     holder_has_ended, worker_row,
 };
 pub use claims::{ClaimView, Claimed, renew_leases};
+pub use decisions::{DecisionFilter, TaskDecision};
 pub use dependencies::{Edge, add_edge_in_tx};
 pub use drafts::{
     DraftPart, MAX_PLAN_NAME_CHARS, PlanContent, PlanDetail, PlanSummary, PublishMode, Published,

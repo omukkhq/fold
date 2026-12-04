@@ -860,6 +860,7 @@ fn every_task_route_is_declared_with_a_unique_operation() {
         ("/checklist-items/{id}", "delete", "remove_checklist_item"),
         ("/labels", "get", "list_labels"),
         ("/labels", "post", "create_label"),
+        ("/decisions", "get", "list_decisions"),
     ];
     for (path, method, operation) in routes {
         assert_eq!(
@@ -872,6 +873,66 @@ fn every_task_route_is_declared_with_a_unique_operation() {
         kinds,
         &json!(["question", "human_review", "stalled", "stale_claim"])
     );
+}
+
+#[tokio::test]
+async fn the_decision_list_gives_entries_and_text_with_the_task_title() {
+    let fx = Fixture::new().await;
+    let description = "Summary.\n\n**Decisions**\n- 2026-12-04 (UTC): Größe is 80k. By: @ana. Source: #m-2. Replaces: 40k.\n- an old note\n";
+    fx.ok(
+        Method::POST,
+        "/tasks",
+        Some(json!({"title": "Cache", "description": description})),
+    )
+    .await;
+    let list = fx.ok(Method::GET, "/decisions", None).await;
+    assert_eq!(
+        list,
+        json!({"decisions": [
+            {"task": "T-1", "title": "Cache", "text": null, "entry": {"date": "2026-12-04", "decision": "Größe is 80k", "by": "@ana", "source": "#m-2", "replaces": "40k"}},
+            {"task": "T-1", "title": "Cache", "entry": null, "text": "an old note"},
+        ]})
+    );
+    assert_declared("get", "/decisions", StatusCode::OK, &list);
+    let found = fx
+        .ok(
+            Method::GET,
+            "/decisions?query=GR%C3%96SSE%2080K&since=2026-12-04",
+            None,
+        )
+        .await;
+    assert_eq!(found["decisions"], json!([]), "ß does not lower to ss");
+    let found = fx
+        .ok(
+            Method::GET,
+            "/decisions?query=gr%C3%B6%C3%9Fe&since=2026-12-04",
+            None,
+        )
+        .await;
+    assert_eq!(found["decisions"][0]["entry"]["by"], "@ana");
+    assert_eq!(found["decisions"].as_array().unwrap().len(), 1);
+    let empty = fx.ok(Method::GET, "/decisions?query=nothing", None).await;
+    assert_eq!(empty["decisions"], json!([]));
+    for (path, status, code) in [
+        (
+            "/decisions?since=2026-13-01",
+            StatusCode::BAD_REQUEST,
+            codes::INVALID_REQUEST,
+        ),
+        (
+            "/decisions?area=mobile",
+            StatusCode::NOT_FOUND,
+            codes::AREA_NOT_FOUND,
+        ),
+    ] {
+        let (got, body) = fx.send(Method::GET, path, None).await;
+        assert_eq!(
+            (got, body["error"]["code"].as_str()),
+            (status, Some(code)),
+            "{path}: {body}"
+        );
+        assert_declared("get", "/decisions", got, &body);
+    }
 }
 
 /// Registers the agent `backend` and returns its main worker as an actor.

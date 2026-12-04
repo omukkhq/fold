@@ -24,11 +24,13 @@ use crate::daemon::AppState;
 use crate::services::reviews::{IntegrationQueue, QueuedBoard};
 use crate::services::tasks::{self as service, ItemContent};
 
+pub mod decisions;
 pub mod plans;
 pub mod requests;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .merge(decisions::routes())
         .merge(plans::routes())
         .merge(requests::routes())
         .routes(routes!(board))

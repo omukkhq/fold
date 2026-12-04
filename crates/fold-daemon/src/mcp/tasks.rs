@@ -2,6 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
 
+use fold_core::tasks::decisions::DecisionLine;
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask};
 use fold_core::{
     Actor, AreaName, ChecklistItemId, ChecklistName, FoldError, HumanName, IdParseError,
@@ -20,8 +21,8 @@ use super::{FoldServer, FooterCounts, FooterPart, FooterSource, footer};
 use super::{full_detail, parse};
 use crate::services::agents::{AgentService, SessionContext};
 use crate::services::tasks::{
-    ChecklistItemPatch, ClaimView, Claimed, CreateTask, DetailEdge, ItemContent, LabelView,
-    NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchView, item_content,
+    ChecklistItemPatch, ClaimView, Claimed, CreateTask, DecisionFilter, DetailEdge, ItemContent,
+    LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchView, item_content,
 };
 use crate::services::tasks::{PlanContent, PublishMode, Published, problem_json};
 
@@ -30,6 +31,7 @@ pub mod requests;
 pub const GET_TASK_GRAPH: &str = "get_task_graph";
 pub const GET_READY_TASKS: &str = "get_ready_tasks";
 pub const GET_TASK: &str = "get_task";
+pub const LIST_DECISIONS: &str = "list_decisions";
 pub const CREATE_TASK: &str = "create_task";
 pub const CREATE_TASK_PLAN: &str = "create_task_plan";
 pub const PUBLISH_TASK_PLAN: &str = "publish_task_plan";
@@ -93,6 +95,20 @@ pub struct GetTaskInput {
     /// all gives the newest 50 history entries. Leave it out for the newest 5, with history_count, the number of entries all would give.
     #[serde(default)]
     pub history: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ListDecisionsInput {
+    /// Words that each occur in a listed decision, in any case, such as "cache 80k". Leave it out for every decision.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Only the decisions of the tasks of this area, such as web: the tasks that carry its label. Leave it out for every area.
+    #[serde(default)]
+    pub area: Option<String>,
+    /// A date as YYYY-MM-DD: leaves out the entries of an earlier date. A line without the entry form has no date and stays. Leave it out for every date.
+    #[serde(default)]
+    pub since: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -359,6 +375,11 @@ pub fn tools() -> Vec<Tool> {
             GET_TASK,
             "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), and for a no_proposal task its reports and lead checks. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
             schema_for_type::<GetTaskInput>(),
+        ),
+        Tool::new(
+            LIST_DECISIONS,
+            "List the entries of the Decisions section of every task, archived tasks too, in task order: each with its task, date, decision, by, source and replaces (left out when the entry has none). A line that does not have the entry form comes back as text. query, area and since narrow the list.",
+            schema_for_type::<ListDecisionsInput>(),
         ),
         Tool::new(
             CREATE_TASK,
@@ -665,6 +686,7 @@ async fn run(
         GET_TASK_GRAPH => get_task_graph(server, arguments).await?,
         GET_READY_TASKS => get_ready_tasks(server, arguments).await?,
         GET_TASK => get_task(server, arguments).await?,
+        LIST_DECISIONS => list_decisions(server, arguments).await?,
         CREATE_TASK => create_task(server, actor, arguments).await?,
         CREATE_TASK_PLAN => create_task_plan(server, actor, arguments).await?,
         PUBLISH_TASK_PLAN => publish_task_plan(server, actor, arguments).await?,
@@ -748,6 +770,36 @@ async fn get_ready_tasks(server: &FoldServer, arguments: &JsonObject) -> Result<
         })
         .collect();
     Ok(json!({"tasks": tasks}))
+}
+
+async fn list_decisions(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
+    let input: ListDecisionsInput = parse(arguments)?;
+    let filter = DecisionFilter {
+        query: input.query.unwrap_or_default(),
+        area: input.area.as_deref().map(AreaName::parse).transpose()?,
+        since: input.since,
+    };
+    let decisions = server.tasks.decisions(&filter).await.map_err(from_task)?;
+    let decisions: Vec<Value> = decisions
+        .iter()
+        .map(|decision| match &decision.line {
+            DecisionLine::Entry(entry) => {
+                let mut value = json!({
+                    "task": decision.task,
+                    "date": entry.date,
+                    "decision": entry.decision,
+                    "by": entry.by,
+                    "source": entry.source,
+                });
+                if let Some(replaces) = &entry.replaces {
+                    value["replaces"] = json!(replaces);
+                }
+                value
+            }
+            DecisionLine::Text(text) => json!({"task": decision.task, "text": text}),
+        })
+        .collect();
+    Ok(json!({"decisions": decisions}))
 }
 
 async fn get_task(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
