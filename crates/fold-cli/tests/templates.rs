@@ -1860,6 +1860,40 @@ fn the_watch_numbers_of_the_reference_and_the_readme_are_the_code_defaults() {
     }
 }
 
+/// The kinds of the `waits_for` of `get_task` in the order in which the first that applies wins, as the HTTP schema lists them.
+#[cfg(test)]
+fn wait_kind_names() -> Vec<String> {
+    let api = serde_json::to_value(fold_daemon::http::openapi()).unwrap();
+    api["components"]["schemas"]["TaskWaitKind"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|kind| kind.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_reference_lists_every_wait_kind_of_get_task_in_order() {
+    let listed: Vec<&str> = REFERENCE
+        .lines()
+        .skip_while(|line| !line.contains("gives `waits_for`"))
+        .skip(1)
+        .map_while(|line| line.strip_prefix("    - `")?.split_once("`:"))
+        .map(|(kind, _)| kind)
+        .collect();
+    assert_eq!(listed, wait_kind_names());
+}
+
+#[test]
+fn the_main_agent_and_the_area_lead_read_the_wait_of_a_task_first() {
+    for role in [Role::Main, Role::AreaLead] {
+        assert!(
+            role_skill(role).contains("asks why a task does not move, read `waits_for` of `get_task` first: act when its `next` names you, and do not act when it is `fold`."),
+            "{role}"
+        );
+    }
+}
+
 #[test]
 fn every_backticked_identifier_of_the_reference_is_known() {
     let mut known: BTreeSet<String> = known_names().into_iter().map(str::to_owned).collect();
@@ -1868,6 +1902,7 @@ fn every_backticked_identifier_of_the_reference_is_known() {
     known.extend(gc_reason_names());
     known.extend(REFERENCE_NAMES.map(str::to_owned));
     known.extend(watch_names());
+    known.extend(wait_kind_names());
     for identifier in backticked_identifiers(REFERENCE) {
         assert!(
             known.contains(&identifier),
