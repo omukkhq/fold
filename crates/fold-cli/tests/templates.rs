@@ -1336,21 +1336,27 @@ fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
 
 #[test]
 fn the_templates_give_the_main_change_address_and_the_replaces_key() {
-    let address = "`<address>/p/<slug>/diff?from=<base>&to=main-change`";
+    let address = "`<address>/p/<slug>/diff?to=main-change`";
     let skill = role_skill(Role::Main);
     for rule in [
         address,
         "in `replaces` any earlier one: tell the user what `C-n` replaces",
-        "while `<base>` stays, a reload shows each later record",
+        "an open page shows each later record",
     ] {
         assert!(skill.contains(rule), "{rule}");
     }
     assert!(!skill.contains("&to=C-n"));
+    for text in [skill, REFERENCE] {
+        assert!(!text.contains("from=<base>&to=main-change"));
+        assert!(!text.contains("the page needs `from`"));
+    }
     for rule in [
         address,
         "it also gives `replaces`, the changeset recorded just before",
         "A task workspace never gives it",
-        "With `to=main-change` the page needs `from`",
+        "an open page shows each later record",
+        "without `from`, as in this link, it compares with the base revision recorded for that changeset",
+        "opening the page shows Comparison not found",
         "`from=main-change` is `invalid_state_ref`",
         "the route answers `not_found` with `details.reason` `no_main_change`",
         "`compare_revisions` takes no `main-change`",
