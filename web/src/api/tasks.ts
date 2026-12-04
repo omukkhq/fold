@@ -139,6 +139,24 @@ export async function sendBackTask(
   );
 }
 
+/** Sends claimed work back to To-do: fold stops the holder's task worker, closes the open proposal, abandons the workspace and releases the claim. Refused with `not_claimed`, `task_closed` or, while a report waits for a lead check, `invalid_request` with `details.reason` `reported`. */
+export async function backToTodo(slug: string, task: string): Promise<void> {
+  await unwrap(
+    api.POST("/api/v1/projects/{slug}/tasks/{id}/back-to-todo", {
+      params: { path: { slug, id: task } },
+    }),
+  );
+}
+
+/** Reverses the completion of a Done human task. Refused with `task_kind_mismatch`, `task_not_done` or `task_closed`. */
+export async function reopenTask(slug: string, task: string): Promise<void> {
+  await unwrap(
+    api.POST("/api/v1/projects/{slug}/tasks/{id}/reopen", {
+      params: { path: { slug, id: task } },
+    }),
+  );
+}
+
 /** Puts the task on hold with `reason`, or changes the reason: no agent takes the task until a human takes it off hold. */
 export async function putOnHold(
   slug: string,

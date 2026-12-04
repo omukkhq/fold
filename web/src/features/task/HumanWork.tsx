@@ -1,15 +1,20 @@
-import { Check, UserRound } from "lucide-react";
+import { Check, RotateCcw, UserRound } from "lucide-react";
+import { useRef, useState } from "react";
 import { completeTask, type TaskDetail } from "@/api/tasks";
 import { Button } from "@/components/button/Button";
 import { humanWork } from "./humanTask";
 import { WriteError } from "./parts";
+import { canReopen, REOPEN } from "./statusActions";
+import { StatusActionDialog } from "./StatusActionDialog";
 import { useTaskWrite } from "./useTaskWrite";
 
-/** The Done control of a human task: a person does the work outside fold, and a human marks it Done here. */
+/** The Done and Reopen controls of a human task: a person does the work outside fold, and a human marks it Done here or reopens it. */
 export function HumanWork({ slug, task }: { slug: string; task: TaskDetail }) {
   const done = useTaskWrite(slug, task.task, () =>
     completeTask(slug, task.task),
   );
+  const [reopening, setReopening] = useState(false);
+  const reopenButton = useRef<HTMLButtonElement>(null);
   const work = humanWork(task);
   if (work === null) {
     return null;
@@ -46,7 +51,29 @@ export function HumanWork({ slug, task }: { slug: string; task: TaskDetail }) {
           ) : null}
         </div>
       ) : null}
+      {canReopen(task) ? (
+        <Button
+          ref={reopenButton}
+          className="self-start"
+          icon={<RotateCcw aria-hidden="true" size={16} />}
+          onClick={() => {
+            setReopening(true);
+          }}
+        >
+          Reopen
+        </Button>
+      ) : null}
       <WriteError error={done.error} />
+      <StatusActionDialog
+        slug={slug}
+        task={task.task}
+        action={REOPEN}
+        open={reopening}
+        onClose={() => {
+          setReopening(false);
+        }}
+        opener={reopenButton}
+      />
     </section>
   );
 }

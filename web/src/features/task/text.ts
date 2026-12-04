@@ -56,6 +56,7 @@ const EVENT_VERBS: Partial<Record<TaskEvent["type"], string>> = {
   "task.created": "Created by",
   "task.updated": "Edited by",
   "task.completed": "Completed by",
+  "task.reopened": "Reopened by",
   "task.human_review_set": "Human review turned on by",
   "task.human_review_cleared": "Human review turned off by",
   "dependency.added": "Dependency added by",

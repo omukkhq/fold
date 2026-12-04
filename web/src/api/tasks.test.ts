@@ -14,6 +14,8 @@ import {
   clearHumanReview,
   completeTask,
   sendBackTask,
+  backToTodo,
+  reopenTask,
   putOnHold,
   setHumanReview,
   createLabel,
@@ -183,6 +185,23 @@ describe("writes to a task", () => {
     daemon.on(`POST ${P}/tasks/T-5/complete`, refuse(409, "task_not_reported"));
     await expect(completeTask("demo", "T-5")).rejects.toSatisfy(
       (e: unknown) => apiErrorCode(e) === "task_not_reported",
+    );
+  });
+
+  it("sends claimed work back to To-do and reopens a Done human task with no body", async () => {
+    daemon.on(`POST ${P}/tasks/T-4/back-to-todo`, ok(taskView("T-4")));
+    daemon.on(`POST ${P}/tasks/T-5/reopen`, ok(taskView("T-5")));
+    await backToTodo("demo", "T-4");
+    await reopenTask("demo", "T-5");
+    expect(bodyOf(`POST ${P}/tasks/T-4/back-to-todo`)).toBeUndefined();
+    expect(daemon.made(`POST ${P}/tasks/T-5/reopen`)).toHaveLength(1);
+    daemon.on(`POST ${P}/tasks/T-6/back-to-todo`, refuse(404, "not_claimed"));
+    daemon.on(`POST ${P}/tasks/T-6/reopen`, refuse(409, "task_not_done"));
+    await expect(backToTodo("demo", "T-6")).rejects.toSatisfy(
+      (e: unknown) => apiErrorCode(e) === "not_claimed",
+    );
+    await expect(reopenTask("demo", "T-6")).rejects.toSatisfy(
+      (e: unknown) => apiErrorCode(e) === "task_not_done",
     );
   });
 

@@ -9,10 +9,11 @@ import {
   Hand,
   Pencil,
   Plus,
+  Undo2,
   UserCheck,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { sessionQuery } from "@/api/queries";
 import {
@@ -82,6 +83,8 @@ import {
   type HumanReviewInput,
   type SendBackForm as SendBackValues,
 } from "./schemas";
+import { BACK_TO_TODO, canSendBack } from "./statusActions";
+import { StatusActionDialog } from "./StatusActionDialog";
 import { linkGaps, nothingText, peopleGaps, workGaps } from "./sideGroups";
 import {
   checkpointText,
@@ -128,28 +131,62 @@ function MoreToggle({
   );
 }
 
-/** Who holds the implementation claim; the People group names an empty claim in its Nothing yet line. */
-function Responsible({ task, now }: { task: TaskDetail; now: number }) {
+/** Who holds the implementation claim, with Back to To-do; the People group names an empty claim in its Nothing yet line. */
+function Responsible({
+  slug,
+  task,
+  now,
+}: {
+  slug: string;
+  task: TaskDetail;
+  now: number;
+}) {
+  const [sendingBack, setSendingBack] = useState(false);
+  const sendBackButton = useRef<HTMLButtonElement>(null);
   // Every claim of a task read is its implementation claim.
   const implementation = task.claims[0];
   // The task read lists implementation claims only, so the review row draws for no task.
   const review = task.claims.find((c) => (c.kind as string) === "review");
-  if (implementation === undefined) {
-    return null;
-  }
   return (
-    <SideGroup title="Responsible">
-      <PersonName name={implementation.holder} />
-      <SideNote className={cn(implementation.stale && "text-warn")}>
-        {claimNote(implementation, now)}
-      </SideNote>
-      {review ? (
-        <SideNote>
-          Review claim: <PersonName name={review.holder} /> ·{" "}
-          {claimNote(review, now)}
-        </SideNote>
-      ) : null}
-    </SideGroup>
+    <>
+      {implementation === undefined ? null : (
+        <SideGroup title="Responsible">
+          <PersonName name={implementation.holder} />
+          <SideNote className={cn(implementation.stale && "text-warn")}>
+            {claimNote(implementation, now)}
+          </SideNote>
+          {review ? (
+            <SideNote>
+              Review claim: <PersonName name={review.holder} /> ·{" "}
+              {claimNote(review, now)}
+            </SideNote>
+          ) : null}
+          {canSendBack(task) ? (
+            <Button
+              ref={sendBackButton}
+              size="sm"
+              className="self-start"
+              icon={<Undo2 aria-hidden="true" size={14} />}
+              onClick={() => {
+                setSendingBack(true);
+              }}
+            >
+              Back to To-do
+            </Button>
+          ) : null}
+        </SideGroup>
+      )}
+      <StatusActionDialog
+        slug={slug}
+        task={task.task}
+        action={BACK_TO_TODO}
+        open={sendingBack}
+        onClose={() => {
+          setSendingBack(false);
+        }}
+        opener={sendBackButton}
+      />
+    </>
   );
 }
 
@@ -1069,7 +1106,7 @@ export function TaskSide({ slug, task, live, now }: Props) {
     >
       <SideCard title="People">
         <LabelsSide slug={slug} task={task} />
-        <Responsible task={task} now={now} />
+        <Responsible slug={slug} task={task} now={now} />
         <HumanReview slug={slug} task={task} />
         <NothingYet text={nothingText(peopleGaps(task))} />
       </SideCard>
