@@ -196,6 +196,7 @@ enum Frame<'a> {
     WorkerOutput(&'a serde_json::Value),
     MessagePushed(&'a serde_json::Value),
     ChecksOutput(&'a serde_json::Value),
+    DirectChangeQueueChanged(&'a serde_json::Value),
     Snapshot {
         seq: u64,
         workspaces: Vec<&'a LiveWorkspace>,
@@ -227,6 +228,11 @@ fn live_frame(event: &LiveEvent) -> Option<Frame<'_>> {
             Frame::ChecksOutput(data),
             ChecksOutput::deserialize(data).is_ok(),
         )
+    } else if event.event_type == types::DIRECT_CHANGE_QUEUE_CHANGED {
+        (
+            Frame::DirectChangeQueueChanged(data),
+            DirectChangeQueueChanged::deserialize(data).is_ok(),
+        )
     } else {
         return None;
     };
@@ -240,7 +246,7 @@ fn live_frame(event: &LiveEvent) -> Option<Frame<'_>> {
     Some(frame)
 }
 
-/// One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, or the snapshot sent after a replay.
+/// One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, or the snapshot sent after a replay.
 // The `event` variant serialises as the stored `Event` plus `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -252,6 +258,7 @@ pub enum EventEnvelope {
     WorkerOutput(WorkerOutput),
     MessagePushed(MessagePushed),
     ChecksOutput(ChecksOutput),
+    DirectChangeQueueChanged(DirectChangeQueueChanged),
     Snapshot(Snapshot),
 }
 
@@ -281,7 +288,7 @@ pub struct DurableEvent {
     pub created_at: Timestamp,
 }
 
-/// Every stored event type. The live types arrive only as their own variants: `workspace.changed` as `workspace_changed`, `agent.presence_changed` as `agent_presence_changed`, `worker.output` as `worker_output`, `message.pushed` as `message_pushed` and `checks.output` as `checks_output`.
+/// Every stored event type. The live types arrive only as their own variants: `workspace.changed` as `workspace_changed`, `agent.presence_changed` as `agent_presence_changed`, `worker.output` as `worker_output`, `message.pushed` as `message_pushed`, `checks.output` as `checks_output` and `direct_change.queue_changed` as `direct_change_queue_changed`.
 pub struct DurableEventType;
 
 impl DurableEventType {
@@ -364,6 +371,13 @@ pub struct ChecksOutput {
     pub log_bytes: u64,
     /// False in the notice of the command's end.
     pub running: bool,
+}
+
+/// A notice that a submit of a direct change of the main workspace set or released its queued mark: the mark is set when the main agent submits the change and released once its integration run is stored or the submit ends without one. Read the waiting changes again for the state. It is the `data` of the live `direct_change.queue_changed` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectChangeQueueChanged {
+    #[schema(example = "C-40")]
+    pub changeset: String,
 }
 
 /// The newest durable sequence number and every live workspace, sent after a replay so a client starts from current state.
@@ -485,6 +499,26 @@ mod tests {
             types::CHECKS_OUTPUT,
             None,
             serde_json::json!({"run": "cr-4"}),
+        )
+        .unwrap();
+        assert!(live_frame(&bad).is_none());
+        let queued = DirectChangeQueueChanged {
+            changeset: "C-40".into(),
+        };
+        let good = LiveEvent::new(
+            types::DIRECT_CHANGE_QUEUE_CHANGED,
+            None,
+            serde_json::to_value(&queued).unwrap(),
+        )
+        .unwrap();
+        same(
+            &live_frame(&good).unwrap(),
+            &EventEnvelope::DirectChangeQueueChanged(queued),
+        );
+        let bad = LiveEvent::new(
+            types::DIRECT_CHANGE_QUEUE_CHANGED,
+            None,
+            serde_json::json!({}),
         )
         .unwrap();
         assert!(live_frame(&bad).is_none());

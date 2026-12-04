@@ -22,11 +22,13 @@ pub struct WaitingWorkspace {
     pub direct_integration: Option<DirectIntegration>,
 }
 
-/// Where the direct integration of a changeset of the main workspace stands, read from the stored runs of its integration checks. A submitted change that waits for its integration turn has no run yet, and a conflicting merge stores no run, so both show as `None`.
+/// Where the direct integration of a changeset of the main workspace stands, read from the stored runs of its integration checks and the live queued mark of its submits. A conflicting merge stores no run and ends its submit, so it shows as `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectIntegration {
-    /// No integration run of the changeset runs now or failed last.
+    /// No submit of the changeset is queued, and no integration run of it runs now or failed last.
     None,
+    /// A submit of the changeset waits for its integration turn or its merge, and no integration run of it runs: the mark lives only in memory, so a restart ends it.
+    Queued,
     /// The integration checks of the changeset run now.
     Running { check_run: CheckRunId },
     /// The newest integration run of the changeset failed its checks.
@@ -34,10 +36,11 @@ pub enum DirectIntegration {
 }
 
 impl DirectIntegration {
-    /// The state after the newest run of the changeset's integration checks, `None` when it has no run. A run that passed, or that stopped without a verdict on the change (fold's own fault, a cancel, a daemon stop), leaves the changeset waiting for a new submit.
-    fn after(newest: Option<&CheckRunRow>) -> Self {
+    /// The state after the newest run of the changeset's integration checks and whether a submit of it is `queued`. A running run wins over the mark. The mark wins over a run that ended, because a submit releases its mark only once its own run is stored, so a run that ended while a mark lives belongs to an earlier submit. A run that passed, or that stopped without a verdict on the change (fold's own fault, a cancel, a daemon stop), leaves the changeset waiting for a new submit.
+    fn after(newest: Option<&CheckRunRow>, queued: bool) -> Self {
         match newest {
             Some(run) if run.state == RunState::Running => Self::Running { check_run: run.id },
+            _ if queued => Self::Queued,
             Some(run) if run.state == RunState::Failed => Self::ChecksFailed { check_run: run.id },
             _ => Self::None,
         }
@@ -70,14 +73,22 @@ impl WorkspaceService {
             changesets.reverse();
             let checkpoint = workspaces::latest_checkpoint(&mut *read, row.id).await?;
             let direct_integration = if row.kind == WorkspaceKind::Main {
-                let newest_run = match changesets.first() {
-                    Some(newest) => checks::runs_of_changeset(&mut *read, newest.id)
-                        .await?
-                        .into_iter()
-                        .next(),
-                    None => None,
+                // The mark is read before the runs: a submit releases it only after its run is stored, so the run read after a released mark is there.
+                let (newest_run, queued) = match changesets.first() {
+                    Some(newest) => {
+                        let queued = self
+                            .live
+                            .as_ref()
+                            .is_some_and(|live| live.direct_queued(newest.id));
+                        let run = checks::runs_of_changeset(&mut *read, newest.id)
+                            .await?
+                            .into_iter()
+                            .next();
+                        (run, queued)
+                    }
+                    None => (None, false),
                 };
-                Some(DirectIntegration::after(newest_run.as_ref()))
+                Some(DirectIntegration::after(newest_run.as_ref(), queued))
             } else {
                 None
             };

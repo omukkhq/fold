@@ -189,6 +189,7 @@ define_event_types! {
     SETUP_PREFLIGHT_FINISHED = "setup.preflight_finished",
     SETUP_PREFLIGHT_OVERRIDDEN = "setup.preflight_overridden",
     CHECKS_OUTPUT = "checks.output",
+    DIRECT_CHANGE_QUEUE_CHANGED = "direct_change.queue_changed",
 }
 
 /// Types that record what the machinery does, not what the work needs: sessions, workers, claims, checkpoints, workspace upkeep and acknowledgements. They never concern an agent, even on one of its tasks.
@@ -239,13 +240,14 @@ impl EventType {
         LIFECYCLE.contains(&self.0)
     }
 
-    /// `workspace.changed`, `agent.presence_changed`, `worker.output`, `message.pushed` and `checks.output` are the live types: they are sent on the bus and never stored.
+    /// `workspace.changed`, `agent.presence_changed`, `worker.output`, `message.pushed`, `checks.output` and `direct_change.queue_changed` are the live types: they are sent on the bus and never stored.
     pub fn is_live(self) -> bool {
         self == types::WORKSPACE_CHANGED
             || self == types::AGENT_PRESENCE_CHANGED
             || self == types::WORKER_OUTPUT
             || self == types::MESSAGE_PUSHED
             || self == types::CHECKS_OUTPUT
+            || self == types::DIRECT_CHANGE_QUEUE_CHANGED
     }
 }
 

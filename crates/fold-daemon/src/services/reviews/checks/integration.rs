@@ -17,6 +17,7 @@ use serde_json::json;
 
 use super::runner::{self, CommandResult};
 use super::{TAIL_CHARS, TAIL_LINES, Verdict, end_run_in_tx, end_run_with_in_tx, log_tail};
+use crate::live::QueuedDirect;
 use crate::services::events::EventBuffer;
 use crate::services::messages::send_from_fold_in_tx;
 use crate::services::reviews::conflicts::{Fixer, Handoff, conflict_fixer, handoff_notice_in_tx};
@@ -47,8 +48,10 @@ pub(crate) enum IntegrationChecks {
 
 /// The direct change of the main agent an attempt integrates, as the checks need it.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DirectIntegrating {
+pub(crate) struct DirectIntegrating<'a> {
     pub changeset: ChangesetId,
+    /// The queued mark of the submit, released once its integration run is stored.
+    pub queued: Option<&'a QueuedDirect>,
     /// The main workspace of the changeset, which stays open when the checks fail.
     pub workspace: WorkspaceId,
     pub head: RevisionId,
@@ -60,7 +63,7 @@ pub(crate) struct DirectIntegrating {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Checked<'a> {
     Proposal(Integrating<'a>),
-    Direct(DirectIntegrating),
+    Direct(DirectIntegrating<'a>),
 }
 
 impl Checked<'_> {
@@ -264,7 +267,7 @@ impl ReviewService {
     async fn direct_checks_failed(
         &self,
         actor: &Actor,
-        at: DirectIntegrating,
+        at: DirectIntegrating<'_>,
         run: &CheckRunRow,
         results: &[CommandResult],
         verdict: Verdict,
@@ -466,6 +469,13 @@ impl ReviewService {
             })
             .await?;
         self.bus.publish(buffer);
+        if let Checked::Direct(DirectIntegrating {
+            queued: Some(queued),
+            ..
+        }) = at
+        {
+            queued.release();
+        }
         tracing::info!(run = %run.id, subject = %run.subject(), "integration check run started");
         Ok(run)
     }
@@ -644,7 +654,7 @@ pub(crate) fn fold_failed_refusal(at: Integrating<'_>, run: CheckRunId) -> FoldE
 }
 
 /// [`fold_failed_refusal`] for a direct change: nothing was published and the main workspace stays open.
-pub(crate) fn direct_fold_failed_refusal(at: DirectIntegrating, run: CheckRunId) -> FoldError {
+pub(crate) fn direct_fold_failed_refusal(at: DirectIntegrating<'_>, run: CheckRunId) -> FoldError {
     FoldError::new(
         codes::WORKSPACE_IO,
         format!(
@@ -759,7 +769,7 @@ fn push_log_and_run(text: &mut String, run: &CheckRunRow, results: &[CommandResu
 
 /// The message to the main agent of failed integration checks of its direct change: the same facts as [`send_back_message`], and what to do in the main workspace.
 fn direct_failed_message(
-    at: DirectIntegrating,
+    at: DirectIntegrating<'_>,
     run: &CheckRunRow,
     results: &[CommandResult],
     verdict: Verdict,

@@ -75,7 +75,8 @@ export function startStream(options: StreamOptions): StreamHandle {
       parsed.kind === "agent_presence_changed" ||
       parsed.kind === "worker_output" ||
       parsed.kind === "message_pushed" ||
-      parsed.kind === "checks_output"
+      parsed.kind === "checks_output" ||
+      parsed.kind === "direct_change_queue_changed"
     ) {
       handlers.onEvent(parsed);
       return;

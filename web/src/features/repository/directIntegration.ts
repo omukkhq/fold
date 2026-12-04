@@ -28,7 +28,7 @@ const WAITING: DirectIntegrationText = {
   checkRun: null,
 };
 
-/** The text of main's direct change by its integration state. A change with no stored check run waits for the user's OK. A change whose checks run, or failed, has the user's OK, so no gold marks it; a failed run waits for the main agent. The switch names every state, so a state it lacks fails the type check. */
+/** The text of main's direct change by its integration state. A change with no stored check run and no queued submit waits for the user's OK. A queued change, or one whose checks run or failed, has the user's OK, so no gold marks it; a failed run waits for the main agent. The switch names every state, so a state it lacks fails the type check. */
 export function directIntegrationText(
   state: DirectIntegration | null,
 ): DirectIntegrationText {
@@ -36,6 +36,13 @@ export function directIntegrationText(
   switch (state.state) {
     case "none":
       return WAITING;
+    case "queued":
+      return {
+        warn: false,
+        chip: "approved, waits for its integration turn",
+        status: null,
+        checkRun: null,
+      };
     case "running":
       return {
         warn: false,

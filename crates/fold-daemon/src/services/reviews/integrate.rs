@@ -41,6 +41,7 @@ use super::turns::TurnKind;
 use super::verdicts::update_refusal;
 use super::views::integration_conflicted;
 use super::{ReviewError, ReviewService};
+use crate::live::QueuedDirect;
 use crate::services::events::EventBuffer;
 #[cfg(feature = "failpoints")]
 use crate::services::fired;
@@ -176,7 +177,11 @@ pub(super) enum IntegrationRequest<'a> {
         automatic: bool,
     },
     Pull(&'a PullIntegration),
-    Direct(&'a DirectChange),
+    Direct {
+        change: &'a DirectChange,
+        /// The submit's queued mark; `None` for a service without live state.
+        queued: Option<&'a QueuedDirect>,
+    },
     Record(&'a RecordIntegration),
 }
 
@@ -615,15 +620,23 @@ impl ReviewService {
         actor: &Actor,
         change: DirectChange,
     ) -> Result<DirectOutcome, ReviewError> {
-        // Waiting for the turn ends with the call, so a cancelled call gives up its place; once the turn is held, the integration and its checks finish in a task of their own.
+        // Only the main agent's submit shows as queued, so a caller that the integration would refuse is refused before it sets the mark.
+        main_agent(&self.store, actor)
+            .await
+            .map_err(ReviewError::from)?;
+        // Waiting for the turn ends with the call, so a cancelled call gives up its place; once the turn is held, the integration and its checks finish in a task of their own. The queued mark goes with them: the stored run releases it, and an integration that ends without one drops it before the caller reads the answer.
+        let queued = self.workspaces.queue_direct(change.changeset);
         let turn = self.integration.lock_as(TurnKind::First).await;
         let service = self.clone();
         let actor = actor.clone();
         let (answer, answered) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let integrated = service
-                .integrate_locked(&actor, IntegrationRequest::Direct(&change))
-                .await;
+            let request = IntegrationRequest::Direct {
+                change: &change,
+                queued: queued.as_ref(),
+            };
+            let integrated = service.integrate_locked(&actor, request).await;
+            drop(queued);
             drop(turn);
             if let Err(done) = answer.send(integrated) {
                 service.tell_direct_result(&actor, &change, &done).await;
@@ -807,7 +820,7 @@ impl ReviewService {
         request: IntegrationRequest<'_>,
     ) -> Result<Integrated, ReviewError> {
         let kind = match request {
-            IntegrationRequest::Direct(_) => TurnKind::First,
+            IntegrationRequest::Direct { .. } => TurnKind::First,
             IntegrationRequest::Proposal { .. }
             | IntegrationRequest::Pull(_)
             | IntegrationRequest::Record(_) => TurnKind::Queued,
@@ -862,7 +875,7 @@ impl ReviewService {
                     .await?
             }
             IntegrationRequest::Pull(pull) => self.pull_plan(actor, pull).await?,
-            IntegrationRequest::Direct(change) => self.direct_plan(actor, change).await?,
+            IntegrationRequest::Direct { change, .. } => self.direct_plan(actor, change).await?,
             IntegrationRequest::Record(record) => record_plan(actor, record)?,
         };
         #[cfg(feature = "failpoints")]
@@ -968,8 +981,14 @@ impl ReviewService {
             ..
         } = plan.subject
         {
+            let queued = if let IntegrationRequest::Direct { queued, .. } = request {
+                queued
+            } else {
+                None
+            };
             let at = DirectIntegrating {
                 changeset,
+                queued,
                 workspace,
                 head: head.number,
                 head_tree: head.tree_hash,

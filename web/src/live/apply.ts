@@ -844,6 +844,9 @@ export function applyEvent(
     void refreshCheckRun(queryClient, slug, event);
     return;
   }
+  if (event.kind === "direct_change_queue_changed") {
+    return;
+  }
   const durable: DurableEvent = {
     seq: event.seq,
     type: event.type,

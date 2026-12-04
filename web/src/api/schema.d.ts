@@ -3433,15 +3433,23 @@ export interface components {
             /** @enum {string} */
             view: "file";
         });
+        /** @description A notice that a submit of a direct change of the main workspace set or released its queued mark: the mark is set when the main agent submits the change and released once its integration run is stored or the submit ends without one. Read the waiting changes again for the state. It is the `data` of the live `direct_change.queue_changed` event. */
+        DirectChangeQueueChanged: {
+            /** @example C-40 */
+            changeset: string;
+        };
         /**
          * @description Why the last direct integration of the changeset failed.
          * @enum {string}
          */
         DirectIntegrationFailure: "checks_failed";
-        /** @description The direct integration state of the main workspace's newest changeset, from its stored integration check runs. */
+        /** @description The direct integration state of the main workspace's newest changeset, from its stored integration check runs and the live mark of its submits. A running run wins over the mark, and the mark wins over a run that ended. */
         DirectIntegrationView: {
             /** @enum {string} */
             state: "none";
+        } | {
+            /** @enum {string} */
+            state: "queued";
         } | {
             /** @example cr-5 */
             check_run: string;
@@ -3612,7 +3620,7 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorBody"];
         };
-        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, or the snapshot sent after a replay. */
+        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, or the snapshot sent after a replay. */
         EventEnvelope: (components["schemas"]["DurableEvent"] & {
             /** @enum {string} */
             kind: "event";
@@ -3631,6 +3639,9 @@ export interface components {
         }) | (components["schemas"]["ChecksOutput"] & {
             /** @enum {string} */
             kind: "checks_output";
+        }) | (components["schemas"]["DirectChangeQueueChanged"] & {
+            /** @enum {string} */
+            kind: "direct_change_queue_changed";
         }) | (components["schemas"]["Snapshot"] & {
             /** @enum {string} */
             kind: "snapshot";

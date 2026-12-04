@@ -99,6 +99,9 @@ const label = (e: EventEnvelope) => {
   if (e.kind === "checks_output") {
     return `output ${e.run} ${String(e.log_bytes)}`;
   }
+  if (e.kind === "direct_change_queue_changed") {
+    return `queued ${e.changeset}`;
+  }
   return `event ${String(e.seq)}`;
 };
 

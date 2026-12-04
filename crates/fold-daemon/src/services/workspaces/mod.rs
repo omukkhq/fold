@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fold_core::{
-    Clock, EventError, FoldError, ProjectConfig, ProjectPaths, ProposalId, RevisionId, WorkspaceId,
-    codes,
+    ChangesetId, Clock, EventError, FoldError, ProjectConfig, ProjectPaths, ProposalId, RevisionId,
+    WorkspaceId, codes,
 };
 use fold_store::{Store, StoreError, reviews};
 use fold_vcs::objects::ObjectStore;
@@ -286,6 +286,11 @@ impl WorkspaceService {
     /// A watch on the edits of the tracked files of `workspace`; `None` for a service without live state.
     pub(crate) fn watch_edits(&self, workspace: WorkspaceId) -> Option<crate::live::EditWatch> {
         self.live.as_ref().map(|live| live.watch_edits(workspace))
+    }
+
+    /// The queued mark of one submit of the direct change `changeset`; `None` for a service without live state, whose submits show no queued state.
+    pub(crate) fn queue_direct(&self, changeset: ChangesetId) -> Option<crate::live::QueuedDirect> {
+        self.live.as_ref().map(|live| live.queue_direct(changeset))
     }
 
     /// After the commit that started or ended a check run: decides the running checks and the stalled flags of the live workspaces at once instead of on the stall job's next tick. A failed decision leaves them to that tick.

@@ -284,6 +284,7 @@ fn document_declares_the_event_envelope() {
             ("worker_output", "WorkerOutput"),
             ("message_pushed", "MessagePushed"),
             ("checks_output", "ChecksOutput"),
+            ("direct_change_queue_changed", "DirectChangeQueueChanged"),
             ("snapshot", "Snapshot"),
         ]
         .map(|(kind, target)| (kind.to_owned(), target.to_owned()))
@@ -306,6 +307,7 @@ fn document_declares_the_event_envelope() {
     assert!(!declared.contains(types::WORKER_OUTPUT.as_str()));
     assert!(!declared.contains(types::MESSAGE_PUSHED.as_str()));
     assert!(!declared.contains(types::CHECKS_OUTPUT.as_str()));
+    assert!(!declared.contains(types::DIRECT_CHANGE_QUEUE_CHANGED.as_str()));
     assert_eq!(
         names(&schema(&doc, "ChecksOutput")["required"]),
         ["run", "position", "name", "setup", "log_bytes", "running"]

@@ -150,6 +150,7 @@ mod deleted_reinit_failpoints;
 mod dependencies_service;
 mod diff_routes;
 mod direct_changes;
+mod direct_queue;
 mod enable_git;
 mod event_bus;
 mod events_service;

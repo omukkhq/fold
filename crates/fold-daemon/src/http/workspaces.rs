@@ -455,17 +455,19 @@ pub struct WaitingWorkspaceView {
     pub checkpoint: Option<CheckpointSummary>,
     /// The recorded changesets, newest first. The newest changeset of the main workspace is the direct change the main agent submits next.
     pub changesets: Vec<TaskChangeset>,
-    /// Where the direct integration of the newest changeset stands; null for a task workspace. The state comes from the stored integration check runs, so a submitted change shows as `none` until its run starts, and a conflicting direct merge, which stores nothing, shows as `none`.
+    /// Where the direct integration of the newest changeset stands; null for a task workspace. The state comes from the stored integration check runs and the live mark of a submit that waits for its integration turn or its merge. A conflicting direct merge stores nothing and ends its submit, so it shows as `none`. The live `direct_change.queue_changed` event tells when the mark changed.
     #[schema(required = true)]
     pub direct_integration: Option<DirectIntegrationView>,
 }
 
-/// The direct integration state of the main workspace's newest changeset, from its stored integration check runs.
+/// The direct integration state of the main workspace's newest changeset, from its stored integration check runs and the live mark of its submits. A running run wins over the mark, and the mark wins over a run that ended.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum DirectIntegrationView {
-    /// No integration run of the changeset runs now or failed last: the changeset is not submitted, waits for its integration turn before its run starts, conflicted, or its newest run stopped.
+    /// No submit of the changeset is queued, and no integration run of it runs now or failed last: the changeset is not submitted, conflicted, or its newest run passed or stopped.
     None,
+    /// A submit of the changeset waits for its integration turn or its merge, and its integration run is not stored yet. The mark lives only in the daemon's memory, so a restart gives `none`.
+    Queued,
     /// The integration checks of the changeset run now.
     Running {
         #[schema(value_type = String, example = "cr-5")]
@@ -490,6 +492,7 @@ impl From<DirectIntegration> for DirectIntegrationView {
     fn from(state: DirectIntegration) -> Self {
         match state {
             DirectIntegration::None => Self::None,
+            DirectIntegration::Queued => Self::Queued,
             DirectIntegration::Running { check_run } => Self::Running { check_run },
             DirectIntegration::ChecksFailed { check_run } => Self::Failed {
                 reason: DirectIntegrationFailure::ChecksFailed,

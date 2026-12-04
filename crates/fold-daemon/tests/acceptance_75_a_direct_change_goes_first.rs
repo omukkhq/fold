@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fold_core::Actor;
+use fold_core::{Actor, AgentActor, Tag, WorkerName};
 use fold_daemon::services::reviews::DirectChange;
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
@@ -180,12 +180,18 @@ async fn acceptance_75_a_cancelled_direct_change_does_not_block_the_queue() {
     h.connect_tagged(MAIN, &["main"]).await;
     let queue = queue(&h).await;
     let reviews = h.handle.reviews(&h.state.registry);
+    let worker = WorkerName::parse(MAIN).unwrap();
+    let main = Actor::Agent(AgentActor {
+        agent: worker.agent(),
+        worker,
+        tags: vec![Tag::parse("main").unwrap()],
+    });
     let change = DirectChange {
         changeset: "C-999".parse().unwrap(),
         message: "Never integrates".to_owned(),
     };
     tokio::select! {
-        ended = reviews.integrate_direct(&Actor::System, change) => {
+        ended = reviews.integrate_direct(&main, change) => {
             panic!("the direct change took a turn while A held the mutex: {ended:?}")
         }
         () = waiting_first(&h, 1) => {}

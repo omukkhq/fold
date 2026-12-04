@@ -160,6 +160,7 @@ fn all_equals_the_plans_event_types() {
         "setup.preflight_finished",
         "setup.preflight_overridden",
         "checks.output",
+        "direct_change.queue_changed",
     ]);
     assert_eq!(declared, expected);
 }
@@ -209,8 +210,7 @@ fn parse_accepts_declared_names_and_refuses_the_rest() {
 }
 
 #[test]
-fn workspace_changed_presence_changed_worker_output_message_pushed_and_checks_output_are_the_live_types()
- {
+fn only_the_live_types_are_live() {
     let live: Vec<_> = EventType::ALL.iter().filter(|t| t.is_live()).collect();
     assert_eq!(
         live,
@@ -219,7 +219,8 @@ fn workspace_changed_presence_changed_worker_output_message_pushed_and_checks_ou
             &types::AGENT_PRESENCE_CHANGED,
             &types::WORKER_OUTPUT,
             &types::MESSAGE_PUSHED,
-            &types::CHECKS_OUTPUT
+            &types::CHECKS_OUTPUT,
+            &types::DIRECT_CHANGE_QUEUE_CHANGED
         ]
     );
     assert!(matches!(
