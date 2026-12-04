@@ -2015,6 +2015,39 @@ fn the_skills_carry_the_rules_on_asks_and_work_flow() {
     assert!(reviewer.contains(&format!("Each reason is one line of at most {MAX_REASON_CHARS} characters. The intent's summary has at most {MAX_SUMMARY_CHARS} characters, each part's `name` {MAX_PART_NAME_CHARS} and `does` {MAX_PART_CHARS}, and each entry of contracts, decisions and not_changed is one sentence on one line of at most {MAX_ENTRY_CHARS} characters.")));
 }
 
+/// Every role acts on the `similar` and `flaky` fields of the `create_request` result, and the reference gives their form with the limits of the matcher and the flaky window.
+#[test]
+fn the_templates_describe_the_similar_and_flaky_fields_of_create_request() {
+    use fold_core::tasks::similar::{MAX_MATCHES, MAX_SHARED, MIN_SCORE, PATH_WEIGHT};
+    use fold_daemon::services::reviews::checks::FLAKY_DAYS_DEFAULT;
+    assert_eq!(PATH_WEIGHT, MIN_SCORE, "one rare path alone lists an item");
+    assert!(REFERENCE.contains(&format!("`similar` lists at most {MAX_MATCHES} open tasks (not Done, not archived) and requests (not approved, not closed) whose title or text shares with the message one rare `@path` mention or {MIN_SCORE} rare words")));
+    assert!(REFERENCE.contains(
+        "A task is `{id, title, status, shared}` and a request `{id, title, state, shared}`"
+    ));
+    assert!(REFERENCE.contains(&format!(
+        "`shared` is at most {MAX_SHARED} of the shared tokens"
+    )));
+    assert!(REFERENCE.contains(&format!("`flaky` lists `{{check, count}}` for each check with flaky failures in runs of the last {FLAKY_DAYS_DEFAULT} days")));
+    let rule = "When the result's `similar` lists the same work, close your request with `close_request` as a duplicate of that item and send what is new with `send_message` on that task or request; when `flaky` names the check, read `list_flaky_checks` before you act on the failure.";
+    for skill in Role::ALL.into_iter().map(role_skill).chain([index()]) {
+        assert_eq!(skill.matches(rule).count(), 1);
+    }
+    let shared_full = skill_text(ON_DEMAND_FILES[8]);
+    assert!(shared_full.contains("which works until the request is approved or closed"));
+    assert!(shared_full.contains(
+        "when `flaky` names the check, it reads `list_flaky_checks` before it acts on the failure"
+    ));
+    for role in [Role::TaskWorker, Role::Reviewer] {
+        assert!(
+            role_skill(role).contains(
+                "the Requests rules of your role skill say what to do with `similar` and `flaky` in its result"
+            ),
+            "{role}"
+        );
+    }
+}
+
 #[test]
 fn the_templates_describe_the_argument_forms_and_the_refusal_numbers() {
     for (path, text) in SKILL_FILES.into_iter().zip(SKILL_TEXTS) {

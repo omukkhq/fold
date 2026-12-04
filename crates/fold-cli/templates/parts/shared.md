@@ -1,6 +1,6 @@
 ## Reference
 
-`REFERENCE.md` of the `fold` skill, `.claude/skills/fold/REFERENCE.md`, holds what surrounds this workflow, with exact formats and examples: `fold-checks.toml`, `.fold/config.toml` and role prompts, area profiles and the area `main`, the `Decisions` section of a task description, ignore files, the human's `fld` commands, the web app's screens and an index of the tools by purpose. A check for both stages takes `stage = ["proposal", "integration"]` and keeps one name; a heavy check takes `max_parallel = 1`, so only one run of the project runs its command at a time while its other checks run as before. Read its section before you write or review checks, plan config or an area profile, or tell the user what to run.
+`REFERENCE.md` of the `fold` skill, `.claude/skills/fold/REFERENCE.md`, holds what surrounds this workflow, with exact formats and examples: `fold-checks.toml`, `.fold/config.toml` and role prompts, area profiles and the area `main`, the `Decisions` section of a task description, ignore files, the human's `fld` commands, the web app's screens and an index of the tools by purpose. A check for both stages takes `stage = ["proposal", "integration"]` and keeps one name; a heavy check takes `max_parallel = 1`, so only one run of the project runs its command at a time. Read its section before you write or review checks, plan config or an area profile, or tell the user what to run.
 
 `SHARED.md` of the `fold` skill, `.claude/skills/fold/SHARED.md`, holds the shared rules below in full. Read it before you ask a human, and when a rule below names it.
 
@@ -8,7 +8,7 @@
 
 The main agent plans and runs the team, area leads manage their tasks, task workers build them, and reviewers review proposals. Tool availability does not grant another role's authority.
 
-Every tool but `register_agent` refuses with `agent_not_registered` until the agent is registered. Use `list_agents` to see the agents, their presence, their workers and their claims.
+Every tool but `register_agent` refuses with `agent_not_registered` until the agent is registered. `list_agents` shows the agents with presence, workers and claims.
 
 The main agent (with the `main` tag) and the reviewers that the review lead starts may approve and reject a proposal, and they and the review lead may integrate one; the review lead itself never reviews, and the author's agent never may. A session opened by hand, without a role or the `main` tag, claims no task and no review; it only comments, requests changes and sends messages within its actual permissions, and asks a human or the review lead to approve. A named human may also approve, reject and integrate.
 
@@ -16,11 +16,11 @@ A worker reads project files only inside its own workspace under `.fold/ws/`. A 
 
 A worker that fold supervises, other than the supervised main agent, starts in its own start folder `.fold/workers/<name>/start`, and its shell goes back there after each command; never use a path with `..`, which reaches the project folder and fold's data. It reads and searches project files with the Read, Grep and Glob tools by absolute path in the workspace, and runs Bash only to build, test or run a tool, as `cd '<absolute path of the workspace>' && <one command>`, never chained with `&&`, `;` or `|`; a session without Grep or Glob runs one `grep` or `find` that way. fold refuses a command that starts in the project folder outside `.fold/ws/`. `git` fails in `.fold/ws/` on purpose: use `get_workspace_changes(ws)` and `compare_revisions`. The shell is often zsh: quote every path, as an unquoted `$var` is not split into words and every word of an unquoted redirect target becomes a file, and write loops and word splitting as `bash -c '...'` or with arrays.
 
-A path that `get_task` lists in `shared` is an ignored reference file or folder of the project folder, such as a design file, that the workspace holds as a symbolic link. Read it there, never change, move or delete it: a write through the link would change the project folder, and an ignored file has no history to undo it. fold refuses an edit through the link. To change it, ask the main agent with `send_message`.
+A path that `get_task` lists in `shared` is an ignored reference file or folder of the project, such as a design file, that the workspace holds as a symbolic link. Read it there, never change, move or delete it: a write through the link would change the project folder. fold refuses an edit through the link. To change it, ask the main agent with `send_message`.
 
 ## Messaging
 
-Use fold's `send_message`, `get_inbox`, `get_thread`, `acknowledge_message`, `mark_answered` and, as the main agent, `list_open_asks` for communication between fold agents and with humans. Terminal output is not a message to a lead.
+Use fold's `send_message`, `get_inbox`, `get_thread`, `acknowledge_message`, `mark_answered` and, as the main agent, `list_open_asks` to talk with fold agents and humans. Terminal output is not a message to a lead.
 
 `send_message(to[], body, task?, proposal?, request?, reply_to?, choices?, asks_human?, questions?, no_reply?)` sends to an agent by name, `tag:<name>`, `human:<name>`, `humans` or `all`. A reply with `reply_to` joins the message's thread and acknowledges it. Each agent asks the humans directly about its own work, with `asks_human`, `choices` or `questions`.
 
@@ -34,23 +34,23 @@ Keep the assigned role, assignments, identity, file limits and approval rights. 
 
 ## Noticing news
 
-A session push brings each new message, and every tool result's footer can show `fold: <u> unread · <e> new events · <c> claims near stale`. A task worker and a reviewer get no `new events` part: fold pushes them what their work needs. `wait_for_events(types?, task?, proposal?, area?, timeout_s?)` blocks until a matching event comes or the time runs out; a new message to you ends it whatever `types` says, and its result carries the message in `inbox`. Use it to wait for a proposal, a review or a dependency, never to poll. When fold started you with the five-minute prompt cache, it ends a wait after at most 270 s; a task worker or a reviewer calls it again when it returns with nothing new, and an area lead or the review lead ends its turn instead. A wait result with `handoff` asks you for `write_handoff`. `SHARED.md` has the rest, with `get_events`.
+A session push brings each new message, and every tool result's footer can show `fold: <u> unread · <e> new events · <c> claims near stale`. A task worker and a reviewer get no `new events` part: fold pushes them what their work needs. `wait_for_events(types?, task?, proposal?, area?, timeout_s?)` blocks until a matching event comes or the time runs out; a new message to you ends it whatever `types` says, and its result carries it in `inbox`. Use it to wait for a proposal, a review or a dependency, never to poll. When fold started you with the five-minute prompt cache, it ends a wait after at most 270 s; a task worker or a reviewer calls it again when it returns with nothing new, and an area lead or the review lead ends its turn instead. A wait result with `handoff` asks you for `write_handoff`. `SHARED.md` has the rest, with `get_events`.
 
 ## Mentions
 
-In all text for people (messages, review comments, intents, evidence, task descriptions and requests), `#` names a fold item, `@name` a person and `@path` a file. `#T-12` is a task, `#P-3` a proposal, `#RQ-2` a request, `#r17` a revision, `#ws-9` a workspace, `#ck-88` a checkpoint and `#m-210` a message. `@tanim` is a human and `@frontend` or `@frontend/ui` an agent or a worker: `@x` is a person when `x` names a known human or agent. `@web/src/board.ts` is a file of main and `@ws-9:web/src/board.ts` a file in a workspace. `@web/src/` with a `/` at the end is a folder. If a file has the same name as a person, write `@./name` for the file. The web app shows each mention as a link or a name; fold keeps the text as written and checks no mention, so write one only for an item, person or file that exists, with no space after the mark.
+In all text for people (messages, review comments, intents, evidence, task descriptions and requests), `#` names a fold item, `@name` a person and `@path` a file. `#T-12` is a task, `#P-3` a proposal, `#RQ-2` a request, `#r17` a revision, `#ws-9` a workspace, `#ck-88` a checkpoint and `#m-210` a message. `@tanim` is a human and `@frontend` or `@frontend/ui` an agent or a worker: `@x` is a person when `x` names a known human or agent. `@web/src/board.ts` is a file of main and `@ws-9:web/src/board.ts` a file in a workspace. `@web/src/` with a `/` at the end is a folder. Write `@./name` for a file named like a person. fold checks no mention, so write one only for an item, person or file that exists, with no space after the mark.
 
 ## Requests
 
-A worker that finds a bug or missing work outside its own tasks or proposals describes it with `create_request(body, attachments?, ws?, area?)` instead of fixing it. Give only the message, no title or kind. The request goes first to the lead of the `area` you name, else of your own worker's area. Only the requester decides. Read `SHARED.md` before you attach files, read an attachment, or decide on a draft of your request.
+A worker that finds a bug or missing work outside its own tasks or proposals describes it with `create_request(body, attachments?, ws?, area?)` instead of fixing it: message only, no title or kind. The request goes first to the lead of the `area` you name, else of your own worker's area. When the result's `similar` lists the same work, close your request with `close_request` as a duplicate of that item and send what is new with `send_message` on that task or request; when `flaky` names the check, read `list_flaky_checks` before you act on the failure. Only the requester decides. Read `SHARED.md` before you attach files, read an attachment or decide on a draft.
 
 ## Subagents
 
-A worker may spawn Claude Code subagents for small, atomic tasks inside its own session. fold does not know them or their native messages: claims, workspaces, checkpoints, event cursors, fold messages and task state belong to the worker. Check a subagent's result yourself before you record, propose or report. `SHARED.md` has the rest.
+A worker may spawn Claude Code subagents for small, atomic tasks inside its session. fold does not know them or their native messages: claims, workspaces, checkpoints, event cursors, fold messages and task state belong to the worker. Check a subagent's result yourself before you record, propose or report. `SHARED.md` has the rest.
 
 ## Recovery
 
-When the hint of a refusal does not settle the next step, read `.claude/skills/fold/ERRORS.md` of the `fold` skill: every error code with what to do.
+When a refusal's hint does not settle the next step, read `.claude/skills/fold/ERRORS.md` of the `fold` skill: every error code with what to do.
 
 After resumption, read current tasks, claims, workers and proposal versions, and reuse them. A notice is a cue to read state, not a new assignment. After an interrupted or uncertain write, read state before retrying. Never report an approval, integration or completion without fold's confirmation. `SHARED.md` has the rest, with auto mode and `AskUserQuestion`.
 
