@@ -46,7 +46,7 @@ pub struct BoardSnapshot {
     pub workspaces: BTreeMap<TaskId, WorkspaceId>,
     /// How many messages name the task.
     pub messages: BTreeMap<TaskId, u32>,
-    /// When the completion record was written.
+    /// When the completion record that no reopen reversed was written.
     pub completions: BTreeMap<TaskId, Timestamp>,
     /// The last tracked activity and the creation of the live task workspace, for a workspace that has a last activity.
     pub activity: BTreeMap<TaskId, WorkspaceTimes>,
@@ -163,7 +163,8 @@ pub async fn board_snapshot(pool: &SqlitePool) -> Result<BoardSnapshot, StoreErr
         r#"SELECT t.number AS "number!: i64", c.created_at
            FROM completions c
            JOIN tasks t ON t.id = c.task_id
-           WHERE t.archived_at IS NULL"#
+           WHERE t.archived_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM task_reopens r WHERE r.completion_id = c.id)"#
     )
     .fetch_all(&mut *tx)
     .await?;

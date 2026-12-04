@@ -235,6 +235,7 @@ define_codes! {
     INTEGRATION_RUNNING = "integration_running",
     LINKED_HUMAN_REFUSED = "linked_human_refused",
     USER_WORDS_REQUIRED = "user_words_required",
+    TASK_NOT_DONE = "task_not_done",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

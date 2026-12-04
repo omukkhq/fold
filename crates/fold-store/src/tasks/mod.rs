@@ -21,6 +21,7 @@ pub mod plans;
 mod ready;
 mod recompute;
 mod removal;
+pub mod reopens;
 pub mod reports;
 pub mod requests;
 mod views;

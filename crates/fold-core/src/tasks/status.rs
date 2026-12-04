@@ -40,7 +40,7 @@ impl ProposalFact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskFacts {
     pub kind: TaskKind,
-    /// A completion record exists.
+    /// A completion record stands that no reopen reversed ([`completion_stands`]).
     pub completed: bool,
     pub proposal: ProposalFact,
     /// A task workspace in state `active` or `missing` exists.
@@ -97,6 +97,11 @@ fn started(facts: &TaskFacts) -> Option<TaskStatus> {
     } else {
         None
     }
+}
+
+/// Whether a task's newest completion is newer than its newest reopen, from the number of each. A reopen names the completion it reverses, and the store takes a reopen only for the newest completion that has none and a new completion only when every earlier one has its reopen. So completions and reopens of a task alternate, starting with a completion, and the newest completion is the newer one exactly when completions outnumber reopens.
+pub fn completion_stands(completions: u32, reopens: u32) -> bool {
+    completions > reopens
 }
 
 /// Only `completed` yields `Done`, and the first matching rule wins.
@@ -175,6 +180,38 @@ mod tests {
 
     fn t(n: u32) -> TaskId {
         TaskId::from_number(n).unwrap()
+    }
+
+    #[test]
+    fn a_reopen_reverses_the_completion_before_it_and_a_new_completion_stands() {
+        assert!(!completion_stands(0, 0));
+        assert!(completion_stands(1, 0));
+        assert!(!completion_stands(1, 1));
+        assert!(completion_stands(2, 1));
+        assert!(!completion_stands(2, 2));
+        let human = |completions, reopens| TaskFacts {
+            kind: TaskKind::Human,
+            completed: completion_stands(completions, reopens),
+            proposal: ProposalFact::None,
+            has_active_workspace: false,
+            claimed: false,
+            reported: false,
+            prerequisites: Vec::new(),
+        };
+        let (mut completions, mut reopens) = (0, 0);
+        for _ in 0..3 {
+            completions += 1;
+            assert_eq!(calculate(&human(completions, reopens)).status, Done);
+            reopens += 1;
+            let open = human(completions, reopens);
+            assert_eq!(calculate(&open).status, Todo);
+            assert!(status_reason(&open, None, None).starts_with("Calculated"));
+        }
+        let waiting = TaskFacts {
+            prerequisites: vec![(t(2), Todo)],
+            ..human(1, 1)
+        };
+        assert_eq!(calculate(&waiting).status, Backlog);
     }
 
     fn facts(

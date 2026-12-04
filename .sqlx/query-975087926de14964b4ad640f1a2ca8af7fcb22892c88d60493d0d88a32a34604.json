@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT t.number AS \"number!: i64\", c.created_at\n           FROM completions c\n           JOIN tasks t ON t.id = c.task_id\n           WHERE t.archived_at IS NULL",
+  "query": "SELECT t.number AS \"number!: i64\", c.created_at\n           FROM completions c\n           JOIN tasks t ON t.id = c.task_id\n           WHERE t.archived_at IS NULL\n             AND NOT EXISTS (SELECT 1 FROM task_reopens r WHERE r.completion_id = c.id)",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "a8b37968597fed60ee502f58f1180012b0994c860346a57b0d58719d12fe3be0"
+  "hash": "975087926de14964b4ad640f1a2ca8af7fcb22892c88d60493d0d88a32a34604"
 }

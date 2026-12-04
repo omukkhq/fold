@@ -54,9 +54,12 @@ INSERT INTO folder_stashes (id, number, base_tree_hash, tree_hash, revision_id, 
 INSERT INTO folder_stash_drops (stash_id, actor, created_at) VALUES (1, 'human:ana', 0);
 INSERT INTO task_plans (id, name, author_human, summary, approval, approved_at, state, created_at, updated_at, published_at) VALUES (1, 'plan', 'ana', 's', 'ok', 0, 'published', 0, 0, 0);
 INSERT INTO task_plan_tasks (plan_id, task_number, key, created_at) VALUES (1, 2, 'two', 0);
+INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, kind) VALUES (3, 3, 'three', 'ana', 0, 0, 'human');
+INSERT INTO completions (task_id, kind, created_at) VALUES (3, 'human', 0);
+INSERT INTO task_reopens (task_id, completion_id, reopened_by_human, created_at) VALUES (3, (SELECT id FROM completions WHERE task_id = 3), 'ana', 0);
 ";
 
-const APPEND_ONLY: [&str; 31] = [
+const APPEND_ONLY: [&str; 32] = [
     "completions",
     "revisions",
     "changesets",
@@ -88,6 +91,7 @@ const APPEND_ONLY: [&str; 31] = [
     "message_answers",
     "folder_stash_drops",
     "task_plan_tasks",
+    "task_reopens",
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
@@ -218,6 +222,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "task_plan_draft_tasks",
         "task_plan_tasks",
         "task_plans",
+        "task_reopens",
         "task_reports",
         "tasks",
         "tool_schema_hashes",
@@ -624,7 +629,10 @@ async fn completion_integration_matches_its_kind() {
         "INSERT INTO completions (task_id, kind, integration_id, created_at) VALUES (2, 'children', NULL, 0)",
     )
     .await;
-    assert!(again.unique_violation());
+    assert!(
+        again.to_string().contains("completions_task_open"),
+        "{again}"
+    );
 }
 
 #[tokio::test]
