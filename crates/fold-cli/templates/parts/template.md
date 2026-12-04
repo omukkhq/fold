@@ -12,4 +12,4 @@ Write the description of every task in this form:
 
 Before you publish a task or send a request draft, read the project's own decision records (such as a decisions file or ADRs): Scope and Acceptance agree with them and related decisions, or name the decision they change and who changed it.
 
-Write dependencies as edges with `add_dependency`, never as text in the description.
+Write dependencies as edges (`needs` or `add_dependency`), never only as text.
