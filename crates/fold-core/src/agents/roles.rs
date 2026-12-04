@@ -1369,7 +1369,7 @@ mod tests {
             "the same request (`RQ-n`), have the same parent task or a dependency between them",
             "code and its tests, or the backend and the screen of one change",
             "shared files are one sign, not the test",
-            "Before a review start that is not a plan's, read the task graph with `get_task_graph` and decide; never start such a reviewer without that read",
+            "Before a review start that is not a plan's, read `needs` and `needed_by` of each proposal with `get_proposal` and the running reviewers with `list_workers(role: \"reviewer\")`, and the full graph with `get_task_graph` only when those do not settle the grouping; never start such a reviewer without that read",
             "in its notice and in `related_tasks` (an open one with its `proposal`) and `plan_hint` of `get_proposal`",
             "call `create_review_plan` at once, before any reviewer starts",
             "a proposal reviewed alone can integrate minutes before its related proposal opens",
