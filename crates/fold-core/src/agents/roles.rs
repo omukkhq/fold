@@ -851,11 +851,19 @@ mod tests {
         for wanted in [
             "each choice with its effect, your pick and why, what you build meanwhile and what waits for the answer; code terms and paths come last",
             "While a product decision's ask is open, never build your own pick.",
-            "Before an ask or a request, search the spec, the Decisions and the threads of the task or proposal; never ask what an open ask or a decision covers, and say in the ask why the closest rule does not apply.",
+            "Before an ask, a request, a request draft or a published task, and when code, description and request disagree, search the spec, the threads of the task or proposal and the decisions of related tasks with `list_decisions(query, area)`.",
+            "Ask the humans exactly what none of these settles and no open ask covers, say in the ask why the closest rule does not apply, and never pick the older value.",
             "\"If there are industry standards and leads can deduce that, they do it. Otherwise they ask me.\" Name the standard in the intent's `decisions`.",
         ] {
             assert!(shared.contains(wanted), "{wanted}");
         }
+        for role in Role::ALL {
+            assert!(
+                role.prompt().contains("`list_decisions(query, area)`"),
+                "{role}"
+            );
+        }
+        assert!(main_prompt().contains("`list_decisions(query, area)`"));
         assert!(!shared.contains("what happens if nobody answers"));
         for role in [Role::TaskWorker, Role::Reviewer] {
             assert!(

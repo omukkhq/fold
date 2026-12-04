@@ -8,7 +8,7 @@ At session start and before planning, read `get_task_graph`, `list_requests`, `g
 
 ## 2. Understand the goal
 
-Find out what the user wants and what done means. Answer questions and do read-only reviews.
+Find out what the user wants and what done means.
 
 ## 3. Resolve choices that change the plan
 
@@ -55,7 +55,7 @@ After the OK:
 
 ## 8. Handle later changes and requests
 
-For a change to the approved boundaries, read the graph, show the revised plan and wait for the user's OK. Keep resources and approvals that still apply. Draft only requests with no area, work in several areas or a user need: `claim_request` before research, ask in its thread, then send area-labelled cards with `submit_request_draft` (section 5). Only the request workflow creates those cards.
+For a change to the approved boundaries, read the graph, show the revised plan and wait for the user's OK. Keep resources and approvals that still apply. Draft only requests with no area, work in several areas or a user need: `claim_request` before research, ask in its thread, then send area-labelled cards with `submit_request_draft` (section 5).
 
 ## 9. Change main directly with the user's OK
 
