@@ -10,6 +10,21 @@ import { isRecord, type EventEnvelope } from "./envelope";
 type LiveOnlyKind = Exclude<EventEnvelope["kind"], "event" | "snapshot">;
 
 /**
+ * The reads behind the delivery lines of the Messages screen, which a `message_pushed` frame leaves stale: the chat list and `thread` read on its own, or every thread without one. The chat list can hold any thread. Its filter is exact because its key is the prefix of every other messages read.
+ */
+export function deliveryReads(slug: string, thread?: string): QueryFilters[] {
+  return [
+    { queryKey: keys.messages(slug), exact: true },
+    {
+      queryKey:
+        thread === undefined
+          ? keys.messagesThreads(slug)
+          : keys.messagesThread(slug, thread),
+    },
+  ];
+}
+
+/**
  * For each live-only frame kind, the reads of a project that stay stale when a frame is lost, because no stored event reports the same change. A kind that the schema gains fails the type check until it names its reads here.
  */
 const MISSED_READS: Record<LiveOnlyKind, (slug: string) => QueryFilters[]> = {
@@ -27,7 +42,7 @@ const MISSED_READS: Record<LiveOnlyKind, (slug: string) => QueryFilters[]> = {
     { queryKey: keys.needsYou(slug) },
     { queryKey: keys.cost(slug) },
   ],
-  message_pushed: (slug) => [{ queryKey: keys.messagesThreads(slug) }],
+  message_pushed: (slug) => deliveryReads(slug),
   // A run that ended has a stored event, so only a running one can miss output.
   checks_output: (slug) => [
     {

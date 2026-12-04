@@ -3,7 +3,7 @@ import type { DurableEvent } from "../api/events";
 import { keys } from "../api/keys";
 import { refreshCheckRun } from "./checkOutput";
 import { withEvent } from "./eventList";
-import { invalidateMissedReads } from "./missedFrames";
+import { deliveryReads, invalidateMissedReads } from "./missedFrames";
 import {
   isRecord,
   liveWorkspaceOf,
@@ -813,11 +813,11 @@ export function applyEvent(
     applyWorkerOutput(queryClient, slug, event);
     return;
   }
-  // The thread's delivery lines read `pushed_at`, which the daemon committed before it sent the frame.
+  // Delivery lines read `pushed_at`, which the daemon committed before it sent the frame.
   if (event.kind === "message_pushed") {
-    void queryClient.invalidateQueries({
-      queryKey: keys.messagesThread(slug, event.thread),
-    });
+    for (const filters of deliveryReads(slug, event.thread)) {
+      void queryClient.invalidateQueries(filters);
+    }
     return;
   }
   if (event.kind === "checks_output") {

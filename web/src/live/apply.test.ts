@@ -1,6 +1,18 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryObserver,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../api/keys";
+import {
+  messagesQuery,
+  proposalThreadsQuery,
+  requestQuery,
+  requestThreadQuery,
+  threadQuery,
+} from "../api/queries";
+import { taskMessagesQuery } from "../api/tasks";
 import {
   applyEvent,
   domainOf,
@@ -629,9 +641,25 @@ describe("patch rules", () => {
     expect(stale(elsewhere)).toBe(false);
   });
 
-  it("refetches only the thread of a message_pushed frame", () => {
+  it("reads again, for a message_pushed frame, the chat list and the pushed thread of its project", () => {
+    const holding = (s: string): QueryKey[] => [
+      messagesQuery(s).queryKey,
+      threadQuery(s, "m-208").queryKey,
+    ];
+    const others: QueryKey[] = [
+      threadQuery(slug, "m-9").queryKey,
+      requestThreadQuery(slug, "RQ-4", "m-208").queryKey,
+      requestQuery(slug, "RQ-4").queryKey,
+      proposalThreadsQuery(slug, "P-3").queryKey,
+      taskMessagesQuery(slug, "T-1").queryKey,
+      ...holding("other"),
+    ];
+    const cache = new QueryClient();
+    for (const key of [...holding(slug), ...others]) {
+      cache.setQueryData(key, {});
+    }
     applyEvent(
-      client,
+      cache,
       slug,
       guarded({
         kind: "message_pushed",
@@ -640,9 +668,10 @@ describe("patch rules", () => {
         agent: "backend",
       }),
     );
-    expect(invalidated).toEqual([
-      JSON.stringify(keys.messagesThread(slug, "m-208")),
-    ]);
+    const stale = (key: readonly unknown[]) =>
+      cache.getQueryState(key)?.isInvalidated;
+    expect(holding(slug).map(stale)).toEqual([true, true]);
+    expect(others.map(stale)).toEqual(others.map(() => false));
   });
 
   it("refetches only the waiting-changes group for a direct_change_queue_changed frame", () => {

@@ -49,6 +49,7 @@ describe("a snapshot after a reconnect", () => {
     [
       "message_pushed",
       (s: string) => [
+        keys.messages(s),
         keys.messagesThread(s, "m-1"),
         keys.messagesThread(s, "m-2"),
       ],
@@ -63,7 +64,9 @@ describe("a snapshot after a reconnect", () => {
     const reads = (s: string) => [
       keys.proposals(s),
       keys.task(s, "T-1"),
-      keys.messages(s),
+      keys.requestThread(s, "RQ-4", "m-1"),
+      keys.proposalThreads(s, "P-3"),
+      keys.taskMessages(s, "T-1"),
       keys.workerQuestions(s),
       keys.workspaces(s),
     ];
@@ -72,6 +75,36 @@ describe("a snapshot after a reconnect", () => {
     client.setQueryData(keys.projects(), []);
     invalidateMissedReads(client, slug);
     expect(client.getQueryState(keys.projects())?.isInvalidated).toBe(false);
+  });
+
+  it("reads again the same message reads as a message_pushed frame, for every thread", () => {
+    const reads = [
+      keys.messages(slug),
+      keys.messagesThread(slug, "m-1"),
+      keys.requestThread(slug, "RQ-4", "m-1"),
+      keys.proposalThreads(slug, "P-3"),
+      keys.taskMessages(slug, "T-1"),
+    ];
+    const marked = (apply: (client: QueryClient) => void) => {
+      const client = new QueryClient();
+      for (const key of reads) client.setQueryData(key, []);
+      apply(client);
+      return reads.map((key) => client.getQueryState(key)?.isInvalidated);
+    };
+    const pushed = marked((client) => {
+      applyEvent(client, slug, {
+        kind: "message_pushed",
+        message: "m-1",
+        thread: "m-1",
+        agent: "backend",
+      });
+    });
+    expect(pushed).toEqual([true, true, false, false, false]);
+    expect(
+      marked((client) => {
+        invalidateMissedReads(client, slug);
+      }),
+    ).toEqual(pushed);
   });
 
   it("reads once a query that several frame kinds name", async () => {
