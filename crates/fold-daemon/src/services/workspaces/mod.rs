@@ -43,6 +43,7 @@ mod shared;
 mod stalls;
 mod sync;
 mod sync_task;
+mod waiting;
 
 pub use adoption::AdoptReason;
 pub(crate) use adoption::{adopt_if_orphaned, hand_over_proposal};
@@ -71,14 +72,15 @@ pub use lifecycle::{
 pub use reconcile::{Reconciled, Reconciliation};
 pub(crate) use repository::file_path;
 pub use repository::{
-    DEFAULT_REVISION_PAGE, RECENT_REVISIONS, RepositoryGit, RepositoryRemote, RepositoryState,
-    RevisionDetail, RevisionOrigin, RevisionPage, RevisionSummary,
+    DEFAULT_REVISION_PAGE, ListedRevision, RECENT_REVISIONS, RepositoryGit, RepositoryRemote,
+    RepositoryState, RevisionDetail, RevisionOrigin, RevisionPage, RevisionPath, RevisionSummary,
 };
 pub(crate) use review_fix::ReviewFixTree;
 pub use shared::{LISTED_UNSEEN, SharedFileKind, SharedFileState, SharedState};
 pub use stalls::{check_stalls, follow_stall_turns};
 pub use sync::Synced;
 pub use sync_task::{SyncTaskCreated, SyncWorkspace, short_commit};
+pub use waiting::WaitingWorkspace;
 
 #[derive(Debug, Error)]
 pub enum WorkspaceError {

@@ -81,7 +81,7 @@ pub use agent_changes::{
 pub(crate) use agent_changes::{file_clock_now, note_agent_changes};
 pub use branch::{BranchRenamed, RENAME_COMMAND, rename_branch};
 pub(crate) use commits::error_code;
-pub use commits::{Committed, commit_main, commit_message};
+pub use commits::{Committed, authored_message, commit_main, commit_message};
 pub use enable_git::{GitEnabled, GitIdentity, enable_git};
 pub use folder::{FolderFollowed, FolderSync, sync_folder};
 pub(crate) use folder::{append_alone, note_attention};

@@ -1529,6 +1529,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/revisions/{r}/paths": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every file and symlink path of a revision with its kind, for a filter that finds a file without opening each folder. */
+        get: operations["list_revision_paths"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/revisions/{r}/tree": {
         parameters: {
             query?: never;
@@ -2024,6 +2041,23 @@ export interface paths {
         put?: never;
         /** Stops tracking files of the project folder, as `fld untrack` asks: one revision of the human removes every path main tracks at or below each named path, and the files stay in the folder. Other changes of the folder stay unrecorded. Older revisions keep the files. Socket only; the human comes from `x-fold-human`. */
         post: operations["untrack_project_paths"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/waiting-changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The recorded work that main does not hold yet: the live main workspace with the changeset the main agent submits next, and each active or missing task workspace with its task, worker, newest checkpoint and changesets. The project folder's unrecorded changes come from `GET /folder/diff`, and each workspace's working changes from its live state. For a human, over the socket or over HTTP with the session cookie. */
+        get: operations["list_waiting_changes"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4251,6 +4285,12 @@ export interface components {
             queue: components["schemas"]["IntegrationQueuePlace"] | null;
             waits_for: components["schemas"]["IntegrationWait"] | null;
         };
+        /** @description A revision of a page with its commit message and what it changed against its parent. */
+        ListedRevisionView: components["schemas"]["RevisionView"] & {
+            /** @description The commit message without fold's trailers: an integrated proposal's title and the intent of its version, a direct change's message as the main agent wrote it, or the title of a change of the project folder that has one. Null for a revision whose commit message fold makes from ids alone: the genesis, an import, a pull, a merged Git commit of the project folder and a change `fld record` read without a title. */
+            message: string | null;
+            totals: components["schemas"]["ComparisonTotals"] | null;
+        };
         /** @description What fold saw of a workspace's worker, as the stall rule decides it. fold keeps the times of the worker's output in memory, so after a daemon start it counts from that start. */
         LiveActivity: {
             call: components["schemas"]["LiveCall"] | null;
@@ -5995,6 +6035,8 @@ export interface components {
         RevisionDetailView: {
             /** @description The files changed against the parent, or every file as added for `r1`. */
             files: components["schemas"]["ComparedFile"][];
+            /** @description The commit message without fold's trailers, as a page of the revision list gives it; null when nobody wrote one. */
+            message: string | null;
             revision: components["schemas"]["RevisionView"];
             totals: components["schemas"]["ComparisonTotals"];
         };
@@ -6007,7 +6049,21 @@ export interface components {
              */
             before: string | null;
             /** @description Newest first. */
-            revisions: components["schemas"]["RevisionView"][];
+            revisions: components["schemas"]["ListedRevisionView"][];
+        };
+        /** @description A file or a symlink of a revision. */
+        RevisionPathView: {
+            /** @description `file`, `executable` or `symlink`; never `directory`. */
+            kind: components["schemas"]["TreeEntryKind"];
+            /**
+             * @description Relative to the revision's root.
+             * @example src/lib.rs
+             */
+            path: string;
+        };
+        RevisionPathsView: {
+            /** @description Every file and symlink of the revision, in the byte order of the whole path, so `a-b` comes before `a/b`. */
+            paths: components["schemas"]["RevisionPathView"][];
         };
         RevisionView: {
             /** @description The agent whose proposal was integrated, the human who pulled, or the main agent that made a direct change. */
@@ -6935,6 +6991,36 @@ export interface components {
          * @enum {string}
          */
         UsageLimitKind: "session" | "weekly" | "opus" | "sonnet" | "usage";
+        WaitingChangesView: {
+            /** @description The live main workspace first, then the active and missing task workspaces by id. */
+            workspaces: components["schemas"]["WaitingWorkspaceView"][];
+        };
+        /** @description A live workspace with the recorded work main does not hold yet. */
+        WaitingWorkspaceView: {
+            /**
+             * @description The revision the workspace is based on.
+             * @example r17
+             */
+            base: string;
+            /** @description The recorded changesets, newest first. The newest changeset of the main workspace is the direct change the main agent submits next. */
+            changesets: components["schemas"]["TaskChangeset"][];
+            checkpoint: components["schemas"]["CheckpointSummary"] | null;
+            /** @example ws-9 */
+            id: string;
+            /** @description `task` or `main`. */
+            kind: components["schemas"]["WorkspaceKindView"];
+            /** @description The worker that owns the workspace, such as `frontend`. */
+            owner: string | null;
+            /** @description `active` or `missing`. */
+            state: components["schemas"]["WorkspaceStateView"];
+            /**
+             * @description Null for the main workspace, which belongs to no task.
+             * @example T-12
+             */
+            task: string | null;
+            /** @description The title of the task; null for the main workspace. */
+            task_title: string | null;
+        };
         /** @enum {string} */
         WatchModeView: "watching" | "degraded";
         /** @description One worker's turns in the range. A stopped, failed or restarted worker keeps its turns. */
@@ -15377,6 +15463,8 @@ export interface operations {
                 limit?: number;
                 /** @description Only revisions numbered below this one, such as `r40`. */
                 before?: string;
+                /** @description Give each revision the totals of what it changed against its parent; false when absent. Each total compares two trees, so a page with totals takes longer. */
+                totals?: boolean;
             };
             header?: never;
             path: {
@@ -15585,6 +15673,85 @@ export interface operations {
                 };
             };
             /** @description The revision, the file or the slug does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_revision_paths: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The revision, such as r17 */
+                r: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The paths of the revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevisionPathsView"];
+                };
+            };
+            /** @description The revision id is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The revision or the slug does not exist */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -18687,6 +18854,74 @@ export interface operations {
                 };
             };
             /** @description The project failed to open, or git is not on PATH */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_waiting_changes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The live workspaces with their recorded work */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WaitingChangesView"];
+                };
+            };
+            /** @description `human_name_required`: the request names no human; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The slug is not registered */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
             503: {
                 headers: {
                     [name: string]: unknown;

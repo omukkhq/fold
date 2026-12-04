@@ -15,13 +15,14 @@ use utoipa_axum::routes;
 use super::actor::Human;
 use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::events::LiveWorkspace;
-use super::tasks::{AttentionItem, attention};
+use super::tasks::{AttentionItem, TaskChangeset, attention};
 use super::{Project, SocketOnly};
 use crate::daemon::AppState;
-use crate::live::WatchMode;
+use crate::live::{CheckpointSummary, WatchMode};
 use crate::services::workspaces::{
-    RepositoryGit, RepositoryState, RevisionDetail, RevisionOrigin, RevisionPage, RevisionSummary,
-    SharedFileKind, WorkspaceChanges, WorkspaceEntry, WorkspaceService,
+    ListedRevision, RepositoryGit, RepositoryState, RevisionDetail, RevisionOrigin, RevisionPage,
+    RevisionPath, RevisionSummary, SharedFileKind, WaitingWorkspace, WorkspaceChanges,
+    WorkspaceEntry, WorkspaceService,
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -30,10 +31,12 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(list_revisions))
         .routes(routes!(get_revision))
         .routes(routes!(read_revision_tree))
+        .routes(routes!(list_revision_paths))
         .routes(routes!(read_revision_file))
         .routes(routes!(list_workspaces))
         .routes(routes!(get_workspace))
         .routes(routes!(get_workspace_changes))
+        .routes(routes!(list_waiting_changes))
         .routes(routes!(read_workspace_tree))
         .routes(routes!(list_shared))
         .routes(routes!(share))
@@ -192,10 +195,34 @@ impl From<RepositoryState> for RepositoryView {
     }
 }
 
+/// A revision of a page with its commit message and what it changed against its parent.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ListedRevisionView {
+    #[serde(flatten)]
+    pub revision: RevisionView,
+    /// The commit message without fold's trailers: an integrated proposal's title and the intent of its version, a direct change's message as the main agent wrote it, or the title of a change of the project folder that has one. Null for a revision whose commit message fold makes from ids alone: the genesis, an import, a pull, a merged Git commit of the project folder and a change `fld record` read without a title.
+    #[schema(required = true)]
+    pub message: Option<String>,
+    /// The files changed against the parent, or every file as added for the first revision, with their line counts; null unless the request asks for them with `totals=true`.
+    #[schema(required = true)]
+    pub totals: Option<ComparisonTotals>,
+}
+
+impl From<ListedRevision> for ListedRevisionView {
+    fn from(listed: ListedRevision) -> Self {
+        let message = listed.summary.message.clone();
+        Self {
+            revision: listed.summary.into(),
+            message,
+            totals: listed.totals.map(ComparisonTotals::from),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RevisionPageView {
     /// Newest first.
-    pub revisions: Vec<RevisionView>,
+    pub revisions: Vec<ListedRevisionView>,
     /// Pass it as `before` for the next page; null once the page reaches the first revision, which has no parent.
     #[schema(value_type = Option<String>, required = true, example = "r40")]
     pub before: Option<RevisionId>,
@@ -204,7 +231,11 @@ pub struct RevisionPageView {
 impl From<RevisionPage> for RevisionPageView {
     fn from(page: RevisionPage) -> Self {
         Self {
-            revisions: page.revisions.into_iter().map(RevisionView::from).collect(),
+            revisions: page
+                .revisions
+                .into_iter()
+                .map(ListedRevisionView::from)
+                .collect(),
             before: page.before,
         }
     }
@@ -284,6 +315,9 @@ impl From<Totals> for ComparisonTotals {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RevisionDetailView {
     pub revision: RevisionView,
+    /// The commit message without fold's trailers, as a page of the revision list gives it; null when nobody wrote one.
+    #[schema(required = true)]
+    pub message: Option<String>,
     /// The files changed against the parent, or every file as added for `r1`.
     pub files: Vec<ComparedFile>,
     pub totals: ComparisonTotals,
@@ -292,6 +326,7 @@ pub struct RevisionDetailView {
 impl From<RevisionDetail> for RevisionDetailView {
     fn from(detail: RevisionDetail) -> Self {
         Self {
+            message: detail.summary.message.clone(),
             revision: detail.summary.into(),
             files: detail.files.into_iter().map(ComparedFile::from).collect(),
             totals: detail.totals.into(),
@@ -365,6 +400,90 @@ fn tree_view(path: String, entries: Vec<DirEntry>) -> TreeView {
         })
         .collect();
     TreeView { path, entries }
+}
+
+/// A file or a symlink of a revision.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevisionPathView {
+    /// Relative to the revision's root.
+    #[schema(example = "src/lib.rs")]
+    pub path: String,
+    /// `file`, `executable` or `symlink`; never `directory`.
+    pub kind: TreeEntryKind,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RevisionPathsView {
+    /// Every file and symlink of the revision, in the byte order of the whole path, so `a-b` comes before `a/b`.
+    pub paths: Vec<RevisionPathView>,
+}
+
+impl From<RevisionPath> for RevisionPathView {
+    fn from(path: RevisionPath) -> Self {
+        Self {
+            path: path.path,
+            kind: path.kind.into(),
+        }
+    }
+}
+
+/// A live workspace with the recorded work main does not hold yet.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WaitingWorkspaceView {
+    #[schema(value_type = String, example = "ws-9")]
+    pub id: WorkspaceId,
+    /// `task` or `main`.
+    pub kind: WorkspaceKindView,
+    /// `active` or `missing`.
+    pub state: WorkspaceStateView,
+    /// Null for the main workspace, which belongs to no task.
+    #[schema(value_type = Option<String>, required = true, example = "T-12")]
+    pub task: Option<TaskId>,
+    /// The title of the task; null for the main workspace.
+    #[schema(required = true)]
+    pub task_title: Option<String>,
+    /// The worker that owns the workspace, such as `frontend`.
+    #[schema(required = true)]
+    pub owner: Option<String>,
+    /// The revision the workspace is based on.
+    #[schema(value_type = String, example = "r17")]
+    pub base: RevisionId,
+    /// The newest checkpoint that is not pruned; null before the first one.
+    #[schema(required = true)]
+    pub checkpoint: Option<CheckpointSummary>,
+    /// The recorded changesets, newest first. The newest changeset of the main workspace is the direct change the main agent submits next.
+    pub changesets: Vec<TaskChangeset>,
+}
+
+impl From<WaitingWorkspace> for WaitingWorkspaceView {
+    fn from(waiting: WaitingWorkspace) -> Self {
+        let workspace = waiting.workspace;
+        Self {
+            id: workspace.id,
+            kind: workspace.kind.into(),
+            state: workspace.state.into(),
+            task: workspace.task,
+            task_title: waiting.task_title.map(|title| title.as_str().to_owned()),
+            owner: workspace.worker.map(|worker| worker.as_str().to_owned()),
+            base: workspace.base,
+            checkpoint: waiting.checkpoint.as_ref().map(CheckpointSummary::from),
+            changesets: waiting
+                .changesets
+                .into_iter()
+                .map(|changeset| TaskChangeset {
+                    id: changeset.id.to_string(),
+                    message: changeset.message,
+                    created_at: changeset.created_at.as_millis(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WaitingChangesView {
+    /// The live main workspace first, then the active and missing task workspaces by id.
+    pub workspaces: Vec<WaitingWorkspaceView>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -684,6 +803,8 @@ pub struct RevisionListQuery {
     pub limit: Option<usize>,
     /// Only revisions numbered below this one, such as `r40`.
     pub before: Option<String>,
+    /// Give each revision the totals of what it changed against its parent; false when absent. Each total compares two trees, so a page with totals takes longer.
+    pub totals: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -730,7 +851,7 @@ pub async fn list_revisions(
 ) -> Result<Json<RevisionPageView>, ApiError> {
     let before = query.before.as_deref().map(revision).transpose()?;
     let page = service(&project)
-        .list_revisions(query.limit, before)
+        .list_revisions(query.limit, before, query.totals.unwrap_or(false))
         .await?;
     Ok(Json(page.into()))
 }
@@ -786,6 +907,33 @@ pub async fn read_revision_tree(
     let path = query.path.unwrap_or_default();
     let entries = service(&project).read_tree(revision(&r)?, &path).await?;
     Ok(Json(tree_view(path, entries)))
+}
+
+/// Every file and symlink path of a revision with its kind, for a filter that finds a file without opening each folder.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/revisions/{r}/paths",
+    operation_id = "list_revision_paths",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("r" = String, Path, description = "The revision, such as r17"),
+    ),
+    responses(
+        (status = 200, description = "The paths of the revision", body = RevisionPathsView),
+        (status = 400, description = "The revision id is not valid", body = ErrorEnvelope),
+        (status = 404, description = "The revision or the slug does not exist", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn list_revision_paths(
+    project: Project,
+    Path((_slug, r)): Path<(String, String)>,
+) -> Result<Json<RevisionPathsView>, ApiError> {
+    let paths = service(&project).list_paths(revision(&r)?).await?;
+    Ok(Json(RevisionPathsView {
+        paths: paths.into_iter().map(RevisionPathView::from).collect(),
+    }))
 }
 
 /// One file of a revision. A symlink gives its target text and is never followed.
@@ -887,6 +1035,34 @@ pub async fn get_workspace_changes(
 ) -> Result<Json<WorkspaceChangesView>, ApiError> {
     let changes = service(&project).changes(workspace_id(&id)?).await?;
     Ok(Json(changes.into()))
+}
+
+/// The recorded work that main does not hold yet: the live main workspace with the changeset the main agent submits next, and each active or missing task workspace with its task, worker, newest checkpoint and changesets. The project folder's unrecorded changes come from `GET /folder/diff`, and each workspace's working changes from its live state. For a human, over the socket or over HTTP with the session cookie.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/waiting-changes",
+    operation_id = "list_waiting_changes",
+    params(("slug" = String, Path, description = "The project slug")),
+    responses(
+        (status = 200, description = "The live workspaces with their recorded work", body = WaitingChangesView),
+        (status = 401, description = "`human_name_required`: the request names no human", body = ErrorEnvelope),
+        (status = 403, description = "`worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs", body = ErrorEnvelope),
+        (status = 404, description = "The slug is not registered", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn list_waiting_changes(
+    _human: Human,
+    project: Project,
+) -> Result<Json<WaitingChangesView>, ApiError> {
+    let waiting = service(&project).waiting_changes().await?;
+    Ok(Json(WaitingChangesView {
+        workspaces: waiting
+            .into_iter()
+            .map(WaitingWorkspaceView::from)
+            .collect(),
+    }))
 }
 
 #[cfg(test)]

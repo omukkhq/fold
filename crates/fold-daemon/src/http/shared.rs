@@ -329,6 +329,21 @@ mod tests {
     }
 
     #[test]
+    fn the_revision_paths_and_the_waiting_changes_are_refused() {
+        let ana = HumanName::parse("ana").unwrap();
+        for route in [
+            "/api/v1/projects/{slug}/revisions/{r}/paths",
+            "/api/v1/projects/{slug}/waiting-changes",
+        ] {
+            let command = classify(&Method::GET, route, Some("app"), "app", None);
+            assert!(
+                policy::can_run_shared_command(&ana, &command).is_err(),
+                "{route}"
+            );
+        }
+    }
+
+    #[test]
     fn the_human_header_names_only_the_human_of_a_sign_in_link() {
         assert_eq!(
             classify(

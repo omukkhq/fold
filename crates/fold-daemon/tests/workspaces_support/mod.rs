@@ -43,7 +43,7 @@ pub const R3: &[(&str, &[u8])] = &[
 
 const LEASE_MINUTES: u64 = 30;
 
-const STATS: &str = r#"{"files_added":0,"files_modified":0,"files_deleted":0}"#;
+pub const STATS: &str = r#"{"files_added":0,"files_modified":0,"files_deleted":0}"#;
 
 pub fn objects(project: &TestProject) -> ObjectStore {
     ObjectStore::open(&project.paths().fold_dir()).unwrap()
@@ -108,7 +108,7 @@ pub async fn three_revisions(project: &TestProject) {
     exec(
         project.store(),
         &format!(
-            "INSERT INTO changesets (id, number, workspace_id, task_id, base_revision_id, tree_hash, message, created_by, created_at) VALUES (100, 100, 1, 1, 1, '{r1_tree}', 'seed', 'backend/api', 0);
+            "INSERT INTO changesets (id, number, workspace_id, task_id, base_revision_id, tree_hash, message, stats, created_by, created_at) VALUES (100, 100, 1, 1, 1, '{r1_tree}', 'seed', '{STATS}', 'backend/api', 0);
              INSERT INTO proposals (id, number, task_id, author_worker_id, title, created_at, updated_at) VALUES (1, 5, 1, 1, 'Add the guide', 0, 0);
              INSERT INTO proposal_versions (id, proposal_id, version, base_revision_id, tree_hash, head_changeset_id, created_by, created_at) VALUES (1, 1, 1, 1, '{r1_tree}', 100, 'backend/api', 0);
              INSERT INTO integrations (id, number, kind, proposal_id, version_id, result, actor, created_at) VALUES (1, 1, 'proposal', 1, 1, 'succeeded', 'review', 0);
@@ -116,27 +116,33 @@ pub async fn three_revisions(project: &TestProject) {
         ),
     )
     .await;
-    let mut parent = r1;
-    for (number, files) in [(2, R2), (3, R3)] {
-        let revision = Revision {
-            tree: tree(&objects, files),
-            parent: Some(parent.hash()),
-            number: id(number),
-            integration: IntegrationId::from_number(number - 1),
-            created_at: Timestamp::from_millis(1_000 + i64::from(number)).unwrap(),
-        };
-        let stored = write_revision(&objects, &revision).unwrap();
-        project
-            .store()
-            .write(async |tx| {
-                workspaces::insert_revision(tx, &stored).await?;
-                workspaces::advance_main(tx, parent.number, revision.number).await?;
-                Ok::<_, StoreError>(())
-            })
-            .await
-            .unwrap();
-        parent = revision;
-    }
+    append_revision(project, 2, R2).await;
+    append_revision(project, 3, R3).await;
+}
+
+/// Moves main from `r<number - 1>` to a new `r<number>` holding `files`, integrated by `i-<number - 1>`, whose row the caller inserted.
+pub async fn append_revision(project: &TestProject, number: u32, files: &[(&str, &[u8])]) {
+    let objects = objects(project);
+    let parent = workspaces::get_by_number(project.store().read(), id(number - 1))
+        .await
+        .unwrap();
+    let revision = Revision {
+        tree: tree(&objects, files),
+        parent: Some(parent.hash),
+        number: id(number),
+        integration: IntegrationId::from_number(number - 1),
+        created_at: Timestamp::from_millis(1_000 + i64::from(number)).unwrap(),
+    };
+    let stored = write_revision(&objects, &revision).unwrap();
+    project
+        .store()
+        .write(async |tx| {
+            workspaces::insert_revision(tx, &stored).await?;
+            workspaces::advance_main(tx, parent.number, revision.number).await?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
 }
 
 /// Inserts changeset `C-<number>` of `ws-1` holding `files`.
