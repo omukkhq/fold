@@ -1,7 +1,9 @@
 use axum::Json;
 use axum::extract::Path;
 use fold_core::tree::EntryKind;
-use fold_core::{CheckpointId, FoldError, ProposalId, RevisionId, TaskId, Timestamp, WorkspaceId};
+use fold_core::{
+    CheckRunId, CheckpointId, FoldError, ProposalId, RevisionId, TaskId, Timestamp, WorkspaceId,
+};
 use fold_store::workspaces::{WorkspaceKind, WorkspaceState};
 use fold_vcs::browse::{DirEntry, FileContent, FlatDirEntry};
 use fold_vcs::compare::{ChangeKind, FileChange, Totals};
@@ -20,9 +22,9 @@ use super::{Project, SocketOnly};
 use crate::daemon::AppState;
 use crate::live::{CheckpointSummary, WatchMode};
 use crate::services::workspaces::{
-    ListedRevision, RepositoryGit, RepositoryState, RevisionDetail, RevisionOrigin, RevisionPage,
-    RevisionPath, RevisionSummary, SharedFileKind, WaitingWorkspace, WorkspaceChanges,
-    WorkspaceEntry, WorkspaceService,
+    DirectIntegration, ListedRevision, RepositoryGit, RepositoryState, RevisionDetail,
+    RevisionOrigin, RevisionPage, RevisionPath, RevisionSummary, SharedFileKind, WaitingWorkspace,
+    WorkspaceChanges, WorkspaceEntry, WorkspaceService,
 };
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -453,6 +455,48 @@ pub struct WaitingWorkspaceView {
     pub checkpoint: Option<CheckpointSummary>,
     /// The recorded changesets, newest first. The newest changeset of the main workspace is the direct change the main agent submits next.
     pub changesets: Vec<TaskChangeset>,
+    /// Where the direct integration of the newest changeset stands; null for a task workspace. The state comes from the stored integration check runs, so a submitted change shows as `none` until its run starts, and a conflicting direct merge, which stores nothing, shows as `none`.
+    #[schema(required = true)]
+    pub direct_integration: Option<DirectIntegrationView>,
+}
+
+/// The direct integration state of the main workspace's newest changeset, from its stored integration check runs.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DirectIntegrationView {
+    /// No integration run of the changeset runs now or failed last: the changeset is not submitted, waits for its integration turn before its run starts, conflicted, or its newest run stopped.
+    None,
+    /// The integration checks of the changeset run now.
+    Running {
+        #[schema(value_type = String, example = "cr-5")]
+        check_run: CheckRunId,
+    },
+    /// The newest integration run of the changeset failed its checks.
+    Failed {
+        reason: DirectIntegrationFailure,
+        #[schema(value_type = String, example = "cr-5")]
+        check_run: CheckRunId,
+    },
+}
+
+/// Why the last direct integration of the changeset failed.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectIntegrationFailure {
+    ChecksFailed,
+}
+
+impl From<DirectIntegration> for DirectIntegrationView {
+    fn from(state: DirectIntegration) -> Self {
+        match state {
+            DirectIntegration::None => Self::None,
+            DirectIntegration::Running { check_run } => Self::Running { check_run },
+            DirectIntegration::ChecksFailed { check_run } => Self::Failed {
+                reason: DirectIntegrationFailure::ChecksFailed,
+                check_run,
+            },
+        }
+    }
 }
 
 impl From<WaitingWorkspace> for WaitingWorkspaceView {
@@ -476,6 +520,7 @@ impl From<WaitingWorkspace> for WaitingWorkspaceView {
                     created_at: changeset.created_at.as_millis(),
                 })
                 .collect(),
+            direct_integration: waiting.direct_integration.map(DirectIntegrationView::from),
         }
     }
 }

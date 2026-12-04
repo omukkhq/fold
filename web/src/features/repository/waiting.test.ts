@@ -17,6 +17,7 @@ function workspace(fields: Partial<WaitingWorkspace>): WaitingWorkspace {
     task_title: "Add the board filter",
     checkpoint: null,
     changesets: [],
+    direct_integration: null,
     ...fields,
   };
 }

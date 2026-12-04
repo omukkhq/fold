@@ -3433,6 +3433,27 @@ export interface components {
             /** @enum {string} */
             view: "file";
         });
+        /**
+         * @description Why the last direct integration of the changeset failed.
+         * @enum {string}
+         */
+        DirectIntegrationFailure: "checks_failed";
+        /** @description The direct integration state of the main workspace's newest changeset, from its stored integration check runs. */
+        DirectIntegrationView: {
+            /** @enum {string} */
+            state: "none";
+        } | {
+            /** @example cr-5 */
+            check_run: string;
+            /** @enum {string} */
+            state: "running";
+        } | {
+            /** @example cr-5 */
+            check_run: string;
+            reason: components["schemas"]["DirectIntegrationFailure"];
+            /** @enum {string} */
+            state: "failed";
+        };
         DraftCardView: {
             /** @description Markdown in the task template. */
             description: string;
@@ -7005,6 +7026,7 @@ export interface components {
             /** @description The recorded changesets, newest first. The newest changeset of the main workspace is the direct change the main agent submits next. */
             changesets: components["schemas"]["TaskChangeset"][];
             checkpoint: components["schemas"]["CheckpointSummary"] | null;
+            direct_integration: components["schemas"]["DirectIntegrationView"] | null;
             /** @example ws-9 */
             id: string;
             /** @description `task` or `main`. */

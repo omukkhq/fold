@@ -629,6 +629,95 @@ async fn the_paths_route_lists_every_file_and_symlink_in_path_order() {
     host.daemon.shutdown().await;
 }
 
+/// A stored run of the integration checks of the main workspace's changeset `changeset`.
+fn direct_run(number: u32, changeset: u32, tree: &str, state: &str, reason: &str) -> String {
+    let (finished, reason) = if state == "running" {
+        ("NULL".to_owned(), "NULL".to_owned())
+    } else {
+        ("20".to_owned(), format!("'{reason}'"))
+    };
+    format!(
+        "INSERT INTO check_runs (number, stage, purpose, base_revision_id, tree_hash, actor, state, reason, created_at, finished_at, changeset_id)
+         SELECT {number}, 'integration', 'integrate_direct', 3, '{tree}', 'main', '{state}', {reason}, 10, {finished}, id FROM changesets WHERE number = {changeset};"
+    )
+}
+
+#[tokio::test]
+async fn the_waiting_changes_give_the_main_changeset_its_direct_integration_state() {
+    let project = TestProject::new().await;
+    three_revisions(&project).await;
+    let tree = workspaces_support::tree(
+        &workspaces_support::objects(&project),
+        workspaces_support::R1,
+    );
+    let tree = tree.to_string();
+    let changeset = |number: u32| {
+        format!(
+            "INSERT INTO changesets (number, workspace_id, task_id, base_revision_id, tree_hash, message, stats, created_by, created_at) VALUES ({number}, 2, NULL, 3, '{tree}', 'change {number}', '{stats}', 'main', {number});",
+            stats = workspaces_support::STATS
+        )
+    };
+    workspaces_support::exec(
+        project.store(),
+        &format!(
+            "INSERT INTO workspaces (id, number, task_id, worker_id, kind, path, base_revision_id, state, created_at) VALUES (2, 2, NULL, 1, 'main', '.fold/ws/main', 3, 'active', 0);{}",
+            changeset(101)
+        ),
+    )
+    .await;
+    workspaces_support::workspace_dir(&project, workspaces_support::R1);
+    let host = host(&project).await;
+    let state = async |host: &Host| {
+        let (status, body) = host.get("/waiting-changes").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let main = body["workspaces"][0]["direct_integration"].clone();
+        let task = body["workspaces"][1]["direct_integration"].clone();
+        assert_eq!(task, Value::Null);
+        main
+    };
+
+    // Not submitted.
+    assert_eq!(state(&host).await, json!({"state": "none"}));
+
+    // Its integration checks run now.
+    workspaces_support::exec(project.store(), &direct_run(1, 101, &tree, "running", "")).await;
+    assert_eq!(
+        state(&host).await,
+        json!({"state": "running", "check_run": "cr-1"})
+    );
+
+    // Its checks failed.
+    workspaces_support::exec(
+        project.store(),
+        "UPDATE check_runs SET state = 'failed', reason = 'check_failed', finished_at = 20 WHERE number = 1",
+    )
+    .await;
+    assert_eq!(
+        state(&host).await,
+        json!({"state": "failed", "reason": "checks_failed", "check_run": "cr-1"})
+    );
+
+    // A new changeset after the failure is not submitted.
+    workspaces_support::exec(project.store(), &changeset(102)).await;
+    assert_eq!(state(&host).await, json!({"state": "none"}));
+
+    // A run that fold itself could not finish says nothing of the change.
+    workspaces_support::exec(
+        project.store(),
+        &direct_run(2, 102, &tree, "stopped", "fold_failed"),
+    )
+    .await;
+    assert_eq!(state(&host).await, json!({"state": "none"}));
+
+    // The newest run of the newest changeset decides: a retry that runs again.
+    workspaces_support::exec(project.store(), &direct_run(3, 102, &tree, "running", "")).await;
+    assert_eq!(
+        state(&host).await,
+        json!({"state": "running", "check_run": "cr-3"})
+    );
+    host.daemon.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_waiting_changes_list_the_main_changeset_and_each_task_workspace_for_a_human_only() {
     let project = TestProject::new().await;
