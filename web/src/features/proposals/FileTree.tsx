@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, Folder, Search } from "lucide-react";
 import { useId } from "react";
+import { Chip } from "@/components/badge/Chip";
 import { controlClasses } from "@/components/form/Field";
 import { changeBadge, lineCounts } from "@/features/diff/present";
 import { cn } from "@/lib/cn";
@@ -39,12 +40,15 @@ function Row({
   row,
   selected,
   viewed,
+  changedSince,
   onToggle,
   onSelect,
 }: {
   row: TreeRow;
   selected: boolean;
   viewed: boolean;
+  /** The version the file was viewed on, when it changed after that. */
+  changedSince?: number;
   onToggle: (path: string) => void;
   onSelect: (path: string) => void;
 }) {
@@ -108,14 +112,20 @@ function Row({
           <span aria-hidden="true">{badge.letter}</span>
           <span className="sr-only">{badge.label}</span>
         </span>
-        <span
-          className={cn(
-            "min-w-0 flex-1 truncate font-mono text-13",
-            viewed ? "text-text-2" : "text-text",
+        {/* The chip takes its own line, so it never cuts the file name short. */}
+        <span className="flex min-w-0 flex-1 flex-col items-start gap-2">
+          <span
+            className={cn(
+              "w-full truncate font-mono text-13",
+              viewed ? "text-text-2" : "text-text",
+            )}
+          >
+            {node.name}
+            {viewed ? <span className="sr-only"> (viewed)</span> : null}
+          </span>
+          {changedSince === undefined ? null : (
+            <Chip>changed since v{changedSince}</Chip>
           )}
-        >
-          {node.name}
-          {viewed ? <span className="sr-only"> (viewed)</span> : null}
         </span>
         {node.file.binary ? (
           <span className="font-mono text-13 text-text-2">bin</span>
@@ -134,11 +144,13 @@ function GroupedFiles({
   groups,
   selectedPath,
   viewed,
+  changedSince,
   onSelect,
 }: {
   groups: readonly PartGroup[];
   selectedPath: string | null;
   viewed: ReadonlySet<string>;
+  changedSince: ReadonlyMap<string, number>;
   onSelect: (path: string) => void;
 }) {
   if (groups.length === 0) {
@@ -172,6 +184,7 @@ function GroupedFiles({
                 }}
                 selected={file.path === selectedPath}
                 viewed={viewed.has(file.path)}
+                changedSince={changedSince.get(file.path)}
                 onToggle={() => {}}
                 onSelect={onSelect}
               />
@@ -189,6 +202,8 @@ export interface FileTreeProps {
   groups?: readonly PartGroup[] | null;
   selectedPath: string | null;
   viewed: ReadonlySet<string>;
+  /** The files that changed after the version they were viewed on, with that version. */
+  changedSince: ReadonlyMap<string, number>;
   /** `2 of 33 viewed`. */
   viewedText: string;
   closed: ReadonlySet<string>;
@@ -206,6 +221,7 @@ export function FileTree({
   groups = null,
   selectedPath,
   viewed,
+  changedSince,
   viewedText,
   closed,
   filter,
@@ -269,6 +285,7 @@ export function FileTree({
           groups={filterGroups(groups, filter)}
           selectedPath={selectedPath}
           viewed={viewed}
+          changedSince={changedSince}
           onSelect={onSelect}
         />
       ) : rows.length === 0 ? (
@@ -281,6 +298,7 @@ export function FileTree({
               row={row}
               selected={row.node.path === selectedPath}
               viewed={viewed.has(row.node.path)}
+              changedSince={changedSince.get(row.node.path)}
               onToggle={onToggle}
               onSelect={onSelect}
             />

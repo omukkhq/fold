@@ -75,6 +75,8 @@ const diffReads = vi.hoisted(() => ({
   refs: [] as string[],
   /** The schema file is a change of line 20 of a 30-line file, not a new file, so unchanged lines lie around its hunk. */
   modified: false,
+  /** The change holds a second file, listed after the schema file, so the screen does not open it. */
+  second: false,
 }));
 vi.mock("@/api/proposals", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/proposals")>();
@@ -113,8 +115,9 @@ vi.mock("@/api/proposals", async (importOriginal) => {
       range: ChangeRange,
     ): Promise<Comparison> => {
       diffReads.refs.push(`${from(range)}..v${String(range.version)}`);
+      const other = comparedFile("src/other.ts", "modified");
       return Promise.resolve(
-        comparison([shown()], {
+        comparison(diffReads.second ? [shown(), other] : [shown()], {
           source: "recorded",
           from: state("changeset", from(range)),
           to: state("changeset", `v${String(range.version)}`),
@@ -195,6 +198,7 @@ function seed(): void {
   held = null;
   diffReads.refs = [];
   diffReads.modified = false;
+  diffReads.second = false;
   revisions = [revision(8, "P-5"), revision(7, "P-2"), revision(1)];
   proposals = new Map();
   comments = new Map();
@@ -2095,17 +2099,38 @@ describe("Proposal tabs", () => {
     });
     expect(within(tree).getByText("1 of 1 viewed")).toBeTruthy();
     expect(row.getAttribute("data-viewed")).toBe("true");
-    expect(window.localStorage.getItem("fold.viewed.demo.P-4.base..v2")).toBe(
-      JSON.stringify([SCHEMA]),
+    expect(window.localStorage.getItem("fold.viewed.demo.P-4")).toBe(
+      JSON.stringify({ [SCHEMA]: [2] }),
     );
     await user.click(screen.getByRole("checkbox", { name: "Viewed" }));
     expect(within(tree).getByText("0 of 1 viewed")).toBeTruthy();
     expect(row.getAttribute("data-viewed")).toBeNull();
-    expect(window.localStorage.getItem("fold.viewed.demo.P-4.base..v2")).toBe(
-      "[]",
-    );
+    expect(window.localStorage.getItem("fold.viewed.demo.P-4")).toBe("{}");
     await user.click(row);
     expect(within(tree).getByText("1 of 1 viewed")).toBeTruthy();
+  });
+
+  it("says in the file tree that a file changed since the version it was viewed on, until the reader opens it", async () => {
+    window.localStorage.clear();
+    window.localStorage.setItem(
+      "fold.viewed.demo.P-4",
+      JSON.stringify({ "src/other.ts": [1] }),
+    );
+    diffReads.second = true;
+    const user = userEvent.setup();
+    renderAt("/p/demo/proposals/P-4?tab=changes");
+    const tree = await screen.findByRole("navigation", {
+      name: "Changed files",
+    });
+    const row = await within(tree).findByRole("button", {
+      name: /other\.ts.*changed since v1/,
+    });
+    expect(diffReads.refs).toContain("v1..v2");
+    expect(row.getAttribute("data-viewed")).toBeNull();
+    expect(within(tree).getByText("1 of 2 viewed")).toBeTruthy();
+    await user.click(row);
+    expect(await within(tree).findByText("2 of 2 viewed")).toBeTruthy();
+    expect(within(tree).queryByText(/changed since/)).toBeNull();
   });
 
   it("says when the conversation left out older message threads", async () => {

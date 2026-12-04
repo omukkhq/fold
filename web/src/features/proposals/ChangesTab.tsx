@@ -51,7 +51,7 @@ import {
 import { versionIntent } from "./intent";
 import { groupFiles, partGroups } from "./partGroups";
 import { ChangedFiles } from "./ChangedFiles";
-import { useChangedFiles } from "./changedFilesState";
+import { useProposalFiles } from "./changedFilesState";
 import {
   lineMenu,
   questionHref,
@@ -74,7 +74,7 @@ import {
   type DetailView,
   commentsOnSide,
 } from "./view";
-import { shownPath, viewedKey } from "./viewed";
+import { shownPath } from "./viewed";
 
 function failureText(error: unknown): string {
   return describeFailure(error).text;
@@ -231,8 +231,11 @@ function ChangeBody({
     groups === null ? files : groupFiles(groups),
     search.path,
   );
-  const tree = useChangedFiles(
-    viewedKey(slug, id, view.range),
+  const tree = useProposalFiles(
+    slug,
+    id,
+    proposal.versions.map((v) => v.version),
+    view.range,
     comparison.data ? shownPath(comparison.data, file?.path) : null,
   );
   const fileDiff = useFileDiff(
