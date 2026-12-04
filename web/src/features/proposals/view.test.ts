@@ -209,13 +209,13 @@ describe("changeOptions", () => {
       {
         key: "full",
         label: "Full change",
-        search: { tab: "changes" },
+        search: { tab: "changes", version: 2 },
         selected: true,
       },
       {
         key: "since",
         label: "Since v1",
-        search: { tab: "changes", since: 1 },
+        search: { tab: "changes", version: 2, since: 1 },
         selected: false,
       },
     ]);
@@ -250,7 +250,7 @@ describe("versionTabs", () => {
       ["v1 · changes requested", false],
     ]);
     expect(tabs.map((t) => t.search)).toEqual([
-      { tab: "changes" },
+      { tab: "changes", version: 2 },
       { tab: "changes", version: 1 },
     ]);
     expect(

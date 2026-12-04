@@ -1,4 +1,5 @@
 import type { CommentSide, ProposalDetail } from "@/api/proposals";
+import { olderVersionBlock } from "./newerVersion";
 import {
   commentsOnSide,
   OLD_SIDE_NOTE,
@@ -26,7 +27,7 @@ export function commentNote(
   side: CommentSide,
   path: string,
 ): SelectionComment {
-  const { id, state, current_version: current } = proposal.summary;
+  const { id, state } = proposal.summary;
   if (state !== "open") {
     return {
       kind: "note",
@@ -34,13 +35,8 @@ export function commentNote(
       link: null,
     };
   }
-  if (view.version !== current) {
-    return {
-      kind: "note",
-      text: `This is v${String(view.version)}. Comments go on the current version, v${String(current)}.`,
-      link: { label: `Open v${String(current)}`, search: { path } },
-    };
-  }
+  const older = olderVersionBlock(proposal, view, "comment", path);
+  if (older !== null) return { kind: "note", ...older };
   if (!commentsOnSide(view, side)) {
     return { kind: "note", text: OLD_SIDE_NOTE, link: null };
   }

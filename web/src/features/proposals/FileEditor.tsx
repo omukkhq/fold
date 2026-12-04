@@ -11,6 +11,9 @@ import { Button } from "@/components/button/Button";
 import { Textarea } from "@/components/form/controls";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { Skeleton } from "@/components/states/Skeleton";
+import { HrefLink } from "@/app/HrefLink";
+import { cn } from "@/lib/cn";
+import { focusRing } from "@/lib/focus";
 import {
   changed,
   editIntent,
@@ -32,6 +35,8 @@ interface FileEditorProps {
   path: string;
   /** The files the version changes, which the intent of a version without one starts with in one part. */
   files: readonly string[];
+  /** Set while a newer version than the one edited is the current one: why the edit cannot be saved, and the link to the current version. The text stays. */
+  blocked: { text: string; href: string; label: string } | null;
   onCancel: () => void;
   /** Resolves once the proposal with the new version is read again, so Save stays pending until the screen shows it. */
   onSaved: () => Promise<void>;
@@ -45,6 +50,7 @@ export function FileEditor({
   view,
   path,
   files,
+  blocked,
   onCancel,
   onSaved,
 }: FileEditorProps) {
@@ -89,6 +95,20 @@ export function FileEditor({
           <p className="text-13 leading-tight text-text-2">
             {editNotice(view.version)}
           </p>
+          {blocked === null ? null : (
+            <p role="status" className="text-13 leading-tight text-text-2">
+              {blocked.text}{" "}
+              <HrefLink
+                href={blocked.href}
+                className={cn(
+                  "rounded-s text-accent hover:underline",
+                  focusRing,
+                )}
+              >
+                {blocked.label}
+              </HrefLink>
+            </p>
+          )}
           <Textarea
             label={`Content of ${path}`}
             rows={20}
@@ -124,7 +144,9 @@ export function FileEditor({
             variant="primary"
             pending={save.isPending}
             pendingLabel={`Saving ${next}…`}
-            disabled={!changed(source, text) || problem !== null}
+            disabled={
+              blocked !== null || !changed(source, text) || problem !== null
+            }
             icon={<Save aria-hidden="true" size={15} />}
             onClick={() => {
               save.mutate(

@@ -221,7 +221,10 @@ describe("lineMenu", () => {
       notes: [
         {
           text: "This is v1. Comments go on the current version, v2.",
-          link: { label: "Open v2", search: { path: "a.sql" } },
+          link: {
+            label: "Open v2",
+            search: { tab: "changes", version: 2, path: "a.sql" },
+          },
         },
       ],
     });

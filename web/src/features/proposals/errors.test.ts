@@ -20,9 +20,11 @@ describe("describeFailure", () => {
       describeFailure(
         refusal("stale_version", { expected_version: 1, current_version: 2 }),
       ).text,
-    ).toBe("v2 is now the current version. Read it, then try once more.");
+    ).toBe(
+      "v2 is now the current version, so fold did not take this. Read v2, then try once more.",
+    );
     expect(describeFailure(refusal("stale_version")).text).toBe(
-      "A newer version arrived. Read it, then try once more.",
+      "A newer version arrived, so fold did not take this. Read it, then try once more.",
     );
   });
 
@@ -205,7 +207,9 @@ describe("describeFailure", () => {
       describeFailure(
         refusal("stale_version", { expected_version: 2, current_version: 3 }),
       ).text,
-    ).toBe("v3 is now the current version. Read it, then try once more.");
+    ).toBe(
+      "v3 is now the current version, so fold did not take this. Read v3, then try once more.",
+    );
   });
 
   it("shows the comment refusals on the form and the session refusals in a banner", () => {
@@ -259,7 +263,7 @@ describe("describeFailure", () => {
 
   it("reads a coded body that is not an ApiError without details", () => {
     expect(describeFailure({ error: { code: "stale_version" } }).text).toBe(
-      "A newer version arrived. Read it, then try once more.",
+      "A newer version arrived, so fold did not take this. Read it, then try once more.",
     );
   });
 });

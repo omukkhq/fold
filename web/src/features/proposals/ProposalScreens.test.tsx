@@ -1000,7 +1000,7 @@ describe("Proposal detail", () => {
     expect(screen.queryByRole("form", { name: /Comment on line/ })).toBeNull();
     const link = screen.getByRole("link", { name: "Open v2" });
     expect(link.getAttribute("href")).toBe(
-      `/p/demo/proposals/P-4?path=${encodeURIComponent(SCHEMA)}`,
+      `/p/demo/proposals/P-4?tab=changes&version=2&path=${encodeURIComponent(SCHEMA)}`,
     );
     fireEvent.click(await lineCell(container, "new:5"), { shiftKey: true });
     expect(screen.getByText(/This is v1\./)).toBeTruthy();
@@ -1691,7 +1691,7 @@ describe("Proposal detail", () => {
     await user.click(within(bar).getByRole("button", { name: "Integrate" }));
     expect(
       await within(bar).findByText(
-        "v3 is now the current version. Read it, then try once more.",
+        "v3 is now the current version, so fold did not take this. Read v3, then try once more.",
       ),
     ).toBeTruthy();
     expect(
@@ -2388,6 +2388,134 @@ describe("Human edit", () => {
         ["Reports table", "Adds a check note to the table.", [SCHEMA]],
       ]),
     });
+  });
+
+  /** The author sends v3 while the screen shows v2. */
+  function authorSendsV3(queryClient: QueryClient) {
+    update("P-4", (p) => ({
+      ...p,
+      summary: { ...p.summary, current_version: 3 },
+      versions: [...p.versions, proposalVersion(3)],
+    }));
+    deliver(queryClient, "proposal.version_added", {
+      proposal: "P-4",
+      data: { version: 3 },
+    });
+  }
+
+  it("keeps the shown version when a new version arrives, and says so with a link to it", async () => {
+    editRoutes();
+    const { queryClient } = renderAt("/p/demo/proposals/P-4?tab=changes");
+    const version = await screen.findByRole("button", { name: /^Version: v2/ });
+    expect(screen.queryByText("A newer version is here:")).toBeNull();
+    authorSendsV3(queryClient);
+    const note = await screen.findByText(/A newer version is here:/);
+    expect(note.closest("[role=status]")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "v3" }).getAttribute("href")).toBe(
+      "/p/demo/proposals/P-4?tab=changes&version=3",
+    );
+    expect(version.textContent).toMatch(/^v2/);
+    expect(screen.queryByRole("button", { name: `Edit ${SCHEMA}` })).toBeNull();
+  });
+
+  it("shows no note when the address names the version", async () => {
+    editRoutes();
+    const { queryClient } = renderAt(
+      "/p/demo/proposals/P-4?tab=changes&version=2",
+    );
+    await screen.findByRole("button", { name: /^Version: v2/ });
+    authorSendsV3(queryClient);
+    await screen.findByRole("button", { name: /^Version: v2/ });
+    await waitFor(() => {
+      expect(screen.queryByText("A newer version is here:")).toBeNull();
+    });
+  });
+
+  it("keeps the text of a comment when a new version arrives, and holds Add to review until the current version is open", async () => {
+    editRoutes();
+    const user = userEvent.setup();
+    const { queryClient, container } = renderAt(
+      "/p/demo/proposals/P-4?tab=changes",
+    );
+    await user.click(await lineCell(container, "new:4"));
+    await choose(user, "Review comment");
+    const form = await screen.findByRole("form", {
+      name: "Comment on line 4 · new side · tanim",
+    });
+    await user.type(within(form).getByLabelText("Comment"), "Check this");
+    authorSendsV3(queryClient);
+    expect(
+      await within(form).findByText(/Comments go on the current version, v3\./),
+    ).toBeTruthy();
+    expect(
+      within(form).getByLabelText<HTMLTextAreaElement>("Comment").value,
+    ).toBe("Check this");
+    expect(
+      within(form).getByRole("button", { name: "Add to review" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      within(form).getByRole("link", { name: "Open v3" }).getAttribute("href"),
+    ).toBe(
+      `/p/demo/proposals/P-4?tab=changes&version=3&path=${encodeURIComponent(SCHEMA)}`,
+    );
+  });
+
+  it("starts a comment box on other lines empty, and gives the typed text back only on the lines it was typed on", async () => {
+    const user = userEvent.setup();
+    const { container } = renderAt("/p/demo/proposals/P-4?tab=changes");
+    await user.click(await lineCell(container, "new:4"));
+    await choose(user, "Review comment");
+    const first = await screen.findByRole("form", {
+      name: "Comment on line 4 · new side · tanim",
+    });
+    await user.type(within(first).getByLabelText("Comment"), "On line 4");
+    await user.click(await lineCell(container, "new:2"));
+    await choose(user, "Review comment");
+    const other = await screen.findByRole("form", {
+      name: "Comment on line 2 · new side · tanim",
+    });
+    expect(
+      within(other).getByLabelText<HTMLTextAreaElement>("Comment").value,
+    ).toBe("");
+    await user.click(await lineCell(container, "new:4"));
+    await choose(user, "Review comment");
+    const again = await screen.findByRole("form", {
+      name: "Comment on line 4 · new side · tanim",
+    });
+    expect(
+      within(again).getByLabelText<HTMLTextAreaElement>("Comment").value,
+    ).toBe("On line 4");
+  });
+
+  it("keeps an open edit when a new version arrives, and holds Save until the current version is open", async () => {
+    editRoutes();
+    const user = userEvent.setup();
+    const { queryClient } = renderAt("/p/demo/proposals/P-4?tab=changes");
+    await user.click(
+      await screen.findByRole("button", { name: `Edit ${SCHEMA}` }),
+    );
+    const editor = await screen.findByRole("region", {
+      name: `Edit ${SCHEMA}`,
+    });
+    const box = await within(editor).findByLabelText(`Content of ${SCHEMA}`);
+    fireEvent.change(box, { target: { value: "-- typed\n" } });
+    authorSendsV3(queryClient);
+    expect(
+      await within(editor).findByText(
+        /An edit goes on the current version, v3\./,
+      ),
+    ).toBeTruthy();
+    expect((box as HTMLTextAreaElement).value).toBe("-- typed\n");
+    expect(
+      within(editor).getByRole("button", { name: "Save as v3" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      within(editor)
+        .getByRole("link", { name: "Open v3" })
+        .getAttribute("href"),
+    ).toBe(
+      `/p/demo/proposals/P-4?tab=changes&version=3&path=${encodeURIComponent(SCHEMA)}`,
+    );
   });
 
   it("sends a human edit for review again: pending, then the kept approval no longer shows", async () => {

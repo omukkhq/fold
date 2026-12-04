@@ -8,6 +8,7 @@ import {
   revisionsQuery,
   treeQuery,
 } from "@/api/repositoryQueries";
+import { NewerNote } from "@/components/note/NewerNote";
 import { TAB_BY_STATE, TAB_LIST } from "@/components/overlay/tabStyles";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
@@ -21,7 +22,6 @@ import { HeaderPanels } from "./HeaderPanels";
 import type { HistoryFilter, HistoryStep } from "./history";
 import { RepositoryHistory } from "./RepositoryHistory";
 import { RevisionPicker } from "./RevisionPicker";
-import { NewerRevisionNote } from "./NewerRevisionNote";
 import {
   isMissingRevision,
   newerRevision,
@@ -239,8 +239,9 @@ export function RepositoryScreen({
           </RadixTabs.Trigger>
         </RadixTabs.List>
         {newer === null ? null : (
-          <NewerRevisionNote
-            revision={newer}
+          <NewerNote
+            label="A newer revision is in main:"
+            id={newer}
             href={revisionHref(slug, newer, view)}
           />
         )}

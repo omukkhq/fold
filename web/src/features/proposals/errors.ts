@@ -53,8 +53,8 @@ const ENTRIES: Record<string, Entry> = {
     text: (d) => {
       const current = count(d, "current_version");
       return current === null
-        ? "A newer version arrived. Read it, then try once more."
-        : `v${current} is now the current version. Read it, then try once more.`;
+        ? "A newer version arrived, so fold did not take this. Read it, then try once more."
+        : `v${current} is now the current version, so fold did not take this. Read v${current}, then try once more.`;
     },
   },
   agent_approval_required: {

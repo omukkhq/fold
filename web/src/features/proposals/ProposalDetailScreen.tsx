@@ -37,6 +37,7 @@ import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { Skeleton } from "@/components/states/Skeleton";
 import { cn } from "@/lib/cn";
+import type { Pin } from "@/lib/pin";
 import { focusRing, insetFocusRing } from "@/lib/focus";
 import { useNow } from "@/live/useNow";
 import {
@@ -62,6 +63,7 @@ import {
   DecisionBar,
 } from "./DecisionBar";
 import { integrationOf, mainHead } from "./integration";
+import { heldVersion, newerVersion, nextPin, pinScope } from "./newerVersion";
 import { lineQuestions } from "./lineQuestions";
 import { OverviewTab } from "./OverviewTab";
 import { authorArea } from "./present";
@@ -118,6 +120,7 @@ export function ProposalDetailScreen({
 }: ProposalDetailScreenProps) {
   const { data } = useSuspenseQuery(proposalQuery(slug, id));
   const [layout, setLayout] = useState<BarLayout | null>(null);
+  const [pin, setPin] = useState<Pin | null>(null);
   const comments = useQuery({
     ...proposalCommentsQuery(slug, id),
     enabled: data !== null,
@@ -225,7 +228,11 @@ export function ProposalDetailScreen({
 
   const summary = data.summary;
   const tab = detailTab(search);
-  const view = resolveView(data, search);
+  const scope = pinScope(slug, id);
+  const view = resolveView(data, search, heldVersion(pin, scope, tab));
+  const pinned = nextPin(pin, scope, tab, search, view);
+  if (pinned !== pin) setPin(pinned);
+  const newer = newerVersion(data, search, view);
   const currentView = resolveView(data, {});
   const revisionList = revisions.data?.items ?? [];
   const main = mainHead(revisionList);
@@ -319,7 +326,7 @@ export function ProposalDetailScreen({
           human={human}
           view={tab === "changes" ? view : currentView}
           actions={actionsFor(tab === "changes" ? view : currentView)}
-          changesHref={tabHref({ tab: "changes" })}
+          changesHref={tabHref({ tab: "changes", version: current })}
           onAsk={async (body) => {
             await ask.mutateAsync({ version: current, body });
           }}
@@ -372,6 +379,7 @@ export function ProposalDetailScreen({
             comments={comments.data ?? []}
             questions={lineQuestions(threads.data?.items ?? [], id)}
             view={view}
+            newer={newer}
             search={search}
             human={human}
             now={now}
@@ -400,6 +408,8 @@ export function ProposalDetailScreen({
             }}
             onEdited={async (path) => {
               await reload();
+              // The new version is the current one; the next view starts there instead of keeping the edited one.
+              setPin(null);
               onSearch({ tab: "changes", path });
             }}
           />

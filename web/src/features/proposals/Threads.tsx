@@ -2,12 +2,14 @@ import { PersonName } from "@/people/PersonName";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { MessageSquarePlus, TextSelect } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
+import { HrefLink } from "@/app/HrefLink";
 import { Button } from "@/components/button/Button";
 import type { DiffSelection } from "@/features/diff/selection";
 import { Markdown } from "@/components/text/Markdown";
 import { MentionTextarea } from "@/mentions/MentionTextarea";
 import { formatAsOfMinute } from "@/format/time";
 import { cn } from "@/lib/cn";
+import { focusRing } from "@/lib/focus";
 import { commentSchema, type CommentValues } from "./compose";
 import { commentNote, composerTitle, type CommentThread } from "./threadsModel";
 
@@ -58,6 +60,12 @@ interface ComposerProps {
   onCancel: () => void;
   /** The sentence for a failure, from the screen's error mapping. */
   failureText: (error: unknown) => string;
+  /** The text the box starts with: what the person typed before the shown version changed. */
+  initialBody?: string;
+  /** Hears each change of the text, so the screen keeps it when the box goes away. */
+  onBodyChange?: (body: string) => void;
+  /** Set while the shown version is not the one fold takes the comment on: the reason and the link to the current version. The text stays and Add to review waits. */
+  blocked?: { text: string; href: string; label: string } | null;
 }
 
 export function CommentComposer({
@@ -67,6 +75,9 @@ export function CommentComposer({
   onSubmit,
   onCancel,
   failureText,
+  initialBody = "",
+  onBodyChange,
+  blocked = null,
 }: ComposerProps) {
   const {
     control,
@@ -75,7 +86,7 @@ export function CommentComposer({
     formState: { errors, isSubmitting },
   } = useForm<CommentValues>({
     resolver: zodResolver(commentSchema),
-    defaultValues: { body: "" },
+    defaultValues: { body: initialBody },
   });
   const title = composerTitle(selection, human);
 
@@ -112,11 +123,25 @@ export function CommentComposer({
             className="resize-y py-9"
             ref={field.ref}
             value={field.value}
-            onValueChange={field.onChange}
+            onValueChange={(value) => {
+              field.onChange(value);
+              onBodyChange?.(value);
+            }}
             onBlur={field.onBlur}
           />
         )}
       />
+      {blocked === null ? null : (
+        <p role="status" className="text-13 leading-tight text-text-2">
+          {blocked.text}{" "}
+          <HrefLink
+            href={blocked.href}
+            className={cn("rounded-s text-accent hover:underline", focusRing)}
+          >
+            {blocked.label}
+          </HrefLink>
+        </p>
+      )}
       {errors.body ? (
         <p className="text-13 font-medium text-bad">{errors.body.message}</p>
       ) : null}
@@ -130,6 +155,7 @@ export function CommentComposer({
           type="submit"
           variant="primary"
           pending={isSubmitting}
+          disabled={blocked !== null}
           pendingLabel="Adding to review…"
           icon={<MessageSquarePlus aria-hidden="true" size={14} />}
         >
