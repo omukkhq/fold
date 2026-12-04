@@ -161,6 +161,7 @@ fn all_equals_the_plans_event_types() {
         "setup.preflight_overridden",
         "checks.output",
         "direct_change.queue_changed",
+        "needs_you.changed",
     ]);
     assert_eq!(declared, expected);
 }
@@ -220,7 +221,8 @@ fn only_the_live_types_are_live() {
             &types::WORKER_OUTPUT,
             &types::MESSAGE_PUSHED,
             &types::CHECKS_OUTPUT,
-            &types::DIRECT_CHANGE_QUEUE_CHANGED
+            &types::DIRECT_CHANGE_QUEUE_CHANGED,
+            &types::NEEDS_YOU_CHANGED
         ]
     );
     assert!(matches!(

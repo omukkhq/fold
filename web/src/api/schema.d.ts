@@ -3678,7 +3678,7 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorBody"];
         };
-        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, or the snapshot sent after a replay. */
+        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of Needs you, or the snapshot sent after a replay. */
         EventEnvelope: (components["schemas"]["DurableEvent"] & {
             /** @enum {string} */
             kind: "event";
@@ -3700,6 +3700,9 @@ export interface components {
         }) | (components["schemas"]["DirectChangeQueueChanged"] & {
             /** @enum {string} */
             kind: "direct_change_queue_changed";
+        }) | (components["schemas"]["NeedsYouChanged"] & {
+            /** @enum {string} */
+            kind: "needs_you_changed";
         }) | (components["schemas"]["Snapshot"] & {
             /** @enum {string} */
             kind: "snapshot";
@@ -4640,6 +4643,14 @@ export interface components {
          * @enum {string}
          */
         NeedsYouActionKind: "pause" | "switch_account" | "run_setup_again" | "let_starts_continue";
+        /** @description A notice that a Needs you item appeared only because time passed, such as the item of a proposal of Main once its grace ended, with no stored event at that moment. Read Needs you again for the items. It is the `data` of the live `needs_you.changed` event. */
+        NeedsYouChanged: {
+            /**
+             * @description The project's slug.
+             * @example demo
+             */
+            project: string;
+        };
         /** @description One item that waits for a human. Only the ids its kind has are set. */
         NeedsYouEntry: {
             /**

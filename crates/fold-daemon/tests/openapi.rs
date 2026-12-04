@@ -285,6 +285,7 @@ fn document_declares_the_event_envelope() {
             ("message_pushed", "MessagePushed"),
             ("checks_output", "ChecksOutput"),
             ("direct_change_queue_changed", "DirectChangeQueueChanged"),
+            ("needs_you_changed", "NeedsYouChanged"),
             ("snapshot", "Snapshot"),
         ]
         .map(|(kind, target)| (kind.to_owned(), target.to_owned()))

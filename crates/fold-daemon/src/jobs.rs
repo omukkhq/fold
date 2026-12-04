@@ -6,7 +6,7 @@ use std::time::Duration;
 use fold_core::checkpoint_policy::quiet_checkpoint_due;
 use fold_core::events::{Event, EventType, types};
 use fold_core::reviews::checks::Purpose;
-use fold_core::{Actor, NewEvent, Timestamp, WorkspaceId, codes};
+use fold_core::{Actor, LiveEvent, NewEvent, Timestamp, WorkspaceId, codes};
 use fold_store::{StoreError, workspaces};
 use fold_vcs::git::Git;
 use fold_vcs::paths::RepoPath;
@@ -17,6 +17,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::daemon::AppState;
 use crate::projects::ProjectHandle;
+use crate::services::agents::next_timed_item;
 use crate::services::events::{BusMessage, EventBuffer};
 use crate::services::projects::notify::notify_project;
 use crate::services::projects::{self, RemoteContext};
@@ -52,6 +53,12 @@ pub const AUTO_INTEGRATE_TICK: Duration = Duration::from_secs(5);
 
 /// How often each project's notifier looks at the clock for a due send. A send waits its target's window after the first notice, so this only bounds how late it goes out.
 pub const NOTIFY_TICK: Duration = Duration::from_secs(1);
+
+/// How often each project's Needs you clock looks at the clock for an item that appears only because time passed, which bounds how late the live `needs_you.changed` signal comes.
+pub const NEEDS_YOU_TICK: Duration = Duration::from_secs(1);
+
+/// How long a look of the Needs you clock that failed holds back the next one, so a broken database does not fill the log.
+const NEEDS_YOU_RETRY: Duration = Duration::from_secs(60);
 
 /// How often the idle job looks for short-lived workers idle past their role's `idle_minutes`.
 pub const WORKER_IDLE_TICK: Duration = Duration::from_secs(30);
@@ -618,6 +625,127 @@ async fn notify(
         }
     }
     while notifiers.join_next().await.is_some() {}
+}
+
+/// Starts the Needs you clock job: every `tick` it starts a listener for each open project that has none, which sends the live `needs_you.changed` on the project's bus when a Needs you item appears only because time passed, as [`needs_you_clock`] describes. It runs with or without notice settings, as the event stream needs it in every project. A cycle is a signal sent. It stops when `stop` changes.
+pub fn spawn_needs_you_clock(state: AppState, tick: Duration, stop: watch::Receiver<bool>) -> Job {
+    let (progress, watcher) = watch::channel(JobProgress::default());
+    let task = tokio::spawn(needs_you_clocks(state, tick, stop, Arc::new(progress)));
+    Job {
+        task,
+        progress: watcher,
+    }
+}
+
+async fn needs_you_clocks(
+    state: AppState,
+    tick: Duration,
+    mut stop: watch::Receiver<bool>,
+    progress: Arc<watch::Sender<JobProgress>>,
+) {
+    let mut listening = HashSet::new();
+    let mut clocks = JoinSet::new();
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = ticks.tick() => {}
+        }
+        while let Some(ended) = clocks.try_join_next() {
+            if let Ok(slug) = ended {
+                listening.remove(&slug);
+            }
+        }
+        for handle in state.projects.handles() {
+            if listening.insert(handle.slug.clone()) {
+                clocks.spawn(needs_you_clock(
+                    handle,
+                    tick,
+                    Arc::clone(&progress),
+                    stop.clone(),
+                ));
+            }
+        }
+    }
+    while clocks.join_next().await.is_some() {}
+}
+
+/// Sends one live `needs_you.changed` for `handle` at the first tick at or after the time an item of [`next_timed_item`] appears, by the project's clock. It reads that time again after committed events, as an approval or a new version moves or removes it, at most once per `tick`, so an item that a change removed before its time sends nothing. Items due at the same tick send one signal. Returns the project's slug once its project closes or the job stops.
+async fn needs_you_clock(
+    handle: Arc<ProjectHandle>,
+    tick: Duration,
+    progress: Arc<watch::Sender<JobProgress>>,
+    mut stop: watch::Receiver<bool>,
+) -> String {
+    let mut events = handle.bus.subscribe();
+    let mut closing = handle.bus.closing();
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Every item due up to here has had its signal, or appeared before the clock started, when a client reads Needs you whole.
+    let mut seen_until = handle.clock.now();
+    let mut due: Option<Timestamp> = None;
+    let mut dirty = true;
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = closing.wait_for(|closed| *closed) => break,
+            received = events.recv() => {
+                match received {
+                    Ok(BusMessage::Durable(_)) | Err(RecvError::Lagged(_)) => dirty = true,
+                    Ok(BusMessage::Live(_)) => {}
+                    Err(RecvError::Closed) => break,
+                }
+                continue;
+            }
+            _ = ticks.tick() => {}
+        }
+        let now = handle.clock.now();
+        if !dirty && due.is_none_or(|due| now < due) {
+            continue;
+        }
+        dirty = false;
+        let looked = match next_timed_item(&handle.store, seen_until).await {
+            Ok(Some(first)) if first <= now => next_timed_item(&handle.store, now)
+                .await
+                .map(|next| (true, next)),
+            Ok(next) => Ok((false, next)),
+            Err(error) => Err(error),
+        };
+        match looked {
+            Ok((appeared, next)) => {
+                if appeared {
+                    publish_needs_you_changed(&handle);
+                }
+                seen_until = now;
+                due = next;
+                progress.send_modify(|seen| {
+                    seen.checks += 1;
+                    seen.cycles += u64::from(appeared);
+                });
+            }
+            Err(error) => {
+                let code = crate::services::error::from_store(error).code();
+                tracing::warn!(project = %handle.slug, code, "the Needs you clock skipped a look");
+                due = now.checked_add(NEEDS_YOU_RETRY);
+                progress.send_modify(|seen| seen.checks += 1);
+            }
+        }
+    }
+    handle.slug.clone()
+}
+
+fn publish_needs_you_changed(handle: &ProjectHandle) {
+    match LiveEvent::new(
+        types::NEEDS_YOU_CHANGED,
+        None,
+        json!({ "project": handle.slug }),
+    ) {
+        Ok(event) => handle.bus.publish_live(event),
+        Err(error) => {
+            tracing::error!(project = %handle.slug, %error, "the needs_you.changed event could not be made");
+        }
+    }
 }
 
 /// One run after each event of a kind that can make a proposal ready, rather than one run for a burst: a run that is already past a proposal does not see an approval that lands on it during the run. Returns the project's slug once its project closes or the job stops. The listener holds the handle and so its bus, whose channel never closes, so a closed project ends it through [`EventBus::closing`].

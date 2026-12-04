@@ -237,6 +237,31 @@ pub async fn awaiting_main_approval(
     read: &Store,
     now: Timestamp,
 ) -> Result<Vec<AwaitingHumanReview>, StoreError> {
+    Ok(unapproved_main_proposals(read)
+        .await?
+        .into_iter()
+        .filter(|(_, due)| *due <= now)
+        .map(|(waiting, _)| waiting)
+        .collect())
+}
+
+/// The earliest time after `after` at which [`awaiting_main_approval`] lists a proposal it does not list at `after`, as the proposals stand now: the end of the grace of the newest version of an unapproved proposal of Main. `None` when no proposal's grace ends after `after`.
+pub async fn next_main_approval_due(
+    read: &Store,
+    after: Timestamp,
+) -> Result<Option<Timestamp>, StoreError> {
+    Ok(unapproved_main_proposals(read)
+        .await?
+        .into_iter()
+        .map(|(_, due)| due)
+        .filter(|due| *due > after)
+        .min())
+}
+
+/// Each open proposal of a task of Main without the human review mark that is with the reviewer and that no counted approval stands on, with the time its grace ends. A grace end past the last timestamp is left out, as it never comes.
+async fn unapproved_main_proposals(
+    read: &Store,
+) -> Result<Vec<(AwaitingHumanReview, Timestamp)>, StoreError> {
     let mut tx = read.read().begin().await?;
     let open = reviews::list_proposals(&mut *tx, Some(reviews::ProposalState::Open), None).await?;
     let mut waiting = Vec::new();
@@ -258,18 +283,18 @@ pub async fn awaiting_main_approval(
             .await?
             .last()
             .map_or(row.created_at, |version| version.created_at);
-        if since
-            .checked_add(MAIN_APPROVAL_GRACE)
-            .is_none_or(|due| now < due)
-        {
+        let Some(due) = since.checked_add(MAIN_APPROVAL_GRACE) else {
             continue;
-        }
-        waiting.push(AwaitingHumanReview {
-            task: row.task,
-            proposal: row.id,
-            reviewer: None,
-            since,
-        });
+        };
+        waiting.push((
+            AwaitingHumanReview {
+                task: row.task,
+                proposal: row.id,
+                reviewer: None,
+                since,
+            },
+            due,
+        ));
     }
     tx.commit().await?;
     Ok(waiting)

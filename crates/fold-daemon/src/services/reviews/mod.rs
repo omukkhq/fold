@@ -58,6 +58,7 @@ pub(crate) use conflicts::{Handoff, NoReviewer, handoff_notice_in_tx, reviewer_t
 pub use human_edits::HumanEdit;
 pub use human_review::{
     AwaitingHumanReview, awaiting_human_review, awaiting_human_review_in, awaiting_main_approval,
+    next_main_approval_due,
 };
 pub(crate) use integrate::queued_actor;
 pub use integrate::{

@@ -845,6 +845,9 @@ export function applyEvent(
     });
     return;
   }
+  if (event.kind === "needs_you_changed") {
+    return;
+  }
   const durable: DurableEvent = {
     seq: event.seq,
     type: event.type,

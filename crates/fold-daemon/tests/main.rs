@@ -215,6 +215,7 @@ mod message_answer_owed_work;
 mod message_answer_owed_work_failpoints;
 #[cfg(feature = "failpoints")]
 mod message_answer_start_window_failpoints;
+mod needs_you_clock;
 mod no_proposal_tasks;
 mod notifications;
 mod one_area;

@@ -18,7 +18,9 @@ use fold_store::tasks::requests::{self, RequestFilter};
 use fold_store::{Store, StoreError, messages};
 
 use crate::live::{LiveActivity, LiveState};
-use crate::services::reviews::{awaiting_human_review, awaiting_main_approval};
+use crate::services::reviews::{
+    awaiting_human_review, awaiting_main_approval, next_main_approval_due,
+};
 use crate::services::tasks::PersonAction;
 use fold_store::tasks::claims::{self, ClaimForPerson, ClaimTarget};
 
@@ -515,6 +517,14 @@ pub fn with_folder_attention(
     }
     items.sort_by_key(|item| item.since);
     items
+}
+
+/// The earliest time after `after` at which an item appears only because time passed, as the stored state stands now: today the end of the grace of a proposal of Main ([`next_main_approval_due`]). Each time-gated kind adds its own time here, so the notifier and the live `needs_you.changed` signal follow it with no path of their own. `None` when no such item comes.
+pub async fn next_timed_item(
+    store: &Store,
+    after: Timestamp,
+) -> Result<Option<Timestamp>, StoreError> {
+    next_main_approval_due(store, after).await
 }
 
 /// Every item that waits for a human at `now`, oldest first. The daemon decides each item, so no client derives one.

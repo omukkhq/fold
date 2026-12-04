@@ -18,7 +18,7 @@ use super::settings::{Applying, NotifySettings};
 use super::{attempt, body, links, webhook_id_prefix};
 use crate::jobs::JobProgress;
 use crate::projects::ProjectHandle;
-use crate::services::agents::NeedsYouKind;
+use crate::services::agents::{NeedsYouKind, next_timed_item};
 use crate::services::error::from_store;
 use crate::services::events::BusMessage;
 
@@ -41,7 +41,7 @@ pub struct NotifyPass {
     pub queued: u64,
     /// Tries that reached their receiver and got a 2xx.
     pub sent: u64,
-    /// When a send is due next.
+    /// When a send is due next, or the next Needs you item that appears only because time passed, whichever comes first.
     pub next_due: Option<Timestamp>,
 }
 
@@ -64,7 +64,7 @@ fn store_error(error: StoreError) -> FoldError {
     from_store(error)
 }
 
-/// One pass of the project's notifier: it queues a notice for each new stored event and Needs you change that a target wants, in the same write as the cursor move, then makes and tries the sends that are due. The first pass puts a try that was in flight when the daemon stopped back to go again with the same webhook id, and every later pass does the same for a try whose record never came within [`STALE_TRY`]. A project without an active target reads nothing more and writes nothing.
+/// One pass of the project's notifier: it queues a notice for each new stored event and Needs you change that a target wants, in the same write as the cursor move, then makes and tries the sends that are due. The pass is due again at its next send or at the next Needs you item that appears only because time passed, whichever comes first, so that item's `needs_you.opened` is queued at that moment with no event before it. The first pass puts a try that was in flight when the daemon stopped back to go again with the same webhook id, and every later pass does the same for a try whose record never came within [`STALE_TRY`]. A project without an active target reads nothing more and writes nothing.
 pub async fn notify_pass(
     handle: &ProjectHandle,
     settings: &NotifySettings,
@@ -121,6 +121,12 @@ pub async fn notify_pass(
     let links = links(settings, &handle.slug).await?;
     let seq = queue_events(handle, &active, &links, &mut pass).await?;
     queue_needs_you(handle, settings, &active, &links, seq, &mut pass).await?;
+    if let Some(at) = next_timed_item(&handle.store, now)
+        .await
+        .map_err(store_error)?
+    {
+        pass.due(at);
+    }
     for applying in &active {
         send_due(handle, settings, applying, &links, &mut pass).await?;
     }
@@ -497,7 +503,7 @@ fn ends_turn(event: &LiveEvent) -> bool {
         )
 }
 
-/// Runs [`notify_pass`] for `handle` after committed events, ended turns and a person's change of a target, at most once per `tick`, and at each tick at which a send is due by the project's clock. Returns the project's slug once its project closes or the job stops.
+/// Runs [`notify_pass`] for `handle` after committed events, ended turns and a person's change of a target, at most once per `tick`, and at each tick at which a send or a time-gated Needs you item is due by the project's clock. Returns the project's slug once its project closes or the job stops.
 pub async fn notify_project(
     handle: Arc<ProjectHandle>,
     settings: NotifySettings,
