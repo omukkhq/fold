@@ -15,7 +15,7 @@ impl AgentService {
         token: &str,
     ) -> Result<(), AgentError> {
         check_socket(&socket)?;
-        self.refuse_taken_over_inbox(agent, &socket)?;
+        self.refuse_taken_over_inbox(agent, &socket).await?;
         let token = PushToken::parse(token)?;
         let now = self.clock.now();
         if agents::find_agent(self.store.read(), agent)

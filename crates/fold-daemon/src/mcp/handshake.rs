@@ -10,13 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::Notify;
 
 use super::FoldServer;
 use super::agents::NeedsYouFooter;
 use super::error::{ErrorBody, from_agent, from_project};
 use crate::daemon::AppState;
-use crate::services::agents::{AgentService, MainConnection, SessionContext, peers};
+use crate::services::agents::{AgentService, MainConnection, MainLink, SessionContext, peers};
 use crate::services::events::EventService;
 use crate::services::messages::MessageService;
 use crate::services::projects;
@@ -54,7 +53,7 @@ pub struct Hello {
 /// The options of the adapter's first line, next to the fields of [`Hello`] in the same JSON object. An adapter adds them with `#[serde(flatten)]` beside its `Hello`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloOptions {
-    /// `true` keeps the live connections of an earlier session of the same main agent open next to this one, and both get notices. Without it, a session that registers with the `main` tag from outside every worker's process tree takes over: fold posts the takeover notice to each earlier session's inbox and closes its connection. It changes nothing for any other session, and an adapter that sends `false` omits the field.
+    /// `true` keeps the live connections of an earlier session of the same main agent open next to this one, and both get notices. Without it, a session that registers with the `main` tag from outside every worker's process tree takes over: fold closes the connection of each earlier session of another Claude Code process and then posts the takeover notice to its inbox; a connection of the same process, with the same inbox, is closed without a notice. It changes nothing for any other session, and an adapter that sends `false` omits the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_others: bool,
     /// `true` marks the line as a replay: `fld mcp` sends it again when it reconnects to the same session, such as after a daemon restart. A main handshake with the mark never takes over and connects next to the live connections as `keep_others` does, so a replay never ends a session that started after this one; it is still refused with `main_session_taken_over` when a newer session took this adapter over. An adapter that sends `false` omits the field.
@@ -187,7 +186,7 @@ where
                 tokio::pin!(waiting);
                 let closed = async {
                     match &main {
-                        Some(close) => close.notified().await,
+                        Some(link) => link.close.notified().await,
                         None => std::future::pending().await,
                     }
                 };
@@ -305,8 +304,8 @@ struct Opened {
     session: SessionContext,
     project: String,
     handle: std::sync::Weak<crate::projects::ProjectHandle>,
-    /// For an interactive main session: the signal that a newer session took this one over.
-    main: Option<Arc<Notify>>,
+    /// For an interactive main session: the link that a newer session closes when it takes this one over. It lives until the connection has ended.
+    main: Option<MainLink>,
 }
 
 async fn open(state: &AppState, line: &[u8], peer: SocketPeer) -> Result<Opened, FoldError> {
@@ -331,7 +330,8 @@ async fn open(state: &AppState, line: &[u8], peer: SocketPeer) -> Result<Opened,
     let pid = peer.pid.unwrap_or(hello.pid);
     let inbox_socket = hello.inbox.as_ref().map(|inbox| inbox.socket.clone());
     agents
-        .refuse_taken_over(pid, inbox_socket.as_ref())
+        .refuse_taken_over(agent.as_ref(), pid, inbox_socket.as_ref())
+        .await
         .map_err(from_agent)?;
     let mut session = agents
         .start_session_in(pid, &hello.cwd)

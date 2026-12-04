@@ -53,7 +53,9 @@ pub use overview::{
     ProcessSummary, ProposalSummary, SessionSummary, WorkerOverview, WorkspaceSummary, waits_for,
 };
 pub use presence::SeenPresence;
-pub use takeover::{MainConnection, MainSessions, TAKEN_OVER};
+pub use takeover::{
+    LOST_WINDOW_KEEP, LOST_WINDOWS_KEPT, MainConnection, MainLink, MainSessions, taken_over_notice,
+};
 pub use workers::{
     DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, Launcher, MCP_RETRY_TURN, PAUSE_TURN, PauseState,
     ProjectAccount, QueueEntry, QueuedWorkerStart, RESTART_TURN, RestartOutcome, ResumeGroups,

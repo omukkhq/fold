@@ -38,6 +38,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hooks/main-role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Whether the window with the inbox `socket` lost the main role of `agent` to a newer main session, and when. fold keeps a lost window while its process holds the socket, for at most seven days, across daemon restarts. It reads only memory and a small file of the daemon's own, so a prompt hook may ask it before each prompt. Socket only. A process under a worker names only that worker's own agent. */
+        post: operations["hook_main_role"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hooks/session-start": {
         parameters: {
             query?: never;
@@ -4405,6 +4422,25 @@ export interface components {
             /** @example ws-9 */
             workspace: string;
         };
+        MainRole: {
+            /** @description A newer main session took the main role over from the window with this inbox socket, and its process still holds the socket. `false` for a socket fold does not know. */
+            lost: boolean;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the takeover; `null` when `lost` is `false`.
+             */
+            lost_at: number | null;
+        };
+        MainRoleHook: {
+            /** @description `FOLD_AGENT` of the session. */
+            agent: string;
+            /** @description The session's canonical working directory. */
+            cwd: string;
+            /** @description The Claude Code session id of the hook. fold does not use it to decide: after a resume the old and the new window share it. */
+            session_id?: string | null;
+            /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the window's inbox socket. Claude Code names it after its process, so it tells two windows of one resumed session apart. */
+            socket: string;
+        };
         /** @description The asks a human marks answered: those of one thread, or every ask linked to one task. */
         MarkAnsweredRequest: {
             /** @description One ask, such as `m-31`, so another ask of its thread keeps waiting. Give one of `thread`, `task` and `ask`. */
@@ -7513,6 +7549,84 @@ export interface operations {
                 };
             };
             /** @description The body or the agent name is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or no registered project holds `cwd` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainRoleHook"];
+            };
+        };
+        responses: {
+            /** @description Whether the window lost the main role */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainRole"];
+                };
+            };
+            /** @description The body, the agent name or the socket path is not valid */
             400: {
                 headers: {
                     [name: string]: unknown;

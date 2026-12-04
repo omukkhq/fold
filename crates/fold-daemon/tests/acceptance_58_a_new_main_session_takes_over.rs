@@ -392,7 +392,9 @@ async fn acceptance_58_a_new_process_with_the_socket_of_a_taken_over_one_gets_ev
         .expect("fold closes the old connection")
         .unwrap();
 
-    // The old process ended and a new `fld claude` got its pid, so Claude Code gives it the same inbox socket path; its adapter is another process.
+    // The old process ended and a new `fld claude` got its pid, so Claude Code gives it the same inbox socket path, as a new socket file; its adapter is another process.
+    std::fs::remove_file(&old_socket).unwrap();
+    let mut old_inbox = session_inbox(&old_socket);
     host.clock.advance(Duration::from_secs(1)).unwrap();
     let mut hello = main_hello(&host, &old_socket);
     hello["pid"] = json!(4343);

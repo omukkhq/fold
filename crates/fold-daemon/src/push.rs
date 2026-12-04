@@ -204,7 +204,7 @@ struct Pending {
     at: Timestamp,
 }
 
-/// The daemon's own folder for one project's kept targets, outside every project folder, so no workspace, check or tree of the project reaches it by a relative path. One lock serialises every file operation in it, so a removal never takes a file that a newer session wrote in the meantime.
+/// The daemon's own folder for one project's kept targets and the other records the daemon keeps next to them, outside every project folder, so no workspace, check or tree of the project reaches it by a relative path. One lock serialises every file operation in it, so a removal never takes a file that a newer session wrote in the meantime.
 #[derive(Clone)]
 struct TargetFiles {
     dir: PathBuf,
@@ -291,6 +291,15 @@ impl PushTargets {
         {
             pending.remove(&oldest);
         }
+    }
+
+    /// Runs `work` on the blocking pool in the project's folder of kept targets while it holds the folder's lock, so other records of the daemon can live next to the targets; `None` without a folder from [`PushTargets::keep_files_in`].
+    pub(crate) async fn in_kept_folder<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    ) -> Option<io::Result<T>> {
+        let files = self.inner.files.get()?;
+        Some(files.run(work).await)
     }
 
     /// Writes the agent's socket and token to its file, in place of an earlier session's. A failure is logged with the agent alone and leaves the earlier file.
