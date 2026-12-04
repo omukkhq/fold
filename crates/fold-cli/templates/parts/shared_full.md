@@ -56,6 +56,6 @@ A worker may spawn Claude Code subagents for small, atomic tasks inside its own 
 
 When the hint of a refusal does not settle the next step, read `.claude/skills/fold/ERRORS.md` of the `fold` skill: every error code with what to do.
 
-When Claude Code's auto mode is not sure about a tool call of a worker, fold asks a human and the worker waits for the answer. A worker that uses `AskUserQuestion` asks the humans its questions, several of them as one set, and a human's answers, or the main agent's answers from the user's words, are its answer.
+When Claude Code's auto mode is not sure about a tool call of a worker, fold asks a human and the worker waits for the answer, for at most `permission_wait_minutes`: then fold denies the call and tells the worker's lead. A worker that uses `AskUserQuestion` asks the humans its questions, several of them as one set, and a human's answers, or the main agent's answers from the user's words, are its answer; that wait has no such limit.
 
 After resumption, read current tasks, claims, workers and proposal versions, and reuse existing resources. A notice is a cue to read state, not a new assignment. After an interrupted or uncertain write, read state before retrying. Correct known input errors first; if the same failure remains, report its code, affected ids and next needed action to the lead, or to the user for the main agent, then end the turn. Never report an approval, integration or completion without fold's confirmation.

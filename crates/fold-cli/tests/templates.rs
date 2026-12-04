@@ -449,7 +449,7 @@ const INVALID_REQUEST_REASONS: [&str; 20] = [
     "shared_path",
 ];
 
-const NON_TOOL_NAMES: [&str; 98] = [
+const NON_TOOL_NAMES: [&str; 99] = [
     "human_approval",
     "not_required",
     "waits_for",
@@ -548,6 +548,7 @@ const NON_TOOL_NAMES: [&str; 98] = [
     "unreadable_count",
     "dir_cleaned",
     "done_parent",
+    "permission_wait_minutes",
 ];
 
 /// The sections of the index before the shared ones.
@@ -1669,7 +1670,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 18] = [
+const REFERENCE_NAMES: [&str; 20] = [
     "checked_at_integration",
     "session_days",
     "check_runs",
@@ -1688,6 +1689,8 @@ const REFERENCE_NAMES: [&str; 18] = [
     "set_by",
     "human_review_cleared",
     "no_main_change",
+    "permission_answered",
+    "answered_by",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
@@ -2178,6 +2181,38 @@ fn the_templates_describe_the_check_dir_setup_refusal_and_the_unreadable_clean_r
     )));
     assert!(REFERENCE.contains(&format!("at most {CLEANED_LIST_LIMIT} `{{path, target}}`")));
     assert!(REFERENCE.contains("it also prints `unreadable`:"));
+}
+
+/// fold denies a permission question that nobody answers in time: the reference gives the wait, its event and its answerer, every role skill says what a denied worker does, and each lead skill says what its lead does.
+#[test]
+fn the_templates_describe_the_deny_of_a_waited_permission_question() {
+    use fold_core::EventActor;
+    use fold_core::config::ProjectConfig;
+    use fold_core::events::types;
+    let minutes = ProjectConfig::default().permission_wait_minutes;
+    assert!(REFERENCE.contains(&format!(
+        "`permission_wait_minutes` (default {minutes}, at least 1)"
+    )));
+    let fold = EventActor::FOLD;
+    assert!(REFERENCE.contains(&format!(
+        "The event is `{}` with actor `{fold}` and `timed_out: true`, and the HTTP API gives the question's `answered_by` as `{fold}`.",
+        types::WORKER_PERMISSION_ANSWERED.as_str()
+    )));
+    let denied = "When fold denies a call because nobody answered its permission question in `permission_wait_minutes`, never repeat it: use single commands of that form without `$( )` or redirects, Read and Grep, or go on without it.";
+    for role in Role::ALL {
+        assert_eq!(role_skill(role).matches(denied).count(), 1, "{role}");
+    }
+    for role in [Role::AreaLead, Role::ReviewLead] {
+        assert!(
+            role_skill(role).contains(
+                "send it a way forward with `send_message`, or `restart_worker` it when it is stuck."
+            ),
+            "{role}"
+        );
+    }
+    assert!(skill_text(ON_DEMAND_FILES[8]).contains(
+        "for at most `permission_wait_minutes`: then fold denies the call and tells the worker's lead."
+    ));
 }
 
 #[test]
