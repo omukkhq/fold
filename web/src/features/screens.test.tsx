@@ -16,6 +16,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Suspense, useState } from "react";
+import { keys } from "@/api/keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectsQuery } from "../api/queries";
 import { createAppRouter } from "../app/router";
@@ -501,6 +502,7 @@ function renderRepository(
 ) {
   const calls = stubRepository(revisions, requests);
   const queryClient = createQueryClient();
+  repositoryClient = queryClient;
   const root = createRootRoute();
   function Harness() {
     const [revision, setRevision] = useState(initial);
@@ -548,6 +550,7 @@ function renderRepository(
 }
 
 let repositoryCalls: StubRequest[] = [];
+let repositoryClient = createQueryClient();
 
 /** Opens the History tab, where the revision list is. */
 async function openHistory() {
@@ -781,7 +784,66 @@ describe("The avatar menu", () => {
   });
 });
 
+/** Main gains r6, as a `proposal.integrated` event makes the screen read the revisions again. */
+async function integrateR6(): Promise<void> {
+  await repositoryClient.invalidateQueries({
+    queryKey: keys.repository("demo"),
+  });
+}
+
 describe("Repository screen", () => {
+  it("keeps the shown revision, the open file and the Files view when main gains a revision, and says so with a link", async () => {
+    let live = REVISIONS;
+    extraRoutes = {
+      "GET /api/v1/projects/demo/revisions": () => ({
+        body: { revisions: live, before: null },
+      }),
+    };
+    renderRepository(undefined, REVISIONS, "README.md");
+    expect(
+      await screen.findByRole("region", { name: "File README.md" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/A newer revision is in main/)).toBeNull();
+    live = [revision(6), ...REVISIONS];
+    await integrateR6();
+    const note = await screen.findByText(/A newer revision is in main/);
+    expect(within(note).getByRole("link", { name: "r6" })).toBeTruthy();
+    expect(
+      within(note).getByRole("link", { name: "r6" }).getAttribute("href"),
+    ).toBe("/p/demo/repository?revision=r6");
+    expect(screen.getByRole("region", { name: "File README.md" })).toBeTruthy();
+    expect(
+      repositoryCalls.some((call) => call.path.includes("/revisions/r6/")),
+    ).toBe(false);
+    const revisions = await openHistory();
+    const rows = within(revisions).getAllByRole("button");
+    expect(rows[0]?.textContent.slice(0, 2)).toBe("r6");
+    expect(
+      rows.find((r) => r.getAttribute("aria-current") === "true")?.textContent,
+    ).toContain("r5");
+  });
+
+  it("gives no note when the address names the revision", async () => {
+    let live = REVISIONS;
+    extraRoutes = {
+      "GET /api/v1/projects/demo/revisions": () => ({
+        body: { revisions: live, before: null },
+      }),
+    };
+    renderRepository("r5");
+    await screen.findByRole("tab", { name: "History" });
+    live = [revision(6), ...REVISIONS];
+    await integrateR6();
+    await waitFor(() => {
+      expect(
+        repositoryCalls.filter(
+          (call) => call.path === "/api/v1/projects/demo/revisions",
+        ).length,
+      ).toBeGreaterThan(1);
+    });
+    expect(screen.queryByText(/A newer revision is in main/)).toBeNull();
+  });
+
   it("opens a mentioned folder as the tree at that folder and a mentioned file as a file", async () => {
     renderRepository(undefined, REVISIONS, "assets");
     expect(await screen.findByText("logo.png")).toBeTruthy();

@@ -13,6 +13,7 @@ import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { Skeleton } from "@/components/states/Skeleton";
 import { cn } from "@/lib/cn";
+import { pinKey, pinnedKey, type Pin } from "@/lib/pin";
 import { focusRing } from "@/lib/focus";
 import { CompareBar } from "./CompareBar";
 import { FilesView } from "./FilesView";
@@ -20,7 +21,13 @@ import { HeaderPanels } from "./HeaderPanels";
 import type { HistoryFilter, HistoryStep } from "./history";
 import { RepositoryHistory } from "./RepositoryHistory";
 import { RevisionPicker } from "./RevisionPicker";
-import { isMissingRevision, pickRevision } from "./revision";
+import { NewerRevisionNote } from "./NewerRevisionNote";
+import {
+  isMissingRevision,
+  newerRevision,
+  pickRevision,
+  revisionHref,
+} from "./revision";
 import {
   folderAt,
   isRepositoryView,
@@ -86,7 +93,11 @@ export function RepositoryScreen({
   const now = useNow(true, 30_000);
 
   const listed = revisions.data?.items;
-  const pick = listed ? pickRevision(listed, revision) : null;
+  // An address with no revision opens the newest one once; the screen then keeps that revision while main moves on, until the person picks another.
+  const [pin, setPin] = useState<Pin | null>(null);
+  const pick = listed
+    ? pickRevision(listed, revision, pinnedKey(pin, slug))
+    : null;
   // A revision older than the listing reaches is read on its own.
   const unlisted = useQuery({
     ...revisionQuery(slug, pick?.kind === "unlisted" ? pick.id : ""),
@@ -168,6 +179,9 @@ export function RepositoryScreen({
     pick?.kind === "unlisted" ? pick.id : (shownRevision ?? newest.id);
   const shown =
     unlisted.data?.revision ?? history.find((r) => r.id === selected);
+  const pinned = pinKey(pin, slug, revision === undefined ? selected : null);
+  if (pinned !== pin) setPin(pinned);
+  const newer = newerRevision(revision, selected, newest.id);
 
   function toggle(path: string) {
     const next = new Set(expanded);
@@ -224,6 +238,12 @@ export function RepositoryScreen({
             History
           </RadixTabs.Trigger>
         </RadixTabs.List>
+        {newer === null ? null : (
+          <NewerRevisionNote
+            revision={newer}
+            href={revisionHref(slug, newer, view)}
+          />
+        )}
       </header>
       <RadixTabs.Content
         value="files"

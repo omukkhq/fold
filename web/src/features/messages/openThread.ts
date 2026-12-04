@@ -26,29 +26,6 @@ export function visibleChats(
   return chats.filter((c) => c.threads.some((t) => ids.has(t.id)));
 }
 
-/** The chat the pane showed, kept while the address and the filters stay the same. `scope` is that address, so a new one starts again. */
-export interface ChatPin {
-  scope: string;
-  key: string;
-}
-
-/** The key of the chat a pane falls back to when the address names no visible chat: the pinned chat of this `scope`. */
-export function pinnedKey(pin: ChatPin | null, scope: string): string | null {
-  return pin?.scope === scope ? pin.key : null;
-}
-
-/** The pin after the pane showed `opened`: the same pin while it names that chat in that scope, so a render that changes nothing changes no state. */
-export function pinChat(
-  pin: ChatPin | null,
-  scope: string,
-  opened: AgentChat | null,
-): ChatPin | null {
-  if (opened === null) return null;
-  return pin?.scope === scope && pin.key === opened.key
-    ? pin
-    : { scope, key: opened.key };
-}
-
 /**
  * A linked thread or message opens the chat that holds it; a chat key opens that chat; with neither, the newest visible chat opens.
  * A requested thread that no listed thread holds is read directly, and a requested chat that no listed chat has is missing: opening another chat instead would show another conversation under the requested address.
