@@ -383,6 +383,18 @@ async fn window_prompt(host: &Host, inbox: &Path, stdin: &serde_json::Value) -> 
     run_main_hook(command, stdin).await
 }
 
+/// The session-start hook after a `/clear` to the session `id`, in the window whose Claude Code inbox is `inbox`.
+async fn window_clear(host: &Host, inbox: Option<&Path>, id: &str) -> Output {
+    let mut command = host.fold(&["hook", "session-start"], &host.root);
+    if let Some(inbox) = inbox {
+        command
+            .env("CLAUDE_CODE_MESSAGING_SOCKET", inbox)
+            .env("CLAUDE_CODE_MESSAGING_TOKEN", "0123456789abcdef");
+    }
+    let stdin = serde_json::json!({"session_id": id, "cwd": host.root, "hook_event_name": "SessionStart", "source": "clear"});
+    run_main_hook(command, &stdin).await
+}
+
 async fn run_main_hook(mut command: tokio::process::Command, stdin: &serde_json::Value) -> Output {
     command.env("FOLD_AGENT", "main");
     let mut child = command.spawn().unwrap();
@@ -875,7 +887,7 @@ async fn fld_claude_takes_over_a_live_main_session_and_keep_others_runs_both() {
 }
 
 #[tokio::test]
-async fn the_prompt_hook_blocks_the_window_that_a_newer_main_session_took_over() {
+async fn a_window_that_a_newer_main_session_took_over_is_blocked_and_moves_no_record() {
     let host = Host::new().await;
     claude_user::add(&user_files(&host)).unwrap();
     let first = fld_claude(&host, &[], &host.root).await;
@@ -935,6 +947,26 @@ async fn the_prompt_hook_blocks_the_window_that_a_newer_main_session_took_over()
         older,
         "the new window's prompt goes through and loads the skill"
     );
+
+    // `/clear` and `/resume` run no prompt hook, only the session-start hook.
+    let [in_old, in_new, without_inbox] = [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333",
+    ];
+    let lost = window_clear(&host, Some(&old_inbox), in_old).await;
+    assert_eq!(text(&lost.stderr), "");
+    assert!(
+        text(&lost.stdout).contains("took over this main session"),
+        "{}",
+        text(&lost.stdout)
+    );
+    assert_eq!(recorded(&host), session);
+    for (inbox, id) in [(Some(&new_inbox), in_new), (None, without_inbox)] {
+        let moved = window_clear(&host, inbox.map(PathBuf::as_path), id).await;
+        assert_eq!(text(&moved.stderr), "");
+        assert_eq!(recorded(&host), id);
+    }
 
     new.cancel().await.unwrap();
     new_child.wait().await.unwrap();

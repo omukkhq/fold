@@ -56,7 +56,7 @@ struct HookOptions {
     socket: Option<PathBuf>,
 }
 
-/// A hook never fails the session: every failure writes one line naming its code to stderr, and the exit code stays 0. A failed hook writes nothing to stdout, except that the prompt hook still gives its notes when only the question about the main role failed.
+/// A hook never fails the session: every failure writes one line naming its code to stderr, and the exit code stays 0. A failed hook writes nothing to stdout, except that the session-start and prompt hooks still give their answer when only the question about the main role failed.
 pub fn run(args: &HookArgs, out: &mut impl Write) {
     let Some(agent) = std::env::var_os(claude_files::AGENT_ENV)
         .filter(|name| !name.is_empty())
@@ -66,7 +66,7 @@ pub fn run(args: &HookArgs, out: &mut impl Write) {
     };
     let mut carried = None;
     let (name, outcome) = match &args.command {
-        HookCommand::SessionStart(options) => ("session-start", session_start(options, &agent)),
+        HookCommand::SessionStart(options) => (SESSION_START_HOOK, session_start(options, &agent)),
         HookCommand::Stop(options) => ("stop", stop(options, &agent, &mut carried)),
         HookCommand::PreToolUse(options) => ("pre-tool-use", pre_tool_use(options, &agent)),
         HookCommand::UserPromptSubmit(options) => {
@@ -136,30 +136,50 @@ fn cwd(input: &Value) -> Result<String, &'static str> {
         .map_err(|_| codes::INVALID_REQUEST)
 }
 
+/// The command name of the session-start hook in the lines it writes to stderr.
+const SESSION_START_HOOK: &str = "session-start";
+
 fn session_start(options: &HookOptions, agent: &str) -> Result<Option<Value>, String> {
-    session_answer(&input()?, agent, shared_project::caller_uid(), |body| {
-        let dirs = Dirs::from_env();
-        let starting = ClientConfig {
-            socket: socket(options, &dirs)?,
-            runtime_dir: serve::runtime_dir(&dirs).ok(),
-            fold_exe: std::env::current_exe().ok(),
-        };
-        exchange(starting, START_TIMEOUT, "/api/v1/hooks/session-start", body)
-    })
+    session_answer(
+        &input()?,
+        agent,
+        shared_project::caller_uid(),
+        messaging(MESSAGING_SOCKET_ENV).as_deref(),
+        |body| ask_main_role(options, body),
+        |body| {
+            let dirs = Dirs::from_env();
+            let starting = ClientConfig {
+                socket: socket(options, &dirs)?,
+                runtime_dir: serve::runtime_dir(&dirs).ok(),
+                fold_exe: std::env::current_exe().ok(),
+            };
+            exchange(starting, START_TIMEOUT, "/api/v1/hooks/session-start", body)
+        },
+    )
 }
 
-/// The SessionStart answer for the user `caller_uid`. `send` posts the body to the caller's own daemon, which it may start; in a project that another user owns it is never called, and the session gets only the line of [`owner_line`].
+/// The SessionStart answer for the user `caller_uid` in the window whose Claude Code inbox socket is `inbox`. `ask` posts the question of [`main_role_lost_at`] to a running daemon, and `send` posts the session-start body to the caller's own daemon, which it may start. In a project that another user owns neither is called, and the session gets only the line of [`owner_line`].
 fn session_answer(
     input: &Value,
     agent: &str,
     caller_uid: u32,
+    inbox: Option<&str>,
+    ask: impl FnOnce(&Value) -> Result<Value, String>,
     send: impl FnOnce(&Value) -> Result<Value, String>,
 ) -> Result<Option<Value>, String> {
     let cwd = cwd(input)?;
     if let Some(owner) = other_owner(shared_project::locate_as(Path::new(&cwd), caller_uid)) {
         return Ok(Some(session_context(&owner_line(&owner))));
     }
-    follow_session(input, agent);
+    follow_session(input, agent, || {
+        match main_role_lost_at(input, agent, caller_uid, inbox, ask) {
+            Ok(lost_at) => lost_at.is_some(),
+            Err(code) => {
+                let _ = report_failure(SESSION_START_HOOK, &code);
+                false
+            }
+        }
+    });
     let mut body = json!({"cwd": cwd, "agent": agent});
     if let (Some(socket), Some(token)) = (
         messaging(MESSAGING_SOCKET_ENV),
@@ -201,8 +221,8 @@ fn owner_line(owner: &str) -> String {
     format!("Only {owner}, who owns this fold project, runs agent sessions in it.")
 }
 
-/// Claude Code starts a new session in the same process on `/clear` and opens another one on its own `/resume`, and each start runs this hook with the session's id, so the record that `fld claude` resumes follows the conversation the user has open. It writes the id only, and only for an agent that already has a record; after a `/clear` or a compaction the session's fingerprint record follows too. A failure leaves the old record, which `fld claude` resumes or replaces, so it never holds the session's context back.
-fn follow_session(input: &Value, agent: &str) {
+/// Claude Code starts a new session in the same process on `/clear` and opens another one on its own `/resume`, and each start runs this hook with the session's id, so the record that `fld claude` resumes follows the conversation the user has open. It writes the id only, and only for an agent that already has a record; after a `/clear` or a compaction the session's fingerprint record follows too. A failure leaves the old record, which `fld claude` resumes or replaces, so it never holds the session's context back. `lost` says whether a newer main session took the main role from this window, and is asked only for an agent that has a record. Such a window moves nothing: Claude Code's own `/clear` and `/resume` run no prompt hook, so a person can still use them there.
+fn follow_session(input: &Value, agent: &str, lost: impl FnOnce() -> bool) {
     let (Some(id), Some(cwd), Ok(agent)) = (
         input["session_id"].as_str(),
         input["cwd"].as_str(),
@@ -214,8 +234,12 @@ fn follow_session(input: &Value, agent: &str) {
         return;
     };
     if let Some(root) = project_root_at_or_above(&cwd) {
+        let paths = ProjectPaths::new(&root);
+        if !paths.main_session(&agent).is_file() || lost() {
+            return;
+        }
         let continues = matches!(input["source"].as_str(), Some("clear" | "compact"));
-        let _ = claude::follow_record(&ProjectPaths::new(&root), &agent, id, continues);
+        let _ = claude::follow_record(&paths, &agent, id, continues);
     }
 }
 
@@ -348,8 +372,7 @@ fn user_prompt_submit(options: &HookOptions, agent: &str) -> Result<Option<Value
     let inbox = messaging(MESSAGING_SOCKET_ENV);
     let uid = shared_project::caller_uid();
     match lost_role_block(&input, agent, uid, inbox.as_deref(), |body| {
-        let config = ClientConfig::running(socket(options, &Dirs::from_env())?);
-        exchange(config, ANSWER_TIMEOUT, "/api/v1/hooks/main-role", body)
+        ask_main_role(options, body)
     }) {
         Ok(Some(block)) => return Ok(Some(block)),
         Ok(None) => {}
@@ -384,7 +407,7 @@ fn user_prompt_submit(options: &HookOptions, agent: &str) -> Result<Option<Value
     ))
 }
 
-/// The block decision for a prompt of the user `caller_uid` in the window whose Claude Code inbox socket is `inbox`, when a newer main session took the main role from that window. `None` when it did not, without an inbox, which alone tells the window from the new one, and in a project that another user owns; there and without an inbox `send` is never called. An error also means that fold does not know the window to be lost.
+/// The block decision for a prompt in a window that [`main_role_lost_at`] finds lost.
 fn lost_role_block(
     input: &Value,
     agent: &str,
@@ -392,6 +415,32 @@ fn lost_role_block(
     inbox: Option<&str>,
     send: impl FnOnce(&Value) -> Result<Value, String>,
 ) -> Result<Option<Value>, String> {
+    let lost_at = main_role_lost_at(input, agent, caller_uid, inbox, send)?;
+    Ok(lost_at.map(|at| {
+        json!({
+            "decision": "block",
+            "reason": format!(
+                "This window lost the main role at {}; close it and continue in the new session",
+                output::utc_clock_time(at)
+            ),
+        })
+    }))
+}
+
+/// Asks the running daemon the question of [`main_role_lost_at`]; it starts no daemon.
+fn ask_main_role(options: &HookOptions, body: &Value) -> Result<Value, String> {
+    let config = ClientConfig::running(socket(options, &Dirs::from_env())?);
+    exchange(config, ANSWER_TIMEOUT, "/api/v1/hooks/main-role", body)
+}
+
+/// When a newer main session took the main role from the window whose Claude Code inbox socket is `inbox`, for a hook of the user `caller_uid`. `None` when none did, without an inbox, which alone tells the window from the new one, and in a project that another user owns; there and without an inbox `send` is never called. An error also means that fold does not know the window to be lost.
+fn main_role_lost_at(
+    input: &Value,
+    agent: &str,
+    caller_uid: u32,
+    inbox: Option<&str>,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<Option<Timestamp>, String> {
     let Some(inbox) = inbox else {
         return Ok(None);
     };
@@ -407,19 +456,11 @@ fn lost_role_block(
     }))?;
     match answer["lost"].as_bool() {
         Some(false) => Ok(None),
-        Some(true) => {
-            let at = answer["lost_at"]
-                .as_i64()
-                .and_then(|millis| Timestamp::from_millis(millis).ok())
-                .ok_or(codes::INTERNAL_ERROR)?;
-            Ok(Some(json!({
-                "decision": "block",
-                "reason": format!(
-                    "This window lost the main role at {}; close it and continue in the new session",
-                    output::utc_clock_time(at)
-                ),
-            })))
-        }
+        Some(true) => answer["lost_at"]
+            .as_i64()
+            .and_then(|millis| Timestamp::from_millis(millis).ok())
+            .map(Some)
+            .ok_or_else(|| codes::INTERNAL_ERROR.to_owned()),
         None => Err(codes::INTERNAL_ERROR.to_owned()),
     }
 }
@@ -1153,7 +1194,7 @@ mod tests {
     }
 
     fn never_sent(_: &Value) -> Result<Value, String> {
-        unreachable!("a hook in another user's project sends nothing")
+        unreachable!("this hook has nothing to send")
     }
 
     #[test]
@@ -1174,9 +1215,10 @@ mod tests {
             );
             let inside = root.join(".fold/ws/review-p-1/src");
             let input = json!({"cwd": inside.to_str().unwrap(), "session_id": NEW_SESSION, "source": "clear"});
-            let started = session_answer(&input, "main", other, never_sent)
-                .unwrap()
-                .unwrap();
+            let started =
+                session_answer(&input, "main", other, Some(INBOX), never_sent, never_sent)
+                    .unwrap()
+                    .unwrap();
             assert_eq!(started, session_context(&line));
             // The owner's session record stays as the owner's session left it.
             assert_eq!(recorded_session(root), OLD_SESSION);
@@ -1225,7 +1267,7 @@ mod tests {
         let input = json!({"cwd": cwd, "session_id": NEW_SESSION, "source": "clear"});
 
         let mut sent = Vec::new();
-        let started = session_answer(&input, "main", me(), |body| {
+        let started = session_answer(&input, "main", me(), None, never_sent, |body| {
             sent.push(body.clone());
             Ok(json!({"context": "fold project app"}))
         })
@@ -1319,6 +1361,64 @@ mod tests {
                 "{answer}"
             );
         }
+    }
+
+    #[test]
+    fn a_session_start_moves_no_record_only_in_a_window_that_lost_the_role() {
+        let (_dir, root) = owned_project(0o755);
+        let paths = ProjectPaths::new(&root);
+        let main = AgentName::parse("main").unwrap();
+        let fingerprint = paths.main_session_fingerprint(&main);
+        let cwd = root.to_str().unwrap();
+        let input = json!({"cwd": cwd, "session_id": NEW_SESSION, "source": "clear"});
+        // The record and the fingerprint after a start of `agent` whose question about the role gets `answer`, with the question, when one was asked.
+        let start = |agent: &str, inbox: Option<&str>, answer: Result<Value, String>| {
+            std::fs::write(paths.main_session(&main), OLD_SESSION).unwrap();
+            std::fs::write(&fingerprint, format!("{OLD_SESSION} aaaa\n")).unwrap();
+            let mut asked = None;
+            let started = session_answer(
+                &input,
+                agent,
+                me(),
+                inbox,
+                |body| {
+                    asked = Some(body.clone());
+                    answer
+                },
+                |_| Ok(json!({"context": "fold project app"})),
+            );
+            assert_eq!(started, Ok(Some(session_context("fold project app"))));
+            let loaded = std::fs::read_to_string(&fingerprint).unwrap();
+            let session = loaded.split_whitespace().next().unwrap().to_owned();
+            (recorded_session(&root), session, asked)
+        };
+        let kept = || (OLD_SESSION.to_owned(), OLD_SESSION.to_owned());
+        let followed = || (NEW_SESSION.to_owned(), NEW_SESSION.to_owned());
+        let question =
+            json!({"cwd": cwd, "agent": "main", "socket": INBOX, "session_id": NEW_SESSION});
+
+        let lost = json!({"lost": true, "lost_at": 1_792_775_503_162_i64});
+        let (record, loaded, asked) = start("main", Some(INBOX), Ok(lost));
+        assert_eq!((record, loaded), kept());
+        assert_eq!(asked, Some(question.clone()));
+
+        for answer in [
+            Ok(json!({"lost": false, "lost_at": null})),
+            Ok(json!({})),
+            Err(codes::DAEMON_UNREACHABLE.to_owned()),
+        ] {
+            let (record, loaded, asked) = start("main", Some(INBOX), answer.clone());
+            assert_eq!((record, loaded), followed(), "{answer:?}");
+            assert_eq!(asked, Some(question.clone()), "{answer:?}");
+        }
+
+        let (record, loaded, asked) = start("main", None, Ok(json!({})));
+        assert_eq!((record, loaded), followed());
+        assert_eq!(asked, None, "no inbox, no question");
+
+        let (record, loaded, asked) = start("frontend", Some(INBOX), Ok(json!({})));
+        assert_eq!((record, loaded), kept());
+        assert_eq!(asked, None, "an agent without a record asks nothing");
     }
 
     #[test]
