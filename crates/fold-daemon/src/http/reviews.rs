@@ -137,7 +137,7 @@ pub async fn clear_human_review(
 ) -> Result<Json<TaskView>, ApiError> {
     let task: TaskId = id(&task)?;
     service(&state, &project)
-        .clear_human_review(&human.actor(), task)
+        .clear_human_review(&human.actor(), &[task], None)
         .await?;
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }

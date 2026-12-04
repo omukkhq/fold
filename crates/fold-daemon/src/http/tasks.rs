@@ -3,6 +3,7 @@ use std::str::FromStr;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use fold_core::policy::Starter;
 use fold_core::{
     CheckRunId, ChecklistItemId, ChecklistName, FoldError, IdParseError, LabelColor, LabelName,
     ProposalId, StepText, TaskDescription, TaskId, TaskTitle, Timestamp,
@@ -881,7 +882,7 @@ fn task_view(
     let mut view = TaskView::from(detail);
     view.waits_for = waits_for.map(TaskWaitsFor::from);
     view.can_change_human_review =
-        human.is_some_and(|human| service::can_change_human_review(&human.actor()));
+        human.is_some() && service::can_change_human_review(&Starter::Human);
     view.can_set_hold = rights.set_hold;
     view.can_clear_hold = rights.clear_hold;
     view.can_mark_done = rights.mark_done;

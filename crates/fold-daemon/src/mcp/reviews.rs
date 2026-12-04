@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use fold_core::policy::{Gate, GateState, GateStatus};
+use fold_core::policy::{Gate, GateState, GateStatus, UserWords};
 use fold_core::reviews::lanes::LanePlace;
 use fold_core::reviews::plans::{PlanCandidate, plan_hint};
 use fold_core::reviews::{
@@ -51,6 +51,7 @@ pub const SUBMIT_REVIEW: &str = "submit_review";
 pub const GET_REVIEW_COMMENTS: &str = "get_review_comments";
 pub const INTEGRATE_PROPOSAL: &str = "integrate_proposal";
 pub const REQUIRE_HUMAN_REVIEW: &str = "require_human_review";
+pub const CLEAR_HUMAN_REVIEW: &str = "clear_human_review";
 pub const SUBMIT_MAIN_CHANGE: &str = "submit_main_change";
 pub const SUBMIT_REVIEW_FIX: &str = "submit_review_fix";
 pub const SET_REVIEW_SCOPE: &str = "set_review_scope";
@@ -435,6 +436,15 @@ pub struct RequireHumanReviewInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+pub struct ClearHumanReviewInput {
+    /// The tasks whose human review mark the user told you to clear, such as ["T-12", "T-13"]: 1 to 100. A task named twice is cleared once.
+    pub tasks: Vec<String>,
+    /// The user's own instruction for this clear, quoted as the user gave it, such as "clear the human review of T-12 and T-13": 1 to 2000 characters. fold stores it in the event of each cleared mark.
+    pub user_words: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 pub struct SubmitMainChangeInput {
     /// The newest changeset of your main workspace, such as C-40: the change whose diff the user saw and approved.
     pub changeset: String,
@@ -534,6 +544,11 @@ pub fn tools() -> Vec<Tool> {
             "Mark a task so its proposal integrates only after a human approves the current version.",
             schema_for_type::<RequireHumanReviewInput>(),
         ),
+        Tool::new(
+            CLEAR_HUMAN_REVIEW,
+            "Main agent only, and only when the user told you to: clear the human review mark of each named task, with the user's own words for it, in one step: every mark clears, or none does. Each cleared mark gives task.human_review_cleared with your name and the words. The result lists the cleared marks and the tasks that had no mark (unmarked). Refusals: human_required (any other agent), user_words_required (the words are empty or show no text), invalid_request (words over 2000 characters, or not 1 to 100 tasks), task_not_found, task_closed (a Done or archived task).",
+            schema_for_type::<ClearHumanReviewInput>(),
+        ),
     ];
     tools.extend(batches::tools());
     tools.extend(plans::tools());
@@ -581,6 +596,7 @@ pub async fn call(
         GET_REVIEW_COMMENTS => get_review_comments(reviews, arguments).await?,
         INTEGRATE_PROPOSAL => integrate_proposal(reviews, &actor, arguments).await?,
         REQUIRE_HUMAN_REVIEW => require_human_review(reviews, &actor, arguments).await?,
+        CLEAR_HUMAN_REVIEW => clear_human_review(reviews, &actor, arguments).await?,
         SUBMIT_REVIEW_FIX => submit_review_fix(reviews, &actor, arguments).await?,
         _ => match batches::run(reviews, tool, &actor, arguments).await? {
             Some(value) => value,
@@ -1467,6 +1483,37 @@ async fn submit_main_change(
             "run": run,
         })),
     }
+}
+
+async fn clear_human_review(
+    reviews: &ReviewService,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: ClearHumanReviewInput = parse(arguments)?;
+    let tasks = input
+        .tasks
+        .iter()
+        .map(|task| task_id(task))
+        .collect::<Result<Vec<_>, _>>()?;
+    let words = UserWords::parse(&input.user_words)?;
+    let results = reviews
+        .clear_human_review(actor, &tasks, Some(&words))
+        .await
+        .map_err(from_review)?;
+    let mut cleared = Vec::new();
+    let mut unmarked = Vec::new();
+    for (task, mark) in results {
+        match mark {
+            Some(mark) => {
+                let mut value = mark_json(Some(&mark));
+                value["task"] = json!(task);
+                cleared.push(value);
+            }
+            None => unmarked.push(task),
+        }
+    }
+    Ok(json!({"cleared": cleared, "unmarked": unmarked}))
 }
 
 async fn require_human_review(

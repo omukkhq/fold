@@ -1,21 +1,68 @@
+use serde_json::json;
+
+use crate::FoldError;
 use crate::error::codes;
 
 use super::{PolicyDenied, Starter};
 
-/// The user's own words for one action, which the main agent quotes from the user's instruction. They are trimmed and never empty, so an action that only the user decides carries the instruction that decided it.
+/// The longest text of [`UserWords`], in characters. The words are a quote of the user's instruction for one action, so they may be longer than a hold reason (500) but stay far shorter than a request text (20000).
+pub const MAX_USER_WORDS_CHARS: usize = 2000;
+
+/// The user's own words for one action, which the main agent quotes from the user's instruction. They are trimmed, at most [`MAX_USER_WORDS_CHARS`] characters and never empty, so an action that only the user decides carries the instruction that decided it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserWords(String);
 
 impl UserWords {
-    /// `None` for a text that is empty or only white space.
-    pub fn parse(text: &str) -> Option<Self> {
+    /// Refuses with `user_words_required` a text that shows nothing: empty, or only white space and invisible format characters such as U+200B. Refuses with `invalid_request` a text longer than [`MAX_USER_WORDS_CHARS`]. The error never repeats the text.
+    pub fn parse(text: &str) -> Result<Self, FoldError> {
         let words = text.trim();
-        (!words.is_empty()).then(|| Self(words.to_owned()))
+        if words.chars().all(|c| c.is_whitespace() || is_invisible(c)) {
+            return Err(FoldError::new(
+                codes::USER_WORDS_REQUIRED,
+                "user_words shows no text",
+            )
+            .with_details([("field", json!("user_words"))])
+            .with_hint("quote the user's instruction for this call as user_words; without one, ask the user"));
+        }
+        if words.chars().count() > MAX_USER_WORDS_CHARS {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                format!("user_words must be at most {MAX_USER_WORDS_CHARS} characters"),
+            )
+            .with_details([
+                ("field", json!("user_words")),
+                ("max_chars", json!(MAX_USER_WORDS_CHARS)),
+            ])
+            .with_hint("quote only the part of the user's instruction that decides this call"));
+        }
+        Ok(Self(words.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Format and filler characters that a screen shows as nothing, so text made only of them is as empty as white space.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+    )
 }
 
 /// Some corrections belong to the user alone: a human makes them, and the main agent makes them only when the call carries the user's words for it, never on an inference or because a lead asks. Every other starter gets `refused`, the refusal of the calling gate.
@@ -52,8 +99,50 @@ mod tests {
             UserWords::parse("ja, öffne T-3").unwrap().as_str(),
             "ja, öffne T-3"
         );
-        assert_eq!(UserWords::parse(""), None);
-        assert_eq!(UserWords::parse(" \t\r\n "), None);
+    }
+
+    #[test]
+    fn words_that_show_nothing_are_refused() {
+        for text in [
+            "",
+            " \t\r\n ",
+            "\u{200B}",
+            "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}",
+            " \u{FEFF} \u{200B}\n",
+            "\u{00A0}\u{3000}\u{00AD}",
+        ] {
+            let error = UserWords::parse(text).unwrap_err();
+            assert_eq!(error.code(), codes::USER_WORDS_REQUIRED, "{text:?}");
+            assert!(error.hint().unwrap().contains("user_words"));
+        }
+        let joined = UserWords::parse("\u{200B}ok\u{200D}").unwrap();
+        assert_eq!(joined.as_str(), "\u{200B}ok\u{200D}");
+    }
+
+    #[test]
+    fn words_are_counted_in_characters_up_to_the_limit() {
+        let longest = "a".repeat(MAX_USER_WORDS_CHARS);
+        assert_eq!(UserWords::parse(&longest).unwrap().as_str(), longest);
+        let padded = format!("  {longest}\n");
+        assert_eq!(UserWords::parse(&padded).unwrap().as_str(), longest);
+
+        let wide = "ö".repeat(MAX_USER_WORDS_CHARS);
+        assert!(wide.len() > MAX_USER_WORDS_CHARS);
+        assert_eq!(UserWords::parse(&wide).unwrap().as_str(), wide);
+
+        for text in [
+            "a".repeat(MAX_USER_WORDS_CHARS + 1),
+            "ö".repeat(MAX_USER_WORDS_CHARS + 1),
+        ] {
+            let error = UserWords::parse(&text).unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_REQUEST);
+            assert_eq!(error.details().unwrap()["field"], json!("user_words"));
+            assert_eq!(
+                error.details().unwrap()["max_chars"],
+                json!(MAX_USER_WORDS_CHARS)
+            );
+            assert!(!error.message().contains(text.as_str()));
+        }
     }
 
     #[test]

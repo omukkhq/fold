@@ -70,10 +70,9 @@ pub use requests::{
     RequestView, SubmitDraft,
 };
 pub(crate) use views::readers_in;
-/// Whether `actor` may clear the human review mark, read for a task view. Any agent or human may turn the mark on, but only an actor that may clear it may also change what it says, so this one rule decides whether the view offers the human-review controls.
-pub fn can_change_human_review(actor: &Actor) -> bool {
-    fold_core::policy::can_clear_human_review(&fold_core::policy::Starter::of(actor, None), None)
-        .is_ok()
+/// Whether `starter` may change what the human review mark says and clear it without the user's words, read for a task view to offer the human-review controls: only a human. The main agent clears a mark only with the user's words for that one clear and never changes what a mark says, so the clear right alone does not decide the controls.
+pub fn can_change_human_review(starter: &fold_core::policy::Starter) -> bool {
+    fold_core::policy::can_clear_human_review(starter, None).is_ok()
 }
 
 pub use views::{

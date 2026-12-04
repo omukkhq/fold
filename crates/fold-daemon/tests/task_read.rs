@@ -2,11 +2,11 @@
 
 use crate::common::intents::Covering as _;
 use crate::common::roles::give_role;
-use crate::reviews_support;
 use fold_core::roles::Role;
 
 use crate::reviews_support::{Fixture, by, human, p, t, ws};
 use fold_core::TaskStatus;
+use fold_core::policy::Starter;
 use fold_core::reviews::{ProposalStanding, Verdict};
 use fold_daemon::services::reviews::IntegrationOutcome;
 use fold_daemon::services::tasks::{self, HISTORY_LIMIT};
@@ -272,7 +272,10 @@ async fn the_mark_carries_the_time_it_was_last_set() {
     let changed = fx.tasks.get_view(t(1)).await.unwrap();
     assert_eq!(changed.human_review_set_at, Some(fx.project.now()));
     assert_ne!(changed.human_review_set_at, Some(first));
-    fx.reviews.clear_human_review(&human(), t(1)).await.unwrap();
+    fx.reviews
+        .clear_human_review(&human(), &[t(1)], None)
+        .await
+        .unwrap();
     assert_eq!(
         fx.tasks.get_view(t(1)).await.unwrap().human_review_set_at,
         None
@@ -281,10 +284,16 @@ async fn the_mark_carries_the_time_it_was_last_set() {
 
 #[test]
 fn only_a_human_may_change_the_human_review_mark() {
-    assert!(tasks::can_change_human_review(&human()));
-    assert!(!tasks::can_change_human_review(&reviews_support::agent(
-        "frontend"
-    )));
+    assert!(tasks::can_change_human_review(&Starter::Human));
+    for starter in [
+        Starter::MainAgent,
+        Starter::Unsupervised,
+        Starter::ReviewLead,
+        Starter::ShortLived,
+        Starter::System,
+    ] {
+        assert!(!tasks::can_change_human_review(&starter), "{starter:?}");
+    }
 }
 
 #[tokio::test]

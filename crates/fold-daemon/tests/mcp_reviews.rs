@@ -6,12 +6,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::common::roles::{give_main_tag, give_review_claim, give_role};
-use crate::proposal_tools_support::Fixture;
+use crate::proposal_tools_support::{Fixture, human};
 use fold_core::roles::Role;
+use fold_core::{EventFilter, TaskDescription, TaskTitle};
 use fold_daemon::mcp::{FoldServer, FooterCounts, FooterPart, FooterSource};
 use fold_daemon::services::agents::SessionContext;
 use fold_daemon::services::events::EventService;
 use fold_daemon::services::messages::MessageService;
+use fold_daemon::services::tasks::CreateTask;
+use fold_store::events;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -20,7 +23,7 @@ use serde_json::{Value, json};
 /// The fixed count always puts the unread part on the footer line; real counts can add to it.
 const FOOTER: &str = "fold: ";
 
-const REVIEW_TOOLS: [&str; 21] = [
+const REVIEW_TOOLS: [&str; 22] = [
     "create_proposal",
     "list_proposals",
     "get_proposal",
@@ -34,6 +37,7 @@ const REVIEW_TOOLS: [&str; 21] = [
     "get_review_comments",
     "integrate_proposal",
     "require_human_review",
+    "clear_human_review",
     "submit_main_change",
     "submit_review_fix",
     "run_checks",
@@ -1064,6 +1068,241 @@ async fn require_human_review_returns_the_mark() {
     assert_eq!(error["code"], "invalid_id");
 }
 
+/// The marked tasks `T-1` to `T-3`, the human review mark of each as get_task shows it.
+#[cfg(test)]
+async fn three_marked_tasks(fx: &Fixture, client: &Client) {
+    fx.handle
+        .tasks
+        .create_task(
+            &human("tanim"),
+            CreateTask {
+                title: TaskTitle::parse("import").unwrap(),
+                description: TaskDescription::new("what to build"),
+                labels: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    for task in ["T-1", "T-2", "T-3"] {
+        ok(
+            client,
+            "require_human_review",
+            json!({"task": task, "reason": "touches auth"}),
+        )
+        .await;
+    }
+}
+
+#[cfg(test)]
+async fn marks(client: &Client) -> Vec<Value> {
+    let mut marks = Vec::new();
+    for task in ["T-1", "T-2", "T-3"] {
+        marks.push(ok(client, "get_task", json!({"id": task})).await["human_review"].clone());
+    }
+    marks
+}
+
+#[tokio::test]
+async fn the_main_agent_clears_marks_with_the_users_words() {
+    let fx = Fixture::new().await;
+    let main = connect(&fx, "main").await;
+    give_main_tag(&fx.handle.store, "main").await;
+    three_marked_tasks(&fx, &main).await;
+    ok(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-3"], "user_words": "clear T-3"}),
+    )
+    .await;
+    ok(
+        &main,
+        "require_human_review",
+        json!({"task": "T-3", "reason": "touches auth"}),
+    )
+    .await;
+    let before = events::head_seq(fx.handle.store.read()).await.unwrap();
+
+    let words = "  Ja, lösche die Prüfung von T-1, T-2 und T-3.\n";
+    let cleared = ok(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-1", "T-2", "T-3", "T-1"], "user_words": words}),
+    )
+    .await;
+    let mark = |task: &str| json!({"task": task, "reviewer": null, "reason": "touches auth", "set_by": "main"});
+    assert_eq!(
+        cleared,
+        json!({"cleared": [mark("T-1"), mark("T-2"), mark("T-3")], "unmarked": []})
+    );
+    assert_eq!(marks(&main).await, vec![Value::Null; 3]);
+    let written = events::read_after(fx.handle.store.read(), before, &EventFilter::default(), 100)
+        .await
+        .unwrap();
+    assert_eq!(written.len(), 3, "{written:?}");
+    for (event, task) in written.iter().zip(["T-1", "T-2", "T-3"]) {
+        assert_eq!(event.event_type.as_str(), "task.human_review_cleared");
+        assert_eq!(event.actor.as_str(), "main");
+        assert_eq!(event.task.map(|t| t.to_string()).as_deref(), Some(task));
+        assert_eq!(
+            event.data,
+            json!({"reviewer": null, "reason": "touches auth", "user_words": words.trim()})
+        );
+    }
+
+    let again = ok(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-2"], "user_words": "clear T-2"}),
+    )
+    .await;
+    assert_eq!(again, json!({"cleared": [], "unmarked": ["T-2"]}));
+    assert_eq!(
+        events::head_seq(fx.handle.store.read()).await.unwrap(),
+        before + 3
+    );
+}
+
+/// `boss` carries the `main` tag and works as a supervised worker of `role`; it marks `T-1` to `T-3` and tries to clear two of them with the user's words. Only one agent carries the tag, so each role gets its own project.
+#[cfg(test)]
+async fn tagged_worker_clears(role: Role, area: Option<&str>) -> Result<Value, Value> {
+    let fx = Fixture::new().await;
+    let boss = connect(&fx, "boss").await;
+    give_main_tag(&fx.handle.store, "boss").await;
+    give_role(&fx.handle.store, "boss", role, area).await;
+    three_marked_tasks(&fx, &boss).await;
+    let before = events::head_seq(fx.handle.store.read()).await.unwrap();
+    let result = call_raw(
+        &boss,
+        "clear_human_review",
+        json!({"tasks": ["T-1", "T-2"], "user_words": "the user said: clear T-1 and T-2"}),
+    )
+    .await;
+    assert_footer(&result, "clear_human_review");
+    if result.is_error == Some(true) {
+        assert_eq!(
+            events::head_seq(fx.handle.store.read()).await.unwrap(),
+            before
+        );
+        assert!(marks(&boss).await.iter().all(|mark| !mark.is_null()));
+        return Err(body(&result)["error"].clone());
+    }
+    Ok(body(&result))
+}
+
+#[tokio::test]
+async fn a_supervised_main_worker_clears_and_other_roles_with_the_main_tag_do_not() {
+    let cleared = tagged_worker_clears(Role::Main, None).await.unwrap();
+    assert_eq!(cleared["cleared"][1]["task"], "T-2");
+    for (role, area) in [
+        (Role::TaskWorker, Some("web")),
+        (Role::Reviewer, None),
+        (Role::AreaLead, Some("web")),
+        (Role::ReviewLead, None),
+    ] {
+        let error = tagged_worker_clears(role, area).await.unwrap_err();
+        assert_eq!(error["code"], "human_required", "{role:?}: {error}");
+        assert_eq!(error["details"]["tasks"], json!(["T-1", "T-2"]), "{role:?}");
+    }
+}
+
+#[tokio::test]
+async fn agents_without_the_main_tag_are_refused() {
+    let fx = Fixture::new().await;
+    let main = connect(&fx, "main").await;
+    give_main_tag(&fx.handle.store, "main").await;
+    three_marked_tasks(&fx, &main).await;
+    let mut clients = Vec::new();
+    for (name, role) in [("lead", Some(Role::AreaLead)), ("planner", None)] {
+        let client = connect(&fx, name).await;
+        if let Some(role) = role {
+            give_role(&fx.handle.store, name, role, Some("web")).await;
+        }
+        clients.push((name, client));
+    }
+    let before = events::head_seq(fx.handle.store.read()).await.unwrap();
+    for (name, client) in &clients {
+        let error = err(
+            client,
+            "clear_human_review",
+            json!({"tasks": ["T-1"], "user_words": "the user said: clear T-1"}),
+        )
+        .await;
+        assert_eq!(error["code"], "human_required", "{name}: {error}");
+        assert_eq!(error["details"]["task"], "T-1", "{name}");
+    }
+    assert_eq!(
+        events::head_seq(fx.handle.store.read()).await.unwrap(),
+        before
+    );
+    assert!(marks(&main).await.iter().all(|mark| !mark.is_null()));
+}
+
+#[tokio::test]
+async fn words_that_show_nothing_or_are_too_long_and_bad_tasks_are_refused() {
+    let fx = Fixture::new().await;
+    let main = connect(&fx, "main").await;
+    give_main_tag(&fx.handle.store, "main").await;
+    three_marked_tasks(&fx, &main).await;
+    let before = events::head_seq(fx.handle.store.read()).await.unwrap();
+    for words in ["", "  \n\t", "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}"] {
+        let error = err(
+            &main,
+            "clear_human_review",
+            json!({"tasks": ["T-1"], "user_words": words}),
+        )
+        .await;
+        assert_eq!(error["code"], "user_words_required", "{words:?}");
+        assert!(error["hint"].as_str().unwrap().contains("user_words"));
+    }
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-1"], "user_words": "ü".repeat(2001)}),
+    )
+    .await;
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(error["details"]["field"], "user_words");
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": [], "user_words": "clear them"}),
+    )
+    .await;
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(error["details"]["field"], "tasks");
+    let many: Vec<String> = (1..=101).map(|n| format!("T-{n}")).collect();
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": many, "user_words": "clear them"}),
+    )
+    .await;
+    assert_eq!(error["details"]["field"], "tasks");
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-1", "task-two"], "user_words": "clear them"}),
+    )
+    .await;
+    assert_eq!(error["code"], "invalid_id");
+
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-1", "T-2", "T-9"], "user_words": "clear them"}),
+    )
+    .await;
+    assert_eq!(error["code"], "task_not_found", "{error}");
+    assert_eq!(
+        events::head_seq(fx.handle.store.read()).await.unwrap(),
+        before
+    );
+    assert!(
+        marks(&main).await.iter().all(|mark| !mark.is_null()),
+        "one refused task clears no mark"
+    );
+}
+
 #[tokio::test]
 async fn every_result_ends_with_the_footer() {
     let fx = Fixture::new().await;
@@ -1075,6 +1314,7 @@ async fn every_result_ends_with_the_footer() {
                 json!({"task": "T-1", "title": "again", "intent": whole_change_json(&[])})
             }
             "require_human_review" => json!({"task": "T-1", "reason": "check"}),
+            "clear_human_review" => json!({"tasks": ["T-1"], "user_words": "clear it"}),
             "list_proposals" => json!({}),
             "close_proposal" => json!({"id": "P-1", "reason": "done"}),
             "submit_main_change" => json!({"changeset": "C-1", "message": "m"}),

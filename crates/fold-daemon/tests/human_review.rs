@@ -280,7 +280,7 @@ async fn agent_cannot_clear_the_mark() {
     fx.mark(&planner(), t(1), None).await;
     let before = fx.head().await;
     for actor in [planner(), agent("review", &[]), Actor::System] {
-        let error = refusal(fx.reviews.clear_human_review(&actor, t(1)).await);
+        let error = refusal(fx.reviews.clear_human_review(&actor, &[t(1)], None).await);
         assert_eq!(error.code(), codes::HUMAN_REQUIRED, "{actor:?}");
         assert_eq!(error.details().unwrap()["task"], json!("T-1"));
     }
@@ -339,10 +339,14 @@ async fn human_clears_and_the_event_keeps_the_old_values() {
     let before = fx.head().await;
     let previous = fx
         .reviews
-        .clear_human_review(&human("ana"), t(1))
+        .clear_human_review(&human("ana"), &[t(1)], None)
         .await
         .unwrap();
-    assert_eq!(previous.unwrap().reviewer, Some(name("tanim")));
+    let [(task, Some(previous))] = previous.as_slice() else {
+        panic!("{previous:?}");
+    };
+    assert_eq!(*task, t(1));
+    assert_eq!(previous.reviewer, Some(name("tanim")));
     let task = fx.tasks.get(t(1)).await.unwrap();
     assert_eq!(task.human_review, None);
     let written = fx.events_after(before).await;
@@ -365,10 +369,10 @@ async fn human_clears_and_the_event_keeps_the_old_values() {
 
     let again = fx
         .reviews
-        .clear_human_review(&human("ana"), t(1))
+        .clear_human_review(&human("ana"), &[t(1)], None)
         .await
         .unwrap();
-    assert_eq!(again, None);
+    assert_eq!(again, vec![(t(1), None)]);
     assert_eq!(fx.events_after(before).await.len(), 1);
 }
 
@@ -456,7 +460,11 @@ async fn closed_task_is_refused_with_task_closed() {
     );
     assert_eq!(done.code(), codes::TASK_CLOSED);
     assert_eq!(done.details().unwrap()["reason"], json!("done"));
-    let cleared = refusal(fx.reviews.clear_human_review(&human("ana"), t(2)).await);
+    let cleared = refusal(
+        fx.reviews
+            .clear_human_review(&human("ana"), &[t(2)], None)
+            .await,
+    );
     assert_eq!(cleared.code(), codes::TASK_CLOSED);
     assert_eq!(fx.head().await, before);
 
@@ -499,7 +507,7 @@ async fn mark_does_not_change_task_status() {
         assert_eq!(now.blocked, expected.blocked);
     }
     fx.reviews
-        .clear_human_review(&human("tanim"), t(1))
+        .clear_human_review(&human("tanim"), &[t(1)], None)
         .await
         .unwrap();
     assert_eq!(fx.tasks.get(t(1)).await.unwrap().status, TaskStatus::Review);
@@ -587,7 +595,7 @@ async fn awaiting_human_review_lists_and_clears_after_a_human_approval() {
     assert_eq!(back[0].since, marked_at);
 
     fx.reviews
-        .clear_human_review(&human("tanim"), t(1))
+        .clear_human_review(&human("tanim"), &[t(1)], None)
         .await
         .unwrap();
     assert!(fx.awaiting().await.is_empty(), "the mark is off");
@@ -655,7 +663,7 @@ async fn a_human_approves_a_marked_task_only_after_a_reviewer_agent() {
 
     // A task without the mark takes a human approval at once.
     fx.reviews
-        .clear_human_review(&human("tanim"), t(1))
+        .clear_human_review(&human("tanim"), &[t(1)], None)
         .await
         .unwrap();
     fx.review(&agent("review", &[]), Verdict::RequestChanges)

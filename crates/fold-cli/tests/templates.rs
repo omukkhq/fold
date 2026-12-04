@@ -90,7 +90,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 110] = [
+const FOLD_TOOLS: [&str; 111] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -162,6 +162,7 @@ const FOLD_TOOLS: [&str; 110] = [
     "get_review_comments",
     "integrate_proposal",
     "require_human_review",
+    "clear_human_review",
     "create_review_batch",
     "list_review_batches",
     "get_review_batch",
@@ -204,7 +205,7 @@ const FOLD_TOOLS: [&str; 110] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 0] = [];
+const PENDING_TOOLS: [&str; 1] = ["clear_human_review"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 206] = [

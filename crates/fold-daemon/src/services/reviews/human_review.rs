@@ -1,5 +1,5 @@
 use fold_core::events::types;
-use fold_core::policy::{self, MarkChange, PolicyDenied};
+use fold_core::policy::{self, MarkChange, PolicyDenied, UserWords};
 use fold_core::reviews::{
     HumanReviewMark, changes_requested, deciding_approval, human_approval_standing,
     human_review_reason,
@@ -14,8 +14,12 @@ use fold_store::{Store, StoreError, projects, reviews, tasks};
 use serde_json::json;
 
 use super::{ReviewError, ReviewService};
+use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
 use crate::services::tasks::{task_in_main_area, task_not_found};
+
+/// The most tasks one clear of the human review mark names, so the call stays one short transaction.
+const MAX_CLEAR_TASKS: usize = 100;
 
 /// An open proposal that is with the reviewer on a marked task whose current version an agent that decides reviews approved and no human the mark accepts approved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,36 +84,63 @@ impl ReviewService {
         Ok(mark)
     }
 
-    /// Turns the mark off. Only a human clears it; the event keeps the reviewer and reason it had. Clearing a task without a mark changes nothing and returns `None`.
+    /// Turns the marks of `tasks` off in one transaction: every mark clears, or none does. A human clears any mark; the main agent clears only with the user's `words` for this clear, read from its real supervised role, so a task worker or reviewer that carries the `main` tag is refused (`policy::can_clear_human_review`). Each cleared mark appends `task.human_review_cleared`, which keeps the reviewer and reason the mark had and, when given, the user's words. A task named twice is cleared once, and a task without a mark changes nothing and returns `None`. A Done or archived task refuses the whole call with `task_closed`.
     pub async fn clear_human_review(
         &self,
         actor: &Actor,
-        task: TaskId,
-    ) -> Result<Option<HumanReviewMark>, ReviewError> {
-        policy::can_clear_human_review(&policy::Starter::of(actor, None), None)
-            .map_err(|denied| refusal(denied, task))?;
+        tasks: &[TaskId],
+        words: Option<&UserWords>,
+    ) -> Result<Vec<(TaskId, Option<HumanReviewMark>)>, ReviewError> {
+        let mut wanted = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            if !wanted.contains(task) {
+                wanted.push(*task);
+            }
+        }
+        if wanted.is_empty() || wanted.len() > MAX_CLEAR_TASKS {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                format!("name 1 to {MAX_CLEAR_TASKS} tasks to clear"),
+            )
+            .with_details([("field", json!("tasks"))])
+            .with_hint("pass the tasks whose mark the user told you to clear, such as [\"T-12\"]")
+            .into());
+        }
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
-        let previous = self
+        let cleared = self
             .store
             .write(async |tx| {
-                let row = open_task(tasks::fetch(tx.conn(), task).await?, task)?;
-                let Some(previous) = row.human_review else {
-                    return Ok(None);
-                };
-                tasks::clear_human_review(tx, task, now).await?;
-                let event = NewEvent::new(types::TASK_HUMAN_REVIEW_CLEARED, actor.event_actor())?
-                    .task(task)
-                    .data(json!({
+                let starter = starter_of(tx, actor).await?;
+                policy::can_clear_human_review(&starter, words)
+                    .map_err(|denied| refusal_of_many(denied, &wanted))?;
+                let mut cleared = Vec::with_capacity(wanted.len());
+                for &task in &wanted {
+                    let row = open_task(tasks::fetch(tx.conn(), task).await?, task)?;
+                    let Some(previous) = row.human_review else {
+                        cleared.push((task, None));
+                        continue;
+                    };
+                    tasks::clear_human_review(tx, task, now).await?;
+                    let mut data = json!({
                         "reviewer": previous.reviewer.as_ref().map(HumanName::as_str),
                         "reason": previous.reason,
-                    }))?;
-                buffer.append(tx, &event, now).await?;
-                Ok::<_, ReviewError>(Some(previous))
+                    });
+                    if let Some(words) = words {
+                        data["user_words"] = json!(words.as_str());
+                    }
+                    let event =
+                        NewEvent::new(types::TASK_HUMAN_REVIEW_CLEARED, actor.event_actor())?
+                            .task(task)
+                            .data(data)?;
+                    buffer.append(tx, &event, now).await?;
+                    cleared.push((task, Some(previous)));
+                }
+                Ok::<_, ReviewError>(cleared)
             })
             .await?;
         self.bus.publish(buffer);
-        Ok(previous)
+        Ok(cleared)
     }
 
     /// The proposals that wait for a human, in proposal number order.
@@ -201,7 +232,7 @@ fn open_task(row: Option<TaskRow>, task: TaskId) -> Result<TaskRow, ReviewError>
     };
     Err(
         FoldError::new(codes::TASK_CLOSED, format!("{task} is {reason}"))
-            .with_details([("reason", json!(reason))])
+            .with_details([("reason", json!(reason)), ("task", json!(task))])
             .with_hint("a Done or archived task takes no human review mark")
             .into(),
     )
@@ -211,4 +242,14 @@ fn refusal(denied: PolicyDenied, task: TaskId) -> ReviewError {
     FoldError::from(denied)
         .with_details([("task", json!(task.to_string()))])
         .into()
+}
+
+/// [`refusal`] of a call that names `tasks`: one task is named as `task`, more as `tasks`.
+fn refusal_of_many(denied: PolicyDenied, tasks: &[TaskId]) -> ReviewError {
+    match tasks {
+        [task] => refusal(denied, *task),
+        _ => FoldError::from(denied)
+            .with_details([("tasks", json!(tasks))])
+            .into(),
+    }
 }
