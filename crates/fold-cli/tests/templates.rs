@@ -211,7 +211,7 @@ const FOLD_TOOLS: [&str; 113] = [
 const PENDING_TOOLS: [&str; 2] = ["back_to_todo", "reopen_task"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 207] = [
+const FOLD_ERROR_CODES: [&str; 208] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -227,6 +227,7 @@ const FOLD_ERROR_CODES: [&str; 207] = [
     "human_name_required",
     "human_required",
     "user_words_required",
+    "task_not_done",
     "unknown_human",
     "host_not_allowed",
     "agent_not_registered",
