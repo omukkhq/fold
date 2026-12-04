@@ -34,6 +34,7 @@ mod lines;
 mod main;
 mod message;
 mod own_work;
+mod permission_waits;
 mod project_claude;
 mod questions;
 mod refresh;

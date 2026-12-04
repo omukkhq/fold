@@ -53,10 +53,10 @@ impl From<PermissionBehavior> for Behavior {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct QuestionAnswer {
     pub behavior: Behavior,
-    /// `human:<name>`.
+    /// `human:<name>`, or `fold` for a deny that fold gave once the project's `permission_wait_minutes` passed without a person's answer.
     #[schema(example = "human:tanim")]
     pub answered_by: String,
-    /// The human's note to the worker.
+    /// The human's note to the worker, or the reason of fold's deny.
     #[schema(required = true)]
     pub message: Option<String>,
     /// UTC milliseconds.
@@ -123,7 +123,7 @@ pub struct AnswerWorkerQuestionBody {
 pub enum NeedsYouItemKind {
     /// An open ask from an agent to a human: a message the agent marked as asking, a question with choices, or a worker's `AskUserQuestion` call, with no human reply in its thread and no closure. A report to the humans is not an item.
     Question,
-    /// A worker's permission question.
+    /// A worker's permission question; `title` holds the call. fold denies it once the project's `permission_wait_minutes` passed without an answer, which ends the item.
     Permission,
     /// A proposal of a marked task that waits for a human approval.
     HumanReview,
@@ -294,7 +294,7 @@ pub struct NeedsYouEntry {
     pub header: Option<String>,
     /// How many questions a `question` asks as one set, which a human answers together in one reply; 0 for every other kind.
     pub questions: usize,
-    /// The second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
+    /// The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
     #[schema(required = true, example = "Database schema for reports")]
     pub title: Option<String>,
     /// The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`.

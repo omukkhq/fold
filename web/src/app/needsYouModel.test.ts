@@ -187,11 +187,20 @@ describe("needsYouGroups", () => {
     expect(titleText(null)).toBeNull();
   });
 
-  it("gives a question or a permission no title", () => {
+  it("gives a question no title", () => {
     const [group] = needsYouGroups("demo", [
-      needsItem({ kind: "permission", agent: "w", title: "ignored" }),
+      needsItem({ kind: "question", agent: "w", title: "ignored" }),
     ]);
     expect(group?.lines[0]?.title).toBeNull();
+  });
+
+  it("shows the call of a permission as its title", () => {
+    const [group] = needsYouGroups("demo", [
+      needsItem({ kind: "permission", agent: "w", title: " echo `a` ↵ ls " }),
+      needsItem({ kind: "permission", agent: "w", title: null }),
+    ]);
+    expect(group?.lines[0]?.title).toBe(codeData("echo `a` ↵ ls"));
+    expect(group?.lines[1]?.title).toBeNull();
   });
 
   it("lists ready human tasks and holds last, each opening its task", () => {

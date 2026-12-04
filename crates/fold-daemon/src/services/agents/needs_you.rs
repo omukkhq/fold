@@ -238,6 +238,24 @@ fn row_key(item: &NeedsYouItem) -> Vec<Option<String>> {
     ]
 }
 
+/// The most characters of a permission question's call that its Needs you line and its lead's message show.
+const PERMISSION_COMMAND_LEN: usize = 200;
+
+/// What a permission question asks to run, on one line: the `command` of a Bash call, else the call's compact input. Each line break shows as `↵`, and a long text is shortened.
+pub(crate) fn permission_command(tool: &str, input: &serde_json::Value) -> String {
+    let text = match input.get("command").and_then(serde_json::Value::as_str) {
+        Some(command) if tool == "Bash" => command.to_owned(),
+        _ => input.to_string(),
+    };
+    let line = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ↵ ");
+    fold_core::text::shorten(&line, PERMISSION_COMMAND_LEN)
+}
+
 /// The reason of a `HumanReview` item of a task of Main without the human review mark.
 pub const MAIN_APPROVAL_REASON: &str =
     "no human review mark: the main agent approves it, or any human approves it";
@@ -272,7 +290,7 @@ pub struct NeedsYouItem {
     pub questions: usize,
     /// The first line of a `Question`'s body, for the main agent's list; `None` for every other kind.
     pub first_line: Option<String>,
-    /// The proposal title of a `HumanReview`; the request title of a `RequestDraft`, which the claim gave it before any draft; the task title of a `HumanTask` or a `Hold`; Claude Code's error of a `WorkerModelUnreachable`; what fold saw of a `WorkerStalled` at the read, in the words of the board's chip.
+    /// The call of a `Permission` (the Bash command, else the tool's input), on one line and shortened; the proposal title of a `HumanReview`; the request title of a `RequestDraft`, which the claim gave it before any draft; the task title of a `HumanTask` or a `Hold`; Claude Code's error of a `WorkerModelUnreachable`; what fold saw of a `WorkerStalled` at the read, in the words of the board's chip.
     pub title: Option<String>,
     /// The reason of a `Hold`; the command that brings the branch back for `HeadMoved`, records the folder's changes for `FolderHeld`, ends the conflict for `UnstashConflicted`, or lets a `WorkerUnreachable` worker reach fold again; what to check for a `WorkerModelUnreachable`; who approves a `HumanReview` of a task of Main without the mark.
     pub reason: Option<String>,
@@ -607,6 +625,7 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         }
         let mut item = NeedsYouItem::new(NeedsYouKind::Permission, question.created_at);
         item.question = question.number;
+        item.title = Some(permission_command(&question.tool, &question.input));
         item.agent = Some(question.agent);
         item.tool = Some(question.tool);
         items.push(item);
@@ -834,6 +853,30 @@ mod tests {
 
     fn kinds(items: &[NeedsYouItem]) -> Vec<NeedsYouKind> {
         items.iter().map(|item| item.kind).collect()
+    }
+
+    #[test]
+    fn a_permission_call_shows_on_one_shortened_line() {
+        use serde_json::json;
+        assert_eq!(
+            permission_command(
+                "Bash",
+                &json!({"command": "cargo test\n  && echo ✓ fertig\n"})
+            ),
+            "cargo test ↵ && echo ✓ fertig"
+        );
+        assert_eq!(
+            permission_command("Read", &json!({"command": "x"})),
+            r#"{"command":"x"}"#,
+            "only a Bash call shows its command alone"
+        );
+        assert_eq!(
+            permission_command("Bash", &json!({"description": "no command"})),
+            r#"{"description":"no command"}"#
+        );
+        let long = permission_command("Bash", &json!({"command": "é".repeat(500)}));
+        assert_eq!(long.chars().count(), PERMISSION_COMMAND_LEN);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

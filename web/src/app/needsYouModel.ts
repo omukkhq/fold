@@ -329,6 +329,7 @@ function lineOf(
         ...base,
         person: item.agent,
         chip: null,
+        title: titleText(item.title),
         text: asksText(codeData(item.tool ?? "a tool")),
         href: withQuery(projectPath(slug, "agents"), {
           question: item.question ?? "",

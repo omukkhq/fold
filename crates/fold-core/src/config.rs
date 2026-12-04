@@ -25,6 +25,8 @@ pub struct ProjectConfig {
     pub closed_workspace_days: u64,
     /// The minutes a new request in an area waits for a claim before fold tells the main agent and every area lead of it.
     pub request_escalate_minutes: u64,
+    /// The minutes a worker's permission question waits for a person before fold denies the call and tells the worker's lead.
+    pub permission_wait_minutes: u64,
     pub git: GitConfig,
     /// The remote Git repositories by name, as `[remotes.<name>]` sections.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -256,6 +258,7 @@ impl Default for ProjectConfig {
             stall_minutes: 5,
             closed_workspace_days: 14,
             request_escalate_minutes: 10,
+            permission_wait_minutes: 2,
             git: GitConfig::default(),
             remotes: BTreeMap::new(),
             integration: IntegrationConfig::default(),
@@ -758,8 +761,8 @@ mod tests {
         // No remote exists by default, so the template names the section in a comment only.
         assert!(CONFIG_TEMPLATE.contains("`[remotes.<name>]`"));
         assert_eq!(named, fields);
-        assert_eq!(fields.len(), 14);
-        assert_eq!(known_keys().len(), 9);
+        assert_eq!(fields.len(), 15);
+        assert_eq!(known_keys().len(), 10);
         // Only comments: the file as written changes nothing.
         let as_written = ProjectConfig::from_toml(CONFIG_TEMPLATE).unwrap();
         assert_eq!(as_written, ProjectConfig::default());
@@ -1061,6 +1064,35 @@ mod tests {
             ProjectConfig::from_toml("= nope").unwrap_err().code(),
             "invalid_config"
         );
+    }
+
+    #[test]
+    fn permission_wait_minutes_defaults_to_2_and_refuses_0() {
+        assert_eq!(ProjectConfig::default().permission_wait_minutes, 2);
+        assert_eq!(
+            ProjectConfig::from_toml("")
+                .unwrap()
+                .permission_wait_minutes,
+            2
+        );
+        assert_eq!(
+            ProjectConfig::from_toml("permission_wait_minutes = 7")
+                .unwrap()
+                .permission_wait_minutes,
+            7
+        );
+        for bad in [
+            "permission_wait_minutes = 0",
+            "permission_wait_minutes = -2",
+            "permission_wait_minutes = \"2\"",
+        ] {
+            let error = ProjectConfig::from_toml(bad).unwrap_err();
+            assert_eq!(error.code(), "invalid_config");
+            assert_eq!(
+                error.details().cloned().map(serde_json::Value::Object),
+                Some(serde_json::json!({"key": "permission_wait_minutes"}))
+            );
+        }
     }
 
     #[test]

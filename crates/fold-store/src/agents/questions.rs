@@ -48,7 +48,7 @@ pub struct NewQuestion<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnswerRow {
     pub behavior: PermissionBehavior,
-    /// `human:<name>`.
+    /// `human:<name>`; the main agent's worker for an `ask` question it answered for the user; `fold` for a `tool` question fold denied once its wait ran out.
     pub answered_by: String,
     pub message: Option<String>,
     pub created_at: Timestamp,
@@ -165,7 +165,15 @@ pub async fn insert_question(
     Ok(id)
 }
 
-/// Stores the answer to an open question. A second answer, or an answer to a closed question, fails on the table's constraints.
+/// What [`insert_answer`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerWrite {
+    Stored,
+    /// The question already had its one answer, which stays; nothing was written.
+    AlreadyAnswered,
+}
+
+/// Stores the answer to an open question. A question keeps its first answer: a second one writes nothing and gives [`AnswerWrite::AlreadyAnswered`], so a person's answer and fold's deny of a question whose wait ran out never both land. An answer to a closed question fails on the table's triggers, and so does a `tool` answer that is neither a named human's nor fold's deny.
 pub async fn insert_answer(
     tx: &mut WriteTx,
     question_id: i64,
@@ -173,13 +181,14 @@ pub async fn insert_answer(
     by: &EventActor,
     message: Option<&str>,
     now: Timestamp,
-) -> Result<(), StoreError> {
+) -> Result<AnswerWrite, StoreError> {
     let behavior = behavior.as_str();
     let by = by.as_str();
     let now = now.as_millis();
-    sqlx::query!(
+    let done = sqlx::query!(
         "INSERT INTO worker_permission_answers (question_id, behavior, answered_by, message, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (question_id) DO NOTHING",
         question_id,
         behavior,
         by,
@@ -188,7 +197,11 @@ pub async fn insert_answer(
     )
     .execute(tx.conn())
     .await?;
-    Ok(())
+    Ok(if done.rows_affected() == 0 {
+        AnswerWrite::AlreadyAnswered
+    } else {
+        AnswerWrite::Stored
+    })
 }
 
 /// Closes every open question of the worker, when fold stops it or its process ends. Returns how many it closed.
@@ -261,7 +274,34 @@ pub async fn open_questions(
     rows.into_iter().map(RawQuestion::into_row).collect()
 }
 
-/// The time of the newest answer to a permission question of each agent's worker process. Agents without one are left out.
+/// The open `tool` questions of every worker asked at or before `cutoff`, oldest first: those whose wait for a person may have run out.
+pub async fn overdue_tool_questions(
+    executor: impl SqliteExecutor<'_>,
+    cutoff: Timestamp,
+) -> Result<Vec<QuestionRow>, StoreError> {
+    let cutoff = cutoff.as_millis();
+    let rows = sqlx::query_as!(
+        RawQuestion,
+        r#"SELECT q.id AS "id!: i64", q.number, q.kind, q.worker_process_id, g.name AS agent,
+                  q.session_id, q.request_id, q.tool_use_id, q.tool, q.input, q.created_at,
+                  NULL AS "behavior?: String", NULL AS "answered_by?: String",
+                  NULL AS "message?: String", NULL AS "answered_at?: i64",
+                  NULL AS "closed_at?: i64"
+           FROM worker_permission_questions q
+           JOIN worker_processes w ON w.id = q.worker_process_id
+           JOIN agents g ON g.id = w.agent_id
+           WHERE q.kind = 'tool' AND q.created_at <= ?1
+             AND NOT EXISTS (SELECT 1 FROM worker_permission_answers a WHERE a.question_id = q.id)
+             AND NOT EXISTS (SELECT 1 FROM worker_permission_closures c WHERE c.question_id = q.id)
+           ORDER BY q.id"#,
+        cutoff
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter().map(RawQuestion::into_row).collect()
+}
+
+/// The time of the newest answer to a permission question of each agent's worker process, by a person or by the main agent for the user; fold's own deny of a question whose wait ran out is no answer here. Agents without one are left out.
 pub async fn last_answers_by_agent(
     executor: impl SqliteExecutor<'_>,
 ) -> Result<Vec<(AgentName, Timestamp)>, StoreError> {
@@ -271,6 +311,7 @@ pub async fn last_answers_by_agent(
            JOIN worker_permission_questions q ON q.id = a.question_id
            JOIN worker_processes w ON w.id = q.worker_process_id
            JOIN agents g ON g.id = w.agent_id
+           WHERE a.answered_by <> 'fold'
            GROUP BY g.id"#
     )
     .fetch_all(executor)

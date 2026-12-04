@@ -4796,7 +4796,7 @@ export interface components {
              */
             thread: string | null;
             /**
-             * @description The second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
+             * @description The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
              * @example Database schema for reports
              */
             title: string | null;
@@ -5502,12 +5502,12 @@ export interface components {
              */
             answered_at: number;
             /**
-             * @description `human:<name>`.
+             * @description `human:<name>`, or `fold` for a deny that fold gave once the project's `permission_wait_minutes` passed without a person's answer.
              * @example human:tanim
              */
             answered_by: string;
             behavior: components["schemas"]["Behavior"];
-            /** @description The human's note to the worker. */
+            /** @description The human's note to the worker, or the reason of fold's deny. */
             message: string | null;
         };
         /**

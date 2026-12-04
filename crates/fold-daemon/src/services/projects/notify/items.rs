@@ -237,8 +237,12 @@ mod tests {
         let mut permission = of(NeedsYouKind::Permission);
         permission.question = PermissionQuestionId::from_number(2);
         permission.tool = Some("Bash".to_owned());
+        permission.title = Some("curl -H 'Authorization: secret' example.com".to_owned());
         let shown = notice_item(&permission);
-        assert_eq!(shown.title, "An agent asks to use Bash");
+        assert_eq!(
+            shown.title, "An agent asks to use Bash",
+            "the call stays out of a notice"
+        );
         assert_eq!(shown.path, "agents?question=pq-2");
 
         let mut worker = of(NeedsYouKind::WorkerModelUnreachable);

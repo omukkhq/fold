@@ -821,3 +821,248 @@ async fn an_ask_user_question_of_more_than_four_questions_is_denied_with_the_rea
     );
     assert!(needs_you(&harness).await.is_empty());
 }
+
+/// The fold messages in the main agent's inbox, which takes the message to the lead of an area lead.
+async fn fold_notices(harness: &Harness) -> Vec<String> {
+    let inbox = harness.call(MAIN, "get_inbox", json!({})).await;
+    inbox["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["from"] == "fold")
+        .map(|message| message["body"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn advance(harness: &Harness, by: std::time::Duration) {
+    harness.project.clock().advance(by).unwrap();
+}
+
+const SECOND: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[tokio::test]
+async fn a_question_nobody_answers_is_denied_after_its_wait_and_the_lead_hears_of_it() {
+    let fake = FakeClaude::new("permission_request");
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    let lead = start_lead(&harness).await;
+    until_questions(&harness, 1).await;
+    let waiting = needs_you(&harness).await;
+    assert_eq!(waiting[0]["kind"], "permission");
+    assert_eq!(waiting[0]["title"], "echo fold-probe-allow");
+    let listed = harness.call(MAIN, "get_needs_you", json!({})).await;
+    assert_eq!(
+        listed["items"][0]["line"], "asks to use Bash: echo fold-probe-allow",
+        "{listed}"
+    );
+
+    advance(
+        &harness,
+        2 * 60 * SECOND - std::time::Duration::from_millis(1),
+    );
+    assert_eq!(
+        harness
+            .handle
+            .workers
+            .deny_waited_questions()
+            .await
+            .unwrap(),
+        0,
+        "the wait is not over before 2 minutes"
+    );
+    assert_eq!(open_questions(&harness).await.len(), 1);
+    advance(&harness, std::time::Duration::from_millis(1));
+    assert_eq!(
+        harness
+            .handle
+            .workers
+            .deny_waited_questions()
+            .await
+            .unwrap(),
+        1
+    );
+    let run = until_answered(&fake, &lead, 1, 1).await.remove(0);
+    let denied = responses(&run).remove(0);
+    assert_eq!(denied["behavior"], "deny");
+    let reason = denied["message"].as_str().unwrap();
+    assert!(reason.contains("within 2 min"), "{reason}");
+    assert!(reason.contains("Read or Grep"), "{reason}");
+    assert!(open_questions(&harness).await.is_empty());
+    assert!(needs_you(&harness).await.is_empty());
+    let answered: Vec<_> = harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.permission_answered")
+        .collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].actor, "fold");
+    assert_eq!(
+        answered[0].data,
+        json!({"question": "pq-1", "agent": lead, "tool": "Bash", "behavior": "deny", "timed_out": true})
+    );
+    let notices = fold_notices(&harness).await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0],
+        format!(
+            "@{lead} asked to use Bash (pq-1): `echo fold-probe-allow`. Nobody answered within 2 min, so fold denied it and told the worker to use one plain command, Read or Grep instead. Check that the worker can go on without it."
+        )
+    );
+
+    advance(&harness, 10 * 60 * SECOND);
+    assert_eq!(
+        harness
+            .handle
+            .workers
+            .deny_waited_questions()
+            .await
+            .unwrap(),
+        0,
+        "a question is denied once"
+    );
+    let (status, late) = answer(&harness, "pq-1", json!({"behavior": "allow"})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{late}");
+    assert_eq!(late["error"]["code"], codes::PERMISSION_QUESTION_CLOSED);
+    let question = fold_store::agents::find_question(
+        harness.handle.store.read(),
+        PermissionQuestionId::from_number(1).unwrap(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let stored = question.answer.unwrap();
+    assert_eq!(stored.answered_by, "fold");
+    assert_eq!(stored.message.as_deref(), Some(reason));
+}
+
+#[tokio::test]
+async fn a_persons_answer_before_the_wait_runs_out_wins() {
+    let fake = FakeClaude::new("permission_request");
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    let lead = start_lead(&harness).await;
+    until_questions(&harness, 1).await;
+    advance(&harness, 60 * SECOND);
+    let (status, answered) = answer(&harness, "pq-1", json!({"behavior": "allow"})).await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    advance(&harness, 10 * 60 * SECOND);
+    assert_eq!(
+        harness
+            .handle
+            .workers
+            .deny_waited_questions()
+            .await
+            .unwrap(),
+        0
+    );
+    let run = until_answered(&fake, &lead, 1, 1).await.remove(0);
+    let replies = responses(&run);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["behavior"], "allow");
+    assert!(fold_notices(&harness).await.is_empty());
+    assert_eq!(
+        stored(&harness, "worker.permission_answered").await,
+        [json!({"question": "pq-1", "agent": lead, "tool": "Bash", "behavior": "allow"})]
+    );
+}
+
+#[tokio::test]
+async fn a_question_asked_before_a_pause_gets_its_whole_wait_after_the_resume() {
+    let fake = FakeClaude::new("permission_request");
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    let lead = start_lead(&harness).await;
+    until_questions(&harness, 1).await;
+    advance(&harness, 60 * SECOND);
+    let ana = Actor::human(HumanName::parse("ana").unwrap());
+    harness.handle.agents().pause_project(&ana).await.unwrap();
+    eventually(WAIT, async || {
+        if harness.handle.workers.is_running(&name(&lead)) {
+            Err(())
+        } else {
+            Ok(())
+        }
+    })
+    .await;
+    advance(&harness, 30 * 60 * SECOND);
+    assert_eq!(
+        harness
+            .handle
+            .workers
+            .deny_waited_questions()
+            .await
+            .unwrap(),
+        0,
+        "nothing is denied while the project is paused"
+    );
+    harness.handle.agents().resume_project(&ana).await.unwrap();
+    assert_eq!(
+        harness
+            .handle
+            .workers
+            .deny_waited_questions()
+            .await
+            .unwrap(),
+        0,
+        "the first tick after the resume denies nothing"
+    );
+    advance(&harness, 2 * 60 * SECOND - SECOND);
+    assert_eq!(
+        harness
+            .handle
+            .workers
+            .deny_waited_questions()
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(open_questions(&harness).await.len(), 1);
+    advance(&harness, SECOND);
+    assert_eq!(
+        harness
+            .handle
+            .workers
+            .deny_waited_questions()
+            .await
+            .unwrap(),
+        1,
+        "the wait counts from the resume"
+    );
+    assert!(open_questions(&harness).await.is_empty());
+    assert_eq!(fold_notices(&harness).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_worker_whose_process_ended_hears_that_fold_denied_its_waited_question() {
+    let fake = FakeClaude::new("permission_request");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    let lead = start_lead(&harness).await;
+    until_questions(&harness, 1).await;
+    harness.stop().await;
+    harness.start_again().await;
+    advance(&harness, 2 * 60 * SECOND);
+    assert_eq!(
+        harness
+            .handle
+            .workers
+            .deny_waited_questions()
+            .await
+            .unwrap(),
+        1
+    );
+    let runs = until_answered(&fake, &lead, 2, 1).await;
+    let resumed = &runs[1];
+    assert!(
+        resumed.stdin[1].contains("Nobody answered within 2 min, so fold denied it."),
+        "{}",
+        resumed.stdin[1]
+    );
+    assert!(!resumed.stdin[1].contains("The human"));
+    let again = responses(resumed).remove(0);
+    assert_eq!(
+        again["behavior"], "deny",
+        "the repeated call takes fold's deny"
+    );
+}

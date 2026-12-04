@@ -12,7 +12,10 @@ mod owed;
 mod profile;
 mod update;
 
-pub use answers::{PermissionBehavior, ask_answer_turn, permission_answer_turn};
+pub use answers::{
+    PermissionAnswer, PermissionBehavior, ask_answer_turn, permission_answer_turn,
+    permission_wait_over,
+};
 pub use handoff::{
     DEFAULT_HANDOFF_LARGE_PERCENT, DEFAULT_HANDOFF_LARGE_WINDOW, DEFAULT_HANDOFF_SMALL_PERCENT,
     HANDOFF_REQUEST, HANDOFF_TURNS, HandoffAt, MAIN_HANDOFF_NOTE, MAX_HANDOFF_CHARS, RefreshFacts,

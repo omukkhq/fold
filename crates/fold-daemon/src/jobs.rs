@@ -74,6 +74,9 @@ pub const REQUEST_ESCALATION_TICK: Duration = Duration::from_secs(30);
 /// [`ASK_NOTICE_WAIT`]: crate::services::messages::ASK_NOTICE_WAIT
 pub const ASK_NOTICE_TICK: Duration = Duration::from_secs(30);
 
+/// How often the permission wait job looks for permission questions whose `permission_wait_minutes` ran out, which bounds how late fold denies one.
+pub const PERMISSION_WAIT_TICK: Duration = Duration::from_secs(10);
+
 /// How many workspaces [`reconcile_workspaces`] scans at once.
 pub const RECONCILE_PARALLEL: usize = 4;
 
@@ -408,6 +411,49 @@ async fn request_escalations(
         progress.send_modify(|seen| {
             seen.checks += 1;
             seen.cycles += u64::from(escalated > 0);
+        });
+    }
+}
+
+/// Starts the permission wait job: every `tick` it denies, through [`Supervisor::deny_waited_questions`], each open permission question of each open project that nobody answered within the project's `permission_wait_minutes` by its clock, and tells the worker's lead. A cycle is a tick that denied at least one question. It stops when `stop` changes.
+///
+/// [`Supervisor::deny_waited_questions`]: crate::services::agents::Supervisor::deny_waited_questions
+pub fn spawn_permission_waits(state: AppState, tick: Duration, stop: watch::Receiver<bool>) -> Job {
+    let (progress, watcher) = watch::channel(JobProgress::default());
+    let task = tokio::spawn(permission_waits(state, tick, stop, progress));
+    Job {
+        task,
+        progress: watcher,
+    }
+}
+
+async fn permission_waits(
+    state: AppState,
+    tick: Duration,
+    mut stop: watch::Receiver<bool>,
+    progress: watch::Sender<JobProgress>,
+) {
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = ticks.tick() => {}
+        }
+        let mut denied = 0;
+        for handle in state.projects.handles() {
+            match handle.workers.deny_waited_questions().await {
+                Ok(count) => denied += count,
+                Err(error) => tracing::warn!(
+                    project = %handle.slug,
+                    code = crate::services::agents::code_of(&error),
+                    "the permission waits were not checked; the next tick tries again"
+                ),
+            }
+        }
+        progress.send_modify(|seen| {
+            seen.checks += 1;
+            seen.cycles += u64::from(denied > 0);
         });
     }
 }

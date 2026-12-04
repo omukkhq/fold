@@ -329,6 +329,11 @@ impl Daemon {
         );
         let ask_notices =
             jobs::spawn_ask_notices(state.clone(), jobs::ASK_NOTICE_TICK, stopped.clone());
+        let permission_waits = jobs::spawn_permission_waits(
+            state.clone(),
+            jobs::PERMISSION_WAIT_TICK,
+            stopped.clone(),
+        );
         let needs_you_clock =
             jobs::spawn_needs_you_clock(state.clone(), jobs::NEEDS_YOU_TICK, stopped.clone());
         let http = tokio::spawn(serve_http(listener, http::router(state.clone()), stopped));
@@ -356,6 +361,7 @@ impl Daemon {
             plan_deadlines,
             request_escalations,
             ask_notices,
+            permission_waits,
             needs_you_clock,
             stop,
             _lock: lock,
@@ -400,6 +406,7 @@ pub struct RunningDaemon {
     plan_deadlines: Job,
     request_escalations: Job,
     ask_notices: Job,
+    permission_waits: Job,
     needs_you_clock: Job,
     stop: watch::Sender<bool>,
     /// The advisory lock lives as long as this file is open.
@@ -439,6 +446,7 @@ impl RunningDaemon {
             self.plan_deadlines.stopped(DRAIN_TIMEOUT),
             self.request_escalations.stopped(DRAIN_TIMEOUT),
             self.ask_notices.stopped(DRAIN_TIMEOUT),
+            self.permission_waits.stopped(DRAIN_TIMEOUT),
             self.needs_you_clock.stopped(DRAIN_TIMEOUT),
         );
         let handles = self.state.projects.handles();

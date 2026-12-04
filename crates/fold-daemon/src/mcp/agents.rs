@@ -896,7 +896,10 @@ fn needs_you_line(item: &NeedsYouItem) -> Option<String> {
         return Some(line.clone());
     }
     if let Some(tool) = &item.tool {
-        return Some(format!("asks to use {tool}"));
+        return Some(match &item.title {
+            Some(call) => format!("asks to use {tool}: {call}"),
+            None => format!("asks to use {tool}"),
+        });
     }
     match (&item.title, &item.reason) {
         (Some(title), Some(reason)) => Some(format!("{title}: {reason}")),
