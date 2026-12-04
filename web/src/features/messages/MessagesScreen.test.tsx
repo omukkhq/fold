@@ -424,4 +424,159 @@ describe("MessagesScreen", () => {
       }),
     ).toBeNull();
   });
+
+  describe("a live message in another thread", () => {
+    const THIRD = `m-${String(50)}`;
+    const other = () =>
+      thread(THIRD, {
+        participants: ["backend", "human:tanim"],
+        last_at: 5000,
+        messages: [
+          message(THIRD, {
+            sender: "backend",
+            recipients: [recipient("human:tanim")],
+            body: "Which port?",
+            sent_at: 5000,
+          }),
+        ],
+      });
+
+    async function typeReply(client: QueryClient, threads: ThreadView[]) {
+      const panel = screen.getByRole("region", { name: "@frontend/ui" });
+      await userEvent.type(within(panel).getByLabelText("Reply"), "Plain");
+      client.setQueryData(keys.messages("demo"), {
+        items: threads,
+        more: false,
+      });
+      await screen.findByText("2 chats");
+    }
+
+    function replyText() {
+      return screen
+        .getByRole("region", { name: "@frontend/ui" })
+        .querySelector<HTMLTextAreaElement>("textarea[aria-label='Reply']")
+        ?.value;
+    }
+
+    it("leaves the chat that the first visit opened, with its reply text and address", async () => {
+      const client = await setup({}, [question]);
+      await typeReply(client, [other(), question]);
+      expect(screen.queryByRole("region", { name: "@backend" })).toBeNull();
+      expect(replyText()).toBe("Plain");
+      expect(lastRouter?.state.location.href).toBe("/");
+      const rows = within(
+        screen.getByRole("list", { name: "Chats" }),
+      ).getAllByRole("link");
+      expect(rows[0]?.textContent).toContain("@backend");
+    });
+
+    it("leaves the chat that the address names", async () => {
+      const client = await setup({ thread: FIRST }, [question]);
+      await typeReply(client, [other(), question]);
+      expect(screen.queryByRole("region", { name: "@backend" })).toBeNull();
+      expect(replyText()).toBe("Plain");
+    });
+
+    it("shows a message of the open chat and keeps the reply text", async () => {
+      const client = await setup({}, [question]);
+      const panel = screen.getByRole("region", { name: "@frontend/ui" });
+      await userEvent.type(within(panel).getByLabelText("Reply"), "Plain");
+      client.setQueryData(keys.messages("demo"), {
+        items: [
+          thread(FIRST, {
+            ...question,
+            last_at: 3000,
+            messages: [
+              ...question.messages,
+              message(SECOND, { body: "Take your time.", sent_at: 3000 }),
+            ],
+          }),
+        ],
+        more: false,
+      });
+      await within(panel).findByText("Take your time.");
+      expect(replyText()).toBe("Plain");
+    });
+
+    it("leaves the chat that a filter fell back to when the named chat is hidden", async () => {
+      const waiting = (id: string, agent: string, at: number, body: string) =>
+        thread(id, {
+          awaiting_human: true,
+          participants: [agent, "human:tanim"],
+          last_at: at,
+          messages: [
+            message(id, {
+              sender: agent,
+              recipients: [recipient("human:tanim")],
+              body,
+              sent_at: at,
+            }),
+          ],
+        });
+      const docs = thread(`m-${String(60)}`, {
+        participants: ["docs", "human:tanim"],
+        last_at: 100,
+        messages: [
+          message(`m-${String(60)}`, { sender: "docs", sent_at: 100 }),
+        ],
+      });
+      const frontend = waiting(FIRST, "frontend/ui", 3000, "Which chart?");
+      const backend = waiting(`m-${String(61)}`, "backend", 2000, "Which db?");
+      const client = await setup({ chat: "docs", waiting: true }, [
+        docs,
+        frontend,
+        backend,
+      ]);
+      const panel = screen.getByRole("region", { name: "@frontend/ui" });
+      await userEvent.type(within(panel).getByLabelText("Reply"), "Plain");
+      client.setQueryData(keys.messages("demo"), {
+        items: [
+          waiting(`m-${String(62)}`, "backend", 5000, "Which port?"),
+          docs,
+          frontend,
+          backend,
+        ],
+        more: false,
+      });
+      await within(screen.getByRole("list", { name: "Chats" })).findByText(
+        /Which port\?/,
+      );
+      expect(screen.queryByRole("region", { name: "@backend" })).toBeNull();
+      expect(replyText()).toBe("Plain");
+    });
+
+    it("keeps the thread that a reply goes to when a new thread joins the open chat", async () => {
+      const older = thread(FIRST, {
+        last_at: 1000,
+        messages: [message(FIRST, { body: "First.", sent_at: 1000 })],
+      });
+      const newer = thread(SECOND, {
+        last_at: 2000,
+        messages: [message(SECOND, { body: "Second.", sent_at: 2000 })],
+      });
+      const joined = thread(`m-${String(33)}`, {
+        last_at: 3000,
+        messages: [
+          message(`m-${String(33)}`, { body: "Third.", sent_at: 3000 }),
+        ],
+      });
+      const client = await setup({ thread: FIRST }, [newer, older]);
+      const panel = screen.getByRole("region", { name: "@frontend/ui" });
+      await userEvent.type(within(panel).getByLabelText("Reply"), "Plain");
+      const about = () =>
+        within(panel).getByLabelText<HTMLSelectElement>("About");
+      expect(about().value).toBe(SECOND);
+      client.setQueryData(keys.messages("demo"), {
+        items: [joined, newer, older],
+        more: false,
+      });
+      await waitFor(() => {
+        expect(within(panel).getAllByRole("article")).toHaveLength(3);
+      });
+      expect(about().value).toBe(SECOND);
+      expect(replyText()).toBe("Plain");
+      await userEvent.selectOptions(about(), FIRST);
+      expect(about().value).toBe(FIRST);
+    });
+  });
 });

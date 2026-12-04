@@ -7,6 +7,8 @@ import {
   isMissingThread,
   missingChatTitle,
   openChat,
+  pinChat,
+  pinnedKey,
   visibleChats,
 } from "./openThread";
 
@@ -132,5 +134,63 @@ describe("isMissingThread", () => {
       false,
     );
     expect(isMissingThread(null)).toBe(false);
+  });
+});
+
+describe("pinChat, pinnedKey and the held chat of openChat", () => {
+  const docs = thread("m-9", {
+    participants: ["docs"],
+    last_at: 99,
+    messages: [message("m-9", { sender: "docs", sent_at: 99 })],
+  });
+  const newer = groupChats([docs, ...all]);
+  const keyOf = (target: ReturnType<typeof openChat>) =>
+    target.kind === "listed" ? target.chat?.key : target.kind;
+
+  it("pins the chat that opened, and returns the same pin while it stays", () => {
+    expect(pinChat(null, "s", null)).toBeNull();
+    const pin = pinChat(null, "s", chats[0] ?? null);
+    expect(pin).toEqual({ scope: "s", key: "frontend" });
+    expect(pinChat(pin, "s", chats[0] ?? null)).toBe(pin);
+    expect(pinChat(pin, "s", chats[1] ?? null)).toEqual({
+      scope: "s",
+      key: "backend",
+    });
+    expect(pinChat(pin, "other", chats[0] ?? null)).toEqual({
+      scope: "other",
+      key: "frontend",
+    });
+  });
+
+  it("reads the pin only in its own scope", () => {
+    const pin = pinChat(null, "s", chats[0] ?? null);
+    expect(pinnedKey(pin, "s")).toBe("frontend");
+    expect(pinnedKey(pin, "other")).toBeNull();
+    expect(pinnedKey(null, "s")).toBeNull();
+  });
+
+  it("falls back to the held chat, not the newest, while the address names no visible chat", () => {
+    expect(keyOf(openChat(all, newer, newer, {}, "frontend"))).toBe("frontend");
+    expect(keyOf(openChat(all, newer, newer, {}, null))).toBe("docs");
+    expect(
+      keyOf(openChat(all, newer, newer, { chat: "backend" }, "frontend")),
+    ).toBe("backend");
+    expect(
+      keyOf(
+        openChat(
+          all,
+          newer,
+          newer.filter((c) => c.key !== "backend"),
+          { chat: "backend" },
+          "frontend",
+        ),
+      ),
+    ).toBe("frontend");
+  });
+
+  it("falls back to the newest visible chat when the held chat is hidden or unknown", () => {
+    const visible = newer.filter((c) => c.key !== "frontend");
+    expect(keyOf(openChat(all, newer, visible, {}, "frontend"))).toBe("docs");
+    expect(keyOf(openChat(all, newer, visible, {}, "nobody"))).toBe("docs");
   });
 });

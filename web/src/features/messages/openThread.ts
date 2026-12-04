@@ -26,16 +26,40 @@ export function visibleChats(
   return chats.filter((c) => c.threads.some((t) => ids.has(t.id)));
 }
 
+/** The chat the pane showed, kept while the address and the filters stay the same. `scope` is that address, so a new one starts again. */
+export interface ChatPin {
+  scope: string;
+  key: string;
+}
+
+/** The key of the chat a pane falls back to when the address names no visible chat: the pinned chat of this `scope`. */
+export function pinnedKey(pin: ChatPin | null, scope: string): string | null {
+  return pin?.scope === scope ? pin.key : null;
+}
+
+/** The pin after the pane showed `opened`: the same pin while it names that chat in that scope, so a render that changes nothing changes no state. */
+export function pinChat(
+  pin: ChatPin | null,
+  scope: string,
+  opened: AgentChat | null,
+): ChatPin | null {
+  if (opened === null) return null;
+  return pin?.scope === scope && pin.key === opened.key
+    ? pin
+    : { scope, key: opened.key };
+}
+
 /**
  * A linked thread or message opens the chat that holds it; a chat key opens that chat; with neither, the newest visible chat opens.
  * A requested thread that no listed thread holds is read directly, and a requested chat that no listed chat has is missing: opening another chat instead would show another conversation under the requested address.
- * A chat that the filters hide falls back to the first visible chat, as the filters ask.
+ * A chat that the filters hide, or an address with no chat, falls back to `held`, the chat the pane showed before, while it is visible, else to the newest visible chat. A message in another chat so never moves the pane.
  */
 export function openChat(
   all: ThreadView[],
   chats: readonly AgentChat[],
   visible: readonly AgentChat[],
   requested: { chat?: string; thread?: string },
+  held: string | null = null,
 ): OpenChat {
   const { chat, thread } = requested;
   if (thread !== undefined && findThread(all, thread) === null) {
@@ -46,7 +70,9 @@ export function openChat(
   if (chat !== undefined && thread === undefined && wanted === null) {
     return { kind: "missing", key: chat };
   }
-  const shown = visible.find((c) => c.key === wanted?.key);
+  const shown =
+    visible.find((c) => c.key === wanted?.key) ??
+    visible.find((c) => c.key === held);
   return { kind: "listed", chat: shown ?? visible[0] ?? null };
 }
 

@@ -128,7 +128,10 @@ export function ChatPanel({
   const [anchor] = useState(() => chatAnchor(chat, link, open));
   const sets = chatSets(chat, open);
   const current = sets[0] ?? null;
-  const [about, setAbout] = useState<string | null>(null);
+  const [aboutState, setAbout] = useState<string | null>(null);
+  // The reply thread is fixed once shown, so a new thread or set elsewhere never redirects typed text; only the person's choice moves it.
+  const about = aboutValue(chat, current, aboutState);
+  if (about !== aboutState) setAbout(about);
   // The line that stays once the shown set has left, until the person starts on the next one.
   const [left, setLeft] = useState<{ sent: boolean } | null>(null);
   const target = chatReplyTarget(chat, you, current, about, open);
@@ -424,7 +427,7 @@ export function ChatPanel({
                 <label className="flex min-w-0 flex-1 items-center gap-6 sm:flex-none">
                   <span className="shrink-0">About</span>
                   <select
-                    value={aboutValue(chat, current, about) ?? ""}
+                    value={about ?? ""}
                     disabled={isSubmitting}
                     onChange={(event) => {
                       setAbout(event.target.value);

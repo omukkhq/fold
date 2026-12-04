@@ -51,7 +51,10 @@ import {
   isMissingThread,
   missingChatTitle,
   openChat,
+  pinChat,
+  pinnedKey,
   visibleChats,
+  type ChatPin,
 } from "./openThread";
 import { messagesHref, type MessagesSearch } from "./search";
 import { openAskIds } from "./sets";
@@ -115,7 +118,16 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
   const kept = filterThreads(all, filter, you);
   const visible = visibleChats(chats, kept);
   const shown = visibleChats(visible, searchThreads(kept, query));
-  const target = openChat(all, chats, visible, search);
+  // The pane keeps the chat it showed while the address and the filters stay the same, so a message in another chat does not move it.
+  const scope = messagesHref(slug, search);
+  const [pin, setPin] = useState<ChatPin | null>(null);
+  const target = openChat(all, chats, visible, search, pinnedKey(pin, scope));
+  const pinned = pinChat(
+    pin,
+    scope,
+    target.kind === "listed" ? target.chat : null,
+  );
+  if (pinned !== pin) setPin(pinned);
   const open = target.kind === "listed" ? target.chat : null;
   const requested = search.thread ?? search.chat;
   const paneOnScreen = paneShown(requested, useMediaQuery(WIDE_LAYOUT));

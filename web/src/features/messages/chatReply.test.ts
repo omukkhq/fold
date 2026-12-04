@@ -72,6 +72,18 @@ describe("aboutOptions and aboutValue", () => {
     expect(aboutValue(chat, set, "m-99")).toBe("m-1");
     expect(aboutValue({ ...chat, threads: [] }, null, null)).toBeNull();
   });
+
+  it("keeps its own earlier value when a newer thread joins the chat, and starts again when that thread is gone", () => {
+    const held = aboutValue(chat, null, null);
+    const fresh = thread("m-30", {
+      last_at: 30,
+      messages: [message("m-30", { sender: "frontend", sent_at: 30 })],
+    });
+    const grown = chatOf(fresh, asked, report, loose);
+    expect(aboutValue(grown, null, null)).toBe("m-30");
+    expect(aboutValue(grown, null, held)).toBe("m-2");
+    expect(aboutValue(chatOf(fresh, loose), null, held)).toBe("m-30");
+  });
 });
 
 describe("chatReplyTarget", () => {

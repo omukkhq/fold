@@ -22,7 +22,7 @@ export function aboutOptions(chat: AgentChat): AboutOption[] {
   return chat.threads.map((t) => ({ value: t.id, label: threadLabel(t) }));
 }
 
-/** The thread the reply box writes in: the one the person chose, else the thread of the set on the card, else the newest thread. */
+/** The thread the reply box writes in: the one the person chose, else the thread of the set on the card, else the newest thread. The panel passes the value it showed last as the choice, so the thread stays while it exists and a later set or thread elsewhere does not redirect typed text. */
 export function aboutValue(
   chat: AgentChat,
   set: OpenSet | null,
