@@ -1894,6 +1894,64 @@ fn the_main_agent_and_the_area_lead_read_the_wait_of_a_task_first() {
     }
 }
 
+/// The skills say what the role texts say on asks and work flow, with the limits that the intent and review fix validation enforce.
+#[test]
+fn the_skills_carry_the_rules_on_asks_and_work_flow() {
+    use fold_core::reviews::{
+        MAX_ENTRIES, MAX_ENTRY_CHARS, MAX_PART_CHARS, MAX_PART_NAME_CHARS, MAX_REASON_CHARS,
+        MAX_SUMMARY_CHARS,
+    };
+    for (name, text) in skill_files() {
+        assert!(!text.contains("what happens if nobody answers"), "{name}");
+        assert!(!text.contains("your recommendation"), "{name}");
+        assert!(!text.contains("&& <command>`"), "{name}");
+    }
+    let one_command = "`cd '<absolute path of the workspace>' && <one command>`, never chained with `&&`, `;` or `|`";
+    let standards = "\"If there are industry standards and leads can deduce that, they do it. Otherwise they ask me.\"";
+    for role in Role::ALL {
+        let skill = role_skill(role);
+        for rule in [
+            one_command,
+            "with the Read, Grep and Glob tools",
+            "Before an ask or a request, search the spec, the Decisions and the threads",
+            standards,
+        ] {
+            assert_eq!(skill.matches(rule).count(), 1, "{role}: {rule}");
+        }
+        assert!(
+            role_reading(role).contains(
+                "While the ask of a product decision is open, never build your own pick."
+            ),
+            "{role}"
+        );
+    }
+    let shared_full = skill_text(ON_DEMAND_FILES[8]);
+    assert!(shared_full.contains("`get_events` with `after` 0, its task or proposal and the type `message.sent`, then reads each `thread` the events name with `get_thread`"));
+    let reviewer = role_skill(Role::Reviewer);
+    assert!(reviewer.contains(
+        "no human answer for 30 minutes, fold sends the reviewer one notice that names the ask"
+    ));
+    assert!(reviewer.contains("It never waits the 30 minutes in its turn with `wait_for_events`."));
+    assert!(
+        reviewer
+            .contains("When its ask has no human answer for 30 minutes, fold sends it one notice")
+    );
+    assert!(role_skill(Role::ReviewLead).contains("Answer only when a recorded decision of a human settles the point, quoting it with its source"));
+    let worker = role_skill(Role::TaskWorker);
+    assert!(worker.contains("read `list_flaky_checks`, which shows which checks of the project fail that way, and `list_requests`"));
+    assert!(worker.contains("update that document in the same proposal"));
+    let area_lead = role_skill(Role::AreaLead);
+    assert!(area_lead.contains("Before `start_worker`, check that each route, field, type or command the task uses from another area is on main or comes from a prerequisite"));
+    assert!(area_lead.contains(
+        "when that area has no task for it yet, describe the work with `create_request`"
+    ));
+    assert!(area_lead.contains("so its worker changes the document in the same proposal"));
+    assert!(worker.contains(&format!("`name` (at most {MAX_PART_NAME_CHARS} characters), what that part of the code `does` (at most {MAX_PART_CHARS} characters)")));
+    assert!(worker.contains(&format!("at most {MAX_SUMMARY_CHARS} characters: the flow")));
+    assert!(worker.contains(&format!("Each entry of contracts, decisions and not_changed is one sentence on one line of at most {MAX_ENTRY_CHARS} characters, and each list has at most {MAX_ENTRIES} entries.")));
+    assert!(reviewer.contains(&format!("Each reason is one line of at most {MAX_REASON_CHARS} characters. The intent's summary has at most {MAX_SUMMARY_CHARS} characters, each part's `name` {MAX_PART_NAME_CHARS} and `does` {MAX_PART_CHARS}, and each entry of contracts, decisions and not_changed is one sentence on one line of at most {MAX_ENTRY_CHARS} characters.")));
+}
+
 #[test]
 fn every_backticked_identifier_of_the_reference_is_known() {
     let mut known: BTreeSet<String> = known_names().into_iter().map(str::to_owned).collect();
