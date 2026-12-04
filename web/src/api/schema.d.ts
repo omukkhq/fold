@@ -408,7 +408,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** A named human removes the ignored files of fold's check directory `.fold/checks/main`, where the integration checks run, such as a stale `node_modules` that breaks them: every ignored file, or only the given paths. Main's tracked files stay, and the next integration's setup installs again what its checks need. */
+        /** A named human removes the ignored files of fold's check directory `.fold/checks/main`, where the integration checks run, such as a stale `node_modules` that breaks them: every ignored file, or only the given paths. Main's tracked files stay, and the next integration's setup installs again what its checks need. A clean of every ignored file also lists the venvs and symbolic links that stay and that the daemon's user cannot read through. The clean lets the automatic integration try again a version whose integration setup failed once. */
         post: operations["clean_check_directory"];
         delete?: never;
         options?: never;
@@ -3062,6 +3062,10 @@ export interface components {
              *     ]
              */
             removed: string[];
+            /** @description After a clean of every ignored file, the venvs and symbolic links left in the directory that the daemon's user cannot read through, in path order, at most 200; a setup run as that user fails on them. Empty after a clean of named paths. */
+            unreadable: components["schemas"]["UnreadableCheckPath"][];
+            /** @description The number of all unreadable paths found. */
+            unreadable_count: number;
         };
         CloseRequestBody: {
             /** @description Why the request is closed. `#` names a fold item and `@` names a file; the daemon parses nothing. */
@@ -3607,7 +3611,7 @@ export interface components {
             workspace: string | null;
         };
         /** @enum {string} */
-        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden";
+        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned";
         /**
          * @description `needs`: this task needs the other task. `needed_by`: the other task needs this one.
          * @enum {string}
@@ -7063,6 +7067,16 @@ export interface components {
             /** @example T-12 */
             task: string;
         };
+        /** @description A path of fold's check directory that the daemon's user cannot read through. */
+        UnreadableCheckPath: {
+            /**
+             * @description The path relative to the check directory; a folder ends with `/`.
+             * @example services/api/.venv/bin/python
+             */
+            path: string;
+            /** @description The target the symbolic link names; null for a venv folder or file that cannot be read itself. */
+            target?: string | null;
+        };
         /** @description One path where the unstash conflicted with the project folder. */
         UnstashConflictView: {
             /** @description `both_modified_text`, `both_modified_binary`, `modify_delete`, `add_add` or `type_change`. */
@@ -9589,7 +9603,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The removed paths */
+            /** @description The removed paths and, after a clean of every ignored file, the unreadable venvs and links that stay */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13415,7 +13429,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Internal error, or `workspace_io` with `details.reason` `fold_failed` when fold itself could not run the integration checks: the version is not sent back, so integrate again once the fault is fixed */
+            /** @description Internal error, or `workspace_io` with `details.reason` `fold_failed` when fold itself could not run the integration checks: the version is not sent back, so integrate again once the fault is fixed; or with `details.reason` `check_dir_setup` when the setup command of the integration checks failed the first time for the version: it is not sent back, so clean the check directory and integrate again */
             500: {
                 headers: {
                     [name: string]: unknown;

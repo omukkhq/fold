@@ -1623,7 +1623,7 @@ async fn a_human_cleans_the_ignored_files_of_the_check_directory() {
     assert_eq!(cleaned.status, StatusCode::OK, "{}", cleaned.body);
     assert_eq!(
         cleaned.body,
-        json!({"removed": ["node_modules/"], "count": 1})
+        json!({"removed": ["node_modules/"], "count": 1, "unreadable": [], "unreadable_count": 0})
     );
     assert!(!paths.checks_dir().join("node_modules").exists());
     assert!(paths.checks_dir().join("src/lib.rs").is_file());

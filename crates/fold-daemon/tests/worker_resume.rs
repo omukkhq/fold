@@ -294,6 +294,88 @@ async fn a_conflict_at_integration_leaves_the_stopped_task_worker_alone() {
     );
 }
 
+/// The ids of the integration runs that ended with `checks.finished`, oldest first.
+async fn ended_integration_runs(harness: &Harness) -> Vec<String> {
+    harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "checks.finished" && event.data["stage"] == "integration")
+        .filter_map(|event| event.data["run"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A first setup failure at integration keeps the version with its approvals and owes the author nothing; the second sends it back, and only that one resumes the author.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_second_setup_failure_at_integration_resumes_the_author() {
+    let fake = FakeClaude::new("result");
+    let checks = "[setup]\nrun = \"exit 1\"\n\n[[check]]\nname = \"e2e\"\nrun = \"true\"\nstage = \"integration\"\n";
+    let (harness, _work) = proposed_by_a_task_worker(
+        &fake,
+        &[("page.html", "<p>page</p>\n"), ("fold-checks.toml", checks)],
+    )
+    .await;
+    harness.approve("P-1").await;
+    let integrate = async |path: &str, body: Value| {
+        let (status, answer) = harness
+            .http(
+                axum::http::Method::POST,
+                &format!("/api/v1/projects/{SLUG}/proposals/P-1/{path}"),
+                Some(&body),
+                crate::common::acceptance::HUMAN,
+            )
+            .await;
+        assert!(status.is_success(), "{path}: {answer}");
+    };
+    integrate(
+        "reviews",
+        json!({"version": 1, "verdict": "approve", "body": "Looks right."}),
+    )
+    .await;
+    integrate("integrate", json!({"expected_version": 1})).await;
+    eventually(WAIT, async || {
+        let view = harness
+            .call("review", "get_proposal", json!({"id": "P-1"}))
+            .await;
+        let ended = ended_integration_runs(&harness).await.len();
+        if ended == 1 && view["integration_queued"] == false {
+            Ok(())
+        } else {
+            Err(view)
+        }
+    })
+    .await;
+    let view = harness
+        .call("review", "get_proposal", json!({"id": "P-1"}))
+        .await;
+    assert_eq!(view["checks_failed"], false, "{view}");
+
+    integrate("integrate", json!({"expected_version": 1})).await;
+    eventually(WAIT, async || {
+        let view = harness
+            .call("review", "get_proposal", json!({"id": "P-1"}))
+            .await;
+        if view["checks_failed"] == true {
+            Ok(())
+        } else {
+            Err(view)
+        }
+    })
+    .await;
+    let runs = ended_integration_runs(&harness).await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    let resumed = until_runs(&fake, TASK_WORKER, 2).await;
+    let turn = resumed[1].stdin.join("\n");
+    assert!(
+        turn.contains(&runs[1]),
+        "the resume names the second run: {turn}"
+    );
+    assert!(
+        !turn.contains(&runs[0]),
+        "the first run owes nothing: {turn}"
+    );
+}
+
 #[tokio::test]
 async fn a_task_worker_whose_session_is_gone_starts_fresh_in_a_new_session() {
     let fake = FakeClaude::new("result").lost_sessions();

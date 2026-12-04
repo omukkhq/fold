@@ -1055,6 +1055,16 @@ const SPECS: Record<EventType, Spec> = {
     text: (e) =>
       `let task workers start despite the failed setup on ${e.revision ?? "main"}`,
   },
+  "checks.dir_cleaned": {
+    icon: Wrench,
+    text: (e) => {
+      const unreadable = count(e.data.unreadable) ?? 0;
+      const removed = `cleaned the check folder: ${String(count(e.data.count) ?? 0)} removed`;
+      return unreadable > 0
+        ? `${removed}, ${String(unreadable)} unreadable`
+        : removed;
+    },
+  },
   "worker.model_unreachable": {
     icon: TriangleAlert,
     text: (e) => `${workerOf(e)} cannot reach the model`,

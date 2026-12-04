@@ -517,6 +517,151 @@ async fn a_failed_check_run_falls_back_to_one_member_at_a_time_and_sends_back_on
 }
 
 #[tokio::test]
+async fn after_a_batch_setup_failure_each_member_keeps_its_version_until_a_clean() {
+    let scene = Scene::with_main_checks(BREAKABLE_SETUP, &[], |_, _| {}).await;
+    let batch = scene.batch(&[1, 2]).await;
+    scene.review(batch, &[1, 2], &[]).await;
+    let broken = scene.fx.project.paths().fold_dir().join("broken");
+    std::fs::write(&broken, "").unwrap();
+
+    let done = scene.fx.reviews().integrate_ready().await.unwrap();
+    assert!(done.is_empty(), "{done:?}");
+    assert_eq!(
+        scene
+            .count(
+                "SELECT COUNT(*) FROM check_runs
+                 WHERE stage = 'integration' AND state = 'failed' AND reason = 'setup_failed'"
+            )
+            .await,
+        3,
+        "the batch's run, then one run for each member"
+    );
+    for member in [1, 2] {
+        let summary = scene
+            .fx
+            .reviews()
+            .get_proposal(p(member), None)
+            .await
+            .unwrap()
+            .summary;
+        assert!(!summary.checks_failed, "P-{member} is not sent back");
+        assert_eq!(summary.state, ProposalState::Open);
+    }
+    assert_eq!(
+        scene
+            .count(
+                "SELECT COUNT(*) FROM messages m JOIN message_recipients r ON r.message_id = m.id
+                 JOIN workers w ON w.id = r.worker_id
+                 WHERE m.sender_kind = 'fold' AND w.name = 'review'
+                   AND m.body LIKE 'The setup of the integration checks of P-%'"
+            )
+            .await,
+        2,
+        "the main agent hears of each member's own run, not of the batch's"
+    );
+    assert!(
+        scene
+            .fx
+            .reviews()
+            .integrate_ready()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    std::fs::remove_file(&broken).unwrap();
+    scene
+        .fx
+        .reviews()
+        .clean_check_dir(&human("tanim"), None)
+        .await
+        .unwrap();
+    let done = scene.fx.reviews().integrate_ready().await.unwrap();
+    assert_eq!(
+        done.iter().map(|done| done.proposal).collect::<Vec<_>>(),
+        [p(1), p(2)]
+    );
+    for member in [1, 2] {
+        eventually(WAIT, async || match scene.state(member).await {
+            ProposalState::Integrated => Ok(()),
+            other => Err(other),
+        })
+        .await;
+    }
+}
+
+/// The checks file of [`after_a_batch_setup_failure_each_member_keeps_its_version_until_a_clean`]: its setup fails while `.fold/broken` exists.
+const BREAKABLE_SETUP: &str = "[setup]\nrun = \"test ! -f ../../broken\"\n\n[[check]]\nname = \"suite\"\nrun = \"true\"\nstage = \"integration\"\n";
+
+/// The bodies of fold's messages to the worker `to` that start with `start`, in the order sent.
+async fn told(scene: &Scene, to: &str, start: &str) -> Vec<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT m.body FROM messages m JOIN message_recipients r ON r.message_id = m.id
+         JOIN workers w ON w.id = r.worker_id
+         WHERE m.sender_kind = 'fold' AND w.name = ?1 AND m.body LIKE ?2 || '%' ORDER BY m.id",
+    )
+    .bind(to)
+    .bind(start)
+    .fetch_all(scene.fx.handle.store.read())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_main_agent_that_integrates_a_batch_hears_each_member_kept_after_a_setup_failure() {
+    let scene = Scene::with_main_checks(BREAKABLE_SETUP, &[], |_, _| {}).await;
+    let batch = scene.batch(&[1, 2]).await;
+    scene.review(batch, &[1, 2], &[]).await;
+    std::fs::write(scene.fx.project.paths().fold_dir().join("broken"), "").unwrap();
+
+    let outcome = scene
+        .fx
+        .reviews()
+        .integrate_review_batch(&scene.review, batch)
+        .await
+        .unwrap();
+    assert_eq!(outcome, BatchIntegration::Queued);
+    eventually(WAIT, async || {
+        match told(&scene, "review", "fold did not integrate P-")
+            .await
+            .len()
+        {
+            2 => Ok(()),
+            other => Err(other),
+        }
+    })
+    .await;
+    let refusals = told(&scene, "review", "fold did not integrate P-").await;
+    for (refusal, member) in refusals.iter().zip(["P-1", "P-2"]) {
+        assert!(
+            refusal.starts_with(&format!("fold did not integrate {member}:"))
+                && refusal.contains("clean_check_dir"),
+            "{refusal}"
+        );
+    }
+    assert!(
+        told(
+            &scene,
+            "review",
+            "The setup of the integration checks of P-"
+        )
+        .await
+        .is_empty(),
+        "the main agent got the refusals, not a second message"
+    );
+    for member in [1, 2] {
+        let summary = scene
+            .fx
+            .reviews()
+            .get_proposal(p(member), None)
+            .await
+            .unwrap()
+            .summary;
+        assert!(!summary.checks_failed, "P-{member} is not sent back");
+    }
+}
+
+#[tokio::test]
 async fn a_member_that_conflicts_goes_back_alone_and_the_others_integrate_together() {
     // P-2 and P-4 both end README.md with their own line.
     let scene = Scene::with(|task, dir| match task {

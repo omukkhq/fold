@@ -69,7 +69,7 @@ pub enum WaitReason {
     LaneRefresh { lane: String },
     /// A review batch holds it back to integrate with the other members, or the batch is not ready for its turn.
     Batch { batch: ReviewBatchId },
-    /// fold could not run its integration checks on this version and main; a caller's integrate or a move of main tries again.
+    /// fold could not run its integration checks on this version and main, where a caller's integrate or a move of main tries again; or their setup failed once in fold's check directory, where a caller's integrate or a clean of the directory tries again.
     FoldFailedChecks,
     /// The author's update or a reviewer's fix runs the checks of the next version.
     NextVersionRun,

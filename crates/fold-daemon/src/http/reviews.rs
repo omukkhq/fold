@@ -490,7 +490,7 @@ pub enum IntegrationWait {
         #[schema(example = "rb-2")]
         batch: String,
     },
-    /// fold could not run the integration checks on this version and main; an integrate call or a move of main tries again.
+    /// fold could not run the integration checks on this version and main, where an integrate call or a move of main tries again; or their setup failed once in fold's check directory, where an integrate call or a clean of the directory tries again.
     FoldFailedChecks,
     /// The author's update or a reviewer's fix runs the checks of the next version.
     NextVersionRun,
@@ -1864,7 +1864,7 @@ pub async fn submit_review(
         (status = 404, description = "`proposal_not_found` or `project_not_found`", body = ErrorEnvelope),
         (status = 409, description = "A gate refusal: `stale_version` (`details.expected_version`, `details.current_version`), `changes_requested`, `not_approved`, `human_approval_missing` (`details.reviewer`), `agent_approval_required` (a marked task whose version no reviewer agent approved), `prerequisites_not_done` (`details.prerequisites`); or `proposal_not_open`, `integration_conflicted` (`details.files`: path and kind), `head_moved`, or `update_checks_running` while the author's update or a reviewer's fix runs the checks of the next version (`details.run`, `details.purpose`)", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`, or `integration_failed` (`details.cause`)", body = ErrorEnvelope),
-        (status = 500, description = "Internal error, or `workspace_io` with `details.reason` `fold_failed` when fold itself could not run the integration checks: the version is not sent back, so integrate again once the fault is fixed", body = ErrorEnvelope),
+        (status = 500, description = "Internal error, or `workspace_io` with `details.reason` `fold_failed` when fold itself could not run the integration checks: the version is not sent back, so integrate again once the fault is fixed; or with `details.reason` `check_dir_setup` when the setup command of the integration checks failed the first time for the version: it is not sent back, so clean the check directory and integrate again", body = ErrorEnvelope),
     )
 )]
 pub async fn integrate_proposal(

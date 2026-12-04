@@ -2339,5 +2339,8 @@ async fn only_the_main_agent_cleans_the_check_directory_through_mcp() {
     let bad = err(&main, "clean_check_dir", json!({"paths": ["../up"]})).await;
     assert_eq!(bad["code"], "invalid_request");
     let cleaned = ok(&main, "clean_check_dir", json!({})).await;
-    assert_eq!(cleaned, json!({"removed": [], "count": 0}));
+    assert_eq!(
+        cleaned,
+        json!({"removed": [], "count": 0, "unreadable": [], "unreadable_count": 0})
+    );
 }

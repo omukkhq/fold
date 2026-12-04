@@ -778,7 +778,7 @@ async fn integrate_project(
     handle.slug.clone()
 }
 
-/// A verdict, alone or in a batch review, a changed or cleared mark, a removed dependency, a status change, which covers a prerequisite becoming Done, an added tag, because an approval counts by the `main` tag and the role its agent holds now, and a move of main, which can fix the checks file that holds the integrations or clear fold's own failure to run the checks on the earlier main. A closed proposal and a closed batch can give the last member of a batch its final state, or let the members of a batch that ended without a review go on their own, and the end of a batch's wait lets its approved members go without the ones that wait.
+/// A verdict, alone or in a batch review, a changed or cleared mark, a removed dependency, a status change, which covers a prerequisite becoming Done, an added tag, because an approval counts by the `main` tag and the role its agent holds now, and a move of main, which can fix the checks file that holds the integrations or clear fold's own failure to run the checks on the earlier main, and a clean of fold's check directory, which lets a version whose integration setup failed once go again. A closed proposal and a closed batch can give the last member of a batch its final state, or let the members of a batch that ended without a review go on their own, and the end of a batch's wait lets its approved members go without the ones that wait.
 fn can_make_ready(event_type: EventType) -> bool {
     [
         types::REVIEW_SUBMITTED,
@@ -792,6 +792,7 @@ fn can_make_ready(event_type: EventType) -> bool {
         types::DEPENDENCY_REMOVED,
         types::TASK_STATUS_CHANGED,
         types::MAIN_ADVANCED,
+        types::CHECKS_DIR_CLEANED,
     ]
     .contains(&event_type)
 }
@@ -1316,6 +1317,11 @@ mod tests {
         assert!(can_make_ready(types::MAIN_ADVANCED));
         assert!(!can_make_ready(types::CHECKS_FINISHED));
         assert!(!can_make_ready(types::INTEGRATION_HELD));
+    }
+
+    #[test]
+    fn a_clean_of_the_check_directory_runs_the_automatic_integration() {
+        assert!(can_make_ready(types::CHECKS_DIR_CLEANED));
     }
 
     #[test]

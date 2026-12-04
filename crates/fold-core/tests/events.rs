@@ -162,6 +162,7 @@ fn all_equals_the_plans_event_types() {
         "checks.output",
         "direct_change.queue_changed",
         "needs_you.changed",
+        "checks.dir_cleaned",
     ]);
     assert_eq!(declared, expected);
 }

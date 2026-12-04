@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 
 use super::batches::batch_not_found;
 use super::checks::{
-    Checked, Integrating, IntegrationChecks, PassedRun, VersionRun, fold_failed_refusal,
-    next_version_run,
+    CHECK_DIR_SETUP, Checked, Integrating, IntegrationChecks, PassedRun, VersionRun,
+    fold_failed_refusal, next_version_run, setup_failed_refusal,
 };
 use super::integrate::{
     ATTEMPTS, Commit, HumanResolution, Integrated, IntegrationOutcome, IntegrationRequest, Plan,
@@ -792,6 +792,9 @@ impl ReviewService {
             IntegrationChecks::FoldFailed(run) => {
                 return Err(Step::Failed(fold_failed_refusal(at, run).into()));
             }
+            IntegrationChecks::SetupFailed(run) => {
+                return Err(Step::Failed(setup_failed_refusal(at, run).into()));
+            }
             IntegrationChecks::Held => return Ok(Attempted::Held),
         }
         // Allocated in their own write, so a failed attempt never gives its numbers to a later one.
@@ -1005,6 +1008,14 @@ impl ReviewService {
                 }
                 Err(error) => {
                     tracing::warn!(proposal = %member.proposal, code = error.log_code(), "a member of a batch did not integrate on its own");
+                    // A member that keeps its version after a setup failure in fold's check directory waits for a clean, so its caller hears why, as from integrate_proposal.
+                    if setup_failed(&error)
+                        && let Err(failed) = self
+                            .tell_queued_refusal(actor, member.proposal, &error)
+                            .await
+                    {
+                        tracing::warn!(proposal = %member.proposal, code = failed.log_code(), "the setup failure of a batch member could not be told");
+                    }
                     left.insert(member.task);
                     continue;
                 }
@@ -1205,6 +1216,14 @@ fn turn_event(
 }
 
 /// The answer to a batch's integration that main's invalid checks file holds.
+/// Whether `error` is the [`setup_failed_refusal`] of a version that keeps its place.
+fn setup_failed(error: &ReviewError) -> bool {
+    matches!(error, ReviewError::Fold(refusal) if refusal
+        .details()
+        .and_then(|details| details.get("reason"))
+        .is_some_and(|reason| reason == CHECK_DIR_SETUP))
+}
+
 fn held_batch_refusal(batch: ReviewBatchId) -> FoldError {
     FoldError::new(
         codes::CHECKS_FILE_INVALID,

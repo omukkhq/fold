@@ -191,6 +191,7 @@ define_event_types! {
     CHECKS_OUTPUT = "checks.output",
     DIRECT_CHANGE_QUEUE_CHANGED = "direct_change.queue_changed",
     NEEDS_YOU_CHANGED = "needs_you.changed",
+    CHECKS_DIR_CLEANED = "checks.dir_cleaned",
 }
 
 /// Types that record what the machinery does, not what the work needs: sessions, workers, claims, checkpoints, workspace upkeep and acknowledgements. They never concern an agent, even on one of its tasks.
@@ -693,6 +694,14 @@ mod tests {
             assert!(EventType::parse(name).is_ok(), "{name} is not declared");
             assert!(seen.insert(*name), "{name} is listed twice");
         }
+    }
+
+    #[test]
+    fn a_clean_of_the_check_directory_is_a_stored_checks_event() {
+        let cleaned = EventType::parse("checks.dir_cleaned").unwrap();
+        assert_eq!(cleaned, types::CHECKS_DIR_CLEANED);
+        assert!(!cleaned.is_live());
+        assert!(NewEvent::new(cleaned, EventActor::fold()).is_ok());
     }
 
     #[test]

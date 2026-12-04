@@ -395,8 +395,11 @@ impl Supervisor {
         let mut by_author: BTreeMap<AgentName, Vec<ResumeItem>> = BTreeMap::new();
         for item in items {
             match reviews::get_proposal(self.inner.store.read(), item.proposal).await {
+                // A failed integration run that sent nothing back, such as a first setup failure, leaves the flag clear and owes its author nothing.
                 Ok(Some(row))
-                    if row.state == ProposalState::Open && row.current_version == item.version =>
+                    if row.state == ProposalState::Open
+                        && row.current_version == item.version
+                        && (item.reason != Reason::Checks || row.checks_failed) =>
                 {
                     by_author.entry(row.author.agent()).or_default().push(item);
                 }

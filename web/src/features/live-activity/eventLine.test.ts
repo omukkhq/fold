@@ -862,6 +862,17 @@ describe("eventLine", () => {
     ).toBe("let task workers start despite the failed setup on main");
   });
 
+  it("counts the removed and the unreadable paths of a clean of the check folder", () => {
+    const cleaned = (data: Record<string, unknown>) =>
+      eventLine(event("checks.dir_cleaned", { data })).text;
+    expect(cleaned({ count: 3, unreadable: 0, named: false })).toBe(
+      "cleaned the check folder: 3 removed",
+    );
+    expect(cleaned({ count: 0, unreadable: 2, named: false })).toBe(
+      "cleaned the check folder: 0 removed, 2 unreadable",
+    );
+  });
+
   it("names the proposal of a queued integration and of its end", () => {
     expect(eventLine(event("integration.queued")).text).toBe(
       "queued the integration of P-4",

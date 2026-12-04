@@ -488,6 +488,20 @@ pub struct CleanedCheckDirectory {
     pub removed: Vec<String>,
     /// The number of all removed paths.
     pub count: usize,
+    /// After a clean of every ignored file, the venvs and symbolic links left in the directory that the daemon's user cannot read through, in path order, at most 200; a setup run as that user fails on them. Empty after a clean of named paths.
+    pub unreadable: Vec<UnreadableCheckPath>,
+    /// The number of all unreadable paths found.
+    pub unreadable_count: usize,
+}
+
+/// A path of fold's check directory that the daemon's user cannot read through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct UnreadableCheckPath {
+    /// The path relative to the check directory; a folder ends with `/`.
+    #[schema(example = "services/api/.venv/bin/python")]
+    pub path: String,
+    /// The target the symbolic link names; null for a venv folder or file that cannot be read itself.
+    pub target: Option<String>,
 }
 
 impl From<CleanedCheckDir> for CleanedCheckDirectory {
@@ -495,11 +509,20 @@ impl From<CleanedCheckDir> for CleanedCheckDirectory {
         Self {
             removed: cleaned.removed,
             count: cleaned.count,
+            unreadable: cleaned
+                .unreadable
+                .into_iter()
+                .map(|found| UnreadableCheckPath {
+                    path: found.path,
+                    target: found.target,
+                })
+                .collect(),
+            unreadable_count: cleaned.unreadable_count,
         }
     }
 }
 
-/// A named human removes the ignored files of fold's check directory `.fold/checks/main`, where the integration checks run, such as a stale `node_modules` that breaks them: every ignored file, or only the given paths. Main's tracked files stay, and the next integration's setup installs again what its checks need.
+/// A named human removes the ignored files of fold's check directory `.fold/checks/main`, where the integration checks run, such as a stale `node_modules` that breaks them: every ignored file, or only the given paths. Main's tracked files stay, and the next integration's setup installs again what its checks need. A clean of every ignored file also lists the venvs and symbolic links that stay and that the daemon's user cannot read through. The clean lets the automatic integration try again a version whose integration setup failed once.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/check-directory/clean",
@@ -509,7 +532,7 @@ impl From<CleanedCheckDir> for CleanedCheckDirectory {
     ),
     request_body = CleanCheckDirectoryBody,
     responses(
-        (status = 200, description = "The removed paths", body = CleanedCheckDirectory),
+        (status = 200, description = "The removed paths and, after a clean of every ignored file, the unreadable venvs and links that stay", body = CleanedCheckDirectory),
         (status = 400, description = "`invalid_request`: no 1 to 100 valid paths, or `details.reason` `not_ignored` for a path that is not ignored there", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found`", body = ErrorEnvelope),

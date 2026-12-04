@@ -108,7 +108,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CLEAN_CHECK_DIR,
-            "Remove the ignored files of fold's check directory .fold/checks/main, where the integration checks run, such as a stale node_modules that makes them fail only at integration: every ignored file, or only the given paths. Main's tracked files, fold's .fold folder and the links of the shared paths stay; the next integration's setup installs again what its checks need. Only the main agent, when the user asks, and a human; others get main_agent_required. While an integration's checks or the setup preflight use the directory it is refused with checks_running and removes nothing: try again when they end. A path that is not ignored there is invalid_request with details.reason not_ignored. A removal that fails part way stops with workspace_io, whose details name the path and how many paths were removed before it. Gives the removed paths (a folder with / at its end, at most 200) and count.",
+            "Remove the ignored files of fold's check directory .fold/checks/main, where the integration checks run, such as a stale node_modules that makes them fail only at integration: every ignored file, or only the given paths. Main's tracked files, fold's .fold folder and the links of the shared paths stay; the next integration's setup installs again what its checks need. Only the main agent, when the user asks, and a human; others get main_agent_required. While an integration's checks or the setup preflight use the directory it is refused with checks_running and removes nothing: try again when they end. A path that is not ignored there is invalid_request with details.reason not_ignored. A removal that fails part way stops with workspace_io, whose details name the path and how many paths were removed before it. Gives the removed paths (a folder with / at its end, at most 200) and count. A clean of every ignored file also gives unreadable: each venv or symbolic link that stays there and that the daemon's user cannot read through (path, and target: the link's target or null), at most 200, with unreadable_count; a setup run as that user fails on them, so fix their owner or mode by hand. After a clean, the automatic integration tries again an approved version whose integration setup failed once.",
             schema_for_type::<CleanCheckDirInput>(),
         ),
     ]
@@ -187,7 +187,17 @@ async fn clean_check_dir(
         .clean_check_dir(actor, input.paths)
         .await
         .map_err(from_review)?;
-    Ok(json!({"removed": cleaned.removed, "count": cleaned.count}))
+    let unreadable: Vec<Value> = cleaned
+        .unreadable
+        .iter()
+        .map(|found| json!({"path": found.path, "target": found.target}))
+        .collect();
+    Ok(json!({
+        "removed": cleaned.removed,
+        "count": cleaned.count,
+        "unreadable": unreadable,
+        "unreadable_count": cleaned.unreadable_count,
+    }))
 }
 
 async fn list_flaky_checks(

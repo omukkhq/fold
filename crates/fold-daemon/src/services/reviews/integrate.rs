@@ -6,7 +6,7 @@ use fold_core::object::ObjectHash;
 use fold_core::policy::{
     AgentStanding, CallerFacts, GateRefusal, IntegrateInput, ProposalFacts, can_integrate,
 };
-use fold_core::reviews::checks::{RunReason, Stage};
+use fold_core::reviews::checks::{RunReason, RunState, Stage};
 use fold_core::reviews::{Approver, ReviewFact, Verdict, latest_verdict};
 use fold_core::revision::{Revision, StoredRevision};
 use fold_core::{
@@ -23,7 +23,7 @@ use fold_store::tasks::completions::{self, CompletionKind};
 use fold_store::workspaces::{
     Checkout, NewHumanChange, WorkspaceKind, WorkspaceRow, WorkspaceState,
 };
-use fold_store::{StoreError, WriteTx, agents, counters, tasks, workspaces};
+use fold_store::{StoreError, WriteTx, agents, counters, events, tasks, workspaces};
 use fold_vcs::integrate::MergeOutcome;
 use serde_json::json;
 
@@ -31,7 +31,7 @@ use super::batch_integration::{BatchHolds, BatchIntegration};
 use super::checks::{
     Checked, DirectIntegrating, HeldRequest, Integrating, IntegrationChecks, PassedRun,
     Verdict as RunVerdict, direct_fold_failed_refusal, end_run_in_tx, fold_failed_refusal,
-    next_version_run,
+    next_version_run, setup_failed_refusal,
 };
 use super::conflicts::FoundConflict;
 use super::lanes::lane_held_refusal;
@@ -282,7 +282,7 @@ pub(super) enum AutomaticSkip {
     ChecksFailed,
     /// A review batch holds it back, or it is a lane member behind the front.
     Held,
-    /// fold failed to run its integration checks on this version and main.
+    /// fold failed to run its integration checks on this version and main, or their setup failed once in its check directory and no clean of the directory came after.
     FoldFailed,
     NextVersionRun,
     /// The proposal has no integration facts.
@@ -529,7 +529,7 @@ impl ReviewService {
     }
 
     /// Tells the agent or the human that queued an integration why it did not happen.
-    async fn tell_queued_refusal(
+    pub(super) async fn tell_queued_refusal(
         &self,
         actor: &Actor,
         proposal: ProposalId,
@@ -746,7 +746,7 @@ impl ReviewService {
         Ok((turns, standings))
     }
 
-    /// The rule of the automatic integration for single proposals: each open proposal outside `passed` whose latest verdict on its current version is an approval, in number order, with its current version when it is ready, or the first reason the job skips it: flagged with a conflict or failed integration checks, held in `held`, the members a review batch holds back to integrate together and the members of a lane behind its front, fold's own failure to run its integration checks on this version and main, the checks of its next version running, or a gate the automatic caller does not pass. With `first_only` it stops at the first ready proposal, which is the one the job takes next.
+    /// The rule of the automatic integration for single proposals: each open proposal outside `passed` whose latest verdict on its current version is an approval, in number order, with its current version when it is ready, or the first reason the job skips it: flagged with a conflict or failed integration checks, held in `held`, the members a review batch holds back to integrate together and the members of a lane behind its front, fold's own failure to run its integration checks on this version and main or a first setup failure of this version with no clean of the check directory after it, the checks of its next version running, or a gate the automatic caller does not pass. With `first_only` it stops at the first ready proposal, which is the one the job takes next.
     pub(super) async fn automatic_standings(
         &self,
         passed: &HashSet<ProposalId>,
@@ -797,8 +797,25 @@ impl ReviewService {
             .await?
             .into_iter()
             .find(|run| run.stage == Stage::Integration);
-        if newest.is_some_and(|run| run.reason == Some(RunReason::FoldFailed) && run.base == head) {
+        if newest
+            .as_ref()
+            .is_some_and(|run| run.reason == Some(RunReason::FoldFailed) && run.base == head)
+        {
             return Ok(Err(AutomaticSkip::FoldFailed));
+        }
+        // A version whose setup failed once in fold's check directory, and so was not sent back, goes again on its own only after a clean of the directory; a caller's integrate runs it again at once.
+        if let Some(run) = newest.as_ref()
+            && run.batch.is_none()
+            && run.state == RunState::Failed
+            && run.reason == Some(RunReason::SetupFailed)
+        {
+            let cleaned = events::newest_at_of_type(&mut *read, types::CHECKS_DIR_CLEANED).await?;
+            let after_run = run
+                .finished_at
+                .is_some_and(|ended| cleaned.is_some_and(|at| at >= ended));
+            if !after_run {
+                return Ok(Err(AutomaticSkip::FoldFailed));
+            }
         }
         // An approval from before an update or a reviewer's fix started the checks of the next version waits for that run: integrating the older version would end it as workspace_changed.
         if next_version_run(read, row.task, row.id).await?.is_some() {
@@ -972,6 +989,9 @@ impl ReviewService {
                 IntegrationChecks::FoldFailed(run) => {
                     return Err(Step::Failed(fold_failed_refusal(at, run).into()));
                 }
+                IntegrationChecks::SetupFailed(run) => {
+                    return Err(Step::Failed(setup_failed_refusal(at, run).into()));
+                }
                 IntegrationChecks::Held => return Ok(Integrated::Held),
             }
         }
@@ -999,7 +1019,10 @@ impl ReviewService {
                 .await?
             {
                 IntegrationChecks::None | IntegrationChecks::Passed => {}
-                IntegrationChecks::Failed(run) => return Ok(Integrated::ChecksFailed(run)),
+                // Only a proposal's run keeps its place after a setup failure; a direct change's run is always Failed.
+                IntegrationChecks::Failed(run) | IntegrationChecks::SetupFailed(run) => {
+                    return Ok(Integrated::ChecksFailed(run));
+                }
                 IntegrationChecks::FoldFailed(run) => {
                     return Err(Step::Failed(direct_fold_failed_refusal(at, run).into()));
                 }

@@ -38,10 +38,10 @@ mod runner;
 mod setup;
 
 pub use cancel::CancelTarget;
-pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS};
+pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS, UnreadablePath};
 pub(crate) use integration::{
-    Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
-    direct_fold_failed_refusal, fold_failed_refusal,
+    CHECK_DIR_SETUP, Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
+    direct_fold_failed_refusal, fold_failed_refusal, setup_failed_refusal,
 };
 pub use logs::{
     LINES_CHARS, LOG_FILE_LIMIT, LogLines, LogQuery, MATCH_LINES, RANGE_LINES, RunningOutput,
@@ -145,6 +145,18 @@ impl Verdict {
         }
         Self::passed()
     }
+}
+
+/// Whether `verdict` failed a run only because its setup command ran and exited with an error: not a time-out, a kill, a wait for a build slot or a command fold could not start, which have reasons or a fault of their own. Such a failure can come from fold's check directory, such as a folder the daemon's user cannot write, as much as from the change.
+pub(super) fn setup_failed_alone(results: &[CommandResult], verdict: Verdict) -> bool {
+    verdict == Verdict::failed(RunReason::SetupFailed)
+        && results.iter().any(|result| {
+            result.check.is_none()
+                && result.outcome == Outcome::Failed
+                && !result.fault
+                && result.killed.is_none()
+                && !result.no_build_slot
+        })
 }
 
 /// What a run carries to its end: the commands, whether the checked tree changes the checks file, and the actor whose command waits.
@@ -1497,6 +1509,33 @@ mod tests {
             batch: None,
             changeset: None,
         }
+    }
+
+    #[test]
+    fn only_a_setup_that_ran_and_exited_with_an_error_fails_alone() {
+        let not_run = result(Some("test"), Outcome::NotRun, true);
+        let failed = [result(None, Outcome::Failed, true), not_run.clone()];
+        assert!(setup_failed_alone(&failed, Verdict::of(&failed)));
+        let timed_out = [result(None, Outcome::TimedOut, true), not_run.clone()];
+        assert!(!setup_failed_alone(&timed_out, Verdict::of(&timed_out)));
+        let killed = [
+            CommandResult {
+                killed: Some(9),
+                ..result(None, Outcome::Failed, true)
+            },
+            not_run.clone(),
+        ];
+        assert!(!setup_failed_alone(&killed, Verdict::of(&killed)));
+        let no_slot = [CommandResult {
+            no_build_slot: true,
+            ..result(None, Outcome::TimedOut, true)
+        }];
+        assert!(!setup_failed_alone(&no_slot, Verdict::of(&no_slot)));
+        let check = [
+            result(None, Outcome::Passed, true),
+            result(Some("test"), Outcome::Failed, true),
+        ];
+        assert!(!setup_failed_alone(&check, Verdict::of(&check)));
     }
 
     #[test]

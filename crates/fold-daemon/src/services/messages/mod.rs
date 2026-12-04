@@ -31,7 +31,7 @@ mod threads;
 pub(crate) use asks::asked_proposals;
 pub use asks::{ASK_NOTICE_WAIT, DismissScope, OpenAskView};
 pub(crate) use forward::{
-    forward_in_tx, tell_actor_in_tx, tell_lead_in_tx, tell_review_decider_in_tx,
+    forward_in_tx, tell_actor_in_tx, tell_lead_in_tx, tell_main_in_tx, tell_review_decider_in_tx,
 };
 pub use inbox::{Acknowledged, InboxItem, StopCarry, unread_count};
 pub(crate) use inbox::{

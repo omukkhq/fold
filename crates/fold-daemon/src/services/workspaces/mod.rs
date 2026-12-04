@@ -54,6 +54,7 @@ pub use changes::{ChangesView, CheckoutChanges, WorkspaceChanges, WorkspaceEntry
 pub(crate) use changesets::ProposalSnapshot;
 pub use changesets::RecordedChanges;
 pub use checkpoints::{CheckpointView, Restored};
+pub use checks::UnreadablePath;
 pub use cleanup::{ClosedDirectory, DirectoryRemoval, follow_closed_workspaces};
 pub(crate) use compare::CARRY_CACHE_ENTRIES;
 pub use compare::{
