@@ -23,7 +23,7 @@ use super::actor::Human;
 use super::diff::{DiffView, comparison_view, file_view};
 use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::messages::MessageView;
-use super::tasks::{HumanReviewMark, TaskStatus, TaskView, id, task_view};
+use super::tasks::{HumanReviewMark, TaskStatus, TaskView, id, read_task};
 use super::workspaces::{
     ChangeSource, ComparedFile, ComparisonTotals, FileContentView, file_view as content_view,
 };
@@ -139,10 +139,7 @@ pub async fn clear_human_review(
     service(&state, &project)
         .clear_human_review(&human.actor(), task)
         .await?;
-    Ok(Json(task_view(
-        project.0.tasks.get_view(task).await?,
-        Some(&human),
-    )))
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
 /// Where a proposal stands.

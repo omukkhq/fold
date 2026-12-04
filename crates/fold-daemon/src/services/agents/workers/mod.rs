@@ -45,6 +45,7 @@ pub use process::{
     Launcher, MCP_RETRY_TURN, PAUSE_TURN, Park, RESTART_TURN, ResumeGroups, StopTimeouts,
     Supervisor,
 };
+pub(crate) use queue::ordered as ordered_starts;
 pub use queue::{
     QueueEntry, QueuedWorkerStart, RestartOutcome, StartOutcome, follow_queued_starts,
 };

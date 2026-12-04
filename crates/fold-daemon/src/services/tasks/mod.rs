@@ -34,6 +34,7 @@ mod recompute;
 mod removal;
 mod requests;
 mod views;
+mod waits;
 mod watches;
 
 pub use attention::{AttentionItem, AttentionKind, PersonAction, attention, stalled_tasks};
@@ -78,6 +79,10 @@ pub use views::{
     Activity, BOARD_DONE_LIMIT, Board, BoardCard, BoardColumn, CardCheckRun, CardProposal,
     ChangesetSummary, ChecklistCounts, DetailChecklist, DetailEdge, DetailItem, GraphTask,
     HISTORY_LIMIT, TaskDetail, TaskGraph, TaskIntegration, TaskProposal, TaskRef, WorkspaceInfo,
+};
+pub(crate) use waits::read_candidates;
+pub use waits::{
+    ApprovedProposal, FOLD, HUMANS, WaitCandidates, WaitKind, WaitsFor, integration_wait,
 };
 pub use watches::{MAX_WATCHED, TaskWatches, WatchView, follow_task_watches};
 

@@ -94,6 +94,7 @@ export function taskView(
     human_review_set_at: null,
     status_reason:
       "Calculated: no workspace yet and every prerequisite is Done",
+    waits_for: null,
     workspace_info: null,
     activity: null,
     edits_after_version: null,

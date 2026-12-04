@@ -619,6 +619,9 @@ pub struct TaskView {
     pub attention: Vec<AttentionItem>,
     /// The rule of the status calculation that decided the status, with the ids it used, and ", held through T-x" when `held_by` names a task.
     pub status_reason: String,
+    /// What the task waits for, since when and who acts next; null for a Done or archived task and for a task that waits for nothing.
+    #[schema(required = true)]
+    pub waits_for: Option<TaskWaitsFor>,
     /// The live task workspace; null without one.
     #[schema(required = true)]
     pub workspace_info: Option<TaskWorkspaceInfo>,
@@ -786,10 +789,97 @@ pub struct TaskEvent {
     pub created_at: i64,
 }
 
-/// The task read for `human`, the caller of the route; `None` when the request names no human.
-pub(super) fn task_view(detail: service::TaskDetail, human: Option<&Human>) -> TaskView {
+/// What a task waits for. The first kind that applies wins, in this order: `hold`, `dependency`, `queue_position`, `permission_question`, `ask`, `worker_parked`, `human_mark`, `main_approval`, `review_turn`, `integration`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskWaitKind {
+    /// The task is on hold, or a task upstream of it is; `item` is the held task.
+    Hold,
+    /// A direct prerequisite is not Done; `item` is the first such prerequisite.
+    Dependency,
+    /// A task worker's start for the task waits in fold's start queue, or fold owes the task's worker a resume; `item` is the task.
+    QueuePosition,
+    /// The claim holder's worker waits for a human's answer to a tool call; `item` is the permission question.
+    PermissionQuestion,
+    /// An open ask to a human about the task or its open proposal; `item` is the message.
+    Ask,
+    /// An agent stopped the claim holder's worker to wait for its go; `item` is the worker and `next` the agent that parked it.
+    WorkerParked,
+    /// The human review mark waits for a human approval of the open proposal.
+    HumanMark,
+    /// The open proposal of a task of the area Main waits for the main agent's approval.
+    MainApproval,
+    /// The open proposal waits for a reviewer, or for its author after a request for changes or a conflict.
+    ReviewTurn,
+    /// The approved proposal waits in the automatic integration queue or for the reason the queue skips it.
+    Integration,
+}
+
+impl From<service::WaitKind> for TaskWaitKind {
+    fn from(kind: service::WaitKind) -> Self {
+        match kind {
+            service::WaitKind::Hold => Self::Hold,
+            service::WaitKind::Dependency => Self::Dependency,
+            service::WaitKind::QueuePosition => Self::QueuePosition,
+            service::WaitKind::PermissionQuestion => Self::PermissionQuestion,
+            service::WaitKind::Ask => Self::Ask,
+            service::WaitKind::WorkerParked => Self::WorkerParked,
+            service::WaitKind::HumanMark => Self::HumanMark,
+            service::WaitKind::MainApproval => Self::MainApproval,
+            service::WaitKind::ReviewTurn => Self::ReviewTurn,
+            service::WaitKind::Integration => Self::Integration,
+        }
+    }
+}
+
+/// What a task waits for, since when and who acts next.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TaskWaitsFor {
+    pub kind: TaskWaitKind,
+    /// The public id of what the task waits for: a task, a permission question, a message, a worker or a proposal.
+    #[schema(example = "T-12")]
+    pub item: String,
+    /// UTC milliseconds.
+    pub since: i64,
+    /// Who acts next: a worker name, `human:<name>`, `humans` or `fold`.
+    #[schema(example = "humans")]
+    pub next: String,
+    /// The place in the worker start queue, or in the integration queue or its lane, 1 first; null for the other kinds and for a resume fold owes.
+    #[schema(required = true)]
+    pub position: Option<u32>,
+}
+
+impl From<service::WaitsFor> for TaskWaitsFor {
+    fn from(wait: service::WaitsFor) -> Self {
+        Self {
+            kind: wait.kind.into(),
+            item: wait.item,
+            since: wait.since.as_millis(),
+            next: wait.next,
+            position: wait.position,
+        }
+    }
+}
+
+/// The task read for `human`, the caller of the route, with what it waits for; `None` when the request names no human.
+pub(super) async fn read_task(
+    project: &Project,
+    task: TaskId,
+    human: Option<&Human>,
+) -> Result<TaskView, ApiError> {
+    let detail = project.0.tasks.get_view(task).await?;
+    let waits_for = project.0.waits_for(task).await?;
+    Ok(task_view(detail, waits_for, human))
+}
+
+fn task_view(
+    detail: service::TaskDetail,
+    waits_for: Option<service::WaitsFor>,
+    human: Option<&Human>,
+) -> TaskView {
     let rights = service::human_task_rights(&detail, human.is_some());
     let mut view = TaskView::from(detail);
+    view.waits_for = waits_for.map(TaskWaitsFor::from);
     view.can_change_human_review =
         human.is_some_and(|human| service::can_change_human_review(&human.actor()));
     view.can_set_hold = rights.set_hold;
@@ -886,6 +976,7 @@ impl From<service::TaskDetail> for TaskView {
             hold: task.hold.map(HoldMark::from),
             held_by: ids(&detail.held_by),
             status_reason: detail.status_reason,
+            waits_for: None,
             workspace_info: detail.workspace_info.map(|info| TaskWorkspaceInfo {
                 directory: info.directory,
                 base: info.base.to_string(),
@@ -1212,8 +1303,8 @@ pub async fn create_task(
     let created = tasks
         .create_task_of_kind(&human.actor(), create, kind, &needs, parent)
         .await?;
-    let view = tasks.get_view(created.id).await?;
-    Ok((StatusCode::CREATED, Json(task_view(view, Some(&human)))))
+    let view = read_task(&project, created.id, Some(&human)).await?;
+    Ok((StatusCode::CREATED, Json(view)))
 }
 
 /// One task with its checklists, dependencies, claim and workspace. An archived task is found too.
@@ -1239,8 +1330,9 @@ pub async fn get_task(
     human: Result<Human, ApiError>,
     Path((_slug, task)): Path<(String, String)>,
 ) -> Result<Json<TaskView>, ApiError> {
-    let view = project.0.tasks.get_view(id(&task)?).await?;
-    Ok(Json(task_view(view, human.ok().as_ref())))
+    Ok(Json(
+        read_task(&project, id(&task)?, human.ok().as_ref()).await?,
+    ))
 }
 
 /// Why a reader is offered for a human's feedback on a task.
@@ -1343,7 +1435,7 @@ pub async fn update_task(
     };
     let tasks = &project.0.tasks;
     tasks.update_task(&human.actor(), task, patch).await?;
-    Ok(Json(task_view(tasks.get_view(task).await?, Some(&human))))
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
 /// Puts one existing label on a task and keeps the labels it already has. Putting a label that is already there changes nothing.
@@ -1415,7 +1507,7 @@ async fn change_label(
     tasks
         .change_label(&human.actor(), task, name, attach)
         .await?;
-    Ok(Json(task_view(tasks.get_view(task).await?, Some(&human))))
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
 /// Deletes a task that never had a workspace, a proposal, a completion or a message.
@@ -1508,7 +1600,7 @@ pub async fn complete_task(
     let task: TaskId = id(&task)?;
     let tasks = &project.0.tasks;
     tasks.complete_task(&human.actor(), task).await?;
-    Ok(Json(task_view(tasks.get_view(task).await?, Some(&human))))
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
 /// Sends a reported `no_proposal` task back to its task worker with a note: the task returns to In Progress and fold resumes the task worker.
@@ -1542,7 +1634,7 @@ pub async fn send_back_task(
     tasks
         .send_back_task(&human.actor(), task, &body.note)
         .await?;
-    Ok(Json(task_view(tasks.get_view(task).await?, Some(&human))))
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
 /// Puts the task on hold with its reason, or changes the reason: no agent claims the task and no lead starts a task worker for it until a human takes the hold off. Only a task in Backlog or Todo that no agent has started can be put on hold. The status does not change.
@@ -1575,7 +1667,7 @@ pub async fn set_hold(
     let task: TaskId = id(&task)?;
     let tasks = &project.0.tasks;
     tasks.set_hold(&human.actor(), task, &body.reason).await?;
-    Ok(Json(task_view(tasks.get_view(task).await?, Some(&human))))
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
 /// Takes the task off hold, so agents can take it again. A task that is not on hold is returned as it is.
@@ -1605,7 +1697,7 @@ pub async fn clear_hold(
     let task: TaskId = id(&task)?;
     let tasks = &project.0.tasks;
     tasks.clear_hold(&human.actor(), task).await?;
-    Ok(Json(task_view(tasks.get_view(task).await?, Some(&human))))
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
 /// Makes the task need another task.

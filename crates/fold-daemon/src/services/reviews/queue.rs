@@ -8,12 +8,15 @@ use fold_core::reviews::checks::Stage;
 use fold_core::{HumanName, ProposalId, ReviewBatchId, TaskId, TaskStatus, Timestamp};
 use fold_store::StoreError;
 use fold_store::reviews::{self, checks};
+use fold_store::tasks;
 
 use super::conflicts::{ConflictedReason, conflicted_reason};
 use super::integrate::{AutomaticSkip, AutomaticTurn};
 use super::{ReviewError, ReviewService};
 use crate::services::projects::load_config;
-use crate::services::tasks::{Board, TaskService};
+use crate::services::tasks::{
+    Board, TaskService, WaitsFor, integration_wait, read_candidates, task_not_found,
+};
 
 /// How many of the newest passed integration runs the start estimate averages.
 pub const ESTIMATE_RUNS: u32 = 10;
@@ -347,6 +350,29 @@ impl ReviewService {
         }
         read.commit().await.map_err(StoreError::from)?;
         Ok(named)
+    }
+}
+
+impl ReviewService {
+    /// What the task `task` waits for, since when and who acts next: the first wait of [`read_candidates`], else the `integration` wait of its approved open proposal from [`ReviewService::integration_queue`]; `None` for a Done or archived task and for a task with nothing to wait for. A read: it writes nothing.
+    pub async fn waits_for(&self, task: TaskId) -> Result<Option<WaitsFor>, ReviewError> {
+        let mut read = self.store.read().begin().await.map_err(StoreError::from)?;
+        let row = tasks::fetch(&mut read, task)
+            .await?
+            .ok_or_else(|| task_not_found(task))?;
+        let candidates = read_candidates(&mut read, &row).await?;
+        read.commit().await.map_err(StoreError::from)?;
+        if let Some(first) = candidates.first() {
+            return Ok(Some(first.clone()));
+        }
+        let Some(approved) = candidates.approved else {
+            return Ok(None);
+        };
+        let queue = self.integration_queue().await?;
+        Ok(Some(integration_wait(
+            &approved,
+            queue.standing(approved.id),
+        )))
     }
 }
 

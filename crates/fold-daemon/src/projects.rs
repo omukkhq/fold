@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use fold_core::{Actor, Clock, FoldError, ProjectConfig, ProjectPaths, codes};
+use fold_core::{Actor, Clock, FoldError, ProjectConfig, ProjectPaths, TaskId, codes};
 use fold_store::Store;
 use fold_store::projects::ProjectRow;
 use fold_vcs::git::Git;
@@ -27,8 +27,8 @@ use crate::services::projects::{
     load_config,
 };
 use crate::services::reviews::checks::{CheckPermits, CheckRunner, recover_check_runs};
-use crate::services::reviews::{IntegrationLock, ReviewService};
-use crate::services::tasks::{TaskService, follow_task_watches};
+use crate::services::reviews::{IntegrationLock, ReviewError, ReviewService};
+use crate::services::tasks::{TaskService, WaitsFor, follow_task_watches};
 use crate::services::workspaces::{
     BatchMergeCache, CarryCache, WorkspaceLocks, WorkspaceService, follow_closed_workspaces,
     follow_stall_turns,
@@ -449,7 +449,7 @@ impl ProjectHandle {
             .with_reviews(self.cancel_reviews())
     }
 
-    /// The review service that the agent service cancels check runs with: it shares the project's check runner, and it needs no registry, because a cancel tells only the worker of the run.
+    /// The review service without the registry: the agent service cancels check runs with it, and [`ProjectHandle::waits_for`] reads with it. It shares the project's check runner. Neither needs the registry, because a cancel tells only the worker of the run and the read names humans only from stored rows.
     fn cancel_reviews(&self) -> ReviewService {
         ReviewService::new(
             self.store.clone(),
@@ -459,6 +459,11 @@ impl ProjectHandle {
             self.integration.clone(),
         )
         .with_checks(self.checks.clone())
+    }
+
+    /// What the task `task` waits for, as [`ReviewService::waits_for`] reads it.
+    pub async fn waits_for(&self, task: TaskId) -> Result<Option<WaitsFor>, ReviewError> {
+        self.cancel_reviews().waits_for(task).await
     }
 
     /// Every item that waits for a human, oldest first: the stored items with the stalls, the project folder's items and, with `notify`, the notice targets fold turned off. The web app's Needs you, the notices and the main agent's `get_needs_you` read this one list, so they name the same items.

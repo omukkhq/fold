@@ -757,7 +757,7 @@ impl TaskService {
 }
 
 /// The held tasks upstream of each task of `rows` that is not Done, as [`held_back_by`] calculates them over `edges`.
-fn held_by_of(rows: &[TaskRow], edges: &[EdgeRow]) -> BTreeMap<TaskId, Vec<TaskId>> {
+pub(super) fn held_by_of(rows: &[TaskRow], edges: &[EdgeRow]) -> BTreeMap<TaskId, Vec<TaskId>> {
     let dag = Dag::from_edges(edges.iter().map(|edge| (edge.task, edge.needs)));
     let held: BTreeSet<TaskId> = rows
         .iter()
@@ -825,22 +825,27 @@ pub(crate) async fn readers_in(
     let holder = claims::unreleased_for_task(&mut *conn, task)
         .await?
         .map(|claim| claim.worker);
-    let main: BTreeSet<i64> = agents::all_tags(&mut *conn)
-        .await?
-        .into_iter()
-        .filter(|(_, tag)| tag.is_main())
-        .map(|(agent, _)| agent)
-        .collect();
-    let main_agents: Vec<AgentName> = agents::list_agents(&mut *conn)
-        .await?
-        .into_iter()
-        .filter(|agent| main.contains(&agent.id))
-        .map(|agent| agent.name)
-        .collect();
+    let main_agents = main_agents(conn).await?;
     Ok(feedback_readers(
         holder.as_ref(),
         &labels,
         &areas,
         &main_agents,
     ))
+}
+
+/// The agents with the `main` tag, in the order `list_agents` reads them.
+pub(super) async fn main_agents(conn: &mut SqliteConnection) -> Result<Vec<AgentName>, StoreError> {
+    let main: BTreeSet<i64> = agents::all_tags(&mut *conn)
+        .await?
+        .into_iter()
+        .filter(|(_, tag)| tag.is_main())
+        .map(|(agent, _)| agent)
+        .collect();
+    Ok(agents::list_agents(&mut *conn)
+        .await?
+        .into_iter()
+        .filter(|agent| main.contains(&agent.id))
+        .map(|agent| agent.name)
+        .collect())
 }

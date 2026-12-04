@@ -373,7 +373,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_TASK,
-            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), and for a no_proposal task its reports and lead checks. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
+            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), for a no_proposal task its reports and lead checks, and waits_for: what the task waits for (kind, item, since, next, position), or null. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
             schema_for_type::<GetTaskInput>(),
         ),
         Tool::new(
@@ -818,6 +818,21 @@ async fn get_task(server: &FoldServer, arguments: &JsonObject) -> Result<Value, 
     };
     let detail = tasks.get_view(id(&input.id)?).await.map_err(from_task)?;
     let mut value = detail_json(&detail, all_history);
+    if let Some(reviews) = &server.reviews {
+        let waits_for = reviews
+            .waits_for(detail.task.id)
+            .await
+            .map_err(super::error::from_review)?;
+        value["waits_for"] = waits_for.map_or(Value::Null, |wait| {
+            json!({
+                "kind": wait.kind.as_str(),
+                "item": wait.item,
+                "since": wait.since,
+                "next": wait.next,
+                "position": wait.position,
+            })
+        });
+    }
     // Names only: a worker reads the files through the links in its workspace.
     let shared = server
         .workspaces

@@ -266,6 +266,7 @@ mod takeover;
 mod task_plan_drafts;
 mod task_read;
 mod task_views;
+mod task_waits;
 mod tasks_service;
 mod tracked_ignored;
 mod turn_waits;

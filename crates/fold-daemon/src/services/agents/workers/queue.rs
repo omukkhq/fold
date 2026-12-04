@@ -177,7 +177,9 @@ fn work_text(tasks_of: &[TaskId], proposals: &[ProposalId]) -> String {
 }
 
 /// The waiting start ids in the order fold runs them: [`queue_order`] over the waiting starts, each with its tasks (a reviewer's, the tasks of its proposals), on the dependency graph below those tasks and the time each area last ran a queued start.
-async fn ordered(conn: &mut SqliteConnection) -> Result<Vec<QueuedStartRow>, StoreError> {
+pub(crate) async fn ordered(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<QueuedStartRow>, StoreError> {
     let waiting = agents::waiting_starts(&mut *conn).await?;
     let mut starts = Vec::with_capacity(waiting.len());
     let mut seeds = BTreeSet::new();

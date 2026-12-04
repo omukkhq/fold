@@ -6856,12 +6856,42 @@ export interface components {
              * @description UTC milliseconds.
              */
             updated_at: number;
+            waits_for: components["schemas"]["TaskWaitsFor"] | null;
             /**
              * @description The live task workspace.
              * @example ws-9
              */
             workspace: string | null;
             workspace_info: components["schemas"]["TaskWorkspaceInfo"] | null;
+        };
+        /**
+         * @description What a task waits for. The first kind that applies wins, in this order: `hold`, `dependency`, `queue_position`, `permission_question`, `ask`, `worker_parked`, `human_mark`, `main_approval`, `review_turn`, `integration`.
+         * @enum {string}
+         */
+        TaskWaitKind: "hold" | "dependency" | "queue_position" | "permission_question" | "ask" | "worker_parked" | "human_mark" | "main_approval" | "review_turn" | "integration";
+        /** @description What a task waits for, since when and who acts next. */
+        TaskWaitsFor: {
+            /**
+             * @description The public id of what the task waits for: a task, a permission question, a message, a worker or a proposal.
+             * @example T-12
+             */
+            item: string;
+            kind: components["schemas"]["TaskWaitKind"];
+            /**
+             * @description Who acts next: a worker name, `human:<name>`, `humans` or `fold`.
+             * @example humans
+             */
+            next: string;
+            /**
+             * Format: int32
+             * @description The place in the worker start queue, or in the integration queue or its lane, 1 first; null for the other kinds and for a resume fold owes.
+             */
+            position: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            since: number;
         };
         /** @description One worker's turns for the task. */
         TaskWorkerCost: {
