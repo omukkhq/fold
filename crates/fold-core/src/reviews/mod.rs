@@ -1,7 +1,9 @@
 use crate::actor::AgentActor;
 use crate::agents::{AgentName, HumanName};
 use crate::events::EventActor;
+use crate::ids::RevisionId;
 use crate::tasks::define_names;
+use crate::workspaces::agent_changes::at_or_below;
 
 pub mod batches;
 pub mod checks;
@@ -181,6 +183,46 @@ pub fn human_approval_standing(
             && matches!(&review.approver, Approver::Human(human) if mark.accepts(human))
             && withdrawn.is_none_or(|seq| review.seq > seq)
     })
+}
+
+/// Whether a new version only resolves the integration conflict fold recorded for the version it came from, so a human approval of that version stands on it (see [`kept_human_approval`]). `from_base` is the base of the version it came from and `base` its own: the base must have moved to a newer main, so a version on the same base, whose change can only be new work, never qualifies. `conflict_files` are the paths of the recorded conflict; with none, nothing was in conflict and the version does not qualify. `changed` are the paths of the change since the version it came from, carried onto the new base with the three-way merge so that what main gained stays out of it, each renamed file under its old and its new path, together with the paths where that carry conflicted: a carried conflict keeps the side of the version it came from, so a version that keeps that side drops main's change there without the path showing in the change. Every changed path must be a conflict file or lie below one, because a conflict on a folder covers its files: any other path is new work that a human has not seen.
+pub fn conflict_only(
+    from_base: RevisionId,
+    base: RevisionId,
+    conflict_files: &[&str],
+    changed: &[&str],
+) -> bool {
+    base > from_base
+        && !conflict_files.is_empty()
+        && changed.iter().all(|path| {
+            conflict_files
+                .iter()
+                .any(|file| at_or_below(path.as_bytes(), file.as_bytes()))
+        })
+}
+
+/// One version of a proposal as [`kept_human_approval`] reads it: its own reviews, and whether it is [`conflict_only`] against the version before it.
+#[derive(Debug, Clone, Copy)]
+pub struct VersionReviews<'a> {
+    pub reviews: &'a [ReviewFact],
+    pub conflict_only: bool,
+}
+
+/// Whether a human approval of an earlier version stands on the last of `versions`, which run oldest first and end with the version the gate reads. A conflict fix carries only main's changes and the merge of the conflict files, so a human who approved the work does not approve it again for each conflict, as a proposal that conflicts several times would ask; the approval carries through a run of conflict-only versions and stops at the first version that is not one. A `request_changes` on a version of the run withdraws it, as it withdraws an approval of that version. This answers only the human review gate: the kept approval is no approval of the version itself, so [`counted_approval`] still needs an agent that decides reviews to approve the conflict fix, and agent approvals never carry this way. Without a mark there is no human approval to keep.
+pub fn kept_human_approval(mark: Option<&HumanReviewMark>, versions: &[VersionReviews]) -> bool {
+    if mark.is_none() {
+        return false;
+    }
+    let Some((last, earlier)) = versions.split_last() else {
+        return false;
+    };
+    let carries = |version: &VersionReviews| {
+        version.conflict_only && last_request_changes(version.reviews).is_none()
+    };
+    let source_stood = earlier.iter().fold(false, |stood, version| {
+        human_approval_standing(mark, version.reviews, None) || (stood && carries(version))
+    });
+    source_stood && carries(last)
 }
 
 /// The agent whose approval of the version stands: the latest approval by an agent after the last `request_changes`, or `None` when no agent's approval stands. Pass the reviews of one version only.
@@ -632,6 +674,238 @@ mod tests {
             Some(&ana)
         ));
         assert!(human_approval_standing(Some(&mark(None)), &[], Some(&ana)));
+    }
+
+    fn revision(number: u32) -> RevisionId {
+        RevisionId::from_number(number).unwrap()
+    }
+
+    #[test]
+    fn a_version_that_merges_only_the_conflict_files_onto_a_newer_main_is_conflict_only() {
+        let conflict = ["src/lib.rs", "web/app"];
+        let (old, new) = (revision(7), revision(9));
+        assert!(conflict_only(old, new, &conflict, &["src/lib.rs"]));
+        assert!(conflict_only(
+            old,
+            new,
+            &conflict,
+            &["src/lib.rs", "web/app", "web/app/main.ts"]
+        ));
+        assert!(conflict_only(old, new, &conflict, &[]));
+    }
+
+    #[test]
+    fn a_change_outside_the_conflict_files_is_not_conflict_only() {
+        let conflict = ["src/lib.rs", "web/app"];
+        let (old, new) = (revision(7), revision(9));
+        assert!(!conflict_only(
+            old,
+            new,
+            &conflict,
+            &["src/lib.rs", "src/main.rs"]
+        ));
+        // A sibling that shares a prefix is not below the conflict folder.
+        assert!(!conflict_only(old, new, &conflict, &["web/application.ts"]));
+        assert!(!conflict_only(old, new, &conflict, &["web"]));
+    }
+
+    #[test]
+    fn a_version_whose_base_did_not_move_to_a_newer_main_is_not_conflict_only() {
+        let conflict = ["src/lib.rs"];
+        let changed = ["src/lib.rs"];
+        assert!(!conflict_only(
+            revision(7),
+            revision(7),
+            &conflict,
+            &changed
+        ));
+        assert!(!conflict_only(
+            revision(9),
+            revision(7),
+            &conflict,
+            &changed
+        ));
+    }
+
+    #[test]
+    fn a_version_without_a_recorded_conflict_is_not_conflict_only() {
+        assert!(!conflict_only(revision(7), revision(9), &[], &[]));
+        assert!(!conflict_only(
+            revision(7),
+            revision(9),
+            &[],
+            &["src/lib.rs"]
+        ));
+    }
+
+    fn version(reviews: &[ReviewFact], conflict_only: bool) -> VersionReviews<'_> {
+        VersionReviews {
+            reviews,
+            conflict_only,
+        }
+    }
+
+    #[test]
+    fn a_conflict_only_version_keeps_the_human_approval_of_its_source() {
+        let any = mark(None);
+        let approved = [
+            by_decider(Verdict::Approve, 1),
+            by_human(Verdict::Approve, "ana", 2),
+        ];
+        let fixed = [by_decider(Verdict::Approve, 3)];
+        let versions = [version(&approved, false), version(&fixed, true)];
+        assert!(kept_human_approval(Some(&any), &versions));
+        assert!(kept_human_approval(
+            Some(&any),
+            &[version(&approved, false), version(&[], true)]
+        ));
+    }
+
+    #[test]
+    fn a_version_that_is_not_conflict_only_starts_without_the_human_approval() {
+        let any = mark(None);
+        let approved = [by_human(Verdict::Approve, "ana", 1)];
+        let versions = [version(&approved, false), version(&[], false)];
+        assert!(!kept_human_approval(Some(&any), &versions));
+        assert!(!human_approval_standing(
+            Some(&any),
+            versions[1].reviews,
+            None
+        ));
+    }
+
+    #[test]
+    fn only_a_standing_approval_that_the_mark_accepts_is_kept() {
+        let named = mark(Some("tanim"));
+        let by_ana = [by_human(Verdict::Approve, "ana", 1)];
+        assert!(!kept_human_approval(
+            Some(&named),
+            &[version(&by_ana, false), version(&[], true)]
+        ));
+        let withdrawn = [
+            by_human(Verdict::Approve, "tanim", 1),
+            fact(Verdict::RequestChanges, 2),
+        ];
+        assert!(!kept_human_approval(
+            Some(&named),
+            &[version(&withdrawn, false), version(&[], true)]
+        ));
+        let agents_only = [by_decider(Verdict::Approve, 1)];
+        assert!(!kept_human_approval(
+            Some(&named),
+            &[version(&agents_only, false), version(&[], true)]
+        ));
+    }
+
+    #[test]
+    fn a_request_changes_on_the_conflict_fix_withdraws_the_kept_approval() {
+        let any = mark(None);
+        let approved = [by_human(Verdict::Approve, "ana", 1)];
+        let requested = [fact(Verdict::RequestChanges, 2)];
+        let versions = [version(&approved, false), version(&requested, true)];
+        assert!(!kept_human_approval(Some(&any), &versions));
+        let commented = [fact(Verdict::Comment, 2)];
+        assert!(kept_human_approval(
+            Some(&any),
+            &[version(&approved, false), version(&commented, true)]
+        ));
+    }
+
+    #[test]
+    fn the_human_approval_carries_through_a_run_of_conflict_fixes_only() {
+        let any = mark(None);
+        let approved = [by_human(Verdict::Approve, "ana", 1)];
+        let chain = [
+            version(&approved, false),
+            version(&[], true),
+            version(&[], true),
+            version(&[], true),
+        ];
+        assert!(kept_human_approval(Some(&any), &chain));
+        let broken = [
+            version(&approved, false),
+            version(&[], false),
+            version(&[], true),
+        ];
+        assert!(!kept_human_approval(Some(&any), &broken));
+        let requested = [fact(Verdict::RequestChanges, 2)];
+        let withdrawn_midway = [
+            version(&approved, false),
+            version(&requested, true),
+            version(&[], true),
+        ];
+        assert!(!kept_human_approval(Some(&any), &withdrawn_midway));
+        let approved_again = [by_human(Verdict::Approve, "ana", 3)];
+        let after_new_work = [
+            version(&approved, false),
+            version(&approved_again, false),
+            version(&[], true),
+        ];
+        assert!(kept_human_approval(Some(&any), &after_new_work));
+    }
+
+    #[test]
+    fn nothing_is_kept_without_a_mark_or_an_earlier_version() {
+        let approved = [by_human(Verdict::Approve, "ana", 1)];
+        let versions = [version(&approved, false), version(&[], true)];
+        assert!(!kept_human_approval(None, &versions));
+        assert!(!kept_human_approval(Some(&mark(None)), &[]));
+        assert!(!kept_human_approval(
+            Some(&mark(None)),
+            &[version(&approved, true)]
+        ));
+    }
+
+    /// The kept human approval answers the human review gate only: the conflict fix still needs its own agent approval to integrate.
+    #[test]
+    fn agent_approvals_are_not_kept_with_the_human_approval() {
+        let author = AgentName::parse("backend").unwrap();
+        let any = mark(None);
+        let approved = [
+            by_decider(Verdict::Approve, 1),
+            by_human(Verdict::Approve, "ana", 2),
+        ];
+        let versions = [version(&approved, false), version(&[], true)];
+        assert!(kept_human_approval(Some(&any), &versions));
+        assert!(!counted_approval(versions[1].reviews, &author));
+        assert!(!deciding_approval(versions[1].reviews, &author));
+        assert_eq!(standing_agent_approval(versions[1].reviews), None);
+        let reviewed = [by_decider(Verdict::Approve, 3)];
+        assert!(counted_approval(&reviewed, &author));
+    }
+
+    mod conflict_only_properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn path() -> impl Strategy<Value = String> {
+            proptest::collection::vec(prop::sample::select(vec!["a", "b", "ab"]), 1..4)
+                .prop_map(|parts| parts.join("/"))
+        }
+
+        proptest! {
+            #[test]
+            fn every_changed_path_must_be_at_or_below_a_conflict_file(
+                conflict in proptest::collection::vec(path(), 1..4),
+                changed in proptest::collection::vec(path(), 0..6),
+                from_base in 0u32..5,
+                moved in 1u32..5,
+            ) {
+                let conflict: Vec<&str> = conflict.iter().map(String::as_str).collect();
+                let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
+                let covered = |path: &str| {
+                    conflict.iter().any(|file| {
+                        path == *file || path.starts_with(&format!("{file}/"))
+                    })
+                };
+                let (old, new) = (revision(from_base), revision(from_base + moved));
+                prop_assert_eq!(
+                    conflict_only(old, new, &conflict, &changed),
+                    changed.iter().all(|path| covered(path))
+                );
+                prop_assert!(!conflict_only(old, old, &conflict, &changed));
+            }
+        }
     }
 
     #[test]

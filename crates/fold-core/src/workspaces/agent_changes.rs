@@ -88,7 +88,7 @@ pub fn settled_by_follow<'a>(
 }
 
 /// Whether `path` is `ancestor` or a path below it.
-fn at_or_below(path: &[u8], ancestor: &[u8]) -> bool {
+pub(crate) fn at_or_below(path: &[u8], ancestor: &[u8]) -> bool {
     path.strip_prefix(ancestor)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
 }

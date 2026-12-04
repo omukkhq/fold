@@ -110,7 +110,7 @@ pub fn can_clear_human_review(
 
 /// A human changes a proposal only in a human review: on a task with the human review mark, the human that the mark names, or any human when it names none, may edit a version or send a human edit for review again. Everywhere else the change goes back to the author with `request_changes`, and an agent or the system never edits. It returns the admitted human, who becomes the new version's author.
 ///
-/// The version a human edit makes keeps the agent approvals of the version it was made from. This is the one exception to the rule that a new version starts without approvals: the human looked at the change while making it. No human approval is kept, so a human approves the edited version again and an edit never integrates on a human's earlier approval. Sending the edit for review again withdraws the kept approvals and gives the turn to the reviewers.
+/// The version a human edit makes keeps the agent approvals of the version it was made from. This is the one exception to the rule that a new version starts without agent approvals: the human looked at the change while making it. A conflict-only version keeps the human approval instead ([`kept_human_approval`](crate::reviews::kept_human_approval)). A human edit keeps no human approval, so a human approves the edited version again and an edit never integrates on a human's earlier approval. Sending the edit for review again withdraws the kept approvals and gives the turn to the reviewers.
 pub fn can_edit_as_human<'a>(
     actor: &'a Actor,
     mark: Option<&HumanReviewMark>,
