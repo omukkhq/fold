@@ -6858,6 +6858,10 @@ export interface components {
             can_clear_hold: boolean;
             /** @description Whether the human who made the request may mark this human task Done: false without a named human, for any other kind and for a Done or archived task. The daemon refuses it while a prerequisite is not Done. */
             can_mark_done: boolean;
+            /** @description Whether the human who made the request may reopen the task: false without a named human, for any other kind than a human task, for an open or archived one and for a linked checklist child of a Done task. */
+            can_reopen: boolean;
+            /** @description Whether the human who made the request may send the task back to To-do: false without a named human, without an implementation claim, for a Done or archived task and while its report waits for a lead check. */
+            can_send_back: boolean;
             /** @description Whether the human who made the request may put the task on hold or change the hold reason: false without a named human, and false once an agent has started the task (a claim, a task workspace or an open proposal) or it is past Todo. */
             can_set_hold: boolean;
             /** @description Of the live workspace, or of the latest one when none is live; newest first. */

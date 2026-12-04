@@ -110,6 +110,8 @@ export function taskView(
     can_set_hold: false,
     can_clear_hold: false,
     can_mark_done: false,
+    can_send_back: false,
+    can_reopen: false,
     ...over,
   };
 }

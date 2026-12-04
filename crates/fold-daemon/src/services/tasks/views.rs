@@ -26,9 +26,10 @@ use fold_store::{SqliteConnection, StoreError, agents, events};
 pub use fold_store::tasks::{ChecklistCounts, TaskRef};
 
 use super::attention::{AttentionItem, attention, attention_in, stalled_tasks};
+use super::reopen::items_a_reopen_unticks;
 use super::{
     ChecklistItemView, ClaimView, HumanReviewMark, LabelView, REPORT_LIMIT, ReportView, TaskError,
-    TaskService, TaskView, area_labels, label_view, task_not_found, view,
+    TaskService, TaskView, area_labels, claim_to_send_back, label_view, task_not_found, view,
 };
 use crate::live::LiveCheckRun;
 use crate::services::agents::named_area;
@@ -209,6 +210,10 @@ pub struct TaskDetail {
     pub history: Vec<Event>,
     /// The task can be put on hold or get a new hold reason now: it is not archived and no agent has started it (`policy::can_hold_task`). Who may set it is decided by the command.
     pub hold_allowed: bool,
+    /// The checks of a send-back to To-do on the task's state pass now. Who may send it back is decided by the command.
+    pub send_back_allowed: bool,
+    /// The checks of a reopen on the task's state pass now. Who may reopen it is decided by the command.
+    pub reopen_allowed: bool,
 }
 
 /// The task graph as `graph` reads it.
@@ -291,6 +296,15 @@ pub struct Board {
 
 fn standing(summary: &ProposalSummary) -> ProposalStanding {
     ProposalStanding::of(summary.integrated, summary.conflicted, summary.verdict)
+}
+
+/// Whether the checks of a command pass now: a refusal is a no, and a failed read stays an error.
+fn passes<T>(check: Result<T, TaskError>) -> Result<bool, TaskError> {
+    match check {
+        Ok(_) => Ok(true),
+        Err(TaskError::Fold(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn counts_of(items: &[checklists::ItemRow]) -> ChecklistCounts {
@@ -380,6 +394,8 @@ impl TaskService {
                 open_proposal: reviews::open_for_task(&mut *tx, id).await?.is_some(),
             })
             .is_ok();
+        let send_back_allowed = passes(claim_to_send_back(&mut tx, id).await)?;
+        let reopen_allowed = passes(items_a_reopen_unticks(&mut tx, id).await)?;
         let summary = reviews::proposal_summaries(&mut tx, Some(id)).await?.pop();
         let integration = summary.as_ref().and_then(|summary| {
             summary.integration.as_ref().map(|record| TaskIntegration {
@@ -526,6 +542,8 @@ impl TaskService {
             reports,
             history,
             hold_allowed,
+            send_back_allowed,
+            reopen_allowed,
         })
     }
 

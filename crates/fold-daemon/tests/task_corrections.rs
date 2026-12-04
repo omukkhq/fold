@@ -1,8 +1,13 @@
 #![cfg(test)]
 
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
 use fold_core::{HumanName, WorkerState, codes};
+use fold_daemon::http::host::CLIENT_HEADER;
+use fold_daemon::http::socket_router;
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 use crate::common::acceptance::{HUMAN, Harness, SLUG, StoredEvent, assert_in_order};
 use crate::common::invariants::assert_consistent;
@@ -25,6 +30,60 @@ async fn http_post(harness: &Harness, path: &str) -> (StatusCode, Value) {
         )
         .await
 }
+
+/// The task view of `id` as the human [`HUMAN`] reads it.
+async fn view_of(harness: &Harness, id: &str) -> Value {
+    let (status, view) = harness
+        .http(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/tasks/{id}"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    view
+}
+
+/// A request over the socket that names no human.
+async fn unnamed(harness: &Harness, method: Method, path: &str) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .header(CLIENT_HEADER, "test")
+        .method(method)
+        .uri(format!("/api/v1/projects/{SLUG}/{path}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = socket_router(harness.state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// The view of `id` says `false` for `field`, and in the same state `route` refuses with `code` and `reason`.
+async fn assert_not_offered(
+    harness: &Harness,
+    id: &str,
+    (field, route): (&str, &str),
+    (status, code): (StatusCode, &str),
+    reason: Option<&str>,
+) {
+    let view = view_of(harness, id).await;
+    assert_eq!(view[field], false, "{view}");
+    let (answered, refused) = http_post(harness, &format!("tasks/{id}/{route}")).await;
+    assert_eq!(answered, status, "{refused}");
+    assert_eq!(refused["error"]["code"], code, "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"].as_str(),
+        reason,
+        "{refused}"
+    );
+}
+
+const SEND_BACK: (&str, &str) = ("can_send_back", "back-to-todo");
+const REOPEN: (&str, &str) = ("can_reopen", "reopen");
 
 async fn task(harness: &Harness, id: &str) -> Value {
     harness.call(MAIN, "get_task", json!({"id": id})).await
@@ -323,6 +382,14 @@ async fn a_human_child_of_a_done_parent_does_not_reopen_and_nothing_changes() {
     assert_eq!(status, StatusCode::OK);
     let parent = task(&harness, "T-3").await;
     assert_eq!(parent["status"], "done", "the container rule completes it");
+    assert_not_offered(
+        &harness,
+        "T-1",
+        REOPEN,
+        (StatusCode::CONFLICT, codes::TASK_CLOSED),
+        Some("done_parent"),
+    )
+    .await;
     let before = harness.events().await.len();
 
     let refused = harness
@@ -382,6 +449,8 @@ async fn a_reopen_unticks_the_linked_item_of_an_open_parent() {
         json!({"done": 1, "total": 2}),
         "{ticked}"
     );
+    let child = view_of(&harness, "T-1").await;
+    assert_eq!(child["can_reopen"], true, "{child}");
 
     let (status, reopened) = http_post(&harness, "tasks/T-1/reopen").await;
     assert_eq!(status, StatusCode::OK, "{reopened}");
@@ -398,6 +467,109 @@ async fn a_reopen_unticks_the_linked_item_of_an_open_parent() {
     assert_eq!(unticked.task.as_deref(), Some("T-3"));
     assert_eq!(unticked.data["item"], linked["item"]);
     assert_eq!(unticked.data["fields"], json!(["done"]));
+    assert_consistent(&harness.project).await;
+}
+
+#[tokio::test]
+async fn a_task_view_offers_a_send_back_only_when_the_route_takes_it() {
+    let fake = FakeClaude::new("result");
+    let (harness, _work) =
+        proposed_by_a_task_worker(&fake, &[("page.html", "<p>page</p>\n")]).await;
+
+    let claimed = view_of(&harness, "T-1").await;
+    assert_eq!(claimed["can_send_back"], true, "{claimed}");
+    assert_not_offered(
+        &harness,
+        "T-1",
+        REOPEN,
+        (StatusCode::CONFLICT, codes::TASK_KIND_MISMATCH),
+        None,
+    )
+    .await;
+    let (status, view) = unnamed(&harness, Method::GET, "tasks/T-1").await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["can_send_back"], false, "{view}");
+    let (status, refused) = unnamed(&harness, Method::POST, "tasks/T-1/back-to-todo").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
+    assert_eq!(refused["error"]["code"], codes::HUMAN_NAME_REQUIRED);
+
+    let (status, sent) = http_post(&harness, "tasks/T-1/back-to-todo").await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["can_send_back"], false, "{sent}");
+    assert_not_offered(
+        &harness,
+        "T-1",
+        SEND_BACK,
+        (StatusCode::NOT_FOUND, codes::NOT_CLAIMED),
+        None,
+    )
+    .await;
+
+    harness
+        .call(MAIN, "archive_task", json!({"id": "T-1"}))
+        .await;
+    assert_not_offered(
+        &harness,
+        "T-1",
+        SEND_BACK,
+        (StatusCode::CONFLICT, codes::TASK_CLOSED),
+        Some("archived"),
+    )
+    .await;
+    assert_consistent(&harness.project).await;
+}
+
+#[tokio::test]
+async fn a_task_view_offers_a_reopen_only_when_the_route_takes_it() {
+    let fake = FakeClaude::new("result");
+    let harness = with_a_human_task(&fake).await;
+
+    assert_not_offered(
+        &harness,
+        "T-1",
+        REOPEN,
+        (StatusCode::CONFLICT, codes::TASK_NOT_DONE),
+        None,
+    )
+    .await;
+    assert_not_offered(
+        &harness,
+        "T-2",
+        REOPEN,
+        (StatusCode::CONFLICT, codes::TASK_KIND_MISMATCH),
+        None,
+    )
+    .await;
+
+    let (status, done) = http_post(&harness, "tasks/T-1/complete").await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["can_reopen"], true, "{done}");
+    assert_not_offered(
+        &harness,
+        "T-1",
+        SEND_BACK,
+        (StatusCode::CONFLICT, codes::TASK_CLOSED),
+        Some("done"),
+    )
+    .await;
+    let (status, view) = unnamed(&harness, Method::GET, "tasks/T-1").await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["can_reopen"], false, "{view}");
+    let (status, refused) = unnamed(&harness, Method::POST, "tasks/T-1/reopen").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
+    assert_eq!(refused["error"]["code"], codes::HUMAN_NAME_REQUIRED);
+
+    harness
+        .call(MAIN, "archive_task", json!({"id": "T-1"}))
+        .await;
+    assert_not_offered(
+        &harness,
+        "T-1",
+        REOPEN,
+        (StatusCode::CONFLICT, codes::TASK_CLOSED),
+        Some("archived"),
+    )
+    .await;
     assert_consistent(&harness.project).await;
 }
 
@@ -429,6 +601,13 @@ async fn back_to_todo_stops_a_running_task_worker() {
 async fn a_task_whose_report_waits_for_a_lead_check_is_not_sent_back() {
     let fake = FakeClaude::new("result");
     let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    fold_daemon::services::projects::ensure_human(
+        harness.project.registry(),
+        harness.project.clock(),
+        &HumanName::parse(HUMAN).unwrap(),
+    )
+    .await
+    .unwrap();
     harness.make_main(MAIN).await;
     harness
         .call(MAIN, "create_label", json!({"name": "ui", "color": "sage"}))
@@ -481,6 +660,14 @@ async fn a_task_whose_report_waits_for_a_lead_check_is_not_sent_back() {
         refused["hint"].as_str().unwrap().contains("send_back_task"),
         "{refused}"
     );
+    assert_not_offered(
+        &harness,
+        "T-1",
+        SEND_BACK,
+        (StatusCode::BAD_REQUEST, codes::INVALID_REQUEST),
+        Some("reported"),
+    )
+    .await;
     let view = task(&harness, "T-1").await;
     assert_eq!(view["status"], "review", "{view}");
     assert_eq!(view["claim"]["holder"], TASK_WORKER, "{view}");

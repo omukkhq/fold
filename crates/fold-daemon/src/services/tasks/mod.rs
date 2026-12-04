@@ -45,8 +45,8 @@ pub use checklists::{
 };
 pub(crate) use claims::append_renewed;
 pub(crate) use claims::{
-    Assign, already_claimed, assign_in_tx, check_claim_right, claim_in_tx, closed_refusal,
-    holder_has_ended, worker_row,
+    Assign, already_claimed, assign_in_tx, check_claim_right, claim_in_tx, claim_to_send_back,
+    closed_refusal, holder_has_ended, worker_row,
 };
 pub use claims::{ClaimView, Claimed, renew_leases};
 pub use decisions::{DecisionFilter, TaskDecision};

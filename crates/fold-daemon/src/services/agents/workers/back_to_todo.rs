@@ -3,11 +3,10 @@ use fold_core::policy::{self, UserWords};
 use fold_core::roles::Role;
 use fold_core::{
     Actor, AgentName, FoldError, NewEvent, ProposalId, TaskId, TaskStatus, Timestamp, WorkerName,
-    WorkspaceId, codes,
+    WorkspaceId,
 };
-use fold_store::tasks::claims::{self, ClaimRow, ReleaseReason};
-use fold_store::tasks::reports;
-use fold_store::{SqliteConnection, StoreError, WriteTx, agents, reviews, tasks, workspaces};
+use fold_store::tasks::claims::{self, ReleaseReason};
+use fold_store::{StoreError, WriteTx, agents, reviews, tasks, workspaces};
 use serde_json::json;
 
 use super::super::{AgentError, AgentService};
@@ -15,7 +14,7 @@ use super::starter_of;
 use crate::services::events::EventBuffer;
 use crate::services::reviews::checks::CancelTarget;
 use crate::services::reviews::{Retirement, retire_proposal};
-use crate::services::tasks::{closed_refusal, recompute, task_not_found};
+use crate::services::tasks::{claim_to_send_back, recompute, task_not_found};
 use crate::services::workspaces::abandon_live_in_tx;
 
 /// The reason the proposal close and the workspace abandon of a send-back carry.
@@ -60,7 +59,7 @@ impl AgentService {
                 .acquire()
                 .await
                 .map_err(StoreError::from)?;
-            let holder = claimed_task(&mut conn, task).await?;
+            let holder = claim_to_send_back(&mut conn, task).await?;
             agents::find_worker_process(&mut conn, &holder.worker.agent()).await?
         };
         let stopped = match process {
@@ -110,33 +109,6 @@ impl AgentService {
     }
 }
 
-/// The unreleased implementation claim of an open task, or the refusal of a send-back: `task_not_found`, `task_closed` for a Done or archived task, `invalid_request` with `details.reason` `reported` for a task whose report waits for a lead check, which the open report would keep in Review, and `not_claimed` for a task nobody holds.
-async fn claimed_task(conn: &mut SqliteConnection, task: TaskId) -> Result<ClaimRow, AgentError> {
-    let row = tasks::fetch(&mut *conn, task)
-        .await?
-        .ok_or_else(|| task_not_found(task))?;
-    if let Some(refusal) = closed_refusal(&row) {
-        return Err(refusal.into());
-    }
-    if reports::open_for_task(&mut *conn, task).await?.is_some() {
-        return Err(FoldError::new(
-            codes::INVALID_REQUEST,
-            format!("{task} has a report that waits for a lead check"),
-        )
-        .with_details([("reason", json!("reported")), ("task", json!(task))])
-        .with_hint("check the report first: complete_task, or send_back_task with a note")
-        .into());
-    }
-    claims::unreleased_for_task(&mut *conn, task)
-        .await?
-        .ok_or_else(|| {
-            FoldError::new(codes::NOT_CLAIMED, format!("{task} has no claim to send back"))
-                .with_details([("task", json!(task))])
-                .with_hint("nobody works on the task, so it is in To-do or Backlog already; call get_task to read its status")
-                .into()
-        })
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "the transaction of one command, with the inputs its earlier steps produced"
@@ -153,7 +125,7 @@ async fn send_back_in_tx(
 ) -> Result<Step, AgentError> {
     let starter = starter_of(tx, actor).await?;
     policy::can_return_task_to_todo(&starter, words).map_err(FoldError::from)?;
-    let claim = claimed_task(tx.conn(), task).await?;
+    let claim = claim_to_send_back(tx.conn(), task).await?;
     let live = workspaces::live_task_workspace(tx.conn(), task)
         .await?
         .map(|live| live.id);

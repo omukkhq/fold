@@ -659,6 +659,10 @@ pub struct TaskView {
     pub can_clear_hold: bool,
     /// Whether the human who made the request may mark this human task Done: false without a named human, for any other kind and for a Done or archived task. The daemon refuses it while a prerequisite is not Done.
     pub can_mark_done: bool,
+    /// Whether the human who made the request may send the task back to To-do: false without a named human, without an implementation claim, for a Done or archived task and while its report waits for a lead check.
+    pub can_send_back: bool,
+    /// Whether the human who made the request may reopen the task: false without a named human, for any other kind than a human task, for an open or archived one and for a linked checklist child of a Done task.
+    pub can_reopen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -888,6 +892,8 @@ fn task_view(
     view.can_set_hold = rights.set_hold;
     view.can_clear_hold = rights.clear_hold;
     view.can_mark_done = rights.mark_done;
+    view.can_send_back = rights.send_back;
+    view.can_reopen = rights.reopen;
     view
 }
 
@@ -1044,6 +1050,8 @@ impl From<service::TaskDetail> for TaskView {
             can_set_hold: false,
             can_clear_hold: false,
             can_mark_done: false,
+            can_send_back: false,
+            can_reopen: false,
         }
     }
 }
