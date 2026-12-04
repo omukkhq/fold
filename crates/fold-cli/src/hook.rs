@@ -9,19 +9,20 @@ use fold_cli::daemon_client::{self, ClientConfig, ClientError, DaemonClient};
 use fold_cli::main_reload::{self, Current, Loaded, Turn, prompt_turn};
 use fold_core::layout::{SHELL_TOOLS, START_DIR_ENV};
 use fold_core::roles::{HandoffAt, MAIN_HANDOFF_NOTE, Role, handoff_due};
-use fold_core::{AgentName, ProjectConfig, ProjectPaths, codes};
+use fold_core::{AgentName, ProjectConfig, ProjectPaths, Timestamp, codes};
 use hyper::Method;
 use serde_json::{Value, json};
 
 use crate::context_window::{WindowSources, session_window};
 use crate::init::project_root_at_or_above;
+use crate::mcp::{MESSAGING_SOCKET_ENV, MESSAGING_TOKEN_ENV};
 use crate::serve::{self, Dirs};
 use crate::shared_project::{self, SharedError, SharedProject};
 use crate::{claude, output};
 
 /// How long `fld hook session-start` waits for a daemon it starts.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long either hook waits for the daemon's answer, and `fld hook stop` for the socket.
+/// How long a hook waits for the daemon's answer, and every hook but `session-start` for the socket.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 /// Claude Code's hook input is a small JSON object; anything longer is refused unread.
 const MAX_INPUT: u64 = 1 << 20;
@@ -42,8 +43,8 @@ enum HookCommand {
     Stop(HookOptions),
     /// Claude Code PreToolUse hook for the file tools: refuse an edit of the project folder outside the workspaces in .fold/ws/, and an edit of a review checkout other than the session's own; for a worker in its start folder, also a shell command that would run in the project folder outside the workspaces
     PreToolUse(HookOptions),
-    /// Claude Code UserPromptSubmit hook of the main agent's session that fld claude starts: repeat the reload note at each turn until the session loads its skill after an update
-    UserPromptSubmit,
+    /// Claude Code UserPromptSubmit hook of the main agent's session that fld claude starts: refuse a prompt in a window that lost the main role to a newer main session, and repeat the reload note at each turn until the session loads its skill after an update
+    UserPromptSubmit(HookOptions),
     /// Claude Code PostToolUse hook of the main agent's session for the Skill tool: record that the session loaded its skill
     PostToolUse,
 }
@@ -55,7 +56,7 @@ struct HookOptions {
     socket: Option<PathBuf>,
 }
 
-/// A hook never fails the session: every failure writes one line naming its code to stderr and nothing to stdout, and the exit code stays 0.
+/// A hook never fails the session: every failure writes one line naming its code to stderr, and the exit code stays 0. A failed hook writes nothing to stdout, except that the prompt hook still gives its notes when only the question about the main role failed.
 pub fn run(args: &HookArgs, out: &mut impl Write) {
     let Some(agent) = std::env::var_os(claude_files::AGENT_ENV)
         .filter(|name| !name.is_empty())
@@ -68,27 +69,30 @@ pub fn run(args: &HookArgs, out: &mut impl Write) {
         HookCommand::SessionStart(options) => ("session-start", session_start(options, &agent)),
         HookCommand::Stop(options) => ("stop", stop(options, &agent, &mut carried)),
         HookCommand::PreToolUse(options) => ("pre-tool-use", pre_tool_use(options, &agent)),
-        HookCommand::UserPromptSubmit => ("user-prompt-submit", user_prompt_submit(&agent)),
+        HookCommand::UserPromptSubmit(options) => {
+            (PROMPT_HOOK, user_prompt_submit(options, &agent))
+        }
         HookCommand::PostToolUse => ("post-tool-use", post_tool_use(&agent)),
-    };
-    let failed = |code: String| {
-        output::line(
-            &mut io::stderr().lock(),
-            &format!("fld hook {name}: {code}"),
-        )
     };
     let written = match outcome {
         Ok(Some(answer)) => output::line(out, &answer.to_string()).and_then(|()| out.flush()),
         Ok(None) => Ok(()),
-        Err(code) => failed(code),
+        Err(code) => report_failure(name, &code),
     };
     // Claude Code may close the pipe first; the session goes on either way.
     if written.is_ok()
         && let Some(carried) = carried
         && let Err(code) = carried.delivered()
     {
-        let _ = failed(code);
+        let _ = report_failure(name, &code);
     }
+}
+
+fn report_failure(hook: &str, code: &str) -> io::Result<()> {
+    output::line(
+        &mut io::stderr().lock(),
+        &format!("fld hook {hook}: {code}"),
+    )
 }
 
 /// The messages a Stop hook's reason carried, which become delivered only once the reason is written for the session: a hook that gave up on a slow answer leaves them for the next wake.
@@ -157,10 +161,9 @@ fn session_answer(
     }
     follow_session(input, agent);
     let mut body = json!({"cwd": cwd, "agent": agent});
-    let messaging = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
     if let (Some(socket), Some(token)) = (
-        messaging("CLAUDE_CODE_MESSAGING_SOCKET"),
-        messaging("CLAUDE_CODE_MESSAGING_TOKEN"),
+        messaging(MESSAGING_SOCKET_ENV),
+        messaging(MESSAGING_TOKEN_ENV),
     ) {
         body["socket"] = json!(socket);
         body["token"] = json!(token);
@@ -168,6 +171,11 @@ fn session_answer(
     let answer = send(&body)?;
     let context = answer["context"].as_str().ok_or(codes::INTERNAL_ERROR)?;
     Ok(Some(session_context(context)))
+}
+
+/// The variable `name` of Claude Code's session inbox, when it is set and not empty.
+fn messaging(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 fn session_context(context: &str) -> Value {
@@ -328,12 +336,27 @@ impl MainSession {
     }
 }
 
-/// Runs only on this machine, without the daemon, so a turn never waits for it.
-fn user_prompt_submit(agent: &str) -> Result<Option<Value>, String> {
+/// The command name of the prompt hook in the lines it writes to stderr.
+const PROMPT_HOOK: &str = "user-prompt-submit";
+
+/// Blocks the prompt of a window that lost the main role, and records nothing for it, because after a resume that window and the new one share their session id and so their records. Every other turn gets its due notes. Only the question about the role needs the daemon, and a turn goes on when it gets no answer.
+fn user_prompt_submit(options: &HookOptions, agent: &str) -> Result<Option<Value>, String> {
     let input = input()?;
     let Some(main) = MainSession::of(&input, agent) else {
         return Ok(None);
     };
+    let inbox = messaging(MESSAGING_SOCKET_ENV);
+    let uid = shared_project::caller_uid();
+    match lost_role_block(&input, agent, uid, inbox.as_deref(), |body| {
+        let config = ClientConfig::running(socket(options, &Dirs::from_env())?);
+        exchange(config, ANSWER_TIMEOUT, "/api/v1/hooks/main-role", body)
+    }) {
+        Ok(Some(block)) => return Ok(Some(block)),
+        Ok(None) => {}
+        Err(code) => {
+            let _ = report_failure(PROMPT_HOOK, &code);
+        }
+    }
     let fingerprint = claude_files::role_fingerprint(Role::Main);
     let tools = fold_daemon::mcp::tool_schema_hashes();
     let current = Current {
@@ -359,6 +382,46 @@ fn user_prompt_submit(agent: &str) -> Result<Option<Value>, String> {
         reload.as_deref(),
         main.handoff_due(transcript, |name| std::env::var_os(name)),
     ))
+}
+
+/// The block decision for a prompt of the user `caller_uid` in the window whose Claude Code inbox socket is `inbox`, when a newer main session took the main role from that window. `None` when it did not, without an inbox, which alone tells the window from the new one, and in a project that another user owns; there and without an inbox `send` is never called. An error also means that fold does not know the window to be lost.
+fn lost_role_block(
+    input: &Value,
+    agent: &str,
+    caller_uid: u32,
+    inbox: Option<&str>,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<Option<Value>, String> {
+    let Some(inbox) = inbox else {
+        return Ok(None);
+    };
+    let cwd = cwd(input)?;
+    if other_owner(shared_project::locate_as(Path::new(&cwd), caller_uid)).is_some() {
+        return Ok(None);
+    }
+    let answer = send(&json!({
+        "cwd": cwd,
+        "agent": agent,
+        "socket": inbox,
+        "session_id": input["session_id"],
+    }))?;
+    match answer["lost"].as_bool() {
+        Some(false) => Ok(None),
+        Some(true) => {
+            let at = answer["lost_at"]
+                .as_i64()
+                .and_then(|millis| Timestamp::from_millis(millis).ok())
+                .ok_or(codes::INTERNAL_ERROR)?;
+            Ok(Some(json!({
+                "decision": "block",
+                "reason": format!(
+                    "This window lost the main role at {}; close it and continue in the new session",
+                    output::utc_clock_time(at)
+                ),
+            })))
+        }
+        None => Err(codes::INTERNAL_ERROR.to_owned()),
+    }
 }
 
 /// The prompt hook's answer: the reload note and the hand-off note that are due, in one additional context, or nothing.
@@ -1124,6 +1187,11 @@ mod tests {
             );
 
             assert_eq!(
+                lost_role_block(&input, "main", other, Some(INBOX), never_sent),
+                Ok(None)
+            );
+
+            assert_eq!(
                 checkout_answer(root, ".fold/ws/review-p-1", "main", other, never_sent).unwrap(),
                 Some(line.clone())
             );
@@ -1197,6 +1265,60 @@ mod tests {
             sent[2],
             json!({"cwd": cwd, "agent": "main", "workspace": ".fold/ws/review-p-1"})
         );
+    }
+
+    const INBOX: &str = "/run/claude/old-window.sock";
+
+    #[test]
+    fn a_prompt_is_blocked_only_when_the_daemon_says_its_window_lost_the_role() {
+        let (_dir, root) = owned_project(0o755);
+        let cwd = root.to_str().unwrap();
+        let input = json!({"cwd": cwd, "session_id": OLD_SESSION, "prompt": "go on"});
+        let lost_at = 1_792_775_503_162_i64;
+
+        let mut sent = None;
+        let block = lost_role_block(&input, "main", me(), Some(INBOX), |body| {
+            sent = Some(body.clone());
+            Ok(json!({"lost": true, "lost_at": lost_at}))
+        })
+        .unwrap();
+        assert_eq!(
+            block,
+            Some(json!({
+                "decision": "block",
+                "reason": "This window lost the main role at 17:11 UTC; close it and continue in the new session",
+            }))
+        );
+        assert_eq!(
+            sent,
+            Some(json!({"cwd": cwd, "agent": "main", "socket": INBOX, "session_id": OLD_SESSION}))
+        );
+
+        let kept = lost_role_block(&input, "main", me(), Some(INBOX), |_| {
+            Ok(json!({"lost": false, "lost_at": null}))
+        });
+        assert_eq!(kept, Ok(None));
+        assert_eq!(
+            lost_role_block(&input, "main", me(), None, never_sent),
+            Ok(None),
+            "no inbox, no question"
+        );
+        let down = lost_role_block(&input, "main", me(), Some(INBOX), |_| {
+            Err(codes::DAEMON_UNREACHABLE.to_owned())
+        });
+        assert_eq!(down, Err(codes::DAEMON_UNREACHABLE.to_owned()));
+        for answer in [
+            json!({}),
+            json!({"lost": true}),
+            json!({"lost": true, "lost_at": null}),
+            json!({"lost": true, "lost_at": i64::MAX}),
+        ] {
+            assert_eq!(
+                lost_role_block(&input, "main", me(), Some(INBOX), |_| Ok(answer.clone())),
+                Err(codes::INTERNAL_ERROR.to_owned()),
+                "{answer}"
+            );
+        }
     }
 
     #[test]

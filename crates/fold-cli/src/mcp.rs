@@ -80,9 +80,9 @@ pub fn run(args: &McpArgs) -> Result<(), McpError> {
     outcome
 }
 
-/// Claude Code sets these for its session-start hook; the adapter sends them too whenever Claude Code passed them to it, so a session reaches a restarted daemon even before its next start hook.
-const MESSAGING_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
-const MESSAGING_TOKEN_ENV: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
+/// Claude Code sets these for a session's hooks; the adapter sends them too whenever Claude Code passed them to it, so a session reaches a restarted daemon even before its next start hook.
+pub(crate) const MESSAGING_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
+pub(crate) const MESSAGING_TOKEN_ENV: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
 
 /// The session's inbox when both values are set and not empty.
 fn session_inbox(

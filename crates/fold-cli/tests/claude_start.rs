@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
@@ -370,7 +371,19 @@ async fn fld_claude_resumes_the_main_session_fld_started_last_and_fld_new_starts
 
 /// `fld hook <name>` of the agent `main` in the project root with `stdin`.
 async fn main_hook(host: &Host, name: &str, stdin: &serde_json::Value) -> Output {
-    let mut command = host.fold(&["hook", name], &host.root);
+    run_main_hook(host.fold(&["hook", name], &host.root), stdin).await
+}
+
+/// The prompt hook of the window whose Claude Code inbox is `inbox`, in a local zone six hours east of UTC, so a time in its answer shows its zone.
+async fn window_prompt(host: &Host, inbox: &Path, stdin: &serde_json::Value) -> Output {
+    let mut command = host.fold(&["hook", "user-prompt-submit"], &host.root);
+    command
+        .env("CLAUDE_CODE_MESSAGING_SOCKET", inbox)
+        .env("TZ", "XST-6");
+    run_main_hook(command, stdin).await
+}
+
+async fn run_main_hook(mut command: tokio::process::Command, stdin: &serde_json::Value) -> Output {
     command.env("FOLD_AGENT", "main");
     let mut child = command.spawn().unwrap();
     feed(&mut child, &stdin.to_string()).await;
@@ -858,6 +871,175 @@ async fn fld_claude_takes_over_a_live_main_session_and_keep_others_runs_both() {
         child.wait().await.unwrap();
     }
     old.cancel().await.ok();
+    guard.stop().await;
+}
+
+#[tokio::test]
+async fn the_prompt_hook_blocks_the_window_that_a_newer_main_session_took_over() {
+    let host = Host::new().await;
+    claude_user::add(&user_files(&host)).unwrap();
+    let first = fld_claude(&host, &[], &host.root).await;
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    let guard = DaemonGuard(daemons(&host.default_socket()));
+    let session = recorded(&host);
+
+    let old_inbox = host.dir.path().join("old.sock");
+    let new_inbox = host.dir.path().join("new.sock");
+    let _old_socket = UnixListener::bind(&old_inbox).unwrap();
+    let _new_socket = UnixListener::bind(&new_inbox).unwrap();
+    let window = |inbox: &Path| {
+        let mut command = session_adapter(&host, &first);
+        command
+            .env("CLAUDE_CODE_MESSAGING_SOCKET", inbox)
+            .env("CLAUDE_CODE_MESSAGING_TOKEN", "0123456789abcdef");
+        command
+    };
+    let (old, mut old_child) = adapter(window(&old_inbox)).await;
+    list_agents(&old).await;
+
+    // An older fingerprint, so that a prompt that is not blocked has a note to give.
+    let record =
+        ProjectPaths::new(&host.root).main_session_fingerprint(&AgentName::parse("main").unwrap());
+    let older = format!("{session} 0000000000000000\n");
+    std::fs::write(&record, &older).unwrap();
+    // Both windows run one resumed session, so only the inbox tells them apart.
+    let prompt = serde_json::json!({"session_id": session, "cwd": host.root, "hook_event_name": "UserPromptSubmit", "prompt": "/fold-main"});
+
+    let minute = || chrono::Utc::now().format("%H:%M").to_string();
+    let before = minute();
+    let (new, mut new_child) = adapter(window(&new_inbox)).await;
+    list_agents(&new).await;
+    let after = minute();
+
+    let blocked = window_prompt(&host, &old_inbox, &prompt).await;
+    assert_eq!(text(&blocked.stderr), "");
+    let answer: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    let expected = [before, after].map(|at| {
+        serde_json::json!({
+            "decision": "block",
+            "reason": format!("This window lost the main role at {at} UTC; close it and continue in the new session"),
+        })
+    });
+    assert!(expected.contains(&answer), "{answer}");
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        older,
+        "a blocked prompt loads no skill"
+    );
+
+    let kept = window_prompt(&host, &new_inbox, &prompt).await;
+    assert_eq!(text(&kept.stdout), "");
+    assert_eq!(text(&kept.stderr), "");
+    assert_ne!(
+        std::fs::read_to_string(&record).unwrap(),
+        older,
+        "the new window's prompt goes through and loads the skill"
+    );
+
+    new.cancel().await.unwrap();
+    new_child.wait().await.unwrap();
+    old.cancel().await.ok();
+    old_child.wait().await.unwrap();
+    guard.stop().await;
+}
+
+#[tokio::test]
+async fn a_prompt_goes_through_with_its_notes_when_no_daemon_answers() {
+    let host = Host::new().await;
+    let session = "0f8e2c1a-5b7d-4c3e-9a1f-2d4b6c8e0a13";
+    let record = ProjectPaths::new(&host.root).main_session(&AgentName::parse("main").unwrap());
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, session).unwrap();
+
+    let prompt = serde_json::json!({"session_id": session, "cwd": host.root, "prompt": "go on"});
+    let output = window_prompt(&host, &host.dir.path().join("inbox.sock"), &prompt).await;
+    let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        answer["hookSpecificOutput"]["additionalContext"],
+        reload_note(Role::Main, None).as_str()
+    );
+    assert_eq!(
+        text(&output.stderr),
+        "fld hook user-prompt-submit: daemon_unreachable\n"
+    );
+    assert!(
+        daemons(&host.default_socket()).is_empty(),
+        "a prompt starts no daemon"
+    );
+}
+
+/// Linux alone has the `/proc` that tells fld that a process still runs.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn fld_claude_warns_while_a_process_still_has_the_recorded_session_open() {
+    let host = Host::new().await;
+    claude_user::add(&user_files(&host)).unwrap();
+    let first = fld_claude(&host, &[], &host.root).await;
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    assert!(!text(&first.stdout).contains("still open"));
+    let guard = DaemonGuard(daemons(&host.default_socket()));
+
+    // A stand-in for the old window, with the record Claude Code keeps of it.
+    let window = || {
+        let child = tokio::process::Command::new("sleep")
+            .arg("60")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let start = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(19)
+            .unwrap();
+        let sessions = host.dir.path().join(".claude/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join(format!("{pid}.json")),
+            serde_json::json!({"pid": pid, "sessionId": recorded(&host), "procStart": start})
+                .to_string(),
+        )
+        .unwrap();
+        (child, pid)
+    };
+
+    let (mut old, pid) = window();
+    let warned = fld_claude(&host, &[], &host.root).await;
+    assert!(warned.status.success(), "{}", text(&warned.stderr));
+    let line = format!(
+        "warning: the last session of main is still open in process {pid}; close that window, because two windows on one session split its conversation\n"
+    );
+    assert!(
+        text(&warned.stdout).starts_with(&line),
+        "{}",
+        text(&warned.stdout)
+    );
+
+    let kept = fld_claude(&host, &["--keep-others"], &host.root).await;
+    assert!(
+        text(&kept.stdout).starts_with(&line),
+        "{}",
+        text(&kept.stdout)
+    );
+    // The user's own session arguments resume another session than the open one.
+    let own = ["--", "--resume", "0f8e2c1a-5b7d-4c3e-9a1f-2d4b6c8e0a13"];
+    let other = fld_claude(&host, &own, &host.root).await;
+    assert!(other.status.success(), "{}", text(&other.stderr));
+    assert!(!text(&other.stdout).contains("still open"));
+
+    old.kill().await.unwrap();
+    let ended = fld_claude(&host, &[], &host.root).await;
+    assert!(ended.status.success(), "{}", text(&ended.stderr));
+    assert!(!text(&ended.stdout).contains("still open"));
+
+    // `fld new` resumes no session, so it has nothing to warn about.
+    let (_other, _) = window();
+    let new = fld(&host, &["new"], &host.root).await;
+    assert!(new.status.success(), "{}", text(&new.stderr));
+    assert!(!text(&new.stdout).contains("still open"));
     guard.stop().await;
 }
 
