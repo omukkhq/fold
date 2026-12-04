@@ -12,8 +12,8 @@ use thiserror::Error;
 
 use crate::init;
 
-/// The longest socket path the platform binds: `sun_path` holds 108 bytes on Linux and 104 on macOS, the closing NUL included.
-const MAX_SOCKET_PATH: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+/// The longest socket path that binds: `sun_path` holds 108 bytes on Linux, the closing NUL included.
+const MAX_SOCKET_PATH: usize = 107;
 
 /// The group-write bit of a folder's mode.
 const GROUP_WRITE: u32 = 0o020;
@@ -72,6 +72,8 @@ pub(crate) struct Facts {
     /// The length in bytes of the socket's absolute path.
     pub(crate) socket_path_len: usize,
     pub(crate) group_writable: bool,
+    /// Whether this host shares projects: only on Linux does an owner's daemon make the shared socket.
+    pub(crate) host_shares: bool,
 }
 
 /// Which daemon serves a project for the caller.
@@ -92,6 +94,8 @@ pub(crate) enum Route {
 /// Why fld does not use a project's socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
+    /// This host is not Linux, where fold shares no project, so the owner's daemon made no socket for the caller.
+    HostNotLinux,
     /// The project folder is not group-writable.
     NotShared,
     /// The socket path is too long to bind, so the owner's daemon made none.
@@ -124,6 +128,9 @@ pub(crate) fn route(facts: &Facts) -> Route {
     };
     if facts.root_uid != owner_uid || facts.fold_dir != Some(own_dir) {
         return refused(Refusal::ForeignFolder);
+    }
+    if !facts.host_shares {
+        return refused(Refusal::HostNotLinux);
     }
     if !facts.group_writable {
         return refused(Refusal::NotShared);
@@ -193,6 +200,9 @@ pub(crate) enum SharedError {
 fn refused_message(owner: &str, reason: Refusal, root: &Path, socket: &Path) -> String {
     let (root, socket) = (root.display(), socket.display());
     match reason {
+        Refusal::HostNotLinux => format!(
+            "fold shares a project only on Linux, so fld on this host cannot use the project of {owner} in {root}"
+        ),
         Refusal::NotShared => {
             format!(
                 "{owner} does not share the project in {root}: its folder is not group-writable"
@@ -258,6 +268,9 @@ impl SharedError {
                 Some("run the command as the owner, or outside the owner's project folder")
             }
             Self::Refused { reason, .. } => Some(match reason {
+                Refusal::HostNotLinux => {
+                    "use the project on a Linux host, or ask the owner for a copy"
+                }
                 Refusal::NotShared => {
                     "ask the owner to make the project folder group-writable, such as with chmod g+w"
                 }
@@ -330,6 +343,7 @@ pub(crate) fn inspect(dir: &Path, caller_uid: u32) -> Option<(PathBuf, Route)> {
         socket,
         socket_path_len: socket_path.as_os_str().len(),
         group_writable: root_metadata.mode() & GROUP_WRITE != 0,
+        host_shares: cfg!(target_os = "linux"),
     };
     Some((root, route(&facts)))
 }

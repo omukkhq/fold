@@ -40,6 +40,7 @@ fn facts(socket: Option<Entry>) -> Facts {
         socket,
         socket_path_len: 40,
         group_writable: true,
+        host_shares: true,
     }
 }
 
@@ -103,6 +104,48 @@ fn anything_but_a_socket_at_the_socket_path_is_refused() {
 }
 
 #[test]
+fn a_host_that_is_not_linux_refuses_a_project_of_another_uid_but_not_the_callers_own() {
+    let elsewhere = Facts {
+        host_shares: false,
+        ..facts(Some(socket(OWNER)))
+    };
+    assert_eq!(route(&elsewhere), refused(Refusal::HostNotLinux));
+    assert_eq!(
+        route(&Facts {
+            socket: None,
+            group_writable: false,
+            socket_path_len: MAX_SOCKET_PATH + 1,
+            ..elsewhere
+        }),
+        refused(Refusal::HostNotLinux)
+    );
+    assert_eq!(
+        route(&Facts {
+            caller_uid: OWNER,
+            ..elsewhere
+        }),
+        Route::Own
+    );
+    assert_eq!(
+        route(&Facts {
+            db: Entry {
+                kind: Kind::Symlink,
+                uid: OWNER,
+            },
+            ..elsewhere
+        }),
+        refused(Refusal::DatabaseNotAFile)
+    );
+    assert_eq!(
+        route(&Facts {
+            fold_dir: None,
+            ..elsewhere
+        }),
+        refused(Refusal::ForeignFolder)
+    );
+}
+
+#[test]
 fn a_folder_without_group_write_is_not_shared() {
     let closed = Facts {
         group_writable: false,
@@ -112,7 +155,8 @@ fn a_folder_without_group_write_is_not_shared() {
 }
 
 #[test]
-fn a_socket_path_longer_than_the_platform_binds_is_refused() {
+fn a_socket_path_longer_than_107_bytes_is_refused() {
+    assert_eq!(MAX_SOCKET_PATH, 107);
     let long = |len| Facts {
         socket_path_len: len,
         ..facts(None)
@@ -197,6 +241,14 @@ fn each_refusal_names_the_owner_with_its_code_and_hint() {
                 "ask the owner to make the project folder group-writable, such as with chmod g+w"
                     .to_owned()
             ),
+        )
+    );
+    assert_eq!(
+        shown(&refusal_error(Refusal::HostNotLinux)),
+        (
+            "fold shares a project only on Linux, so fld on this host cannot use the project of omukk in /srv/app".to_owned(),
+            Some("project_not_shared"),
+            Some("use the project on a Linux host, or ask the owner for a copy".to_owned()),
         )
     );
     assert_eq!(
