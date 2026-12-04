@@ -1968,12 +1968,13 @@ fn the_skills_carry_the_rules_on_asks_and_work_flow() {
     }
     let one_command = "`cd '<absolute path of the workspace>' && <one command>`, never chained with `&&`, `;` or `|`";
     let standards = "\"If there are industry standards and leads can deduce that, they do it. Otherwise they ask me.\"";
+    let search_first = "Before an ask, a request, a request draft or a published task, and when code, description and request disagree, search the spec, the threads of the task or proposal and the decisions of related tasks with `list_decisions(query, area)`. Ask the humans exactly what none of these settles and no open ask covers, say in the ask why the closest rule does not apply, and never pick the older value.";
     for role in Role::ALL {
         let skill = role_skill(role);
         for rule in [
             one_command,
             "with the Read, Grep and Glob tools",
-            "Before an ask or a request, search the spec, the Decisions and the threads",
+            search_first,
             standards,
         ] {
             assert_eq!(skill.matches(rule).count(), 1, "{role}: {rule}");
@@ -1986,6 +1987,7 @@ fn the_skills_carry_the_rules_on_asks_and_work_flow() {
         );
     }
     let shared_full = skill_text(ON_DEMAND_FILES[8]);
+    assert!(shared_full.contains(search_first));
     assert!(shared_full.contains("`get_events` with `after` 0, its task or proposal and the type `message.sent`, then reads each `thread` the events name with `get_thread`"));
     let reviewer = role_skill(Role::Reviewer);
     assert!(reviewer.contains(
