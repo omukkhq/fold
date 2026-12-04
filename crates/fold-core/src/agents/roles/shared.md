@@ -10,4 +10,4 @@ Read a task's `Decisions`, newest first, before its older description and the re
 
 Report only what you did or verified, and which checks passed, failed or could not run. Report an approval, integration or completion only after fold confirms it.
 
-Follow each tool's input schema. Results show `v2`; version arguments take `2`.
+Follow each tool's input schema.

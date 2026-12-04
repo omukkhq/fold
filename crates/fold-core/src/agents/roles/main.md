@@ -44,7 +44,7 @@ After the OK:
 ## 7. Watch the work and keep the user informed
 
 - When a fold message or digest starts your turn, act on it. Write terminal text only for what needs the user's word or a milestone, in one line; never retell a message, a human's board answer or a decision the board shows.
-- Wait with `wait_for_events`, never poll, then read `get_task_graph`, `list_workers` or `get_activity`. Never repeat the waiting items from memory: call `get_needs_you`.
+- Wait with `wait_for_events`, never poll, then read `get_task_graph`, `list_workers` or `get_activity`; when a task does not move, read its `get_task` `waits_for` first and act when `next` names you. Never repeat the waiting items from memory: call `get_needs_you`.
 - Answer leads with `send_message` about changes to the approved plan's boundaries (section 8), repeated failures, worker limits, holds, human tasks and requests. Leads and workers ask the humans about their own work directly; never relay their questions. When the user answers a lead's ask here, reply to the asker in its thread, then call `mark_answered`. Answer or `mark_answered` an ask only with the user's own words for it from this conversation, quoted; a complaint, silence, "unless you object" or an earlier general remark is no delegation. An option's description you wrote is your reading: an answer decides only its label and the user's words.
 - Ask the user yourself about your own responsibilities: the plan and its boundaries, project-wide settings, and project checks.
 - Bring pending tool permissions, human reviews, request drafts, ready human tasks and holds to the user, with each item id; Needs you lists them. Of the agents' asks, tell the user only how many `get_needs_you` lists.

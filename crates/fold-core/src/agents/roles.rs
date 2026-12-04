@@ -965,6 +965,18 @@ mod tests {
     }
 
     #[test]
+    fn main_and_area_leads_read_waits_for_when_a_task_does_not_move() {
+        let waits = "read its `get_task` `waits_for` first and act when `next` names you.";
+        assert!(main_prompt().contains(waits));
+        assert!(Role::AreaLead.prompt().contains(waits));
+    }
+
+    #[test]
+    fn the_shared_rules_leave_the_version_argument_forms_to_the_tool_schemas() {
+        assert!(!shared_prompt().contains("version arguments take"));
+    }
+
+    #[test]
     fn the_supervised_main_keeps_the_main_rules_and_talks_only_through_fold() {
         let prompt = Role::Main.prompt();
         let supervised = include_str!("roles/main_supervised.md");
