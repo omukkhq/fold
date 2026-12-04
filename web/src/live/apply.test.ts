@@ -1394,6 +1394,33 @@ describe("invalidation rules", () => {
     expect(refreshes(keys.task(slug, "T-9"))).toBe(false);
   });
 
+  it.each([
+    "worker.start_queued",
+    "worker.queued_start_dropped",
+    "worker.started",
+    "worker.resumed",
+    "worker.parked",
+    "worker.permission_asked",
+    "worker.permission_answered",
+    "workers.limits_changed",
+    "claim.acquired",
+    "proposal.integrated",
+    "review.submitted",
+    "review.batch_ready",
+    "integration.queued",
+    "integration.unqueued",
+    "message.sent",
+    "message.ask_closed",
+    "task.human_review_set",
+    "task.completed",
+  ])(
+    "refreshes every task read for %s, which can change what a task waits for",
+    (type) => {
+      applyEvent(client, slug, ev(type));
+      expect(refreshes(keys.task(slug, "T-9"))).toBe(true);
+    },
+  );
+
   it("refreshes only the activity list for an event of an unknown type", () => {
     applyEvent(
       client,

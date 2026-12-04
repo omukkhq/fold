@@ -91,7 +91,8 @@ function Loaded({
   const live = task.workspace === null ? null : (streamed ?? null);
   const now = useActivityClock(
     dataNow,
-    live?.activity != null && task.status !== "done",
+    task.waits_for !== null ||
+      (live?.activity != null && task.status !== "done"),
   );
   const phone = useMediaQuery(PHONE_LAYOUT);
   return (
@@ -109,6 +110,7 @@ function Loaded({
           slug={slug}
           task={task}
           strip={liveStrip(task, live, now)}
+          now={now}
         />
         {phone ? <PhoneFacts slug={slug} task={task} /> : null}
         <HumanWork slug={slug} task={task} />

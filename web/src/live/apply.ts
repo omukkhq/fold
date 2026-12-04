@@ -383,12 +383,6 @@ function versionKeys(slug: string, event: StoredEvent): QueryKey[] {
     : [];
 }
 
-/** A hold set or cleared changes `held_by` of every task that waits on the held one, not only of the task the event names. */
-const HOLD_CHANGES: ReadonlySet<string> = new Set([
-  "task.hold_set",
-  "task.hold_cleared",
-]);
-
 /** A published plan has no event of its own: its tasks are created with it, and a deleted task leaves its plan. */
 const PLAN_CHANGES: ReadonlySet<string> = new Set([
   "task.created",
@@ -412,6 +406,19 @@ const QUEUE_MOVES: ReadonlySet<string> = new Set([
 function queueKeys(slug: string): QueryKey[] {
   return [keys.proposals(slug), keys.proposalPages(slug), keys.board(slug)];
 }
+
+/** The domains whose events can change the read of a task they do not name: what it waits for, since when and its place in a queue, and `held_by` of every task that waits on a held one. Every task read is refreshed for them. */
+const WAIT_DOMAINS: ReadonlySet<string> = new Set([
+  "task",
+  "dependency",
+  "claim",
+  "proposal",
+  "review",
+  "integration",
+  "message",
+  "worker",
+  "workers",
+]);
 
 function invalidationKeys(
   slug: string,
@@ -454,16 +461,6 @@ function invalidationKeys(
         keys.taskList(slug),
         ...(PLAN_CHANGES.has(type) ? [keys.taskPlans(slug)] : []),
       ];
-      if (HOLD_CHANGES.has(type)) {
-        return [
-          board,
-          keys.tasks(slug),
-          ...taskKey,
-          ...readers,
-          ...lists,
-          keys.needsYou(slug),
-        ];
-      }
       return type === "task.human_review_set" ||
         type === "task.human_review_cleared"
         ? [
@@ -486,10 +483,6 @@ function invalidationKeys(
           ];
     }
     case "dependency":
-      // A dependency edge changes which held tasks every dependent waits on, so each open task read is stale.
-      return type === "dependency.added" || type === "dependency.removed"
-        ? [board, keys.tasks(slug), ...taskKey]
-        : [board, ...taskKey];
     case "checklist":
       return [board, ...taskKey];
     case "claim":
@@ -802,6 +795,7 @@ function applyStored(
   for (const queryKey of [
     ...invalidationKeys(slug, event.type, domain, event),
     ...versionKeys(slug, event),
+    ...(WAIT_DOMAINS.has(domain) ? [keys.tasks(slug)] : []),
   ]) {
     void queryClient.invalidateQueries({ queryKey });
   }
