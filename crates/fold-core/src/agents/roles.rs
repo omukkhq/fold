@@ -846,6 +846,40 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_asks_only_what_no_rule_settles_and_builds_no_pick_meanwhile() {
+        let shared = shared_prompt();
+        for wanted in [
+            "each choice with its effect, your pick and why, what you build meanwhile and what waits for the answer; code terms and paths come last",
+            "While a product decision's ask is open, never build your own pick.",
+            "Before an ask or a request, search the spec, the Decisions and the threads of the task or proposal; never ask what an open ask or a decision covers, and say in the ask why the closest rule does not apply.",
+            "\"If there are industry standards and leads can deduce that, they do it. Otherwise they ask me.\" Name the standard in the intent's `decisions`.",
+        ] {
+            assert!(shared.contains(wanted), "{wanted}");
+        }
+        assert!(!shared.contains("what happens if nobody answers"));
+        for role in [Role::TaskWorker, Role::Reviewer] {
+            assert!(
+                role.prompt().contains(
+                    "Before `create_request` for a failed check outside your change, read `list_flaky_checks` and `list_requests`."
+                ),
+                "{role}"
+            );
+        }
+        assert!(Role::Reviewer.prompt().contains(
+            "If no human answers within 30 minutes, also send the question to the review lead with `send_message`, which answers only with a human's recorded decision"
+        ));
+        let lead = Role::ReviewLead.prompt();
+        for wanted in [
+            "Never ask the humans for a reviewer, and never tell a reviewer to report a product question to you.",
+            "answer only when a recorded decision of a human settles the point, quoting it with its source",
+            "otherwise tell the reviewer to keep waiting for the humans",
+        ] {
+            assert!(lead.contains(wanted), "{wanted}");
+        }
+        assert!(!lead.contains("when a reviewer reports that the work needs a product decision"));
+    }
+
+    #[test]
     fn the_main_prompt_acts_only_on_the_users_own_words() {
         let main = main_prompt();
         for wanted in [
