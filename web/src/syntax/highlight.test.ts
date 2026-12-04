@@ -33,6 +33,22 @@ describe("highlightSegments", () => {
     );
   });
 
+  it("gives the same tokens however long the machine takes, because no wall-clock limit cuts a line short", async () => {
+    // The tokenizer reads Date.now() to enforce a time limit; a clock that jumps a second at every read stands for a
+    // machine too slow for the limit Shiki sets by default (500 ms).
+    let clock = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => (clock += 1_000));
+    const result = await highlightSegments("fence:typescript", [
+      ["let answer = 42; // why", "/* one", "two */", "let y"],
+    ]);
+    const lines = result?.[0] ?? [];
+    expect(colorOf(lines[0], "let")).toBe(syntaxColor("keyword"));
+    expect(colorOf(lines[0], "42")).toBe(syntaxColor("number"));
+    expect(colorOf(lines[0], "// why")).toBe(syntaxColor("comment"));
+    expect(colorOf(lines[2], "two */")).toBe(syntaxColor("comment"));
+    expect(colorOf(lines[3], "let")).toBe(syntaxColor("keyword"));
+  });
+
   it("carries the grammar state across chunks, so a comment that spans one stays a comment", async () => {
     const result = await highlightSegments(
       "fence:typescript",
