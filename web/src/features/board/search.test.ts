@@ -106,6 +106,15 @@ describe("cleanSearch", () => {
   });
 });
 
+describe("the search text", () => {
+  it("keeps the spaces inside, drops those at the ends and is no filter when it is only spaces", () => {
+    expect(cleanSearch({ q: "two words " })).toEqual({ q: "two words" });
+    expect(boardSearchSchema.parse({ q: "two words " }).q).toBe("two words");
+    expect(cleanSearch({ q: "   " })).toEqual({});
+    expect(isFiltered({ q: "   " })).toBe(false);
+  });
+});
+
 describe("toggleName", () => {
   it("ticks an entry, unticks a ticked one and clears an empty list", () => {
     expect(toggleName(undefined, "ui")).toEqual(["ui"]);
