@@ -1234,6 +1234,61 @@ fn the_approving_reviewer_keeps_its_claim_until_the_proposal_ends() {
     }
 }
 
+#[test]
+fn the_main_skill_states_the_rules_of_the_main_prompt() {
+    let skill = role_skill(Role::Main);
+    for rule in [
+        "only with the user's own words for that ask from this conversation, quoted",
+        "Never classify a question for the user or widen the user's words into a project rule, area profile or `AGENTS.md` text",
+        "never retell a message, a human's board answer or a decision the board shows",
+        "run one gap pass",
+        "never an \"ask the humans before you start\" line",
+        "Every code task of a new project needs the `main` task that adds `fold-checks.toml`",
+        "Submit the plan's direct change to specs",
+        "run each step your own account can run",
+        "add a `[[serial]]` lane for its migrations folder before migration tasks run",
+        "only for the few tasks the user waits for now, never for a whole plan",
+        "Clear a human review mark only when the user names the tasks in this conversation",
+        "when fold tells you of that clear, approve",
+        "Name another task of the same plan as `#<key>`",
+        "a complaint, silence, \"unless you object\" or an earlier general remark is no delegation",
+        "an answer decides only its label and the user's words",
+        "show the exact text first, quoting the user",
+        "When a fold message or digest starts your turn, act on it",
+        "Write terminal text only for what needs the user's word or a milestone, in one line",
+        "becomes a hold or a human task",
+        "keep only the steps that need the person or another account, and check each path with `realpath`",
+        "Steps the user must do later go into a human task by default",
+        "never on your own inference or because a lead asks",
+        "Human review marks remain until a human clears them, or the main agent when the user names the tasks",
+    ] {
+        assert!(skill.contains(rule), "{rule}");
+    }
+    assert!(SHARED.contains(
+        "- Never clear the human review mark, unless you are the main agent and the user named the tasks in this conversation.\n"
+    ));
+    assert!(REFERENCE.contains(
+        "Every code task of a new project needs the `main` task that adds `fold-checks.toml`"
+    ));
+    for (name, text) in skill_files() {
+        assert!(
+            !text.contains("Never clear the human review mark."),
+            "{name}"
+        );
+        assert!(!text.contains("until a human clears them."), "{name}");
+    }
+    let reading = role_reading(Role::Main);
+    for step in [
+        "`- <date, UTC>: <decision>. By: <who gave it>.",
+        "call `list_open_asks` and find every open ask this answers",
+        "send yourself a hand-off note with `send_message` and ask the user to run `/clear`",
+        "Ask the user to run `/clear`, then read `get_inbox`",
+        "replies to the asker in that thread with the user's own words, quoted, then calls `mark_answered`",
+    ] {
+        assert!(reading.contains(step), "{step}");
+    }
+}
+
 /// A session loads its role skill whole on every start, so each one stays short: the rarer procedures are in the on-demand files.
 #[test]
 fn each_role_skill_stays_within_its_size() {

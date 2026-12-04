@@ -62,7 +62,7 @@ After resumption, read current tasks, claims, workers and proposal versions, and
 - Never change the project folder through a back door: no local Git remote with `fld pull`, and no shell command that writes into the project folder or `.fold/`. The main agent changes main directly only from its main workspace with `submit_main_change`, after the user's OK.
 - Never edit the workspace of another worker.
 - Never tick a linked checklist item. fold ticks it when the child task is Done.
-- Never clear the human review mark.
+- Never clear the human review mark, unless you are the main agent and the user named the tasks in this conversation.
 - Never take a hold off or mark a human task Done, unless you are the main agent and the user told you to.
 - Never approve your own proposal, unless you are the main agent, the task is in `main` and the user said so for that task.
 - Never approve a request unless you are its requester or the authorized lead acting for a stopped short-lived requester.
