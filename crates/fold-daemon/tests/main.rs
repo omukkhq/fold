@@ -224,6 +224,7 @@ mod openapi;
 mod owed_work_time_order;
 #[cfg(feature = "failpoints")]
 mod owed_work_time_order_failpoints;
+mod plan_keys;
 mod presence_events;
 mod project_folder;
 mod project_git;

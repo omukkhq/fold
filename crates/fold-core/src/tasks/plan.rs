@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::areas::{check_one_area, in_main_area};
 use super::dag::{Dag, EdgeRefusal};
+use super::plan_keys::is_key_byte;
 use super::{ChecklistName, HoldReason, LabelName, StepText, TaskDescription, TaskKind, TaskTitle};
 use crate::reviews::human_review_reason;
 use crate::{AreaName, FoldError, HumanName, TaskId, codes};
@@ -195,10 +196,7 @@ fn check_count(tasks: &[PlannedTask], limits: Limits) -> Result<(), FoldError> {
 fn check_key(task: &PlannedTask, position: usize, limits: Limits) -> Result<(), FoldError> {
     if task.key.is_empty()
         || task.key.len() > 32
-        || !task
-            .key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        || !task.key.bytes().all(is_key_byte)
         || task.key.parse::<TaskId>().is_ok()
     {
         return Err(invalid(limits, "invalid_key", position));

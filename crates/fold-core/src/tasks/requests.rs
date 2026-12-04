@@ -12,6 +12,7 @@ use crate::ids::{ProposalId, RequestId, RevisionId, TaskId};
 use crate::reviews::Side;
 use crate::tasks::claims::is_stale;
 use crate::tasks::dag::{Dag, EdgeRefusal};
+use crate::tasks::plan_keys::is_key_byte;
 use crate::tasks::{LabelName, TaskKind, define_names};
 use crate::text::{LineFault, one_line};
 use crate::time::Timestamp;
@@ -493,11 +494,7 @@ impl From<DraftRefusal> for FoldError {
 }
 
 fn valid_key(key: &str) -> bool {
-    !key.is_empty()
-        && key.len() <= MAX_KEY_LEN
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    !key.is_empty() && key.len() <= MAX_KEY_LEN && key.bytes().all(is_key_byte)
 }
 
 /// Checks a draft: 1 to [`MAX_CARDS`] cards with unique keys, each with a one-line title of at most [`MAX_TITLE_CHARS`] characters and a non-blank description of at most [`MAX_TEXT_CHARS`]; no card needs the same existing task twice; every edge names two different existing keys, once, and the edges form no cycle. The title rule is the task title rule, so an approval never meets a card its task would refuse.
