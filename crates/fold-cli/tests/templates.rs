@@ -205,10 +205,10 @@ const FOLD_TOOLS: [&str; 111] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 1] = ["clear_human_review"];
+const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 206] = [
+const FOLD_ERROR_CODES: [&str; 207] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -223,6 +223,7 @@ const FOLD_ERROR_CODES: [&str; 206] = [
     "token_not_found",
     "human_name_required",
     "human_required",
+    "user_words_required",
     "unknown_human",
     "host_not_allowed",
     "agent_not_registered",
@@ -444,7 +445,7 @@ const INVALID_REQUEST_REASONS: [&str; 20] = [
     "shared_path",
 ];
 
-const NON_TOOL_NAMES: [&str; 89] = [
+const NON_TOOL_NAMES: [&str; 90] = [
     "waits_for",
     "next_offset",
     "file_count",
@@ -534,6 +535,7 @@ const NON_TOOL_NAMES: [&str; 89] = [
     "include_handoffs",
     "out_of_handles",
     "preflight_finished",
+    "user_words",
 ];
 
 /// The sections of the index before the shared ones.
@@ -1250,6 +1252,7 @@ fn the_main_skill_states_the_rules_of_the_main_prompt() {
         "add a `[[serial]]` lane for its migrations folder before migration tasks run",
         "only for the few tasks the user waits for now, never for a whole plan",
         "Clear a human review mark only when the user names the tasks in this conversation",
+        "with `clear_human_review(tasks[], user_words)` quoting the user's own words, never without them",
         "when fold tells you of that clear, approve",
         "Name another task of the same plan as `#<key>`",
         "a complaint, silence, \"unless you object\" or an earlier general remark is no delegation",
@@ -1543,7 +1546,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 14] = [
+const REFERENCE_NAMES: [&str; 16] = [
     "session_days",
     "check_runs",
     "check_memory_gb",
@@ -1558,6 +1561,8 @@ const REFERENCE_NAMES: [&str; 14] = [
     "held_by",
     "not_shown",
     "passed_run",
+    "set_by",
+    "human_review_cleared",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
