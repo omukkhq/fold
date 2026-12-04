@@ -9,7 +9,7 @@ function href(input: string): string | null {
   return result.kind === "open" ? result.href : null;
 }
 
-describe("the Go to id box", () => {
+describe("the Go to ID box", () => {
   it.each([
     ["T-12", "/p/demo/t/T-12"],
     ["P-3", "/p/demo/proposals/P-3"],
@@ -20,6 +20,28 @@ describe("the Go to id box", () => {
     ["ws-9", "/p/demo/diff?to=ws-9"],
     [MESSAGE, `/p/demo/messages?thread=${MESSAGE}`],
   ])("opens the page of %s", (text, expected) => {
+    expect(href(text)).toBe(expected);
+  });
+
+  // A lowercase `p-123` reads as a spacing utility to the token guard, so the test builds it.
+  it.each([`p-${String(123)}`, "p123", "P123", "P-123", "#p123"])(
+    "opens P-123 for %s",
+    (text) => {
+      expect(href(text)).toBe("/p/demo/proposals/P-123");
+    },
+  );
+
+  it.each([
+    ["t12", "/p/demo/t/T-12"],
+    ["R17", "/p/demo/repository?revision=r17"],
+    ["r-17", "/p/demo/repository?revision=r17"],
+    ["rq12", "/p/demo/requests/RQ-12"],
+    ["ws9", "/p/demo/diff?to=ws-9"],
+    ["ck88", "/p/demo/diff?to=ck-88"],
+    ["cr4", "/p/demo/runs/cr-4"],
+    ["rb3", "/p/demo/batches/rb-3"],
+    ["pq2", "/p/demo/agents?question=pq-2"],
+  ])("opens %s under its canonical id", (text, expected) => {
     expect(href(text)).toBe(expected);
   });
 
@@ -42,8 +64,8 @@ describe("the Go to id box", () => {
   it.each([
     "hello",
     "T-",
-    "T12",
-    "t-12",
+    "p12x",
+    "zz-1",
     "T-012",
     "T-12 and P-3",
     "see T-12",
@@ -52,6 +74,11 @@ describe("the Go to id box", () => {
     "# T-12",
     "#",
     "rc-5",
+    "rc5",
+    "ci3",
+    "rp2",
+    "wt4",
+    "i7",
     "T-0",
   ])("shows a message for %j and does not guess", (text) => {
     expect(resolveGoTo(text, "demo")).toEqual({

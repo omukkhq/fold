@@ -34,12 +34,18 @@ async function renderBox(onOpen?: () => void) {
   return router;
 }
 
-describe("the Go to id box", () => {
+describe("the Go to ID box", () => {
+  it('is named and holds the placeholder "Go to ID"', async () => {
+    await renderBox();
+    const box = await screen.findByRole("textbox", { name: "Go to ID" });
+    expect(box.getAttribute("placeholder")).toBe("Go to ID");
+  });
+
   it("opens the page of the id and clears the box", async () => {
     const onOpen = vi.fn();
     const router = await renderBox(onOpen);
     const box = await screen.findByRole<HTMLInputElement>("textbox", {
-      name: "Go to id",
+      name: "Go to ID",
     });
     await userEvent.type(box, " #T-12 {Enter}");
     expect(router.state.location.pathname).toBe("/p/demo/t/T-12");
@@ -50,7 +56,7 @@ describe("the Go to id box", () => {
   it("shows a message for text that is no id and clears it on the next edit", async () => {
     const router = await renderBox();
     const box = await screen.findByRole<HTMLInputElement>("textbox", {
-      name: "Go to id",
+      name: "Go to ID",
     });
     await userEvent.type(box, "hello{Enter}");
     expect((await screen.findByRole("alert")).textContent).toBe(GO_TO_INVALID);
@@ -63,7 +69,7 @@ describe("the Go to id box", () => {
   it("does nothing for empty text", async () => {
     const router = await renderBox();
     const box = await screen.findByRole<HTMLInputElement>("textbox", {
-      name: "Go to id",
+      name: "Go to ID",
     });
     await userEvent.type(box, "  {Enter}");
     expect(screen.queryByRole("alert")).toBeNull();

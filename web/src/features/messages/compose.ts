@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseId } from "@/format/ids";
+import { typedTaskId } from "@/features/task/schemas";
 import { MAX_TEXT_CHARS, charCount } from "@/format/text";
 
 export const MAX_BODY = MAX_TEXT_CHARS;
@@ -12,16 +12,12 @@ const body = z
     `A message holds at most ${String(MAX_BODY)} characters.`,
   );
 
-const task = z
-  .string()
-  .refine(
-    (value) => parseId(value.trim())?.kind === "task",
-    "Enter a task id such as T-12.",
-  );
-
 export const replySchema = z.object({ body });
 
-export const feedbackSchema = z.object({ task, body });
+export const feedbackSchema = z.object({
+  task: typedTaskId("Enter a task id such as T-12."),
+  body,
+});
 
 export type ReplyValues = z.infer<typeof replySchema>;
 export type FeedbackValues = z.infer<typeof feedbackSchema>;

@@ -45,6 +45,10 @@ describe("idHref", () => {
       "/p/demo/messages?thread=m-210",
     );
     expect(idHref("demo", "checkrun", "cr-5")).toBe("/p/demo/runs/cr-5");
+    expect(idHref("demo", "batch", "rb-3")).toBe("/p/demo/batches/rb-3");
+    expect(idHref("demo", "question", "pq-2")).toBe(
+      "/p/demo/agents?question=pq-2",
+    );
     for (const kind of ["changeset", "workspace", "checkpoint"] as const) {
       expect(idHref("demo", kind, "X-1")).toBe("/p/demo/diff?to=X-1");
     }

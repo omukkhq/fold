@@ -56,6 +56,13 @@ describe("applyFilters", () => {
     expect(applyFilters(cards, {}, null)).toHaveLength(cards.length);
   });
 
+  it("finds a task by its id as typed, and no task by another kind's id", () => {
+    for (const q of ["T-7", "t-7", "t7", "#T7"]) {
+      expect(run({ q })).toEqual(["T-7"]);
+    }
+    expect(run({ q: "p7" })).toEqual([]);
+  });
+
   it("matches any ticked label", () => {
     expect(run({ label: ["data"] })).toEqual(["T-2", "T-4"]);
     expect(run({ label: ["data", "main"] })).toEqual(["T-2", "T-3", "T-4"]);

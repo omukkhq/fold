@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { findIds, idRuns, parseId } from "./ids";
+import {
+  findIds,
+  idRuns,
+  parseId,
+  parseTypedId,
+  parseTypedTaskId,
+} from "./ids";
 
 describe("findIds", () => {
   it("finds all eight id kinds with exact spans", () => {
@@ -68,6 +74,92 @@ describe("parseId", () => {
     expect(parseId("xT-12")).toBeNull();
     expect(parseId("T-")).toBeNull();
     expect(parseId("")).toBeNull();
+  });
+});
+
+describe("parseTypedId", () => {
+  // A lowercase `p-3` or `m-3` reads as a spacing utility to the token guard, so ids are built.
+  const kinds = [
+    ["T", "-", "task"],
+    ["P", "-", "proposal"],
+    ["C", "-", "changeset"],
+    ["r", "", "revision"],
+    ["ws", "-", "workspace"],
+    ["ck", "-", "checkpoint"],
+    ["m", "-", "message"],
+    ["RQ", "-", "request"],
+    ["cr", "-", "checkrun"],
+    ["rb", "-", "batch"],
+    ["pq", "-", "question"],
+  ] as const;
+
+  it.each(kinds)(
+    "reads %s%s in any letter case, with and without the dash",
+    (prefix, dash, kind) => {
+      for (const letters of [prefix.toLowerCase(), prefix.toUpperCase()]) {
+        for (const typed of [`${letters}-12`, `${letters}12`]) {
+          expect(parseTypedId(typed)).toMatchObject({
+            kind,
+            number: 12,
+            text: `${prefix}${dash}12`,
+          });
+        }
+      }
+    },
+  );
+
+  it("ignores spaces around the id and one # before it", () => {
+    for (const typed of ["  t12 ", "#T-12", " #t-12\t"]) {
+      expect(parseTypedId(typed)?.text).toBe("T-12");
+    }
+  });
+
+  it("reads the revision 0 and the highest number", () => {
+    expect(parseTypedId("R0")?.text).toBe("r0");
+    expect(parseTypedId("t4294967295")?.text).toBe("T-4294967295");
+  });
+
+  it.each(["rc", "ci", "i", "wt", "rp"])(
+    "knows no %s id, so it never reads one as a shorter kind",
+    (letters) => {
+      for (const prefix of [letters, letters.toUpperCase()]) {
+        expect(parseTypedId(`${prefix}5`)).toBeNull();
+        expect(parseTypedId(`${prefix}-5`)).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    "",
+    "   ",
+    "#",
+    "12",
+    "t",
+    "t-",
+    `p-`,
+    "p12x",
+    "zz-1",
+    "t--12",
+    "t 12",
+    "t_12",
+    "# t12",
+    "##t12",
+    "t12 p3",
+    "t0",
+    "t012",
+    "t4294967296",
+    "t１２",
+    "ｔ12",
+  ])("reads no id in %j", (typed) => {
+    expect(parseTypedId(typed)).toBeNull();
+  });
+});
+
+describe("parseTypedTaskId", () => {
+  it("gives a canonical task id and null for anything else", () => {
+    expect(parseTypedTaskId(" #t7 ")).toBe("T-7");
+    expect(parseTypedTaskId("P-7")).toBeNull();
+    expect(parseTypedTaskId("login")).toBeNull();
   });
 });
 

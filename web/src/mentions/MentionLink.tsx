@@ -1,11 +1,14 @@
 import {
+  CircleCheck,
   FileText,
   GitCompare,
+  GitMerge,
   GitPullRequest,
   History,
   Inbox,
   ListChecks,
   MessageSquare,
+  ShieldAlert,
   type LucideIcon,
 } from "lucide-react";
 import { Children, type ReactNode } from "react";
@@ -20,6 +23,9 @@ const ICONS: Record<string, LucideIcon> = {
   request: Inbox,
   revision: History,
   message: MessageSquare,
+  checkrun: CircleCheck,
+  batch: GitMerge,
+  question: ShieldAlert,
   path: FileText,
 };
 

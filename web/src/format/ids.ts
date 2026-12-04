@@ -7,7 +7,9 @@ export type IdKind =
   | "checkpoint"
   | "message"
   | "request"
-  | "checkrun";
+  | "checkrun"
+  | "batch"
+  | "question";
 
 export interface FoundId {
   kind: IdKind;
@@ -28,6 +30,9 @@ const PREFIXES: readonly (readonly [string, IdKind])[] = [
   ["ck-", "checkpoint"],
   ["m-", "message"],
   ["RQ-", "request"],
+  ["cr-", "checkrun"],
+  ["rb-", "batch"],
+  ["pq-", "question"],
   ["r", "revision"],
 ];
 
@@ -79,6 +84,24 @@ export function parseId(text: string): FoundId | null {
     return only;
   }
   return null;
+}
+
+/** The id a person types or pastes into a field, with `text` in its canonical form: `#rq12` gives `RQ-12`. Spaces around it, one `#` before it, any letter case and a missing dash all read. Text that stands in prose is read by `findIds`, which takes only the canonical form. */
+export function parseTypedId(input: string): FoundId | null {
+  // The letters are all of them up to the number, so `rc5` is the unknown kind `rc` and never `r` or `C-`.
+  const match = /^#?([a-z]+)-?([0-9]+)$/i.exec(input.trim());
+  const letters = match?.[1]?.toLowerCase();
+  const entry = PREFIXES.find(
+    ([prefix]) => prefix.replace("-", "").toLowerCase() === letters,
+  );
+  const digits = match?.[2];
+  return entry && digits !== undefined ? parseId(`${entry[0]}${digits}`) : null;
+}
+
+/** The canonical task id of what a person typed into a field, or null when the text names no task. */
+export function parseTypedTaskId(input: string): string | null {
+  const id = parseTypedId(input);
+  return id?.kind === "task" ? id.text : null;
 }
 
 /** One run of a sentence: plain words, or a public id. */

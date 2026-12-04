@@ -26,7 +26,7 @@ const ROW =
   "flex min-h-44 items-center gap-12 px-16 text-15 text-text hover:bg-sunken";
 const GROUP = "px-16 pt-14 pb-4 font-title text-13 font-semibold text-text-2";
 
-/** The phone's menu below the bar: the tabs, the Go to id box, the agents with Pause, the theme and Sign out, as plain rows on one sheet. */
+/** The phone's menu below the bar: the tabs, the Go to ID box, the agents with Pause, the theme and Sign out, as plain rows on one sheet. */
 export function PhoneMenu({
   slug,
   className,

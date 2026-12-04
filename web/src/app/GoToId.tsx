@@ -44,8 +44,8 @@ export function GoToId({
         id={ids.input}
         type="text"
         value={text}
-        aria-label="Go to id"
-        placeholder="Go to id"
+        aria-label="Go to ID"
+        placeholder="Go to ID"
         autoComplete="off"
         spellCheck={false}
         aria-invalid={error === null ? undefined : true}

@@ -1,7 +1,7 @@
-import { parseId } from "@/format/ids";
+import { parseTypedId } from "@/format/ids";
 import { idHref } from "@/routes/paths";
 
-/** What the "Go to id" box does with its text. */
+/** What the "Go to ID" box does with its text. */
 export type GoToResult =
   | { kind: "empty" }
   | { kind: "open"; href: string }
@@ -9,13 +9,12 @@ export type GoToResult =
 
 export const GO_TO_INVALID = "Not an id. Try T-12, r17 or ws-9.";
 
-/** The page of the id in `input`, which may have spaces around it and one `#` before it. Any other text is invalid: the box never guesses. */
+/** The page of the id typed in `input`. Text that is no id is invalid: the box never guesses. */
 export function resolveGoTo(input: string, slug: string): GoToResult {
-  const trimmed = input.trim();
-  if (trimmed === "") {
+  if (input.trim() === "") {
     return { kind: "empty" };
   }
-  const id = parseId(trimmed.startsWith("#") ? trimmed.slice(1) : trimmed);
+  const id = parseTypedId(input);
   if (id === null) {
     return { kind: "invalid", message: GO_TO_INVALID };
   }

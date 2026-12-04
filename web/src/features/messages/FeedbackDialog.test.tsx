@@ -55,6 +55,19 @@ describe("FeedbackDialog", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("sends a task id typed in another form under its canonical id", async () => {
+    const onSend = vi.fn(() => Promise.resolve());
+    setup(onSend);
+    await userEvent.type(screen.getByLabelText("Task"), " #t12 ");
+    await userEvent.type(screen.getByLabelText("Message"), "Shorter please");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Send feedback" }),
+    );
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith("T-12", "Shorter please");
+    });
+  });
+
   it("shows pending while it sends, then closes", async () => {
     let finish: () => void = () => {};
     const onSend = vi.fn(

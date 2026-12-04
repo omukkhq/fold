@@ -132,6 +132,9 @@ describe("checklistItemSchema", () => {
     expect(
       checklistItemSchema.parse({ kind: "linked", text: " T-13 " }),
     ).toEqual({ kind: "linked", text: "T-13" });
+    expect(checklistItemSchema.parse({ kind: "linked", text: "#t13" })).toEqual(
+      { kind: "linked", text: "T-13" },
+    );
   });
 
   it("refuses an empty step and a linked item that is not a task id", () => {
@@ -151,8 +154,14 @@ describe("dependencySchema", () => {
   it("takes another task's id and refuses the task itself", () => {
     const schema = dependencySchema("T-2");
     expect(schema.parse({ task: "T-5" })).toEqual({ task: "T-5" });
-    expect(firstMessage(schema.safeParse({ task: "T-2" }))).toBe(
-      "A task cannot depend on itself.",
+    expect(schema.parse({ task: " #t5 " })).toEqual({ task: "T-5" });
+    for (const self of ["T-2", "t2"]) {
+      expect(firstMessage(schema.safeParse({ task: self }))).toBe(
+        "A task cannot depend on itself.",
+      );
+    }
+    expect(firstMessage(schema.safeParse({ task: "p5" }))).toBe(
+      "Write a task id such as T-12.",
     );
     expect(firstMessage(schema.safeParse({ task: "T-0" }))).toBe(
       "Write a task id such as T-12.",

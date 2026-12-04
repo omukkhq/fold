@@ -108,6 +108,33 @@ describe("item and file mentions", () => {
     expect(file?.querySelector("svg")).toBeTruthy();
   });
 
+  it("draw a check run, a review batch and a permission question each with its own icon", () => {
+    const { container } = render(
+      wrap(<MentionText text="#cr-4 #rb-3 #pq-2" slug="demo" />),
+    );
+    for (const [tag, icon] of [
+      ["checkrun", "lucide-circle-check"],
+      ["batch", "lucide-git-merge"],
+      ["question", "lucide-shield-alert"],
+    ] as const) {
+      const chip = container.querySelector(`a[data-mention="${tag}"]`);
+      expect(chip?.querySelector("svg")?.classList).toContain(icon);
+    }
+  });
+
+  it("keep an id that is not in its canonical form as plain text, also in Markdown", () => {
+    const written = "see #t12, #T12 and #r-17";
+    const text = render(wrap(<MentionText text={written} slug="demo" />));
+    expect(text.container.textContent).toBe(written);
+    expect(text.container.querySelector("a")).toBeNull();
+    cleanup();
+    const markdown = render(
+      wrap(<Markdown mentions={{ slug: "demo" }}>{written}</Markdown>),
+    );
+    expect(markdown.container.textContent).toBe(written);
+    expect(markdown.container.querySelector("a")).toBeNull();
+  });
+
   it("do the same in Markdown", () => {
     const { container } = render(
       wrap(

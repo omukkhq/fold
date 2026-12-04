@@ -48,9 +48,12 @@ describe("the body limit", () => {
 
 describe("feedbackSchema", () => {
   it("accepts one task id and a body", () => {
-    expect(
-      feedbackSchema.safeParse({ task: " T-12 ", body: "Hi" }).success,
-    ).toBe(true);
+    expect(feedbackSchema.parse({ task: " T-12 ", body: "Hi" }).task).toBe(
+      "T-12",
+    );
+    expect(feedbackSchema.parse({ task: "#t12", body: "Hi" }).task).toBe(
+      "T-12",
+    );
   });
   it("refuses anything but one task id", () => {
     for (const task of ["", "P-3", "T-12 and T-13", "12", "T-0"]) {

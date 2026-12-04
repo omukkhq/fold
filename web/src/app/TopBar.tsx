@@ -15,7 +15,7 @@ import { ProjectSwitcher } from "./ProjectSwitcher";
 import { StreamAnnouncer } from "./StreamStatus";
 import { NARROW_ONLY, WIDE_ONLY } from "./topBarLayout";
 
-/** One bar for every project screen: the wordmark, the project, the tabs, the Go to id box, the Agents control, the Inbox, New task and the avatar. Below `xl` the tabs, the agents and the avatar move into the menu. */
+/** One bar for every project screen: the wordmark, the project, the tabs, the Go to ID box, the Agents control, the Inbox, New task and the avatar. Below `xl` the tabs, the agents and the avatar move into the menu. */
 export function TopBar({ slug }: { slug: string }) {
   return (
     <header className="flex h-bar-compact shrink-0 items-center gap-4 bg-surface pr-6 pl-16 wide:h-bar wide:gap-16 wide:px-20">

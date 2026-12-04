@@ -34,6 +34,10 @@ export function idHref(slug: string, kind: IdKind, id: string): string {
       return withQuery(projectPath(slug, "messages"), { thread: id });
     case "checkrun":
       return projectPath(slug, "runs", id);
+    case "batch":
+      return projectPath(slug, "batches", id);
+    case "question":
+      return withQuery(projectPath(slug, "agents"), { question: id });
     case "changeset":
     case "workspace":
     case "checkpoint":
