@@ -799,6 +799,28 @@ describe("invalidation rules", () => {
     expect(hit(keys.proposal(slug, "P-3"))).toBe(true);
   });
 
+  it("refreshes the work that waits for main on each event that changes it: main moves, a workspace opens, closes or changes hands, a checkpoint or changeset, and a task edit", () => {
+    for (const type of [
+      "main.advanced",
+      "workspace.created",
+      "workspace.adopted",
+      "workspace.archived",
+      "workspace.abandoned",
+      "workspace.missing",
+      "workspace.recovered",
+      "workspace.synced",
+      "claim.taken_over",
+      "checkpoint.recorded",
+      "checkpoint.pruned",
+      "changeset.recorded",
+      "task.updated",
+    ]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type));
+      expect(refreshes(keys.waitingChanges(slug)), type).toBe(true);
+    }
+  });
+
   it("refreshes the review batches and their merged changes when main moves", () => {
     invalidated = [];
     applyEvent(client, slug, ev("main.advanced", { revision: "r9" }));

@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import { keys } from "./keys";
-import { getWorkspaceTree } from "./workspaces";
+import { getWorkspaceTree, listWaitingChanges } from "./workspaces";
 import {
   getChangedSharedFiles,
   getFolderComparison,
@@ -77,6 +77,12 @@ export const fileQuery = (slug: string, revision: string, path: string) =>
     queryKey: keys.revisionFile(slug, revision, path),
     queryFn: () => getFile(slug, revision, path),
     staleTime: Infinity,
+  });
+
+export const waitingChangesQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.waitingChanges(slug),
+    queryFn: () => listWaitingChanges(slug),
   });
 
 export const workspaceTreeQuery = (

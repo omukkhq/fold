@@ -13,6 +13,21 @@ export type WorkspaceEntry = Schemas["WorkspaceEntryView"];
 /** The working changes of an active workspace after a full scan, with its watch mode and the files the scan could not read. */
 export type WorkspaceChanges = Schemas["WorkspaceChangesView"];
 
+/** A live workspace with the recorded work main does not hold yet: its changesets newest first and its newest checkpoint. */
+export type WaitingWorkspace = Schemas["WaitingWorkspaceView"];
+
+/** The live main workspace first, then the active and missing task workspaces by id, each with the recorded work main does not hold yet. */
+export async function listWaitingChanges(
+  slug: string,
+): Promise<WaitingWorkspace[]> {
+  const { workspaces } = await unwrap(
+    api.GET("/api/v1/projects/{slug}/waiting-changes", {
+      params: { path: { slug } },
+    }),
+  );
+  return workspaces;
+}
+
 /** The project's active and missing task workspaces, by id. */
 export async function listWorkspaces(slug: string): Promise<WorkspaceEntry[]> {
   const { workspaces } = await unwrap(

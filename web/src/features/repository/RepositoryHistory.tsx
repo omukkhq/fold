@@ -17,6 +17,7 @@ import {
 import { PHONE_WIDTH } from "./layout";
 import { RevisionChange } from "./RevisionChange";
 import { RevisionList } from "./RevisionList";
+import { WaitingChanges } from "./WaitingChanges";
 
 interface RepositoryHistoryProps {
   slug: string;
@@ -39,7 +40,7 @@ interface RepositoryHistoryProps {
   onCompare?: () => void;
 }
 
-/** The History view: main's revisions with kind chips and a text filter on the left, and what the selected one changed on the right. Each pane scrolls on its own; a phone shows one at a time, as the Files view does. */
+/** The History view: the work not in main yet and main's revisions with kind chips and a text filter on the left, and what the selected one changed on the right. Each pane scrolls on its own; a phone shows one at a time, as the Files view does. */
 export function RepositoryHistory({
   slug,
   revisions,
@@ -130,6 +131,7 @@ export function RepositoryHistory({
             ref={listRef}
             className="flex min-h-0 flex-1 flex-col gap-10 overflow-y-auto"
           >
+            <WaitingChanges slug={slug} now={now} />
             {shown.length === 0 ? (
               <p className="px-6 text-14 text-text-2">
                 No listed revision matches the filter.

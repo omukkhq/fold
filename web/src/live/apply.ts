@@ -475,7 +475,15 @@ function invalidationKeys(
             keys.proposals(slug),
             keys.proposalPages(slug),
           ]
-        : [board, ...taskKey, ...readers, ...lists, keys.needsYou(slug)];
+        : [
+            board,
+            ...taskKey,
+            ...readers,
+            ...lists,
+            keys.needsYou(slug),
+            // The work that waits for main titles each task workspace by its task.
+            ...(type === "task.updated" ? [keys.waitingChanges(slug)] : []),
+          ];
     }
     case "dependency":
       // A dependency edge changes which held tasks every dependent waits on, so each open task read is stale.
@@ -580,8 +588,14 @@ function invalidationKeys(
         ...(event.type === "integration.held" ? [keys.needsYou(slug)] : []),
       ];
     case "main":
-      // Needs you lists main's invalid checks file only while main stays on the revision that holds the integrations. A batch's merged change is built on main's head.
-      return [repository, board, keys.needsYou(slug), keys.reviewBatches(slug)];
+      // Needs you lists main's invalid checks file only while main stays on the revision that holds the integrations. A batch's merged change is built on main's head, and a direct change that main now holds no longer waits.
+      return [
+        repository,
+        board,
+        keys.needsYou(slug),
+        keys.reviewBatches(slug),
+        keys.waitingChanges(slug),
+      ];
     case "remote":
       return [repository, keys.git(slug)];
     case "human_change":

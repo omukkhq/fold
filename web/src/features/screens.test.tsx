@@ -29,7 +29,14 @@ import {
   type StubRequest,
 } from "../test/stubFetch";
 import { needsItem, workerList } from "../test/workers";
-import { add, comparedFile, del, fileDiff, hunk } from "../test/diff";
+import {
+  add,
+  comparedFile,
+  comparison,
+  del,
+  fileDiff,
+  hunk,
+} from "../test/diff";
 import { requestDetail, requestSummary } from "../test/requests";
 import type { RequestSummary } from "../api/requests";
 import { ProjectsScreen } from "./projects/ProjectsScreen";
@@ -447,6 +454,10 @@ function stubRepository(
       body: { revisions, before: null },
     },
     "GET /api/v1/projects/demo/shared": () => sharedReply,
+    "GET /api/v1/projects/demo/waiting-changes": { body: { workspaces: [] } },
+    "GET /api/v1/projects/demo/folder/diff": {
+      body: { view: "files", ...comparison([]) },
+    },
     "GET /api/v1/projects/demo/repository": {
       body: {
         head: revisions[0]?.id ?? null,
@@ -804,6 +815,109 @@ describe("Repository screen", () => {
     expect(within(revisions).getAllByText("head of main")).toHaveLength(1);
   });
 
+  it("shows no Not in main yet group when nothing waits for main", async () => {
+    renderRepository();
+    await openHistory();
+    await waitFor(() => {
+      expect(
+        repositoryCalls.some(
+          (call) => call.path === "/api/v1/projects/demo/waiting-changes",
+        ),
+      ).toBe(true);
+    });
+    expect(
+      screen.queryByRole("heading", { name: "Not in main yet" }),
+    ).toBeNull();
+  });
+
+  it("lists main's direct change, each workspace and the project folder above the revisions, each opening its diff", async () => {
+    const at = REVISIONS[0]?.created_at ?? 0;
+    extraRoutes = {
+      "GET /api/v1/projects/demo/waiting-changes": {
+        body: {
+          workspaces: [
+            {
+              id: "ws-1",
+              base: "r5",
+              kind: "main",
+              owner: "main",
+              state: "active",
+              task: null,
+              task_title: null,
+              checkpoint: null,
+              changesets: [
+                { id: "C-41", created_at: at, message: "Fix the README\nBody" },
+              ],
+            },
+            {
+              id: "ws-9",
+              base: "r4",
+              kind: "task",
+              owner: "web-worker",
+              state: "active",
+              task: "T-12",
+              task_title: "Add the board filter",
+              checkpoint: {
+                id: "ck-88",
+                automatic: true,
+                created_at: at,
+                label: null,
+              },
+              changesets: [
+                { id: "C-18", created_at: at, message: "Add the filter" },
+              ],
+            },
+          ],
+        },
+      },
+      "GET /api/v1/projects/demo/folder/diff": {
+        body: {
+          view: "files",
+          ...comparison([comparedFile("NOTES.md", "modified")]),
+        },
+      },
+    };
+    renderRepository();
+    await openHistory();
+    const group = await screen.findByRole("region", {
+      name: "Not in main yet",
+    });
+    const hrefs = within(group)
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href"));
+    expect(hrefs).toEqual([
+      "/p/demo/diff?to=C-41",
+      "/p/demo/diff?to=ws-9",
+      "/p/demo/diff?to=ck-88",
+      "/p/demo/diff?to=C-18",
+    ]);
+    expect(within(group).getByText("Fix the README")).toBeTruthy();
+    expect(within(group).getByText("waits for the user's OK")).toBeTruthy();
+    expect(within(group).getByText("Automatic checkpoint")).toBeTruthy();
+    const folder = within(group).getByRole("button", {
+      name: /Project folder/,
+    });
+    expect(folder.textContent).toContain("1 changed file not recorded");
+    await userEvent.click(folder);
+    expect(await within(group).findByText("NOTES.md")).toBeTruthy();
+    await userEvent.click(within(group).getByRole("link", { name: /C-41/ }));
+    expect(await screen.findByText("Diff")).toBeTruthy();
+  });
+
+  it("says when the work not in main yet could not load", async () => {
+    extraRoutes = {
+      "GET /api/v1/projects/demo/waiting-changes": errorReply(
+        500,
+        "internal_error",
+      ),
+    };
+    renderRepository();
+    await openHistory();
+    expect(
+      await screen.findByText("The waiting work could not load."),
+    ).toBeTruthy();
+  });
+
   it("names main's head from the repository route in the folder panel", async () => {
     renderRepository("r3");
     await openPanel(/^Project folder/);
@@ -1095,7 +1209,9 @@ describe("Repository screen", () => {
     expect(
       within(change).getByRole("button", { name: "Older" }),
     ).toHaveProperty("disabled", true);
-    expect(repositoryCalls.some((c) => c.path.endsWith("/diff"))).toBe(false);
+    expect(
+      repositoryCalls.some((c) => c.path === "/api/v1/projects/demo/diff"),
+    ).toBe(false);
     await userEvent.click(
       within(change).getByRole("button", { name: /README\.md/ }),
     );
@@ -1249,7 +1365,9 @@ describe("Repository History", () => {
       name: "Makefile",
     });
     expect(await within(file).findByText("release: build-static")).toBeTruthy();
-    const diff = repositoryCalls.find((c) => c.path.endsWith("/diff"));
+    const diff = repositoryCalls.find(
+      (c) => c.path === "/api/v1/projects/demo/diff",
+    );
     expect(diff?.search.get("from")).toBe("r5");
     expect(diff?.search.get("to")).toBe("r6");
     expect(diff?.search.get("path")).toBe("Makefile");

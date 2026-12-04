@@ -119,6 +119,9 @@ export const keys = {
   /** Every task read of the project, under one prefix. */
   tasks: (slug: string) => [slug, "task"] as const,
   workspaces: (slug: string) => [slug, "workspaces"] as const,
+  /** Under the workspaces prefix, so each workspace, checkpoint and changeset event refreshes the work that waits for main. */
+  waitingChanges: (slug: string) =>
+    [slug, "workspaces", "waiting-changes"] as const,
   workspace: (slug: string, workspace: string) =>
     [slug, "workspace", workspace] as const,
   /** Live working state, written only by the event stream. */
