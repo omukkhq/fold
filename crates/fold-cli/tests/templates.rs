@@ -208,7 +208,7 @@ const FOLD_TOOLS: [&str; 113] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 2] = ["back_to_todo", "reopen_task"];
+const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 208] = [
@@ -449,7 +449,7 @@ const INVALID_REQUEST_REASONS: [&str; 20] = [
     "shared_path",
 ];
 
-const NON_TOOL_NAMES: [&str; 97] = [
+const NON_TOOL_NAMES: [&str; 98] = [
     "human_approval",
     "not_required",
     "waits_for",
@@ -547,6 +547,7 @@ const NON_TOOL_NAMES: [&str; 97] = [
     "check_dir_setup",
     "unreadable_count",
     "dir_cleaned",
+    "done_parent",
 ];
 
 /// The sections of the index before the shared ones.
@@ -600,6 +601,8 @@ fn role_steps(role: Role) -> &'static [&'static str] {
             "require_human_review",
             "clear_hold",
             "complete_task",
+            "back_to_todo",
+            "reopen_task",
             "start_worker",
             "stop_worker",
             "restart_worker",
