@@ -18,7 +18,7 @@ use super::{Input, Supervisor, lock};
 use crate::services::agents::AgentError;
 use crate::services::agents::workers::{code_of, is_limit_refusal, is_paused_refusal};
 use crate::services::events::EventBuffer;
-use crate::services::messages::{forward_in_tx, record_pushed};
+use crate::services::messages::{forward_in_tx, record_pushed, unshown_without_owed_work};
 use crate::services::projects::load_config;
 
 /// The states of a worker that a message starts again.
@@ -113,10 +113,15 @@ impl Supervisor {
             match self.message_start(&row, false, true).await {
                 Ok(MessageStart::Start {
                     beyond_limits: true,
-                }) => started = self.resume_beyond_limits(agent, turn.clone()).await,
+                }) => {
+                    self.inner.push.hold_owed_work(agent);
+                    started = self
+                        .resume_beyond_limits(agent, answer_only_turn(&owed))
+                        .await;
+                }
                 Ok(_) => {}
                 Err(error) => {
-                    lock(&self.inner.answering).remove(agent);
+                    self.forget_answering(agent);
                     return Err(error);
                 }
             }
@@ -124,7 +129,7 @@ impl Supervisor {
         let watch = match started {
             Ok(watch) => watch,
             Err(error) => {
-                lock(&self.inner.answering).remove(agent);
+                self.forget_answering(agent);
                 return match error {
                     // The messages stay owed, and the resume of the pause serves them.
                     error if is_paused_refusal(&error) => Ok(()),
@@ -166,12 +171,12 @@ impl Supervisor {
             }
             // A new session would not know the work the sender asks about.
             SessionStart::Lost => {
-                lock(&self.inner.answering).remove(agent);
+                self.forget_answering(agent);
                 self.forward(&row, &owed, true).await
             }
             // A pause that ended the process leaves the messages owed for its resume.
             SessionStart::Ended => {
-                lock(&self.inner.answering).remove(agent);
+                self.forget_answering(agent);
                 if self.is_paused().await? {
                     return Ok(());
                 }
@@ -314,14 +319,21 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Stops a worker that fold started to answer a message once it is idle, has read every message sent to it and nothing bound to it waits for its work. It is checked when a turn ends and when the worker sends or acknowledges a message. Work for the supervised main can arrive while it answers, as a notice to its process, so fold's stop of the main is followed by a catch-up (see [`Supervisor::catch_up_after_stop`]).
+    /// Stops a worker that fold started to answer a message once it is idle, has read every message sent to it and nothing bound to it waits for its work; a worker that fold started beyond the worker limits stops even when owed work waits, so the owed resume takes its turn among the others. It is checked when a turn ends and when the worker sends or acknowledges a message. Work for the supervised main can arrive while it answers, as a notice to its process, so fold's stop of the main is followed by a catch-up (see [`Supervisor::catch_up_after_stop`]).
     pub(super) async fn stop_if_answered(&self, agent: &AgentName) {
-        if !lock(&self.inner.answering).contains(agent) {
+        if !lock(&self.inner.answering).contains(agent)
+            || self.inner.finishing.borrow().contains(agent)
+        {
             return;
         }
         match self.answered(agent).await {
+            // The hold of owed work stays until the process ends, so nothing reaches the worker while it stops. A held worker also stays answering: when a new turn makes the stop give up, the end of that turn checks again.
             Ok(true) => {
-                lock(&self.inner.answering).remove(agent);
+                #[cfg(feature = "failpoints")]
+                fail::fail_point!("worker_answered_before_stop");
+                if self.tells_owed_work(agent) {
+                    lock(&self.inner.answering).remove(agent);
+                }
                 self.spawn_stop(agent.clone());
             }
             Ok(false) => {}
@@ -331,8 +343,8 @@ impl Supervisor {
         }
     }
 
-    /// Whether the worker of `agent` is idle without a turn that waits, has read its inbox, has no user turn waiting in its stdin, and has no bound task that waits for its proposal or report and no bound proposal that waits for its verdict. A notice that carried a new message marks it delivered when it is queued on stdin, so the waiting turn is what holds the stop until the worker has seen the message.
-    async fn answered(&self, agent: &AgentName) -> Result<bool, StoreError> {
+    /// Whether the worker of `agent` is idle without a turn that waits, has read its inbox, has no user turn waiting in its stdin, and has no bound task that waits for its proposal or report and no bound proposal that waits for its verdict. A notice that carried a new message marks it delivered when it is queued on stdin, so the waiting turn is what holds the stop until the worker has seen the message. A worker whose owed work fold holds because it started beyond the worker limits (see [`crate::push::PushTargets::hold_owed_work`]) has answered once it has read every message but fold's notes of that work, whatever its bound work waits for: the owed resume after its stop tells that work.
+    pub(super) async fn answered(&self, agent: &AgentName) -> Result<bool, StoreError> {
         let queued = lock(&self.inner.running)
             .get(agent)
             .is_some_and(|run| run.open_turns.load(Ordering::SeqCst) > 0);
@@ -346,10 +358,13 @@ impl Supervisor {
         };
         drop(conn);
         // A worker whose turn waits for the network, a usage limit or a working login owes that turn, so it has not answered.
-        if row.state != WorkerState::Idle
-            || row.wait.is_some()
-            || messages::undelivered_count(read, agent).await? > 0
-        {
+        if row.state != WorkerState::Idle || row.wait.is_some() {
+            return Ok(false);
+        }
+        if self.inner.push.holds_owed_work(agent) {
+            return Ok(unshown_without_owed_work(&self.inner.store, agent).await? == 0);
+        }
+        if messages::undelivered_count(read, agent).await? > 0 {
             return Ok(false);
         }
         let waiting = match row.role {
@@ -360,9 +375,15 @@ impl Supervisor {
         Ok(waiting.get(&row.id) == Some(&0))
     }
 
-    /// Forgets that the agent's process was started to answer a message, once the process ends.
+    /// Forgets that the agent's process was started to answer a message, and ends the hold of its owed work, once the process ends or its start fails.
     pub(super) fn forget_answering(&self, agent: &AgentName) {
         lock(&self.inner.answering).remove(agent);
+        self.inner.push.release_owed_work(agent);
+    }
+
+    /// Whether fold may tell the running process of `agent` of owed work as a turn on its stdin: not while the process answers beyond the worker limits, whose owed work waits for the resume after its stop.
+    pub(super) fn tells_owed_work(&self, agent: &AgentName) -> bool {
+        !self.inner.push.holds_owed_work(agent)
     }
 }
 
@@ -393,6 +414,24 @@ fn is_go(sender: &Sender, parker: &AgentName) -> bool {
 
 /// The turn of a worker that fold started again for `owed`. A worker can have stopped while its work waited for the answer, such as one that asked a human, so it goes on with that work.
 pub(super) fn message_turn(owed: &[OwedMessage]) -> String {
+    let mut text = owed_list(owed);
+    text.push_str(
+        "\n\nRead it with get_inbox. If your bound task or review still waits for your work, continue it. Else answer in its thread with send_message and reply_to, and end your turn: fold stops you again once you have answered.",
+    );
+    text
+}
+
+/// The turn of a task worker that fold started beyond the worker limits for `owed`: it only answers, because its own work takes a place under the limits.
+fn answer_only_turn(owed: &[OwedMessage]) -> String {
+    let mut text = owed_list(owed);
+    text.push_str(
+        "\n\nRead it with get_inbox, answer in its thread with send_message and reply_to, and end your turn. Answer only and do not work on your task now: fold started you beyond the worker limits, stops you again once you have answered, and resumes you for your own work when a place is free.",
+    );
+    text
+}
+
+/// The first line of a message turn and one line for each message of `owed`.
+fn owed_list(owed: &[OwedMessage]) -> String {
     let mut text =
         String::from("fold started you again for a message sent to you while you were stopped:");
     for owed in owed {
@@ -401,10 +440,6 @@ pub(super) fn message_turn(owed: &[OwedMessage]) -> String {
             let _ = write!(text, " about {task}");
         }
     }
-    let _ = write!(
-        text,
-        "\n\nRead it with get_inbox. If your bound task or review still waits for your work, continue it. Else answer in its thread with send_message and reply_to, and end your turn: fold stops you again once you have answered."
-    );
     text
 }
 
@@ -451,5 +486,28 @@ mod tests {
             turn.ends_with("fold stops you again once you have answered."),
             "{turn}"
         );
+    }
+
+    #[test]
+    fn the_turn_beyond_the_limits_names_the_messages_and_asks_for_an_answer_only() {
+        let owed = [OwedMessage {
+            agent: AgentName::parse("backend-worker-10").unwrap(),
+            message: MessageId::from_number(221).unwrap(),
+            thread: MessageId::from_number(221).unwrap(),
+            task: TaskId::from_number(10),
+            sender: Sender::Human(HumanName::parse("tanim").unwrap()),
+        }];
+        let turn = answer_only_turn(&owed);
+        assert!(
+            turn.starts_with(
+                "fold started you again for a message sent to you while you were stopped:\n- m-221 from human:tanim about T-10\n\n"
+            ),
+            "{turn}"
+        );
+        assert!(
+            turn.contains("Answer only and do not work on your task now"),
+            "{turn}"
+        );
+        assert!(!turn.contains("continue it"), "{turn}");
     }
 }

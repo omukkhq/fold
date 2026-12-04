@@ -568,7 +568,7 @@ impl FooterSource for UnreadFooter {
                     return 0;
                 }
             };
-            match self.messages.unread_count(agent.id).await {
+            match self.messages.unread_count(agent.id, &agent.name).await {
                 Ok(count) => count,
                 Err(error) => {
                     tracing::warn!(

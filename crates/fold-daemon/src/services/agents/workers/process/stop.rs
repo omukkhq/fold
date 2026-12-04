@@ -132,8 +132,16 @@ impl Supervisor {
         });
         let supervisor = self.clone();
         tokio::spawn(async move {
-            let stop = match supervisor.until_turn_settled(&agent).await {
+            // A worker that answers beyond the limits stops by the rule of its answer, whatever its owed work waits for.
+            let held = !supervisor.tells_owed_work(&agent);
+            let settled = supervisor.until_turn_settled(&agent).await;
+            #[cfg(feature = "failpoints")]
+            fail::fail_point!("worker_finishing_settled");
+            let stop = match settled {
                 Settled::AtOnce => !supervisor.keeps_place_for_own_wait(&agent).await,
+                Settled::TurnEnded | Settled::InTurn if held => {
+                    supervisor.answered(&agent).await.unwrap_or(false)
+                }
                 Settled::TurnEnded => supervisor.still_done(&agent, false).await,
                 Settled::InTurn => supervisor.still_done(&agent, true).await,
             };

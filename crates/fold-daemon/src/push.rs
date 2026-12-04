@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -161,6 +161,8 @@ struct Inner {
     recorder: OnceLock<Recorder>,
     /// The notices that need no action and wait for each main agent's next post.
     digests: Mutex<HashMap<AgentName, Digest>>,
+    /// The agents whose worker process fold started beyond the worker limits only to answer a message: no notice of owed work reaches them, see [`PushTargets::hold_owed_work`].
+    answer_only: Mutex<HashSet<AgentName>>,
 }
 
 /// The notices one main agent gets later: with its next notice that needs action, or alone once the oldest waited [`DIGEST_WAIT_MS`].
@@ -259,6 +261,7 @@ impl PushTargets {
                 files: OnceLock::new(),
                 recorder: OnceLock::new(),
                 digests: Mutex::new(HashMap::new()),
+                answer_only: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -444,6 +447,19 @@ impl PushTargets {
                 record(&targets, &agent, &notice, &prepared).await;
             }
         });
+    }
+
+    /// Holds the notices of owed work from `agent` while its worker process answers beyond the worker limits: requested changes, a send-back, and fold's own message of work its proposal owes, which no notice or push carries to it (see [`crate::services::messages::is_owed_work_note`]). The work stays recorded, and the resume that fold owes the worker after its stop tells it. The supervisor ends the hold when the process ends.
+    pub fn hold_owed_work(&self, agent: &AgentName) {
+        lock(&self.inner.answer_only).insert(agent.clone());
+    }
+
+    pub fn release_owed_work(&self, agent: &AgentName) {
+        lock(&self.inner.answer_only).remove(agent);
+    }
+
+    pub fn holds_owed_work(&self, agent: &AgentName) -> bool {
+        lock(&self.inner.answer_only).contains(agent)
     }
 
     /// Drops the agent's stdin target, when its worker process has ended.
@@ -756,7 +772,11 @@ async fn prepare_own(
         return plain();
     };
     let shown = notice.about.map(|about| about.message);
-    match crate::services::messages::carry_for_push(&recorder.store, agent, head, shown).await {
+    let hold = targets
+        .upgrade()
+        .is_some_and(|inner| lock(&inner.answer_only).contains(agent));
+    match crate::services::messages::carry_for_push(&recorder.store, agent, head, shown, hold).await
+    {
         Ok(None) => None,
         Ok(Some(carried)) if postable(&carried.text, MAX_CARRIED_LEN) => {
             let mut messages = carried.messages;
@@ -1364,7 +1384,7 @@ async fn deliver_events(
             }
         };
         let (event, ctx) = loaded;
-        let notices = notice_for(&event, &ctx);
+        let notices = without_owed_work(&store, &targets, &event, notice_for(&event, &ctx)).await;
         let (later, now): (Vec<Notice>, Vec<Notice>) = notices.into_iter().partition(|notice| {
             ctx.main_agents.contains(&notice.agent) && needs_no_action(&event, notice)
         });
@@ -1375,6 +1395,53 @@ async fn deliver_events(
             sent_message(&event),
             longest_notice(&event),
         );
+    }
+}
+
+/// `notices` without those that tell an agent whose owed work [`PushTargets::hold_owed_work`] holds of that work: requested changes, a send-back, and fold's own message of work its proposal owes. A held agent still gets every other notice, such as one of a message from a person or an agent. A fold message that cannot be read is held too, because the held agent only answers; the other agents keep their notices.
+async fn without_owed_work(
+    store: &Store,
+    targets: &PushTargets,
+    event: &Event,
+    notices: Vec<Notice>,
+) -> Vec<Notice> {
+    let kind = event.event_type;
+    let fold_message =
+        kind == types::MESSAGE_SENT && event.actor.as_str() == fold_core::EventActor::FOLD;
+    let mut kept = Vec::with_capacity(notices.len());
+    for notice in notices {
+        if !targets.holds_owed_work(&notice.agent) {
+            kept.push(notice);
+            continue;
+        }
+        let held = kind == types::REVIEW_SUBMITTED
+            || kind == types::TASK_SENT_BACK
+            || (fold_message && owed_work_note(store, &notice.agent, event).await);
+        if !held {
+            kept.push(notice);
+        }
+    }
+    kept
+}
+
+/// Whether fold's message of `event` is a note of work that its proposal owes `agent`; a read that fails counts as one.
+async fn owed_work_note(store: &Store, agent: &AgentName, event: &Event) -> bool {
+    let read = async {
+        let mut conn = store.read().acquire().await.map_err(StoreError::from)?;
+        crate::services::messages::is_owed_work_note(
+            &mut conn,
+            agent,
+            &fold_core::Sender::Fold,
+            event.proposal,
+        )
+        .await
+    };
+    match read.await {
+        Ok(owed) => owed,
+        Err(error) => {
+            tracing::warn!(%agent, seq = event.seq, code = error.log_code(), "session push could not read whether fold's message tells owed work");
+            true
+        }
     }
 }
 

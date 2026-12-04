@@ -405,7 +405,14 @@ async fn unread_count_counts_the_agents_unacknowledged_messages() {
         .acknowledge(&agent("frontend"), shared, false)
         .await
         .unwrap();
-    assert_eq!(fixture.messages.unread_count(frontend).await.unwrap(), 1);
+    assert_eq!(
+        fixture
+            .messages
+            .unread_count(frontend, &AgentName::parse("frontend").unwrap())
+            .await
+            .unwrap(),
+        1
+    );
     let review = fixture.agent_id("review").await;
     assert_eq!(unread_count(store, review).await.unwrap(), 1);
 }

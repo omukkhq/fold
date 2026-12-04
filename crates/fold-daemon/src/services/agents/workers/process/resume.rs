@@ -246,6 +246,7 @@ impl Supervisor {
         bind: &[TaskId],
         queue: Turn<'_>,
     ) -> Result<Option<StartWatch>, AgentError> {
+        let beyond_limits = matches!(queue, Turn::BeyondLimits);
         self.until_let_go_exited(agent, "resume_worker").await?;
         let config = load_config(&self.inner.paths).await?;
         let mut conn = self
@@ -309,6 +310,10 @@ impl Supervisor {
             })
             .await?;
         self.inner.bus.publish(buffer);
+        // The process that answered beyond the limits can end after this start, so its hold must not pass to this one.
+        if !beyond_limits {
+            self.inner.push.release_owed_work(agent);
+        }
         self.launch(&row, true, Some(turn)).await
     }
 
@@ -532,6 +537,9 @@ impl Supervisor {
     /// Tells each running task worker about the requested changes and failed integration checks recorded since its process started, from the stored reviews and integrations. The watcher calls it after it fell behind the bus, when the events that would have reached the task worker as notices may be lost.
     pub(super) async fn notify_running_authors(&self) {
         for (agent, found) in self.owed_to_running().await {
+            if !self.tells_owed_work(&agent) {
+                continue;
+            }
             if let Some(run) = lock(&self.inner.running).get(&agent) {
                 let _ = run.input.send(Input::Turn(notice_turn(&found)));
             }
@@ -668,9 +676,11 @@ impl Supervisor {
             Ok(watch) => watch,
             // The task worker's row is left as it was, so the work stays owed and the resume of the pause or the next free place serves it.
             Err(error) if is_paused_refusal(&error) || is_limit_refusal(&error) => return Ok(()),
-            // A start outside this path, such as `resume_worker`, came first; the task worker takes this turn as its next one.
+            // A start outside this path, such as `resume_worker`, came first; the task worker takes this turn as its next one, unless it answers beyond the limits.
             Err(AgentError::Fold(error)) if error.code() == codes::WORKER_EXISTS => {
-                if let Some(run) = lock(&self.inner.running).get(agent) {
+                if self.tells_owed_work(agent)
+                    && let Some(run) = lock(&self.inner.running).get(agent)
+                {
                     let _ = run.input.send(Input::Turn(turn));
                 }
                 return Ok(());

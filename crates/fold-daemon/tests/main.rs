@@ -204,6 +204,9 @@ mod mcp_wait_for_events;
 mod mcp_workspace_tools;
 mod mcp_workspaces;
 mod message_answer_beyond_limits;
+mod message_answer_owed_work;
+#[cfg(feature = "failpoints")]
+mod message_answer_owed_work_failpoints;
 mod no_proposal_tasks;
 mod notifications;
 mod one_area;

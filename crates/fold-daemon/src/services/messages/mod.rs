@@ -34,7 +34,9 @@ pub(crate) use forward::{
     forward_in_tx, tell_actor_in_tx, tell_lead_in_tx, tell_review_decider_in_tx,
 };
 pub use inbox::{Acknowledged, InboxItem, StopCarry, unread_count};
-pub(crate) use inbox::{carry_for_push, record_pushed};
+pub(crate) use inbox::{
+    carry_for_push, is_owed_work_note, record_pushed, unshown_without_owed_work,
+};
 pub use threads::{
     DEFAULT_THREAD_LIMIT, Feedback, MAX_THREAD_LIMIT, ThreadPage, ThreadQuery, ThreadView,
 };

@@ -107,9 +107,11 @@ impl Supervisor {
             Err(error) if is_paused_refusal(&error) || is_limit_refusal(&error) => {
                 return Ok(());
             }
-            // A start outside this path came first; the task worker takes this turn as its next one.
+            // A start outside this path came first; the task worker takes this turn as its next one, unless it answers beyond the limits.
             Err(AgentError::Fold(error)) if error.code() == codes::WORKER_EXISTS => {
-                if let Some(running) = lock(&self.inner.running).get(&agent) {
+                if self.tells_owed_work(&agent)
+                    && let Some(running) = lock(&self.inner.running).get(&agent)
+                {
                     let _ = running.input.send(Input::Turn(turn));
                 }
                 return Ok(());

@@ -27,7 +27,7 @@ const MAIN: &str = "frontend";
 const FINGERPRINT: &str = "1111111111111111";
 
 /// Holds the code that reaches failpoint `name` until the returned sender sends; the receiver reports the arrival.
-fn hold(name: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+pub fn hold(name: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (arrived, arrivals) = mpsc::channel();
     let (release, releases) = mpsc::channel::<()>();
     let arrived = Mutex::new(arrived);
@@ -40,7 +40,7 @@ fn hold(name: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
     (arrivals, release)
 }
 
-async fn arrival(arrivals: mpsc::Receiver<()>) {
+pub async fn arrival(arrivals: mpsc::Receiver<()>) {
     tokio::task::spawn_blocking(move || arrivals.recv_timeout(WAIT))
         .await
         .unwrap()

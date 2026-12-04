@@ -8,6 +8,7 @@ use fold_core::{
 };
 use fold_store::agents::WorkerRow;
 use fold_store::messages::{self, InboxRow, MessageLines};
+use fold_store::reviews::{self, ProposalState};
 use fold_store::{SqliteConnection, Store, StoreError, WriteTx, agents};
 use serde_json::json;
 
@@ -76,14 +77,18 @@ fn item(row: InboxRow, now: Timestamp) -> InboxItem {
 }
 
 impl MessageService {
-    /// The acting worker's unacknowledged rows in message number order. The same write transaction sets `delivered_at` on the rows that had none, so a returned row is always marked delivered and a marked row was always returned. Reading never acknowledges: the rows come back on every call until `acknowledge`.
+    /// The acting worker's unacknowledged rows in message number order. The same write transaction sets `delivered_at` on the rows that had none, so a returned row is always marked delivered and a marked row was always returned. Reading never acknowledges: the rows come back on every call until `acknowledge`. A worker whose owed work is held gets no note of that work (see [`is_owed_work_note`]), and its row stays undelivered for the resume after its stop.
     pub async fn inbox(&self, actor: &Actor) -> Result<Vec<InboxItem>, MessageError> {
         let agent = policy::can_use_inbox(actor).map_err(FoldError::from)?;
         let now = self.clock.now();
         self.store
             .write(async |tx| {
                 let worker = acting_worker(tx, agent).await?;
-                let rows = messages::inbox(tx.conn(), &[worker.id]).await?;
+                let mut rows = messages::inbox(tx.conn(), &[worker.id]).await?;
+                let name = worker.name.agent();
+                if self.holds_owed_work(&name) {
+                    rows = without_owed_work(tx.conn(), &name, rows).await?;
+                }
                 let undelivered: Vec<i64> = rows
                     .iter()
                     .filter(|row| row.delivered_at.is_none())
@@ -197,6 +202,9 @@ impl MessageService {
         };
         let mut from_others = messages::inbox(&mut conn, &[worker.id]).await?;
         from_others.retain(|row| !sent_to_itself(row));
+        if self.holds_owed_work(agent) {
+            from_others = without_owed_work(&mut conn, agent, from_others).await?;
+        }
         let unread = from_others.len() as u64;
         let rows = to_carry(&mut conn, &worker, from_others).await?;
         let Some(head) = new_messages_head(&rows) else {
@@ -240,9 +248,17 @@ impl MessageService {
     /// The text of a wait that a message ended: the messages to `worker` that nothing has shown yet, or `None` when there is none. The carried rows are marked delivered in the same transaction.
     pub async fn carry_for_wait(&self, worker: &WorkerRow) -> Result<Option<String>, MessageError> {
         let now = self.clock.now();
+        let hold = self.holds_owed_work(&worker.name.agent());
         self.store
-            .write(async |tx| carry_in_tx(tx, worker, now).await)
+            .write(async |tx| carry_in_tx(tx, worker, hold, now).await)
             .await
+    }
+
+    /// Whether the push targets hold the owed work of `agent`, whose worker answers beyond the worker limits (see [`crate::push::PushTargets::hold_owed_work`]).
+    fn holds_owed_work(&self, agent: &AgentName) -> bool {
+        self.push
+            .as_ref()
+            .is_some_and(|push| push.holds_owed_work(agent))
     }
 
     /// [`MessageService::thread`] for `actor`: an agent has read each message of the thread whole, so its worker's rows of them count as read, as [`mark_read_in_full`] marks them. A human or fold reads without marking.
@@ -332,9 +348,29 @@ impl MessageService {
         self.clock.now()
     }
 
-    /// [`unread_count`] for this service's project.
-    pub async fn unread_count(&self, agent_id: i64) -> Result<u64, MessageError> {
-        unread_count(&self.store, agent_id).await
+    /// [`unread_count`] for this service's project, without the notes of owed work that a held `agent` does not get (see [`is_owed_work_note`]).
+    pub async fn unread_count(
+        &self,
+        agent_id: i64,
+        agent: &AgentName,
+    ) -> Result<u64, MessageError> {
+        let count = unread_count(&self.store, agent_id).await?;
+        if !self.holds_owed_work(agent) {
+            return Ok(count);
+        }
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let Some(worker) = agent_worker(&mut conn, agent).await? else {
+            return Ok(count);
+        };
+        let rows = messages::inbox(&mut conn, &[worker.id]).await?;
+        let all = rows.len();
+        let shown = without_owed_work(&mut conn, agent, rows).await?.len();
+        Ok(count.saturating_sub(u64::try_from(all - shown).unwrap_or(u64::MAX)))
     }
 }
 
@@ -393,17 +429,69 @@ pub(crate) async fn carry_for_push(
     agent: &AgentName,
     head: &str,
     about: Option<MessageId>,
+    hold_owed_work: bool,
 ) -> Result<Option<CarriedInbox>, MessageError> {
     let mut conn = store.read().acquire().await.map_err(StoreError::from)?;
     let Some(worker) = agent_worker(&mut conn, agent).await? else {
         return Ok(about.is_none().then(|| carry_rows(head, &[])));
     };
-    let inbox = messages::inbox(&mut conn, &[worker.id]).await?;
+    let mut inbox = messages::inbox(&mut conn, &[worker.id]).await?;
+    if hold_owed_work {
+        inbox = without_owed_work(&mut conn, agent, inbox).await?;
+    }
     let rows = to_carry(&mut conn, &worker, inbox).await?;
     if about.is_some_and(|about| !rows.iter().any(|row| row.message.id == about)) {
         return Ok(None);
     }
     Ok(Some(carry_rows(head, &rows)))
+}
+
+/// Whether a message from `sender` linked to `proposal` is fold's own note of work that the proposal owes `agent` now: the open proposal is the agent's, and its changes are requested or its integration checks failed. A worker that fold started beyond the worker limits only to answer is not told of it; the message stays unread, and the resume that fold owes the worker after its stop tells the work.
+pub(crate) async fn is_owed_work_note(
+    conn: &mut SqliteConnection,
+    agent: &AgentName,
+    sender: &Sender,
+    proposal: Option<ProposalId>,
+) -> Result<bool, StoreError> {
+    let (Sender::Fold, Some(proposal)) = (sender, proposal) else {
+        return Ok(false);
+    };
+    Ok(reviews::get_proposal(&mut *conn, proposal)
+        .await?
+        .is_some_and(|row| {
+            row.state == ProposalState::Open
+                && row.author.agent() == *agent
+                && (row.changes_requested || row.checks_failed)
+        }))
+}
+
+/// `rows` of `agent`'s inbox without fold's notes of owed work (see [`is_owed_work_note`]).
+async fn without_owed_work(
+    conn: &mut SqliteConnection,
+    agent: &AgentName,
+    rows: Vec<InboxRow>,
+) -> Result<Vec<InboxRow>, StoreError> {
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        if !is_owed_work_note(conn, agent, &row.message.sender, row.message.proposal).await? {
+            kept.push(row);
+        }
+    }
+    Ok(kept)
+}
+
+/// How many messages to `agent` that another sender sent no inbox, notice or wait has shown yet, without fold's notes of owed work: what a worker that fold started beyond the worker limits only to answer still has to read.
+pub(crate) async fn unshown_without_owed_work(
+    store: &Store,
+    agent: &AgentName,
+) -> Result<usize, StoreError> {
+    let mut conn = store.read().acquire().await.map_err(StoreError::from)?;
+    let Some(worker) = agent_worker(&mut conn, agent).await? else {
+        return Ok(0);
+    };
+    let inbox = messages::inbox(&mut conn, &[worker.id]).await?;
+    let unshown = undelivered(inbox);
+    Ok(without_owed_work(&mut conn, agent, unshown).await?.len())
 }
 
 /// The one worker of `agent`, or `None` for an agent the project does not know.
@@ -420,9 +508,13 @@ async fn agent_worker(
 async fn carry_in_tx(
     tx: &mut WriteTx,
     worker: &WorkerRow,
+    hold_owed_work: bool,
     now: Timestamp,
 ) -> Result<Option<String>, MessageError> {
-    let inbox = messages::inbox(tx.conn(), &[worker.id]).await?;
+    let mut inbox = messages::inbox(tx.conn(), &[worker.id]).await?;
+    if hold_owed_work {
+        inbox = without_owed_work(tx.conn(), &worker.name.agent(), inbox).await?;
+    }
     let rows = to_carry(tx.conn(), worker, inbox).await?;
     let Some(head) = new_messages_head(&rows) else {
         return Ok(None);
