@@ -23,7 +23,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
 pub struct DiffQuery {
     /// The old side: a revision `r17`, a changeset `C-40`, a checkpoint `ck-88` or the working files of a workspace `ws-9`. Left out, a `to` that is a changeset or a checkpoint is compared with the base revision fold recorded for it; any other `to` needs `from`.
     pub from: Option<String>,
-    /// The new side, in the same forms as `from`. A workspace is compared as its working files.
+    /// The new side, in the same forms as `from`, or `main-change` for the newest changeset of the open main workspace, the direct change the main agent submits next. A workspace is compared as its working files.
     pub to: String,
     /// One changed file, such as `src/lib.rs`: its new path for a rename, its old path for a deletion. With it the answer holds that file's hunks; without it, the list of changed files.
     pub path: Option<String>,
@@ -229,7 +229,7 @@ fn line_view(line: DiffLine) -> DiffLineView {
     responses(
         (status = 200, description = "The file list, or one file's hunks", body = DiffView),
         (status = 400, description = "A reference or the path is not valid (`invalid_state_ref`, `invalid_path`), or `invalid_request` with `details.reason` `from_required` (`from` left out and `to` is a revision or a workspace) or `no_recorded_base` (`from` left out and `to` is a checkpoint without a recorded base)", body = ErrorEnvelope),
-        (status = 404, description = "A state, the path in the comparison or the slug does not exist (`revision_not_found`, `workspace_not_found`, `not_found`, `path_not_in_comparison`)", body = ErrorEnvelope),
+        (status = 404, description = "A state, the path in the comparison or the slug does not exist (`revision_not_found`, `workspace_not_found`, `not_found`, `path_not_in_comparison`); `to` `main-change` without an open main workspace that holds a changeset is `not_found` with `details.reason` `no_main_change`", body = ErrorEnvelope),
         (status = 409, description = "A workspace is missing or closed (`workspace_not_active`), or a workspace side meets an invalid project configuration (`invalid_config`)", body = ErrorEnvelope),
         (status = 503, description = "The project failed to open", body = ErrorEnvelope),
         (status = 500, description = "A working file could not be read (`workspace_io`), or an internal error", body = ErrorEnvelope),
@@ -239,8 +239,8 @@ pub async fn get_diff(
     project: Project,
     ApiQuery(query): ApiQuery<DiffQuery>,
 ) -> Result<Json<DiffView>, ApiError> {
-    let to = StateRef::parse(&query.to)?;
     let workspaces = service(&project);
+    let to = workspaces.state_named(&query.to).await?;
     let from = match &query.from {
         Some(from) => StateRef::parse(from)?,
         None => workspaces.recorded_base(to).await?,

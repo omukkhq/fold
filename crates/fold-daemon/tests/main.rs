@@ -193,6 +193,7 @@ mod lease_sweeper;
 mod live_state;
 mod login_waits;
 mod main_area;
+mod main_change;
 mod main_role;
 mod mcp_activity;
 mod mcp_area_filters;

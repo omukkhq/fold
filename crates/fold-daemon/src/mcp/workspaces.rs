@@ -217,7 +217,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             RECORD_CHANGES,
-            "Record the files of your workspace as a changeset with a message. Refused while a conflicted file still holds conflict markers or a .fold-main file.",
+            "Record the files of your workspace as a changeset with a message. Refused while a conflicted file still holds conflict markers or a .fold-main file. On your main workspace, replaces names the earlier changeset that the new one replaces as the change to submit.",
             schema_for_type::<RecordChangesInput>(),
         ),
         Tool::new(
@@ -635,10 +635,14 @@ pub async fn call(
                 .record_changes(&actor, workspace, &input.message)
                 .await
                 .map_err(from_workspace)?;
-            json!({
+            let mut result = json!({
                 "changeset": recorded.changeset.to_string(),
                 "files": recorded.files,
-            })
+            });
+            if let Some(replaced) = recorded.replaces {
+                result["replaces"] = json!(replaced.to_string());
+            }
+            result
         }
         SYNC_WORKSPACE => {
             let input: SyncWorkspaceInput = parse(arguments)?;

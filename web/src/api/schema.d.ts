@@ -10347,7 +10347,7 @@ export interface operations {
             query: {
                 /** @description The old side: a revision `r17`, a changeset `C-40`, a checkpoint `ck-88` or the working files of a workspace `ws-9`. Left out, a `to` that is a changeset or a checkpoint is compared with the base revision fold recorded for it; any other `to` needs `from`. */
                 from?: string;
-                /** @description The new side, in the same forms as `from`. A workspace is compared as its working files. */
+                /** @description The new side, in the same forms as `from`, or `main-change` for the newest changeset of the open main workspace, the direct change the main agent submits next. A workspace is compared as its working files. */
                 to: string;
                 /** @description One changed file, such as `src/lib.rs`: its new path for a rename, its old path for a deletion. With it the answer holds that file's hunks; without it, the list of changed files. */
                 path?: string;
@@ -10397,7 +10397,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description A state, the path in the comparison or the slug does not exist (`revision_not_found`, `workspace_not_found`, `not_found`, `path_not_in_comparison`) */
+            /** @description A state, the path in the comparison or the slug does not exist (`revision_not_found`, `workspace_not_found`, `not_found`, `path_not_in_comparison`); `to` `main-change` without an open main workspace that holds a changeset is `not_found` with `details.reason` `no_main_change` */
             404: {
                 headers: {
                     [name: string]: unknown;
