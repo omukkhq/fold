@@ -3,13 +3,24 @@ use std::collections::BTreeMap;
 use crate::TaskId;
 
 /// Whether `byte` may be part of a key: an ASCII letter or digit, `-` or `_`. It is the one character rule for plan keys and draft card keys, and it finds where a mention of a key ends.
-pub(crate) fn is_key_byte(byte: u8) -> bool {
+fn is_key_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+}
+
+/// The longest plan key or draft card key, in bytes.
+const MAX_KEY_LEN: usize = 32;
+
+/// Whether `key` may name a task of a plan or a card of a draft: 1 to [`MAX_KEY_LEN`] key characters that are not a task id, so a mention `#<key>` never reads as one of an existing task.
+pub(crate) fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_KEY_LEN
+        && key.bytes().all(is_key_byte)
+        && key.parse::<TaskId>().is_err()
 }
 
 /// The text with each mention `#<key>` of a key in `ids` replaced by `#T-n`, or `None` when no mention changes, so a plan's tasks can name each other before they have ids.
 ///
-/// A mention is a `#` and the whole run of key characters after it, matched exactly and case-sensitively, so `#d1` never matches inside `#d10` and an existing `#T-12` is never a key. These are no mention and stay as written:
+/// A mention is a `#` and the whole run of key characters after it, matched exactly and case-sensitively, so `#d1` never matches inside `#d10`. A run that is a task id, such as `#T-12`, is never replaced, even when `ids` holds it as a key, as a stored draft may. These are no mention and stay as written:
 /// - a `#` after a letter, a digit, `_`, `-`, `/`, `.` or another `#`, as in an identifier, a path or a URL fragment such as `page.html#d1`;
 /// - a `#` followed by a space or another `#`, as a Markdown heading is;
 /// - a run followed by `/`, by `.` and a letter or digit, or by a non-ASCII letter or digit, as in `#d1/path`, `#d1.rs` or `#d1é`; a `.` that ends a sentence is no part of the run;
@@ -40,7 +51,9 @@ pub fn replace_plan_keys(text: &str, ids: &BTreeMap<&str, TaskId>) -> Option<Str
                         .iter()
                         .take_while(|b| is_key_byte(**b))
                         .count();
-                if let Some(id) = ids.get(&text[start..end])
+                let key = &text[start..end];
+                if key.parse::<TaskId>().is_err()
+                    && let Some(id) = ids.get(key)
                     && opens_mention(text, at)
                     && closes_mention(text, end)
                 {
@@ -172,6 +185,45 @@ mod tests {
         assert_eq!(replaced("after #d1 and #d10"), "after #T-7 and #T-8");
         assert_eq!(replaced("#d100 and #d"), "#d100 and #d");
         assert_eq!(replaced("#D1 and #api-v2"), "#D1 and #T-9");
+    }
+
+    #[test]
+    fn a_key_in_the_form_of_a_task_id_is_never_replaced() {
+        let ids: BTreeMap<&str, TaskId> = [("T-5", 7), ("d1", 8)]
+            .into_iter()
+            .map(|(key, number)| (key, TaskId::from_number(number).unwrap()))
+            .collect();
+        assert_eq!(replace_plan_keys("#T-5", &ids), None);
+        assert_eq!(
+            replace_plan_keys("#T-5 needs #d1, not #T-5.", &ids).as_deref(),
+            Some("#T-5 needs #T-8, not #T-5.")
+        );
+    }
+
+    #[test]
+    fn a_key_is_refused_exactly_when_it_parses_as_a_task_id() {
+        for (key, is_task_id) in [
+            ("T-5", true),
+            ("t-5", false),
+            ("T-0", false),
+            ("T-05", false),
+            ("T-4294967296", false),
+            ("t5", false),
+            ("d1", false),
+            ("c-1", false),
+        ] {
+            assert_eq!(key.parse::<TaskId>().is_ok(), is_task_id, "{key}");
+            assert_eq!(valid_key(key), !is_task_id, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_key_holds_1_to_32_key_characters() {
+        assert!(valid_key(&"k".repeat(32)));
+        assert!(valid_key("a_B-9"));
+        for key in ["", "c 1", "é", "a.b", "#d1", &"k".repeat(33)] {
+            assert!(!valid_key(key), "{key}");
+        }
     }
 
     #[test]

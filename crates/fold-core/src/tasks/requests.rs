@@ -12,7 +12,7 @@ use crate::ids::{ProposalId, RequestId, RevisionId, TaskId};
 use crate::reviews::Side;
 use crate::tasks::claims::is_stale;
 use crate::tasks::dag::{Dag, EdgeRefusal};
-use crate::tasks::plan_keys::is_key_byte;
+use crate::tasks::plan_keys::valid_key;
 use crate::tasks::{LabelName, TaskKind, define_names};
 use crate::text::{LineFault, one_line};
 use crate::time::Timestamp;
@@ -23,8 +23,6 @@ pub const MAX_CARDS: usize = 20;
 pub const MAX_TITLE_CHARS: usize = 200;
 /// The longest request body, card description, note, comment or close reason, in characters.
 pub const MAX_TEXT_CHARS: usize = 20_000;
-/// The longest draft-local card key.
-pub const MAX_KEY_LEN: usize = 32;
 
 define_names!(
     /// What a request asks for. Its text is what `requests.kind` stores.
@@ -404,7 +402,7 @@ impl Draft {
 pub enum DraftRefusal {
     Empty,
     TooManyCards(usize),
-    /// The 1-based position of the card whose key is not 1 to 32 characters of letters, digits, `-` and `_`.
+    /// The 1-based position of the card whose key is not 1 to 32 characters of letters, digits, `-` and `_`, or has the form of a task id.
     InvalidKey(usize),
     DuplicateKey(String),
     EmptyTitle(String),
@@ -453,7 +451,12 @@ impl DraftRefusal {
 impl From<DraftRefusal> for FoldError {
     fn from(refusal: DraftRefusal) -> Self {
         let reason = refusal.reason();
-        let hint = "fix the draft and send it again";
+        let mut message = format!("the draft is invalid: {}", reason.replace('_', " "));
+        let mut hint = "fix the draft and send it again";
+        if matches!(refusal, DraftRefusal::InvalidKey(_)) {
+            message.push_str(", a key is 1 to 32 letters, digits, - or _ and is not in the form of a task id such as T-12");
+            hint = "give the card a key such as c1: 1 to 32 letters, digits, - or _, and not in the form of a task id such as T-12; then send the draft again";
+        }
         let detail = match &refusal {
             DraftRefusal::Cycle(path) => {
                 return FoldError::new(codes::DEPENDENCY_CYCLE, "the draft's edges form a cycle")
@@ -484,20 +487,13 @@ impl From<DraftRefusal> for FoldError {
             )),
         };
         let details = std::iter::once(("reason", json!(reason))).chain(detail);
-        FoldError::new(
-            codes::INVALID_DRAFT,
-            format!("the draft is invalid: {}", reason.replace('_', " ")),
-        )
-        .with_details(details)
-        .with_hint(hint)
+        FoldError::new(codes::INVALID_DRAFT, message)
+            .with_details(details)
+            .with_hint(hint)
     }
 }
 
-fn valid_key(key: &str) -> bool {
-    !key.is_empty() && key.len() <= MAX_KEY_LEN && key.bytes().all(is_key_byte)
-}
-
-/// Checks a draft: 1 to [`MAX_CARDS`] cards with unique keys, each with a one-line title of at most [`MAX_TITLE_CHARS`] characters and a non-blank description of at most [`MAX_TEXT_CHARS`]; no card needs the same existing task twice; every edge names two different existing keys, once, and the edges form no cycle. The title rule is the task title rule, so an approval never meets a card its task would refuse.
+/// Checks a draft: 1 to [`MAX_CARDS`] cards with unique keys that `valid_key` accepts, each with a one-line title of at most [`MAX_TITLE_CHARS`] characters and a non-blank description of at most [`MAX_TEXT_CHARS`]; no card needs the same existing task twice; every edge names two different existing keys, once, and the edges form no cycle. The title rule is the task title rule, so an approval never meets a card its task would refuse.
 pub fn validate_draft(cards: Vec<DraftCard>, edges: Vec<DraftEdge>) -> Result<Draft, DraftRefusal> {
     if cards.is_empty() {
         return Err(DraftRefusal::Empty);
@@ -927,6 +923,19 @@ mod tests {
         assert_eq!(draft.edges().len(), 3);
         let most: Vec<DraftCard> = (1..=20).map(|n| card(&format!("c{n}"))).collect();
         assert!(validate_draft(most, Vec::new()).is_ok());
+    }
+
+    #[test]
+    fn a_card_key_in_the_form_of_a_task_id_is_refused() {
+        let refused = refusal(vec![card("c1"), card("T-5")], Vec::new());
+        assert_eq!(refused, DraftRefusal::InvalidKey(2));
+        let error = FoldError::from(refused);
+        assert_eq!(error.code(), codes::INVALID_DRAFT);
+        assert!(error.message().contains("form of a task id"));
+        assert!(error.hint().unwrap().contains("form of a task id"));
+        for key in ["t-5", "T-0", "t5", "d1", "c-1"] {
+            assert!(validate_draft(vec![card(key)], Vec::new()).is_ok(), "{key}");
+        }
     }
 
     #[test]

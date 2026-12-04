@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::areas::{check_one_area, in_main_area};
 use super::dag::{Dag, EdgeRefusal};
-use super::plan_keys::is_key_byte;
+use super::plan_keys::valid_key;
 use super::{ChecklistName, HoldReason, LabelName, StepText, TaskDescription, TaskKind, TaskTitle};
 use crate::reviews::human_review_reason;
 use crate::{AreaName, FoldError, HumanName, TaskId, codes};
@@ -194,11 +194,7 @@ fn check_count(tasks: &[PlannedTask], limits: Limits) -> Result<(), FoldError> {
 }
 
 fn check_key(task: &PlannedTask, position: usize, limits: Limits) -> Result<(), FoldError> {
-    if task.key.is_empty()
-        || task.key.len() > 32
-        || !task.key.bytes().all(is_key_byte)
-        || task.key.parse::<TaskId>().is_ok()
-    {
+    if !valid_key(&task.key) {
         return Err(invalid(limits, "invalid_key", position));
     }
     Ok(())
@@ -563,6 +559,21 @@ mod tests {
                 (error.code(), reason, details["position"].clone())
             })
             .collect()
+    }
+
+    #[test]
+    fn a_plan_and_a_draft_refuse_only_a_key_in_the_form_of_a_task_id() {
+        let refused = check_task_plan(&[task("T-5")]).unwrap_err();
+        assert_eq!(refused.code(), codes::INVALID_REQUEST);
+        assert_eq!(refused.details().unwrap()["reason"], "invalid_key");
+        assert_eq!(
+            reasons(&check_draft_plan(&[task("T-5")], &facts())),
+            vec![(codes::INVALID_REQUEST, "invalid_key".to_owned(), json!(1))]
+        );
+        for key in ["t-5", "T-0", "t5", "d1", "c-1"] {
+            assert!(check_task_plan(&[task(key)]).is_ok(), "{key}");
+            assert!(check_draft_plan(&[task(key)], &facts()).is_empty(), "{key}");
+        }
     }
 
     #[test]
