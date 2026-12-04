@@ -218,6 +218,34 @@ impl Supervisor {
         tool: &'static str,
         person: bool,
     ) -> Result<Option<StartWatch>, AgentError> {
+        let queue = if person {
+            Turn::Limits
+        } else {
+            Turn::Owed {
+                agent: Some(agent),
+                tool,
+            }
+        };
+        self.resume_in(agent, turn, bind, queue).await
+    }
+
+    /// [`Supervisor::resume`] that no worker limit refuses, for the answer turn of a task worker that [`fold_core::roles::message_start`] lets start beyond the limits. It binds nothing, and the worker counts as running while it answers.
+    pub(super) async fn resume_beyond_limits(
+        &self,
+        agent: &AgentName,
+        turn: String,
+    ) -> Result<Option<StartWatch>, AgentError> {
+        self.resume_in(agent, turn, &[], Turn::BeyondLimits).await
+    }
+
+    /// The steps of [`Supervisor::resume_as`] and [`Supervisor::resume_beyond_limits`]: `queue` is the gate of the limits.
+    async fn resume_in(
+        &self,
+        agent: &AgentName,
+        turn: String,
+        bind: &[TaskId],
+        queue: Turn<'_>,
+    ) -> Result<Option<StartWatch>, AgentError> {
         self.until_let_go_exited(agent, "resume_worker").await?;
         let config = load_config(&self.inner.paths).await?;
         let mut conn = self
@@ -254,14 +282,6 @@ impl Supervisor {
                     .into());
                 }
                 refuse_while_paused(tx).await?;
-                let queue = if person {
-                    Turn::Limits
-                } else {
-                    Turn::Owed {
-                        agent: Some(agent),
-                        tool,
-                    }
-                };
                 check_running(
                     tx,
                     limits,

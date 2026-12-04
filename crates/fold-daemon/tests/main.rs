@@ -203,6 +203,7 @@ mod mcp_tool_loading;
 mod mcp_wait_for_events;
 mod mcp_workspace_tools;
 mod mcp_workspaces;
+mod message_answer_beyond_limits;
 mod no_proposal_tasks;
 mod notifications;
 mod one_area;

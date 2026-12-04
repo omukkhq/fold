@@ -14,15 +14,15 @@ use crate::worker_resume::{
 };
 use crate::workers_support::FakeClaude;
 
-const HUMAN: &str = "tanim";
-const LEAD: &str = "web-lead";
+pub const HUMAN: &str = "tanim";
+pub const LEAD: &str = "web-lead";
 const REVIEW_LEAD: &str = "review";
 /// The review lead that the main agent starts, which starts the reviewers.
 const STARTED_REVIEW_LEAD: &str = "review-lead";
 const REVIEWER: &str = "reviewer";
 
 /// A human's message from the web app, returned by id: feedback on `T-1`, which goes to its claim holder, or with `reply_to` a reply in that message's thread.
-async fn from_human(harness: &Harness, body: Value) -> String {
+pub async fn from_human(harness: &Harness, body: Value) -> String {
     let (status, sent) = harness
         .http(
             Method::POST,
@@ -36,12 +36,12 @@ async fn from_human(harness: &Harness, body: Value) -> String {
 }
 
 /// A human's feedback on `T-1`, which goes to its claim holder, the stopped task worker; returns the message id.
-async fn feedback(harness: &Harness, body: &str) -> String {
+pub async fn feedback(harness: &Harness, body: &str) -> String {
     from_human(harness, json!({"task": "T-1", "body": body})).await
 }
 
 /// The thread of `message` as the web reads it.
-async fn thread(harness: &Harness, message: &str) -> Value {
+pub async fn thread(harness: &Harness, message: &str) -> Value {
     let (status, thread) = harness
         .http(
             Method::GET,
@@ -55,7 +55,7 @@ async fn thread(harness: &Harness, message: &str) -> Value {
 }
 
 /// The recipient row of `name` on `message`, once `pick` holds for it.
-async fn until_recipient(
+pub async fn until_recipient(
     harness: &Harness,
     message: &str,
     name: &str,
@@ -85,12 +85,12 @@ async fn until_recipient(
 }
 
 /// The forward of `message` on the row of `name`, once fold recorded it.
-async fn until_forwarded(harness: &Harness, message: &str, name: &str) -> Value {
+pub async fn until_forwarded(harness: &Harness, message: &str, name: &str) -> Value {
     until_recipient(harness, message, name, |row| !row["forwarded_to"].is_null()).await
 }
 
 /// fold's note in the thread of `message` that it sent the message on, once it is there.
-async fn until_forward_note(harness: &Harness, message: &str) -> Value {
+pub async fn until_forward_note(harness: &Harness, message: &str) -> Value {
     eventually(WAIT, async || {
         let thread = thread(harness, message).await;
         thread["messages"]
@@ -113,7 +113,7 @@ fn names(message: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn write_config(harness: &Harness, text: &str) {
+pub fn write_config(harness: &Harness, text: &str) {
     std::fs::write(
         std::path::Path::new(harness.root()).join(".fold/config.toml"),
         text,
@@ -121,8 +121,8 @@ fn write_config(harness: &Harness, text: &str) {
     .unwrap();
 }
 
-/// Fills the area's one place with a second task worker on a new task.
-async fn fill_the_area(harness: &Harness) {
+/// Fills the area's one place with a second task worker on a new task; returns its name.
+pub async fn fill_the_area(harness: &Harness) -> String {
     write_config(harness, "[workers]\nmax_per_area = 1\n");
     harness
         .call(
@@ -140,6 +140,7 @@ async fn fill_the_area(harness: &Harness) {
         .await;
     let other = other["worker"]["name"].as_str().unwrap().to_owned();
     until_state(harness, &other, WorkerState::Idle).await;
+    other
 }
 
 /// The idle sweep after the idle time of a short-lived worker; returns the agents it stopped.
@@ -168,11 +169,25 @@ fn kinds_of(events: &[StoredEvent], agent: &str, kinds: &[&str]) -> Vec<String> 
 }
 
 /// [`proposed_by_a_task_worker`] of `page.html`; the stopped task worker's session ends with its process.
-async fn stopped_task_worker(fake: &FakeClaude) -> (Harness, crate::common::acceptance::Work) {
+pub async fn stopped_task_worker(fake: &FakeClaude) -> (Harness, crate::common::acceptance::Work) {
     let (mut harness, work) =
         proposed_by_a_task_worker(fake, &[("page.html", "<p>page</p>\n")]).await;
     harness.disconnect(TASK_WORKER).await;
     (harness, work)
+}
+
+/// A task worker that the idle sweep stopped while its task `T-1` is In progress without a proposal, so it is still coding.
+pub async fn stopped_coding_task_worker(fake: &FakeClaude) -> Harness {
+    let mut harness = task_worker_for(fake, &["Draw the page"], WorkerState::Idle).await;
+    harness.start_work(TASK_WORKER, "T-1").await;
+    harness.disconnect(TASK_WORKER).await;
+    let stopped = sweep_after_idle_time(&harness).await;
+    assert!(
+        stopped.contains(&AgentName::parse(TASK_WORKER).unwrap()),
+        "{stopped:?}"
+    );
+    until_state(&harness, TASK_WORKER, WorkerState::Stopped).await;
+    harness
 }
 
 /// Makes [`HUMAN`] a human of the project, whom a message to `humans` reaches.
@@ -370,9 +385,10 @@ async fn acceptance_23_a_paused_project_holds_the_start_for_a_message_until_its_
 }
 
 #[tokio::test]
-async fn acceptance_23_a_worker_limit_sends_the_message_on_to_the_area_lead_and_says_so() {
+async fn acceptance_23_a_worker_limit_sends_the_message_of_a_coding_task_worker_on_to_the_area_lead_and_says_so()
+ {
     let fake = FakeClaude::new("result");
-    let (harness, _work) = stopped_task_worker(&fake).await;
+    let harness = stopped_coding_task_worker(&fake).await;
     fill_the_area(&harness).await;
 
     let message = feedback(&harness, "Why a page?").await;
@@ -401,7 +417,7 @@ async fn acceptance_23_a_worker_limit_sends_the_message_on_to_the_area_lead_and_
 #[tokio::test]
 async fn acceptance_23_the_leads_reply_to_a_forwarded_message_acknowledges_only_the_leads_row() {
     let fake = FakeClaude::new("result");
-    let (harness, _work) = stopped_task_worker(&fake).await;
+    let harness = stopped_coding_task_worker(&fake).await;
     fill_the_area(&harness).await;
 
     let message = feedback(&harness, "Why a page?").await;
@@ -468,7 +484,7 @@ async fn acceptance_23_a_task_worker_whose_session_is_gone_sends_its_messages_on
 async fn acceptance_23_a_message_from_the_lead_that_cannot_start_the_worker_goes_back_to_the_lead()
 {
     let fake = FakeClaude::new("result");
-    let (harness, _work) = stopped_task_worker(&fake).await;
+    let harness = stopped_coding_task_worker(&fake).await;
     fill_the_area(&harness).await;
 
     let message = harness
@@ -496,7 +512,7 @@ async fn acceptance_23_a_message_from_the_lead_that_cannot_start_the_worker_goes
 #[tokio::test]
 async fn acceptance_23_a_message_about_a_task_of_the_area_main_goes_on_to_the_main_agent() {
     let fake = FakeClaude::new("result");
-    let (harness, _work) = stopped_task_worker(&fake).await;
+    let harness = stopped_coding_task_worker(&fake).await;
     harness
         .call(
             MAIN,
