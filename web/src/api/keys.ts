@@ -13,7 +13,7 @@ export const keys = {
   board: (slug: string) => [slug, "board"] as const,
   task: (slug: string, task: string) => [slug, "task", task] as const,
   activity: (slug: string) => [slug, "activity"] as const,
-  /** A comparison without `from` is a workspace against its base. `to` sits at index 3 of both diff keys, where a workspace change finds the diffs it makes stale. */
+  /** A comparison without `from` is a state against its base. `from` sits at index 2 and `to` at index 3 of both diff keys, where the event stream finds the diffs a change makes stale. */
   comparison: (slug: string, from: string | undefined, to: string) =>
     [slug, "comparison", from ?? null, to] as const,
   fileDiff: (

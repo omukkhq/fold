@@ -307,6 +307,38 @@ describe("patch rules", () => {
     ]);
   });
 
+  it("reads the main-change diffs of its project again when the main workspace records", () => {
+    const diffKeys = (project: string) => [
+      keys.comparison(project, undefined, "main-change"),
+      keys.comparison(project, "r5", "main-change"),
+      keys.fileDiff(project, undefined, "main-change", "src/a.ts"),
+    ];
+    const kept = [
+      ...diffKeys("other"),
+      keys.comparison(slug, undefined, "C-4"),
+      keys.fileDiff(slug, "r1", "C-4", "src/a.ts"),
+    ];
+    for (const key of [...diffKeys(slug), ...kept]) {
+      client.setQueryData(key, {});
+    }
+    const invalid = (key: readonly unknown[]) =>
+      client.getQueryState(key)?.isInvalidated;
+    // A task workspace's record names its task, so main's change stays as it is.
+    applyEvent(
+      client,
+      slug,
+      ev("changeset.recorded", { task: "T-1", workspace: "ws-2" }),
+    );
+    expect(diffKeys(slug).map(invalid)).toEqual([false, false, false]);
+    applyEvent(
+      client,
+      slug,
+      ev("changeset.recorded", { task: null, workspace: "ws-1" }),
+    );
+    expect(diffKeys(slug).map(invalid)).toEqual([true, true, true]);
+    expect(kept.map(invalid)).toEqual(kept.map(() => false));
+  });
+
   it("reads Needs you, the board and the agents again when a stall starts or stops waiting for a person", () => {
     client.setQueryData(keys.workspaceLive(slug, "ws-1"), live("ws-1", "x"));
     applyEvent(

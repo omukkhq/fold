@@ -70,6 +70,18 @@ describe("getComparison", () => {
     },
   );
 
+  it("asks with `to` only for main's waiting direct change named alone", async () => {
+    const calls = stubFetch({
+      "GET /api/v1/projects/demo/diff": { body: FILES },
+    });
+    const answer = await getComparison("demo", undefined, "main-change");
+    expect(answer?.files).toEqual([LOGIN]);
+    expect(calls.map((c) => c.path)).toEqual(["/api/v1/projects/demo/diff"]);
+    expect(query(calls, "/api/v1/projects/demo/diff")).toEqual([
+      { to: "main-change" },
+    ]);
+  });
+
   it("keeps an explicit from for a changeset", async () => {
     const calls = stubFetch({
       "GET /api/v1/projects/demo/diff": { body: FILES },
@@ -152,6 +164,16 @@ describe("getFileDiff", () => {
     expect(query(calls, "/api/v1/projects/demo/diff")).toEqual([
       { to: "C-4", path: "src/login.tsx" },
       { to: "ck-3", path: "src/login.tsx" },
+    ]);
+  });
+
+  it("reads one file of main's waiting direct change named alone with `to` only", async () => {
+    const calls = stubFetch({
+      "GET /api/v1/projects/demo/diff": { body: FILE },
+    });
+    await getFileDiff("demo", undefined, "main-change", "src/login.tsx");
+    expect(query(calls, "/api/v1/projects/demo/diff")).toEqual([
+      { to: "main-change", path: "src/login.tsx" },
     ]);
   });
 

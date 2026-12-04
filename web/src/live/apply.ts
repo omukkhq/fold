@@ -1,4 +1,5 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { MAIN_CHANGE } from "../api/diff";
 import type { DurableEvent } from "../api/events";
 import { keys } from "../api/keys";
 import { refreshCheckRun } from "./checkOutput";
@@ -249,18 +250,18 @@ function patchTask(
 
 const DIFF_KEYS = new Set(["comparison", "file-diff"]);
 
-/** A comparison or file diff with the workspace on either side reads working files, which a change makes stale. */
-function invalidateWorkspaceDiffs(
+/** A comparison or file diff reads a moving state when a side names a workspace, which reads its working files, or `main-change`, which follows what the main workspace records. */
+function invalidateDiffsOf(
   queryClient: QueryClient,
   slug: string,
-  workspace: string,
+  side: string,
 ): void {
   void queryClient.invalidateQueries({
     predicate: ({ queryKey }) =>
       queryKey[0] === slug &&
       typeof queryKey[1] === "string" &&
       DIFF_KEYS.has(queryKey[1]) &&
-      (queryKey[2] === workspace || queryKey[3] === workspace),
+      (queryKey[2] === side || queryKey[3] === side),
   });
 }
 
@@ -308,7 +309,7 @@ function applyWorkspaceChanged(
     // Needs you words a waiting stall in what fold saw, such as a silence that became a failure.
     void queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) });
   }
-  invalidateWorkspaceDiffs(queryClient, slug, live.workspace);
+  invalidateDiffsOf(queryClient, slug, live.workspace);
   void queryClient.invalidateQueries({
     queryKey: keys.workspaceTrees(slug, live.workspace),
   });
@@ -339,7 +340,7 @@ function applySnapshot(
       keys.workspaceLive(slug, workspace.workspace),
       workspace,
     );
-    invalidateWorkspaceDiffs(queryClient, slug, workspace.workspace);
+    invalidateDiffsOf(queryClient, slug, workspace.workspace);
     void queryClient.invalidateQueries({
       queryKey: keys.workspaceTrees(slug, workspace.workspace),
     });
@@ -777,6 +778,10 @@ function applyStored(
       exact: true,
     });
     markEnded(queryClient, slug, event.workspace);
+  }
+  // The main workspace belongs to no task, so its records name none.
+  if (event.type === "changeset.recorded" && event.task === null) {
+    invalidateDiffsOf(queryClient, slug, MAIN_CHANGE);
   }
   for (const queryKey of [
     ...invalidationKeys(slug, event.type, domain, event),

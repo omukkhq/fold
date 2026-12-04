@@ -22,8 +22,11 @@ export type FileWarning = Schemas["FileWarning"];
 
 const WORKSPACE_REF = /^ws-\d+$/;
 
+/** The `to` that names the newest changeset of the open main workspace, so what it shows moves when that workspace records. */
+export const MAIN_CHANGE = "main-change";
+
 /**
- * The `from` to ask the diff route with. A link that names only `to` compares a workspace with its base revision, and the daemon compares a changeset or a checkpoint with the base it recorded when `from` is left out. Any other reference has no default and answers null.
+ * The `from` to ask the diff route with. A link that names only `to` compares a workspace with its base revision, and the daemon compares a changeset, a checkpoint or main's waiting direct change with the base it recorded when `from` is left out. Any other reference has no default and answers null.
  */
 async function resolveFrom(
   slug: string,
@@ -34,7 +37,7 @@ async function resolveFrom(
     return from;
   }
   const kind = parseId(to)?.kind;
-  if (kind === "changeset" || kind === "checkpoint") {
+  if (to === MAIN_CHANGE || kind === "changeset" || kind === "checkpoint") {
     return undefined;
   }
   if (!WORKSPACE_REF.test(to)) {
@@ -44,7 +47,7 @@ async function resolveFrom(
 }
 
 /**
- * The changed files of `from` against `to`. Without `from` a workspace is compared with its base revision, and a changeset or a checkpoint with the base the daemon recorded for it, which the answer's `from` side names; any other `to` without `from` has nothing to compare and answers null.
+ * The changed files of `from` against `to`. Without `from` a workspace is compared with its base revision, and a changeset, a checkpoint or `main-change` with the base the daemon recorded for it, which the answer's `from` side names; any other `to` without `from` has nothing to compare and answers null.
  */
 export async function getComparison(
   slug: string,

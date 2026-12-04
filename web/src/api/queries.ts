@@ -62,7 +62,7 @@ export const stashQuery = (slug: string) =>
 export const sessionQuery = () =>
   queryOptions({ queryKey: keys.session(), queryFn: getSession });
 
-/** Recorded states never change; a workspace side is read again when the event stream reports a change. */
+/** A recorded state never changes; a side that names a workspace or `main-change` is read again when the event stream reports a change. */
 export const comparisonQuery = (
   slug: string,
   from: string | undefined,
