@@ -272,11 +272,12 @@ impl ReviewService {
         results: &[CommandResult],
         verdict: Verdict,
     ) -> Result<(), ReviewError> {
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let ended = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, run, results, verdict, now).await? {
                     return Ok(false);
                 }
@@ -346,11 +347,14 @@ impl ReviewService {
         results: &[CommandResult],
         verdict: Verdict,
     ) -> Result<(), ReviewError> {
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let ended = self
             .store
-            .write(async |tx| end_run_in_tx(tx, &mut buffer, run, results, verdict, now).await)
+            .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
+                end_run_in_tx(tx, &mut buffer, run, results, verdict, now).await
+            })
             .await?;
         if ended {
             self.bus.publish(buffer);
@@ -494,11 +498,14 @@ impl ReviewService {
                 .lane_checks_failed(actor, at, run, results, verdict, &lane)
                 .await;
         }
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("integration_checks_failed_before_write");
         let ended = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, run, results, verdict, now).await? {
                     return Ok(false);
                 }
@@ -534,11 +541,12 @@ impl ReviewService {
         verdict: Verdict,
         lane: &str,
     ) -> Result<(), ReviewError> {
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let ended = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let fixer = conflict_fixer(tx, actor, at.proposal, at.version).await?;
                 let fixer_name = match &fixer {
                     Fixer::Reviewer(agent) => Some(agent.as_str().to_owned()),

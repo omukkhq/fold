@@ -58,11 +58,12 @@ impl ReviewService {
         let lane = moved.as_ref().map(|moved| moved.lane.clone());
         let refresh = moved.and_then(|moved| moved.refresh);
         let label = actor.event_actor();
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let recorded = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 if workspaces::main_head(tx.conn()).await? != Some(main) {
                     return Ok(None);
                 }

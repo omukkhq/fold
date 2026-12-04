@@ -310,7 +310,7 @@ impl Supervisor {
             return Err(refusal);
         }
         let limits = config.workers.limits();
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
         let mut buffer = EventBuffer::new();
         let started = self
             .inner
@@ -343,6 +343,7 @@ impl Supervisor {
                     queue,
                 )
                 .await?;
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 agents::restart_worker_process(tx, row.id, now).await?;
                 for task in bind {
                     agents::bind_task(tx, row.id, *task).await?;
@@ -1010,12 +1011,13 @@ impl Supervisor {
         let config = load_config(&self.inner.paths).await?;
         let limits = config.workers.limits();
         let session = new_session()?;
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
         let mut buffer = EventBuffer::new();
         let row = self
             .inner
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let row = agents::find_worker_process(tx.conn(), agent)
                     .await?
                     .ok_or_else(|| not_supervised(agent))?;

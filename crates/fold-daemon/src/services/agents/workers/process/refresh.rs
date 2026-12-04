@@ -232,12 +232,13 @@ impl Supervisor {
                 .await;
         }
         let session = new_session()?;
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
         let mut buffer = EventBuffer::new();
         let refreshed = self
             .inner
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let Some(current) = agents::find_worker_process(tx.conn(), agent).await? else {
                     return Ok::<_, AgentError>(None);
                 };

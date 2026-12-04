@@ -172,10 +172,14 @@ impl ReviewService {
             fix,
             checks_changed,
         };
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let made = self
             .store
-            .write(async |tx| fix_in_tx(tx, &mut buffer, &input).await)
+            .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
+                fix_in_tx(tx, &mut buffer, &input, version_at).await
+            })
             .await?;
         drop(fixed);
         self.bus.publish(buffer);
@@ -368,14 +372,16 @@ impl ReviewService {
             checks_changed: job.checks_changed,
         };
         let now = snapshot.taken_at;
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let made = self
             .store
             .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, &run, &results, verdict, now).await? {
                     return Ok(None);
                 }
-                let made = fix_in_tx(tx, &mut buffer, &input).await?;
+                let made = fix_in_tx(tx, &mut buffer, &input, version_at).await?;
                 let body = format!(
                     "fold made {proposal} v{} for {}: the checks of your fix passed ({}).",
                     made.version,
@@ -458,11 +464,12 @@ struct MadeFix {
     checkpoint: CheckpointId,
 }
 
-/// The writes of a fix version in the caller's transaction: the refusals again, the changeset and the pending `review_fix` checkpoint in the task workspace, the version under the reviewer's name, the moved checkout, `proposal.reviewer_fixed`, the mark of a changed checks file and the recalculated status.
+/// The writes of a fix version in the caller's transaction: the refusals again, the changeset and the pending `review_fix` checkpoint in the task workspace, the version under the reviewer's name, the moved checkout, `proposal.reviewer_fixed`, the mark of a changed checks file and the recalculated status. `version_at`, read on the writer, dates the version; the snapshot's time dates the rest.
 async fn fix_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     input: &FixInput<'_>,
+    version_at: fold_core::Timestamp,
 ) -> Result<MadeFix, ReviewError> {
     let (actor, proposal, version) = (input.actor, input.proposal, input.fix.version);
     let (fixed, checkout_id, now) = (input.fixed, input.fix.checkout, input.fixed.taken_at);
@@ -540,7 +547,7 @@ async fn fix_in_tx(
         created_by: worker.name.as_str(),
         fixed_in_checkout: Some(checkout_id),
     };
-    reviews::add_version(tx, proposal, next, &new, now).await?;
+    reviews::add_version(tx, proposal, next, &new, version_at).await?;
     if !workspaces::move_review_checkout(tx, checkout_id, proposal, next).await? {
         return Err(StoreError::Corrupt("workspaces.version_id").into());
     }

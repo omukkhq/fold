@@ -131,10 +131,13 @@ impl Supervisor {
                 return self.end_unallowed_main(row).await;
             }
         }
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
         self.inner
             .store
-            .write(async |tx| agents::restart_worker_process(tx, row.id, now).await)
+            .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
+                agents::restart_worker_process(tx, row.id, now).await
+            })
             .await?;
         if let Some(watch) = self.launch(row, true, turn).await? {
             tokio::spawn(self.clone().restart_lost(row.agent.clone(), watch, lost));

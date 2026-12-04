@@ -402,13 +402,14 @@ impl Supervisor {
         let session = new_session()?;
         let agent = self.main_agent().await?;
         let by = EventActor::fold();
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
         let mut buffer = EventBuffer::new();
         let main_tag = Tag::parse(MAIN_TAG).map_err(FoldError::from)?;
         let row = self
             .inner
             .store
             .write(async |tx| {
+                let now = clock.now();
                 refuse_while_paused(tx).await?;
                 let agent_id = match agents::find_agent(tx.conn(), &agent).await? {
                     Some(found) => {

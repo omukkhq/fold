@@ -815,11 +815,12 @@ impl ReviewService {
                 .count();
             check_verdict_body(verdict, lines + named)?;
         }
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let submitted = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let row = open_batch(batches::get_batch(tx.conn(), batch).await?, batch)?;
                 batch_gate(actor, &row)?;
                 let members = open_members(batches::members(tx.conn(), batch).await?);

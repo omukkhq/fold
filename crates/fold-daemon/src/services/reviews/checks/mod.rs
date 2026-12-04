@@ -637,11 +637,12 @@ impl ReviewService {
         body: &str,
     ) -> Result<(), ReviewError> {
         let verdict = Verdict::failed(reason);
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let ended = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_with_in_tx(tx, &mut buffer, run, &[], verdict, extra, now).await? {
                     return Ok(false);
                 }
@@ -719,10 +720,12 @@ impl ReviewService {
             now: snapshot.taken_at,
         };
         let now = input.now;
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let made = self
             .store
             .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, run, results, Verdict::passed(), now).await? {
                     return Ok(None);
                 }
@@ -733,7 +736,7 @@ impl ReviewService {
                 let (proposal, version) = match (run.purpose, run.proposal) {
                     (Purpose::UpdateProposal, Some(proposal)) => (
                         proposal,
-                        add_version_in_tx(tx, &mut buffer, proposal, &input).await?,
+                        add_version_in_tx(tx, &mut buffer, proposal, &input, version_at).await?,
                     ),
                     _ => {
                         let title = run
@@ -741,7 +744,8 @@ impl ReviewService {
                             .as_deref()
                             .ok_or(StoreError::Corrupt("check_runs.title"))?;
                         (
-                            open_in_tx(tx, &mut buffer, run.task_run()?, title, &input).await?,
+                            open_in_tx(tx, &mut buffer, run.task_run()?, title, &input, version_at)
+                                .await?,
                             1,
                         )
                     }
@@ -776,11 +780,12 @@ impl ReviewService {
         verdict: Verdict,
         refused: Option<&ReviewError>,
     ) -> Result<(), ReviewError> {
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let ended = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, run, results, verdict, now).await? {
                     return Ok(false);
                 }
@@ -1382,7 +1387,6 @@ pub async fn recover_check_runs(
     let running = checks::running_runs(store.read()).await?;
     let mut ended = 0;
     for run in running {
-        let now = clock.now();
         let verdict = Verdict {
             state: RunState::Stopped,
             reason: Some(RunReason::DaemonStopped),
@@ -1390,6 +1394,7 @@ pub async fn recover_check_runs(
         let mut buffer = EventBuffer::new();
         let done = store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, &run, &[], verdict, now).await? {
                     return Ok(false);
                 }

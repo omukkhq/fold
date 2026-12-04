@@ -272,6 +272,7 @@ pub(super) struct VersionInput<'a> {
     pub intent: Option<&'a ProposalIntent>,
     /// The version adds, changes or removes the checks file, so it needs a human.
     pub checks_changed: bool,
+    /// The snapshot's time, for the checkpoint, the changeset and the events.
     pub now: Timestamp,
 }
 
@@ -332,10 +333,14 @@ impl ReviewService {
             checks_changed,
             now: recorded.taken_at,
         };
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let id = self
             .store
-            .write(async |tx| open_in_tx(tx, &mut buffer, task, title, &input).await)
+            .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
+                open_in_tx(tx, &mut buffer, task, title, &input, version_at).await
+            })
             .await?;
         drop(recorded);
         self.bus.publish(buffer);
@@ -411,9 +416,13 @@ impl ReviewService {
             checks_changed,
             now: recorded.taken_at,
         };
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         self.store
-            .write(async |tx| add_version_in_tx(tx, &mut buffer, proposal, &input).await)
+            .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
+                add_version_in_tx(tx, &mut buffer, proposal, &input, version_at).await
+            })
             .await?;
         drop(recorded);
         self.bus.publish(buffer);
@@ -542,13 +551,14 @@ impl ReviewService {
     }
 }
 
-/// The writes of a new proposal in the caller's transaction: the refusals of `create_proposal` again, the automatic checkpoint and changeset, the proposal with version 1, `proposal.opened`, the mark of a changed checks file and the recalculated status.
+/// The writes of a new proposal in the caller's transaction: the refusals of `create_proposal` again, the automatic checkpoint and changeset, the proposal with version 1, `proposal.opened`, the mark of a changed checks file and the recalculated status. `version_at`, read on the writer, dates the proposal and its version; the snapshot's time dates the rest.
 pub(super) async fn open_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     task: TaskId,
     title: &str,
     input: &VersionInput<'_>,
+    version_at: Timestamp,
 ) -> Result<ProposalId, ReviewError> {
     let (actor, recorded, now) = (input.actor, input.recorded, input.now);
     let facts = OpenFacts {
@@ -588,7 +598,7 @@ pub(super) async fn open_in_tx(
         created_by: worker.name.as_str(),
         fixed_in_checkout: None,
     };
-    match reviews::open_proposal(tx, &new, &first, now).await {
+    match reviews::open_proposal(tx, &new, &first, version_at).await {
         Ok(()) => {}
         Err(error) if error.unique_violation() => {
             return match reviews::open_for_task(tx.conn(), task).await? {
@@ -614,12 +624,13 @@ pub(super) async fn open_in_tx(
     Ok(id)
 }
 
-/// The writes of a new version in the caller's transaction: the refusals of `update_proposal` again, `version_unchanged` against the current version, the automatic checkpoint and changeset, the version, `proposal.version_added`, the mark of a changed checks file and the recalculated status. Returns the new version's number.
+/// The writes of a new version in the caller's transaction: the refusals of `update_proposal` again, `version_unchanged` against the current version, the automatic checkpoint and changeset, the version, `proposal.version_added`, the mark of a changed checks file and the recalculated status. Returns the new version's number. `version_at`, read on the writer, dates the version; the snapshot's time dates the rest.
 pub(super) async fn add_version_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     proposal: ProposalId,
     input: &VersionInput<'_>,
+    version_at: Timestamp,
 ) -> Result<u32, ReviewError> {
     let (actor, recorded, now) = (input.actor, input.recorded, input.now);
     let found = reviews::get_proposal(tx.conn(), proposal).await?;
@@ -666,7 +677,7 @@ pub(super) async fn add_version_in_tx(
         created_by: author.as_str(),
         fixed_in_checkout: None,
     };
-    reviews::add_version(tx, proposal, version, &new, now).await?;
+    reviews::add_version(tx, proposal, version, &new, version_at).await?;
     let event = NewEvent::new(types::PROPOSAL_VERSION_ADDED, EventActor::worker(&author))?
         .task(row.task)
         .proposal(proposal)

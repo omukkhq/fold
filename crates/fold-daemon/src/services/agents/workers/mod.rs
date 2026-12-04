@@ -502,7 +502,7 @@ impl AgentService {
         let role_model = config.role(role).model;
         let session = new_session()?;
         let by = actor.event_actor();
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let limits = config.workers.limits();
         let lease_minutes = self.lease_minutes().await?;
         if role == Role::TaskWorker && self.setup_preflight_due().await? {
@@ -518,6 +518,12 @@ impl AgentService {
         let started = self
             .store
             .write(async |tx| {
+                // The versions of a new reviewer's proposals can be dated past the clock by the floor of `start_ordered_now`, so its start takes the floor too. Another role keeps the clock: a new agent has no rows of its own work from before its start, except a review of a proposal a new task worker takes over, which at worst resumes it once more.
+                let now = if role == Role::Reviewer {
+                    crate::services::start_ordered_now(tx, clock).await?
+                } else {
+                    clock.now()
+                };
                 refuse_while_paused(tx).await?;
                 let area_row = match &area {
                     Some(area) => Some(

@@ -133,12 +133,13 @@ impl Supervisor {
         let config = load_config(&self.inner.paths).await?;
         let limits = config.workers.limits();
         let session = new_session()?;
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
         let mut buffer = EventBuffer::new();
         let fresh = self
             .inner
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let current = agents::find_worker_process(tx.conn(), agent)
                     .await?
                     .ok_or_else(|| not_supervised(agent))?;

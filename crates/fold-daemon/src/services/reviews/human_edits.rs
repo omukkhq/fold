@@ -78,10 +78,12 @@ impl ReviewService {
                 .await?;
         }
         let now = edited.taken_at;
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let (made, kept, checkpoint) = self
             .store
             .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
                 let row =
                     require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                 edit_gate(actor, &row)?;
@@ -141,9 +143,9 @@ impl ReviewService {
                     created_by: by.as_str(),
                     fixed_in_checkout: None,
                 };
-                reviews::add_version(tx, proposal, next, &new, now).await?;
-                let kept =
-                    reviews::keep_approvals(tx, proposal, current.version, next, now).await?;
+                reviews::add_version(tx, proposal, next, &new, version_at).await?;
+                let kept = reviews::keep_approvals(tx, proposal, current.version, next, version_at)
+                    .await?;
                 let event = NewEvent::new(types::PROPOSAL_HUMAN_EDITED, by)?
                     .task(row.task)
                     .proposal(proposal)
@@ -183,10 +185,11 @@ impl ReviewService {
         proposal: ProposalId,
         version: u32,
     ) -> Result<ProposalDetail, ReviewError> {
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         self.store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let row =
                     require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                 let human = edit_gate(actor, &row)?;
