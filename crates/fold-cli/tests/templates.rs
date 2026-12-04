@@ -446,7 +446,7 @@ const INVALID_REQUEST_REASONS: [&str; 20] = [
     "shared_path",
 ];
 
-const NON_TOOL_NAMES: [&str; 92] = [
+const NON_TOOL_NAMES: [&str; 94] = [
     "human_approval",
     "not_required",
     "waits_for",
@@ -507,6 +507,8 @@ const NON_TOOL_NAMES: [&str; 92] = [
     "update_run",
     "related_tasks",
     "plan_hint",
+    "needed_by",
+    "max_chars",
     "reply_only",
     "answer_these",
     "too_long",
@@ -1130,10 +1132,8 @@ fn each_role_reaches_every_step_of_its_role() {
 /// A rule that several skills need sits in one section that each of them includes, so it is in every skill that needs it and once in each.
 #[test]
 fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
-    let versions = "arguments are integers: pass `2`, not the string `v2`";
     let requester = "Only the requester decides.";
     for text in Role::ALL.into_iter().map(role_skill).chain([index()]) {
-        assert_eq!(text.matches(versions).count(), 1);
         assert_eq!(text.matches(requester).count(), 1);
     }
     let when_to_message_main = "Message the main agent only to ask for an action or a decision that is the main agent's to make";
@@ -1431,7 +1431,8 @@ fn the_review_lead_skill_groups_only_linked_proposals_and_plans_first() {
         "one feature or one area alone is not a reason to group.",
         "A shared request (`RQ-n`), parent task or dependency",
         "code and its tests, or the backend and the screen of one change, even when their files differ: shared files are one sign, not the test.",
-        "Before a review start that is not a plan's, read `get_task_graph` and decide; never start such a reviewer without it.",
+        "Before a review start that is not a plan's, read `needs` and `needed_by` of each proposal with `get_proposal(id)` and the reviewers with `list_workers(role: \"reviewer\")`, then decide; never start such a reviewer without these reads.",
+        "Read the full graph with `get_task_graph` only when those do not settle the grouping.",
         "`related_tasks` and `plan_hint` of `get_proposal(id)`",
         "call `create_review_plan(proposals[], tasks[])` at once, before any reviewer starts",
         "Start the review alone at once only when no related proposal waits for a review and no related task can still open a proposal.",
@@ -2012,6 +2013,37 @@ fn the_skills_carry_the_rules_on_asks_and_work_flow() {
     assert!(worker.contains(&format!("at most {MAX_SUMMARY_CHARS} characters: the flow")));
     assert!(worker.contains(&format!("Each entry of contracts, decisions and not_changed is one sentence on one line of at most {MAX_ENTRY_CHARS} characters, and each list has at most {MAX_ENTRIES} entries.")));
     assert!(reviewer.contains(&format!("Each reason is one line of at most {MAX_REASON_CHARS} characters. The intent's summary has at most {MAX_SUMMARY_CHARS} characters, each part's `name` {MAX_PART_NAME_CHARS} and `does` {MAX_PART_CHARS}, and each entry of contracts, decisions and not_changed is one sentence on one line of at most {MAX_ENTRY_CHARS} characters.")));
+}
+
+#[test]
+fn the_templates_describe_the_argument_forms_and_the_refusal_numbers() {
+    for (path, text) in SKILL_FILES.into_iter().zip(SKILL_TEXTS) {
+        assert!(!text.contains("not the string `v2`"), "{path}");
+        assert!(!text.contains("arguments are integers"), "{path}");
+    }
+    for rule in [
+        "A proposal or draft version argument, such as `version`, `expected_version` or the `since` of `get_proposal_diff`, takes `2`, `\"2\"` or `\"v2\"`; another form is `invalid_request` with `details.field`.",
+        "`id` also works for `thread` of `get_thread` and `ids` of `acknowledge_message` (which also takes one id alone), `note` for `text` of `write_handoff`, and `version` for `expected_version` of `approve_request_draft` and `integrate_proposal`; both names of one argument together are `invalid_request`.",
+        "`get_proposal` gives `needs`, the direct prerequisites of the proposal's task, and `needed_by`, its direct dependents, each with `id`, `title` and `status`.",
+        "another value is `invalid_request` with `details.field` `role`.",
+    ] {
+        assert!(REFERENCE.contains(rule), "{rule}");
+    }
+    let inputs = REFERENCE
+        .lines()
+        .find(|line| line.contains("`list_workers(role?, area?)`"))
+        .expect("the list_workers inputs");
+    for role in Role::ALL {
+        assert!(inputs.contains(&format!("`{}`", role.as_str())), "{role}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    for rule in [
+        "the message names each long text with its length and its limit, at most 5 and then how many more",
+        "`too_many_parts` or `too_many_entries` (the message and `details.count` and `details.max` give the count and the limit)",
+        "as `details.field`, `details.length` and `details.max_chars` do",
+    ] {
+        assert!(errors.contains(rule), "{rule}");
+    }
 }
 
 #[test]

@@ -50,8 +50,6 @@ A worker may spawn Claude Code subagents for small, atomic tasks inside its own 
 
 ## Recovery
 
-Results display versions such as `v2`, but `version`, `since` and `expected_version` arguments are integers: pass `2`, not the string `v2`.
-
 When the hint of a refusal does not settle the next step, read `.claude/skills/fold/ERRORS.md` of the `fold` skill: every error code with what to do.
 
 After resumption, read current tasks, claims, workers and proposal versions, and reuse them. A notice is a cue to read state, not a new assignment. After an interrupted or uncertain write, read state before retrying. Never report an approval, integration or completion without fold's confirmation. `SHARED.md` has the rest, with auto mode and `AskUserQuestion`.
