@@ -768,3 +768,157 @@ async fn requested_changes_leave_the_parked_author_parked_until_the_go() {
         "the go's turn names the review: {turn}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_resume_of_the_parked_author_also_tells_the_requested_changes_it_marks_served() {
+    let fake = FakeClaude::new("result");
+    let harness = parked_author(&fake, &[("page.html", "<p>page</p>\n")]).await;
+    crate::worker_resume::request_changes(&harness, "P-1", "Split the page.").await;
+    assert_eq!(runs_of(&fake), 1, "the park holds the owed resume");
+
+    let human = fold_core::Actor::human(fold_core::HumanName::parse("ana").unwrap());
+    harness
+        .handle
+        .agents()
+        .resume_worker(
+            &human,
+            &fold_core::AgentName::parse(TASK_WORKER).unwrap(),
+            "Go on with T-1.".to_owned(),
+        )
+        .await
+        .unwrap();
+    let turn = until_runs(&fake, TASK_WORKER, 2).await[1].stdin.join("\n");
+    assert!(turn.contains("Go on with T-1."), "{turn}");
+    assert!(
+        turn.contains("P-1 v1 for T-1: changes requested") && turn.contains("Split the page."),
+        "the start tells the own work it marks served: {turn}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_resume_of_the_parked_author_also_tells_the_failed_proposal_checks_it_marks_served()
+ {
+    let fake = FakeClaude::new("result");
+    let mut harness = task_worker_for(&fake, &["Add the report table"], WorkerState::Idle).await;
+    let work = harness.start_work(TASK_WORKER, "T-1").await;
+    work.write(&[
+        ("table.html", "<table></table>\n"),
+        (
+            "fold-checks.toml",
+            "[[check]]\nname = \"unit\"\nrun = \"exit 1\"\n",
+        ),
+    ]);
+    harness
+        .call(
+            TASK_WORKER,
+            "record_changes",
+            json!({"ws": work.workspace, "message": "Add the table"}),
+        )
+        .await;
+    harness
+        .call(
+            "web-lead",
+            "stop_worker",
+            json!({"name": TASK_WORKER, "wait_for": WAIT_FOR}),
+        )
+        .await;
+    until_state(&harness, TASK_WORKER, WorkerState::Stopped).await;
+    harness.disconnect(TASK_WORKER).await;
+    harness.project.clock().advance(STALL).unwrap();
+    harness.connect(TASK_WORKER).await;
+    let created = harness
+        .call(
+            TASK_WORKER,
+            "create_proposal",
+            json!({
+                "task": "T-1",
+                "title": "Add the table",
+                "intent": {
+                    "summary": "Adds the report table.",
+                    "parts": [{"name": "Table", "does": "Adds the table and its check.", "files": ["table.html", "fold-checks.toml"]}],
+                },
+            }),
+        )
+        .await;
+    assert_eq!(created["checks"], "running", "{created}");
+    harness.disconnect(TASK_WORKER).await;
+    let finished = eventually(WAIT, async || {
+        harness
+            .events()
+            .await
+            .into_iter()
+            .find(|event| event.kind == "checks.finished")
+            .map(|event| event.data)
+            .ok_or(())
+    })
+    .await;
+    assert_eq!(finished["state"], "failed", "{finished}");
+    assert_eq!(runs_of(&fake), 1, "the park holds the resume");
+
+    let human = fold_core::Actor::human(fold_core::HumanName::parse("ana").unwrap());
+    harness
+        .handle
+        .agents()
+        .resume_worker(
+            &human,
+            &fold_core::AgentName::parse(TASK_WORKER).unwrap(),
+            "Go on with T-1.".to_owned(),
+        )
+        .await
+        .unwrap();
+    let turn = until_runs(&fake, TASK_WORKER, 2).await[1].stdin.join("\n");
+    assert!(turn.contains("Go on with T-1."), "{turn}");
+    assert!(
+        turn.contains("The checks of T-1") && turn.contains("fold made no proposal: unit failed"),
+        "the start tells the failed proposal checks it marks served: {turn}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persons_resume_of_the_parked_reviewer_also_tells_the_new_version_it_marks_served() {
+    use crate::worker_resume::{REVIEWER, post_next_version, reviewed_by_a_started_reviewer};
+
+    let fake = FakeClaude::new("result");
+    let (harness, work) = reviewed_by_a_started_reviewer(&fake).await;
+    harness
+        .call(
+            "review-lead",
+            "stop_worker",
+            json!({"name": REVIEWER, "wait_for": "my go after the T-2 review"}),
+        )
+        .await;
+    assert!(worker(&harness, REVIEWER).await.park.is_some());
+    harness
+        .project
+        .clock()
+        .advance(Duration::from_secs(1))
+        .unwrap();
+    work.write(&[("page.html", "<h1>page</h1>\n")]);
+    post_next_version(&harness, &work).await;
+    let row = worker(&harness, REVIEWER).await;
+    assert_eq!(row.state, WorkerState::Stopped, "the park holds the resume");
+    assert_eq!(fake.runs_of(REVIEWER).len(), 1, "the park holds the resume");
+
+    let human = fold_core::Actor::human(fold_core::HumanName::parse("ana").unwrap());
+    harness
+        .handle
+        .agents()
+        .resume_worker(
+            &human,
+            &fold_core::AgentName::parse(REVIEWER).unwrap(),
+            "Go on with your review.".to_owned(),
+        )
+        .await
+        .unwrap();
+    let turn = until_runs(&fake, REVIEWER, 2).await[1].stdin.join("\n");
+    for wanted in [
+        "Go on with your review.",
+        "P-1 v2",
+        "You still hold the review claim",
+    ] {
+        assert!(
+            turn.contains(wanted),
+            "the start tells the new version it marks served, {wanted}: {turn}"
+        );
+    }
+}

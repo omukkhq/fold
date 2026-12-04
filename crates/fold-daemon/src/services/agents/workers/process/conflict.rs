@@ -10,6 +10,7 @@ use fold_store::{StoreError, agents, events};
 use serde_json::{Value, json};
 
 use super::message::SESSION_LOST;
+use super::own_work::OwnWork;
 use super::resume::SessionStart;
 use super::{Input, Supervisor, lock};
 use crate::services::agents::AgentError;
@@ -295,7 +296,10 @@ impl Supervisor {
             return Ok(Given::Refused { lost: None });
         }
         let turn = format!("fold resumed you because {turn}");
-        let watch = match self.resume(agent, turn.clone(), &[]).await {
+        let watch = match self
+            .resume(agent, turn.clone(), &[], &OwnWork::default())
+            .await
+        {
             Ok(watch) => watch,
             Err(AgentError::Fold(error)) if error.code() == codes::WORKER_EXISTS => {
                 return Ok(if self.tell_running(agent, turn) {

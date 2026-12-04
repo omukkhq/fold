@@ -16,6 +16,7 @@ use fold_store::{StoreError, workspaces};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use super::own_work::{OwnWork, items_of};
 use super::{Input, Supervisor, lock, reviewer_batch};
 use crate::services::agents::AgentError;
 use crate::services::agents::claude::{ClaudeMessage, SystemMessage};
@@ -178,6 +179,34 @@ pub(super) fn resume_items(event: &Event) -> Vec<ResumeItem> {
     Vec::new()
 }
 
+/// What the turn of a start tells of the worker's own owed work.
+#[derive(Debug, Clone, Copy)]
+enum Tells<'a> {
+    /// The turn tells this work; the start adds the rest of the own work it marks served.
+    Work(&'a OwnWork),
+    /// The turn answers messages only, so a start that finds own work owed starts nothing.
+    Answer,
+}
+
+/// How a start ended.
+#[derive(Debug)]
+pub(super) enum Resumed {
+    /// The process was launched; see [`Supervisor::launch`] for the watch.
+    Started(Option<StartWatch>),
+    /// Own work was owed to the worker inside the start, so nothing started and the work stays owed.
+    Owed,
+}
+
+impl Resumed {
+    /// The watch of a launched process. Only a start with [`Tells::Answer`] gives [`Resumed::Owed`], so for the other starts `None` comes only from [`Supervisor::launch`].
+    fn watch(self) -> Option<StartWatch> {
+        match self {
+            Self::Started(watch) => watch,
+            Self::Owed => None,
+        }
+    }
+}
+
 /// One proposal version to hand back, with what the turn tells about it.
 #[derive(Debug, Clone)]
 pub(super) struct Found {
@@ -198,23 +227,28 @@ enum Section {
 }
 
 impl Supervisor {
-    /// Starts a stopped or failed worker again in the same agent and session with `--resume`, binds it to `bind` as well, and sends it `turn`. The worker counts against the limits again, and the resumes fold owes other workers of its role that became owed before its own, or all of them for a worker that fold owes nothing, take the free places first. A running worker is refused with `worker_exists`, and any start while the project's agents are paused with `project_paused`. A last process that fold let go of is waited for first.
-    pub(in crate::services::agents::workers) async fn resume(
+    /// Starts a stopped or failed worker again in the same agent and session with `--resume`, binds it to `bind` as well, and sends it `turn`, which tells `told` of the worker's own owed work. The start marks all of that work served, so the own work that `turn` does not tell, read inside the start, follows it in the same turn (see [`OwnWork`]). The worker counts against the limits again, and the resumes fold owes other workers of its role that became owed before its own, or all of them for a worker that fold owes nothing, take the free places first. A running worker is refused with `worker_exists`, and any start while the project's agents are paused with `project_paused`. A last process that fold let go of is waited for first.
+    pub(super) async fn resume(
         &self,
         agent: &AgentName,
         turn: String,
         bind: &[TaskId],
+        told: &OwnWork,
     ) -> Result<Option<StartWatch>, AgentError> {
-        self.resume_as(agent, turn, bind, "resume_worker", false)
+        let queue = Turn::Owed {
+            agent: Some(agent),
+            tool: "resume_worker",
+        };
+        self.resume_in(agent, turn, bind, queue, Tells::Work(told))
             .await
+            .map(Resumed::watch)
     }
 
-    /// [`Supervisor::resume`] for a caller: `tool` is the call a refusal names, and `person` is true for a person's own resume, which only the limits refuse.
+    /// [`Supervisor::resume`] for a caller whose turn tells none of the worker's own work: `tool` is the call a refusal names, and `person` is true for a person's own resume, which only the limits refuse.
     pub(in crate::services::agents::workers) async fn resume_as(
         &self,
         agent: &AgentName,
         turn: String,
-        bind: &[TaskId],
         tool: &'static str,
         person: bool,
     ) -> Result<Option<StartWatch>, AgentError> {
@@ -226,26 +260,38 @@ impl Supervisor {
                 tool,
             }
         };
-        self.resume_in(agent, turn, bind, queue).await
+        self.resume_in(agent, turn, &[], queue, Tells::Work(&OwnWork::default()))
+            .await
+            .map(Resumed::watch)
     }
 
-    /// [`Supervisor::resume`] that no worker limit refuses, for the answer turn of a task worker that [`fold_core::roles::message_start`] lets start beyond the limits. It binds nothing, and the worker counts as running while it answers.
-    pub(super) async fn resume_beyond_limits(
+    /// Starts a stopped or failed worker for a turn that answers its messages. `beyond_limits` starts it with no worker limit, for the answer turn of a task worker that [`fold_core::roles::message_start`] lets start beyond the limits; it binds nothing, and the worker counts as running while it answers. When the start, inside its transaction, finds own work owed to the worker, it starts nothing and gives [`Resumed::Owed`], so the owed resume serves that work and the messages.
+    pub(super) async fn resume_to_answer(
         &self,
         agent: &AgentName,
         turn: String,
-    ) -> Result<Option<StartWatch>, AgentError> {
-        self.resume_in(agent, turn, &[], Turn::BeyondLimits).await
+        beyond_limits: bool,
+    ) -> Result<Resumed, AgentError> {
+        let queue = if beyond_limits {
+            Turn::BeyondLimits
+        } else {
+            Turn::Owed {
+                agent: Some(agent),
+                tool: "resume_worker",
+            }
+        };
+        self.resume_in(agent, turn, &[], queue, Tells::Answer).await
     }
 
-    /// The steps of [`Supervisor::resume_as`] and [`Supervisor::resume_beyond_limits`]: `queue` is the gate of the limits.
+    /// The steps of [`Supervisor::resume`], [`Supervisor::resume_as`] and [`Supervisor::resume_to_answer`]: `queue` is the gate of the limits. The own work is read on the writer, before the start moves `started_at`, so work that commits after an earlier read is never marked served untold. After the launch, the work that committed between the start and the moment the process's stdin took notices is told too.
     async fn resume_in(
         &self,
         agent: &AgentName,
         turn: String,
         bind: &[TaskId],
         queue: Turn<'_>,
-    ) -> Result<Option<StartWatch>, AgentError> {
+        tells: Tells<'_>,
+    ) -> Result<Resumed, AgentError> {
         let beyond_limits = matches!(queue, Turn::BeyondLimits);
         self.until_let_go_exited(agent, "resume_worker").await?;
         let config = load_config(&self.inner.paths).await?;
@@ -266,7 +312,7 @@ impl Supervisor {
         let limits = config.workers.limits();
         let now = self.inner.clock.now();
         let mut buffer = EventBuffer::new();
-        let row = self
+        let started = self
             .inner
             .store
             .write(async |tx| {
@@ -283,6 +329,12 @@ impl Supervisor {
                     .into());
                 }
                 refuse_while_paused(tx).await?;
+                let owed = OwnWork::read(tx.conn(), &row).await?;
+                let rest = match tells {
+                    Tells::Answer if !owed.is_empty() => return Ok(None),
+                    Tells::Answer => OwnWork::default(),
+                    Tells::Work(told) => owed.without(told),
+                };
                 check_running(
                     tx,
                     limits,
@@ -295,6 +347,10 @@ impl Supervisor {
                 for task in bind {
                     agents::bind_task(tx, row.id, *task).await?;
                 }
+                // The turn tells the rest, so its tasks hold the worker as the caller's own do.
+                for task in rest.tasks(tx).await? {
+                    agents::bind_task(tx, row.id, task).await?;
+                }
                 let event =
                     NewEvent::new(types::WORKER_STARTED, EventActor::fold())?.data(json!({
                         "agent": agent.as_str(),
@@ -303,18 +359,34 @@ impl Supervisor {
                         "resumed": true,
                     }))?;
                 buffer.append(tx, &event, now).await?;
-                agents::find_worker_process(tx.conn(), agent)
+                let row = agents::find_worker_process(tx.conn(), agent)
                     .await?
-                    .ok_or(StoreError::Corrupt("worker_processes"))
-                    .map_err(AgentError::from)
+                    .ok_or(StoreError::Corrupt("worker_processes"))?;
+                Ok::<_, AgentError>(Some((row, rest)))
             })
             .await?;
+        let Some((row, rest)) = started else {
+            return Ok(Resumed::Owed);
+        };
         self.inner.bus.publish(buffer);
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("worker_resume_committed");
         // The process that answered beyond the limits can end after this start, so its hold must not pass to this one.
         if !beyond_limits {
             self.inner.push.release_owed_work(agent);
         }
-        self.launch(&row, true, Some(turn)).await
+        // The row already runs, so a read that fails leaves the rest untold rather than the process unlaunched.
+        let turn = match self.own_work_turn(agent, &rest).await {
+            Ok(Some(more)) => format!("{turn}\n\n{more}"),
+            Ok(None) => turn,
+            Err(error) => {
+                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work a start marks served");
+                turn
+            }
+        };
+        let watch = self.launch(&row, true, Some(turn)).await?;
+        self.tell_owed_since_start(agent).await;
+        Ok(Resumed::Started(watch))
     }
 
     /// Hands each proposal version back to the task worker that wrote it. A stale item (the proposal moved on, was closed or integrated) and an author that is not a supervised task worker are left alone: an interactive author and a running task worker get the push notice on their own.
@@ -357,21 +429,7 @@ impl Supervisor {
                 return;
             }
         };
-        let mut items = Vec::new();
-        for owed in pending {
-            for (reason, due) in [
-                (Reason::Changes, owed.changes),
-                (Reason::Checks, owed.checks),
-            ] {
-                if due {
-                    items.push(ResumeItem {
-                        proposal: owed.proposal,
-                        version: owed.version,
-                        reason,
-                    });
-                }
-            }
-        }
+        let items: Vec<ResumeItem> = pending.iter().flat_map(items_of).collect();
         if !items.is_empty() {
             self.resume_authors(items).await;
         }
@@ -451,7 +509,11 @@ impl Supervisor {
         }
         let versions = held.as_slice();
         let turn = reviewer_turn(versions);
-        let watch = match self.resume(agent, turn.clone(), &[]).await {
+        let told = OwnWork {
+            reviews: versions.to_vec(),
+            ..OwnWork::default()
+        };
+        let watch = match self.resume(agent, turn.clone(), &[], &told).await {
             Ok(watch) => watch,
             // The row is left as it was, so the review stays owed and a later resume serves it.
             Err(error) if is_paused_refusal(&error) => return Ok(()),
@@ -565,22 +627,11 @@ impl Supervisor {
             }
         };
         let mut by_author: BTreeMap<AgentName, Vec<ResumeItem>> = BTreeMap::new();
-        for owed in pending {
-            for (reason, due) in [
-                (Reason::Changes, owed.changes),
-                (Reason::Checks, owed.checks),
-            ] {
-                if due {
-                    by_author
-                        .entry(owed.agent.clone())
-                        .or_default()
-                        .push(ResumeItem {
-                            proposal: owed.proposal,
-                            version: owed.version,
-                            reason,
-                        });
-                }
-            }
+        for owed in &pending {
+            by_author
+                .entry(owed.agent.clone())
+                .or_default()
+                .extend(items_of(owed));
         }
         for (agent, items) in by_author {
             let mut found = Vec::with_capacity(items.len());
@@ -672,7 +723,11 @@ impl Supervisor {
         }
         let tasks: Vec<TaskId> = found.iter().map(|found| found.task).collect();
         let turn = resume_turn(&found);
-        let watch = match self.resume(agent, turn.clone(), &tasks).await {
+        let told = OwnWork {
+            items: items.to_vec(),
+            ..OwnWork::default()
+        };
+        let watch = match self.resume(agent, turn.clone(), &tasks, &told).await {
             Ok(watch) => watch,
             // The task worker's row is left as it was, so the work stays owed and the resume of the pause or the next free place serves it.
             Err(error) if is_paused_refusal(&error) || is_limit_refusal(&error) => return Ok(()),
@@ -870,7 +925,7 @@ impl Supervisor {
         Ok(text)
     }
 
-    async fn load(&self, item: ResumeItem) -> Result<Found, AgentError> {
+    pub(super) async fn load(&self, item: ResumeItem) -> Result<Found, AgentError> {
         let read = self.inner.store.read();
         let row = reviews::get_proposal(read, item.proposal)
             .await?
@@ -1055,7 +1110,7 @@ fn found_turn_parts(found: &[Found]) -> String {
 }
 
 /// The turn a resumed task worker gets: each proposal version it must change, then how it ends.
-fn resume_turn(found: &[Found]) -> String {
+pub(super) fn resume_turn(found: &[Found]) -> String {
     format!(
         "fold resumed you because work you proposed needs you again.\n\n{}\n\n{STOP_LINE}",
         found_turn_parts(found)
@@ -1063,7 +1118,7 @@ fn resume_turn(found: &[Found]) -> String {
 }
 
 /// The turn a reviewer that fold resumed gets: each version to review, and that it still holds the claims.
-fn reviewer_turn(versions: &[(ProposalId, u32)]) -> String {
+pub(super) fn reviewer_turn(versions: &[(ProposalId, u32)]) -> String {
     let listed = versions
         .iter()
         .map(|(proposal, version)| format!("{proposal} v{version}"))

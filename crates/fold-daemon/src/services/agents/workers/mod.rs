@@ -807,7 +807,7 @@ impl AgentService {
             Started::Resume(agent) => {
                 let text = turn(&agent);
                 let resumed = supervisor
-                    .resume_as(&agent, text, &[], "start_worker", actor.is_human())
+                    .resume_as(&agent, text, "start_worker", actor.is_human())
                     .await?;
                 if let Some(watch) = resumed {
                     tokio::spawn(supervisor.clone().restart_lost(
@@ -901,7 +901,7 @@ impl AgentService {
         }
     }
 
-    /// Starts a stopped or failed worker again in the same agent and session with `--resume`, and sends it `turn`. Whoever may stop the worker may resume it. The worker counts against the limits again, and an agent's resume lets the resumes fold owes other workers of the role go first; a person's obeys only the limits. A running worker is refused with `worker_exists`.
+    /// Starts a stopped or failed worker again in the same agent and session with `--resume`, and sends it `turn`, followed by the worker's own owed work that the start marks served, such as requested changes. Whoever may stop the worker may resume it. The worker counts against the limits again, and an agent's resume lets the resumes fold owes other workers of the role go first; a person's obeys only the limits. A running worker is refused with `worker_exists`.
     pub async fn resume_worker(
         &self,
         actor: &Actor,
@@ -913,7 +913,7 @@ impl AgentService {
         let starter = self.starter(actor).await?;
         policy::can_stop_worker(&starter, row.role, row.area.as_ref()).map_err(FoldError::from)?;
         supervisor
-            .resume_as(agent, turn, &[], "resume_worker", actor.is_human())
+            .resume_as(agent, turn, "resume_worker", actor.is_human())
             .await?;
         self.get_worker(agent).await
     }

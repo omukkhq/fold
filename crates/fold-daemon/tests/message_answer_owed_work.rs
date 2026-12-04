@@ -25,7 +25,7 @@ pub fn step(harness: &Harness) {
 }
 
 /// Every stdin line of every run of `agent`, joined.
-fn stdin_of(fake: &FakeClaude, agent: &str) -> String {
+pub fn stdin_of(fake: &FakeClaude, agent: &str) -> String {
     fake.runs_of(agent)
         .iter()
         .flat_map(|run| run.stdin.clone())

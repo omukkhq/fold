@@ -12,6 +12,7 @@ use fold_store::{StoreError, messages};
 use serde_json::json;
 
 use super::message::message_turn;
+use super::own_work::OwnWork;
 use super::stop::stopped_event;
 use super::{Supervisor, lock};
 use crate::services::agents::AgentError;
@@ -371,7 +372,10 @@ impl Supervisor {
         if answering {
             lock(&self.inner.answering).insert(row.agent.clone());
         }
-        match self.resume(&row.agent, parts.join("\n\n"), &[]).await {
+        match self
+            .resume(&row.agent, parts.join("\n\n"), &[], &OwnWork::default())
+            .await
+        {
             Ok(watch) => {
                 for owed in &owed {
                     self.record_told(&row.agent, owed).await;

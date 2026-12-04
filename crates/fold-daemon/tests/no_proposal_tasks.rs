@@ -608,3 +608,56 @@ async fn a_task_with_the_human_review_mark_is_completed_only_by_a_human() {
     assert_eq!(completed["status"], "done");
     assert_eq!(harness.completions("T-1").await, 1);
 }
+
+#[tokio::test]
+async fn a_persons_resume_of_the_parked_reporter_also_tells_the_send_back_it_marks_served() {
+    let fake = FakeClaude::new("result");
+    let harness = designed_by_a_task_worker(&fake).await;
+    reported(&harness, "Drew the board screens.").await;
+    harness
+        .call(
+            LEAD,
+            "stop_worker",
+            json!({"name": TASK_WORKER, "wait_for": "my go after the review"}),
+        )
+        .await;
+    harness
+        .project
+        .clock()
+        .advance(std::time::Duration::from_secs(1))
+        .unwrap();
+    let (status, sent) = harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/tasks/T-1/send-back"),
+            Some(&json!({"note": "Use the new colour tokens."})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(
+        fake.runs_of(TASK_WORKER).len(),
+        1,
+        "the park holds the resume"
+    );
+
+    let human = Actor::human(HumanName::parse(HUMAN).unwrap());
+    harness
+        .handle
+        .agents()
+        .resume_worker(
+            &human,
+            &AgentName::parse(TASK_WORKER).unwrap(),
+            "Go on with T-1.".to_owned(),
+        )
+        .await
+        .unwrap();
+    let turn = until_runs(&fake, TASK_WORKER, 2).await[1].stdin.join("\n");
+    for wanted in [
+        "Go on with T-1.",
+        "T-1 was sent back by human:ana",
+        "Use the new colour tokens.",
+    ] {
+        assert!(turn.contains(wanted), "{wanted} in {turn}");
+    }
+}

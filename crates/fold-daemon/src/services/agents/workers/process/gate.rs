@@ -5,6 +5,7 @@ use fold_store::reviews::checks::{self, CheckRunRow};
 use fold_store::{StoreError, agents};
 use serde_json::{Value, json};
 
+use super::own_work::OwnWork;
 use super::resume::SessionStart;
 use super::{Input, Supervisor, lock};
 use crate::services::agents::AgentError;
@@ -94,14 +95,15 @@ impl Supervisor {
         {
             return Ok(());
         }
-        let failed: Vec<String> = checks::list_results(read, run, false)
-            .await?
-            .into_iter()
-            .filter(|result| result.required && result.outcome.is_failure())
-            .map(|result| result.check.unwrap_or_else(|| "setup".to_owned()))
-            .collect();
-        let turn = gate_turn(&row, &failed);
-        let watch = match self.resume(&agent, turn.clone(), &[row.task_run()?]).await {
+        let turn = self.gate_turn_of(&row).await?;
+        let told = OwnWork {
+            gate_runs: vec![run],
+            ..OwnWork::default()
+        };
+        let watch = match self
+            .resume(&agent, turn.clone(), &[row.task_run()?], &told)
+            .await
+        {
             Ok(watch) => watch,
             // The run stays owed, and the resume of the pause or the next free place serves it.
             Err(error) if is_paused_refusal(&error) || is_limit_refusal(&error) => {
@@ -133,6 +135,28 @@ impl Supervisor {
             self.record_gate_resumed(&agent, &row).await?;
         }
         Ok(())
+    }
+
+    /// The turn that tells the task worker of `row` that its run did not pass, with the required checks that failed.
+    async fn gate_turn_of(&self, row: &CheckRunRow) -> Result<String, AgentError> {
+        let failed: Vec<String> = checks::list_results(self.inner.store.read(), row.id, false)
+            .await?
+            .into_iter()
+            .filter(|result| result.required && result.outcome.is_failure())
+            .map(|result| result.check.unwrap_or_else(|| "setup".to_owned()))
+            .collect();
+        Ok(gate_turn(row, &failed))
+    }
+
+    /// The turn that tells a task worker that the proposal command of `run` did not pass, or `None` for a run that no longer exists.
+    pub(super) async fn gate_run_turn(
+        &self,
+        run: CheckRunId,
+    ) -> Result<Option<String>, AgentError> {
+        match checks::get_run(self.inner.store.read(), run).await? {
+            Some(row) => Ok(Some(self.gate_turn_of(&row).await?)),
+            None => Ok(None),
+        }
     }
 
     /// `worker.resumed` for the run, once the resumed session runs.

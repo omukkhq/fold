@@ -8,21 +8,18 @@ use fold_core::{AgentName, Event, LiveEvent, Role, Sender, WorkerState, codes};
 use fold_store::agents::{self, WorkerProcessRow};
 use fold_store::messages::{self, OwedMessage};
 use fold_store::reviews;
-use fold_store::reviews::checks;
-use fold_store::tasks::{self, reports};
+use fold_store::tasks;
 use fold_store::{StoreError, WriteTx};
 use serde_json::json;
 
-use super::resume::SessionStart;
+use super::own_work::ENDED;
+use super::resume::{Resumed, SessionStart};
 use super::{Input, Supervisor, lock};
 use crate::services::agents::AgentError;
 use crate::services::agents::workers::{code_of, is_limit_refusal, is_paused_refusal};
 use crate::services::events::EventBuffer;
 use crate::services::messages::{forward_in_tx, record_pushed, unshown_without_owed_work};
 use crate::services::projects::load_config;
-
-/// The states of a worker that a message starts again.
-const ENDED: [WorkerState; 2] = [WorkerState::Stopped, WorkerState::Failed];
 
 /// The failure reason of a worker whose session a start for a message found gone.
 pub(super) const SESSION_LOST: &str = "session_lost";
@@ -93,19 +90,13 @@ impl Supervisor {
         }
         if self.owes_own_resume(&row).await? {
             drop(resuming);
-            let limits_refuse = self.limits_refuse(&row).await?;
-            if self.message_start(&row, true, limits_refuse).await? == MessageStart::Forward {
-                return self.forward(&row, &owed, false).await;
-            }
-            tokio::spawn(self.clone().resume_pending());
-            tokio::spawn(self.clone().resume_owed_send_backs());
-            tokio::spawn(self.clone().resume_owed_gate_runs());
-            tokio::spawn(self.clone().resume_owed_reviewers(None));
-            return Ok(());
+            return self.after_own_resume(&row, &owed).await;
         }
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("worker_answer_owed_work_read");
         let turn = message_turn(&owed);
         lock(&self.inner.answering).insert(agent.clone());
-        let mut started = self.resume(agent, turn.clone(), &[]).await;
+        let mut started = self.resume_to_answer(agent, turn.clone(), false).await;
         // The refusal of the start inside its transaction is the limits' answer, the owed-first check included.
         if let Err(error) = &started
             && is_limit_refusal(error)
@@ -115,8 +106,10 @@ impl Supervisor {
                     beyond_limits: true,
                 }) => {
                     self.inner.push.hold_owed_work(agent);
+                    #[cfg(feature = "failpoints")]
+                    fail::fail_point!("worker_answer_beyond_limits_decided");
                     started = self
-                        .resume_beyond_limits(agent, answer_only_turn(&owed))
+                        .resume_to_answer(agent, answer_only_turn(&owed), true)
                         .await;
                 }
                 Ok(_) => {}
@@ -127,7 +120,13 @@ impl Supervisor {
             }
         }
         let watch = match started {
-            Ok(watch) => watch,
+            Ok(Resumed::Started(watch)) => watch,
+            // Own work became owed after the read above; the start found it on the writer and left it owed.
+            Ok(Resumed::Owed) => {
+                self.forget_answering(agent);
+                drop(resuming);
+                return self.after_own_resume(&row, &owed).await;
+            }
             Err(error) => {
                 self.forget_answering(agent);
                 return match error {
@@ -185,31 +184,21 @@ impl Supervisor {
         }
     }
 
-    /// Whether a resume of the worker of `row` for its own work is owed: for a task worker requested changes, failed integration checks or a send-back that no start has served, for a reviewer a new version of a proposal whose review claim it holds (see [`agents::reviews_owed_to_ended_reviewers`]).
-    async fn owes_own_resume(&self, row: &WorkerProcessRow) -> Result<bool, AgentError> {
-        let read = self.inner.store.read();
-        let agent = &row.agent;
-        if row.role == Role::Reviewer {
-            return Ok(agents::reviews_owed_to_ended_reviewers(read, None)
-                .await?
-                .iter()
-                .any(|owed| owed.agent == *agent));
+    /// The messages `owed` of the worker of `row`, whose own resume is owed: they wait for that resume, which tells them once the worker stops again, unless [`message_start`] sends them on. The owed resumes are served now, as far as the limits let them start.
+    async fn after_own_resume(
+        &self,
+        row: &WorkerProcessRow,
+        owed: &[OwedMessage],
+    ) -> Result<(), AgentError> {
+        let limits_refuse = self.limits_refuse(row).await?;
+        if self.message_start(row, true, limits_refuse).await? == MessageStart::Forward {
+            return self.forward(row, owed, false).await;
         }
-        if row.role != Role::TaskWorker {
-            return Ok(false);
-        }
-        Ok(agents::pending_resumes(read, &ENDED)
-            .await?
-            .iter()
-            .any(|owed| owed.agent == *agent && (owed.changes || owed.checks))
-            || reports::owed_send_backs(read, &ENDED)
-                .await?
-                .iter()
-                .any(|owed| owed.agent == *agent)
-            || checks::owed_gate_runs(read, &ENDED)
-                .await?
-                .iter()
-                .any(|owed| owed.agent == *agent))
+        tokio::spawn(self.clone().resume_pending());
+        tokio::spawn(self.clone().resume_owed_send_backs());
+        tokio::spawn(self.clone().resume_owed_gate_runs());
+        tokio::spawn(self.clone().resume_owed_reviewers(None));
+        Ok(())
     }
 
     /// Whether the park of `row` keeps it stopped: another agent parked it, and no go of that agent or of a person waits for it. The requested changes, check runs, send-backs, versions and conflicts that would resume it stay owed, so the start of the go serves them. A reviewer that parked itself to wait for a person keeps these resumes.
