@@ -4,6 +4,7 @@ import { projectPath } from "@/routes/paths";
 export type Missing =
   | { kind: "task" | "proposal" | "request" | "batch"; id: string }
   | { kind: "plan"; name: string }
+  | { kind: "comparison" }
   | { kind: "page" };
 
 export interface MissingState {
@@ -27,6 +28,14 @@ export function missingState(slug: string, missing: Missing): MissingState {
     return {
       title: "Page not found",
       text: "This project has no page at this address. Open the board to continue.",
+      href: projectPath(slug, "board"),
+      linkText: "Back to board",
+    };
+  }
+  if (missing.kind === "comparison") {
+    return {
+      title: "Comparison not found",
+      text: "This project lacks a state that this comparison names, such as a changeset, a checkpoint, a revision or a workspace. The id may be mistyped, or the link may come from another project. Open the board to continue.",
       href: projectPath(slug, "board"),
       linkText: "Back to board",
     };

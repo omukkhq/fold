@@ -19,7 +19,7 @@ export function planPath(slug: string, name: string): string {
   return projectPath(slug, "plans", name);
 }
 
-/** The screen of a public id; a workspace and a checkpoint open as the diff against them. */
+/** The screen of a public id; a changeset, a checkpoint and a workspace open as the diff of that state against its base, which the diff screen resolves from `to` alone. */
 export function idHref(slug: string, kind: IdKind, id: string): string {
   switch (kind) {
     case "task":

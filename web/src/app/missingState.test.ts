@@ -58,4 +58,13 @@ describe("missingState", () => {
       linkText: "Back to board",
     });
   });
+
+  it("names a comparison with a state the project lacks", () => {
+    expect(missingState("demo", { kind: "comparison" })).toEqual({
+      title: "Comparison not found",
+      text: expect.stringContaining("changeset, a checkpoint") as string,
+      href: "/p/demo/board",
+      linkText: "Back to board",
+    });
+  });
 });

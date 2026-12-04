@@ -1,6 +1,6 @@
 /** `from` and `to` name a revision, changeset, proposal version or workspace as the daemon defines it, so the screen passes them on unparsed. */
 export interface DiffSearch {
-  /** Absent when a link knows only `to`; the daemon then compares `to` with the base it recorded for it. */
+  /** Absent when a link knows only `to`. A workspace is then compared with its base revision, and the daemon compares a changeset or a checkpoint with the base it recorded; any other `to` has nothing to compare. */
   from?: string;
   to: string;
   /** The file on screen; the first listed file when absent. */

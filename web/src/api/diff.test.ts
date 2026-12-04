@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { comparedFile, comparison, fileDiff } from "@/test/diff";
+import { comparedFile, comparison, fileDiff, state } from "@/test/diff";
 import { errorReply, stubFetch, type StubRequest } from "@/test/stubFetch";
 import { getComparison, getFileDiff } from "./diff";
 import { isApiError } from "./errors";
@@ -45,10 +45,64 @@ describe("getComparison", () => {
     ]);
   });
 
+  it.each([
+    ["C-4", "changeset"],
+    ["ck-9", "checkpoint"],
+  ] as const)(
+    "asks with `to` only for a %2$s named alone and answers its recorded base as the from side",
+    async (id, kind) => {
+      const calls = stubFetch({
+        "GET /api/v1/projects/demo/diff": {
+          body: {
+            view: "files",
+            ...comparison([LOGIN], {
+              source: "recorded",
+              from: state("revision", "r5"),
+              to: state(kind, id, { base: "r5" }),
+            }),
+          },
+        },
+      });
+      const answer = await getComparison("demo", undefined, id);
+      expect(answer?.from.id).toBe("r5");
+      expect(query(calls, "/api/v1/projects/demo/diff")).toEqual([{ to: id }]);
+      expect(calls.map((c) => c.path)).toEqual(["/api/v1/projects/demo/diff"]);
+    },
+  );
+
+  it("keeps an explicit from for a changeset", async () => {
+    const calls = stubFetch({
+      "GET /api/v1/projects/demo/diff": { body: FILES },
+    });
+    await getComparison("demo", "r2", "C-4");
+    expect(query(calls, "/api/v1/projects/demo/diff")).toEqual([
+      { from: "r2", to: "C-4" },
+    ]);
+  });
+
   it("has nothing to compare for any other state named alone and asks nothing", async () => {
     const calls = stubFetch({});
-    await expect(getComparison("demo", undefined, "C-4")).resolves.toBeNull();
+    await expect(getComparison("demo", undefined, "r4")).resolves.toBeNull();
+    await expect(getComparison("demo", undefined, "P-3")).resolves.toBeNull();
     expect(calls).toEqual([]);
+  });
+
+  it.each(["C-0", "C-007", "ck-4294967296"])(
+    "asks nothing for %s, which is no changeset or checkpoint id",
+    async (to) => {
+      const calls = stubFetch({});
+      await expect(getComparison("demo", undefined, to)).resolves.toBeNull();
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it("rejects a changeset or checkpoint the daemon does not have with its code", async () => {
+    stubFetch({
+      "GET /api/v1/projects/demo/diff": errorReply(404, "not_found"),
+    });
+    await expect(getComparison("demo", undefined, "C-99")).rejects.toSatisfy(
+      (e: unknown) => isApiError(e, "not_found"),
+    );
   });
 
   it("rejects with the daemon's code", async () => {
@@ -89,10 +143,22 @@ describe("getFileDiff", () => {
     expect(query(calls, "/api/v1/projects/demo/diff")[0]?.from).toBe("r5");
   });
 
-  it("rejects a state named alone that has no base, and an answer of the other shape", async () => {
+  it("reads one file of a changeset named alone with `to` only", async () => {
+    const calls = stubFetch({
+      "GET /api/v1/projects/demo/diff": { body: FILE },
+    });
+    await getFileDiff("demo", undefined, "C-4", "src/login.tsx");
+    await getFileDiff("demo", undefined, "ck-3", "src/login.tsx");
+    expect(query(calls, "/api/v1/projects/demo/diff")).toEqual([
+      { to: "C-4", path: "src/login.tsx" },
+      { to: "ck-3", path: "src/login.tsx" },
+    ]);
+  });
+
+  it("rejects any other state named alone that has no base, and an answer of the other shape", async () => {
     stubFetch({ "GET /api/v1/projects/demo/diff": { body: FILES } });
     await expect(
-      getFileDiff("demo", undefined, "ck-3", "a.ts"),
+      getFileDiff("demo", undefined, "r3", "a.ts"),
     ).rejects.toSatisfy((e: unknown) => isApiError(e, "invalid_state_ref"));
     await expect(getFileDiff("demo", "r7", "ws-7", "a.ts")).rejects.toSatisfy(
       (e: unknown) => isApiError(e, "internal_error"),
