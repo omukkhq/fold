@@ -150,7 +150,7 @@ fn document_is_openapi_3_1_with_the_error_envelope() {
 }
 
 #[test]
-fn every_route_that_takes_a_human_declares_the_worker_peer_refusal() {
+fn every_route_that_takes_a_human_declares_the_worker_peer_and_linked_human_refusals() {
     let doc = doc_json();
     let mut human_routes = 0;
     for (path, item) in doc["paths"].as_object().unwrap() {
@@ -161,7 +161,10 @@ fn every_route_that_takes_a_human_declares_the_worker_peer_refusal() {
                 || operation.get("x-fold-takes-human").is_some();
             let refused = operation["responses"]["403"]["description"]
                 .as_str()
-                .is_some_and(|text| text.contains("`worker_peer_refused`"));
+                .is_some_and(|text| {
+                    text.contains("`worker_peer_refused`")
+                        && text.matches("`linked_human_refused`").count() == 1
+                });
             assert!(!names_human || refused, "{method} {path}");
             human_routes += usize::from(names_human);
         }
@@ -175,12 +178,8 @@ fn every_route_that_takes_a_human_declares_the_worker_peer_refusal() {
             .contains("`worker_peer_refused`")
     );
     let board = &doc["paths"]["/api/v1/projects/{slug}/board"]["get"]["responses"]["403"];
-    assert!(
-        !board["description"]
-            .as_str()
-            .unwrap()
-            .contains("`worker_peer_refused`")
-    );
+    let board = board["description"].as_str().unwrap();
+    assert!(!board.contains("`worker_peer_refused`") && !board.contains("`linked_human_refused`"));
 }
 
 /// Reads the handlers' sources, so a route that takes an `Option<Human>` cannot lack the declaration however it is marked.

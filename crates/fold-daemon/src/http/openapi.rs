@@ -25,12 +25,13 @@ const CLIENT_HEADER_REQUIRED: &str =
     "`client_header_required`: a write over TCP lacks the `x-fold-client` header";
 const SESSION_REFUSED: &str = "`auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked";
 const WORKER_PEER_REFUSED: &str = "`worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs";
-/// A route that requires a `Human` declares this code, which marks it for [`WORKER_PEER_REFUSED`].
+const LINKED_HUMAN_REFUSED: &str = "`linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked";
+/// A route that requires a `Human` declares this code, which marks it for [`WORKER_PEER_REFUSED`] and [`LINKED_HUMAN_REFUSED`].
 const HUMAN_NAME_REQUIRED: &str = "`human_name_required`";
-/// A route that takes an `Option<Human>` has no `human_name_required`, so it declares this extension instead, which marks it for [`WORKER_PEER_REFUSED`].
+/// A route that takes an `Option<Human>` has no `human_name_required`, so it declares this extension instead, which marks it for [`WORKER_PEER_REFUSED`] and [`LINKED_HUMAN_REFUSED`].
 pub const TAKES_HUMAN_EXTENSION: &str = "x-fold-takes-human";
 
-/// Declares the errors that no route states itself: those of the route layers, which answer before any handler (`host_not_allowed` on every operation, `client_header_required` on every write, the session errors on every operation of `guarded`), and `worker_peer_refused` of the `Human` extractor on every operation that takes a human.
+/// Declares the errors that no route states itself: those of the route layers, which answer before any handler (`host_not_allowed` on every operation, `client_header_required` on every write, the session errors on every operation of `guarded`), and `worker_peer_refused` and `linked_human_refused` of the `Human` extractor on every operation that takes a human.
 pub fn declare_layer_errors(doc: &mut OpenApi, guarded: &OpenApi) {
     for (path, item) in &mut doc.paths.paths {
         for operation in [
@@ -49,6 +50,7 @@ pub fn declare_layer_errors(doc: &mut OpenApi, guarded: &OpenApi) {
             add_error(operation, "403", HOST_NOT_ALLOWED);
             if takes_human(operation) {
                 add_error(operation, "403", WORKER_PEER_REFUSED);
+                add_error(operation, "403", LINKED_HUMAN_REFUSED);
             }
             if session {
                 add_error(operation, "401", SESSION_REFUSED);

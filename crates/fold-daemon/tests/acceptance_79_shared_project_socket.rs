@@ -12,8 +12,10 @@ use fold_daemon::mcp::handshake::{Answer, PROTOCOL_VERSION};
 use fold_daemon::projects::{FolderFiles, ProjectHandle, Slot};
 use fold_daemon::services::agents::Launcher;
 use fold_daemon::services::agents::environment::WorkerEnvironment;
-use fold_daemon::services::projects::sharing::{PeerSeam, Sharing};
-use fold_daemon::services::projects::{ensure_human, init_project};
+use fold_daemon::services::projects::sharing::{PeerSeam, Sharing, shared_peer_human};
+use fold_daemon::services::projects::{
+    DEFAULT_SESSION_LIFETIME, check_web_session, create_web_session, ensure_human, init_project,
+};
 use fold_daemon::services::reviews::checks::CheckSettings;
 use fold_daemon::{Daemon, DaemonConfig, RunningDaemon};
 use fold_store::agents::{self, NewWorkerProcess};
@@ -130,9 +132,9 @@ impl Host {
         http(&self.shared_socket(), method, path, header, body).await
     }
 
-    /// A request of the owner's `fld` on the daemon's own socket.
-    async fn owner(&self, method: &str, path: &str) -> (u16, Value) {
-        http(self.daemon.socket_path(), method, path, Some("owner"), "").await
+    /// A request of the owner's `fld` on the daemon's own socket, with `body`.
+    async fn owner(&self, method: &str, path: &str, body: &str) -> (u16, Value) {
+        http(self.daemon.socket_path(), method, path, Some("owner"), body).await
     }
 
     /// Records the test process as the process of a worker, as the supervisor does once it has started Claude Code.
@@ -228,7 +230,7 @@ async fn acceptance_79_a_group_member_works_on_the_shared_project_as_herself() {
         "the private bind folder is gone"
     );
     let (status, state) = host
-        .owner("GET", "/api/v1/projects/app/shared-socket")
+        .owner("GET", "/api/v1/projects/app/shared-socket", "")
         .await;
     assert_eq!((status, &state), (200, &json!({"state": "serving"})));
 
@@ -314,27 +316,15 @@ async fn acceptance_79_a_group_member_works_on_the_shared_project_as_herself() {
     host.daemon.shutdown().await;
 }
 
-/// Acceptance 79: a second account named pia, a human the owner made on the owner's socket and an account without a name are all refused with `project_not_shared`; the uid that made pia is accepted again.
+/// Acceptance 79: a second account named pia and an account without a name are refused with `project_not_shared`; the uid that made pia is accepted again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn acceptance_79_a_name_that_another_uid_or_another_way_made_is_refused() {
+async fn acceptance_79_a_name_that_another_uid_made_is_refused() {
     let host = Host::start(0o775).await;
     host.seam.set(PIA, Some("pia"));
     let (status, _) = host.shared("GET", "/api/v1/shared-project", None, "").await;
     assert_eq!(status, 200);
 
     host.seam.set(PIA + 1, Some("pia"));
-    let (status, refused) = host.shared("GET", "/api/v1/shared-project", None, "").await;
-    assert_eq!((status, code(&refused)), (403, "project_not_shared"));
-
-    let state = host.daemon.state();
-    ensure_human(
-        &state.registry,
-        &host.clock,
-        &HumanName::parse("omar").unwrap(),
-    )
-    .await
-    .unwrap();
-    host.seam.set(PIA + 2, Some("omar"));
     let (status, refused) = host.shared("GET", "/api/v1/shared-project", None, "").await;
     assert_eq!((status, code(&refused)), (403, "project_not_shared"));
 
@@ -345,6 +335,126 @@ async fn acceptance_79_a_name_that_another_uid_or_another_way_made_is_refused() 
     host.seam.set(PIA, Some("pia"));
     let (status, named) = host.shared("GET", "/api/v1/shared-project", None, "").await;
     assert_eq!((status, &named["human"]), (200, &json!("pia")));
+    host.daemon.shutdown().await;
+}
+
+/// Acceptance 79: omar is a web-only human: the owner made a web token for him, and he signed in with it. His first connection to the shared socket links omar to his uid, and later connections are accepted again; another uid named omar is refused. From then on omar is that account's alone: his token signs in no more, and the owner makes no token for him and cannot act as him on the owner's socket, each with `linked_human_refused`. The session his token opened before the link stays, and his own `fld web` link on the shared socket works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_79_a_web_only_human_links_to_the_same_named_account() {
+    let host = Host::start(0o775).await;
+    let registry = &host.daemon.state().registry;
+    let omar = HumanName::parse("omar").unwrap();
+    let (status, created) = host
+        .owner("POST", "/api/v1/tokens", r#"{"human":"omar"}"#)
+        .await;
+    assert_eq!(status, 201, "{created}");
+    let token = created["token"].as_str().unwrap().to_owned();
+    let early = create_web_session(registry, &host.clock, DEFAULT_SESSION_LIFETIME, &token)
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = projects::find_human(registry.read(), &omar).await.unwrap();
+    assert_eq!(stored.unwrap().uid, None, "a web-only human has no uid");
+
+    host.seam.set(PIA + 2, Some("omar"));
+    let (status, named) = host.shared("GET", "/api/v1/shared-project", None, "").await;
+    assert_eq!((status, &named["human"]), (200, &json!("omar")), "{named}");
+    let stored = projects::find_human(registry.read(), &omar).await.unwrap();
+    assert_eq!(stored.unwrap().uid, Some(PIA + 2));
+    let (status, named) = host.shared("GET", "/api/v1/shared-project", None, "").await;
+    assert_eq!((status, &named["human"]), (200, &json!("omar")), "{named}");
+
+    host.seam.set(PIA + 4, Some("omar"));
+    let (status, refused) = host.shared("GET", "/api/v1/shared-project", None, "").await;
+    assert_eq!((status, code(&refused)), (403, "project_not_shared"));
+    let stored = projects::find_human(registry.read(), &omar).await.unwrap();
+    assert_eq!(
+        stored.unwrap().uid,
+        Some(PIA + 2),
+        "the refusal links nothing"
+    );
+
+    let body = json!({ "token": token }).to_string();
+    let (status, refused) = host.owner("POST", "/api/v1/session", &body).await;
+    assert_eq!((status, code(&refused)), (403, "linked_human_refused"));
+    let (status, refused) = host
+        .owner("POST", "/api/v1/tokens", r#"{"human":"omar"}"#)
+        .await;
+    assert_eq!((status, code(&refused)), (403, "linked_human_refused"));
+    let socket = host.daemon.socket_path();
+    let links = "/api/v1/sign-in-links";
+    let (status, refused) = http(socket, "POST", links, Some("omar"), "").await;
+    assert_eq!((status, code(&refused)), (403, "linked_human_refused"));
+    let (status, link) = http(socket, "POST", links, Some("owner"), "").await;
+    assert_eq!(status, 201, "the owner's own human is not linked: {link}");
+    assert_eq!(
+        check_web_session(registry, &host.clock, &early.session)
+            .await
+            .unwrap(),
+        Some(omar.clone()),
+        "a session from before the link stays"
+    );
+
+    host.seam.set(PIA + 2, Some("omar"));
+    let (status, link) = host.shared("POST", links, None, "").await;
+    assert_eq!(status, 201, "{link}");
+    host.daemon.shutdown().await;
+}
+
+/// Acceptance 79: two first connections of one web-only name at once give one link. Two connections of the same account are both admitted with its uid. Of two accounts of one name, the one whose write comes first links the human; the other is decided again from the stored uid and refused, in either order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_79_two_first_connections_of_one_name_give_one_link() {
+    let host = Host::start(0o775).await;
+    let registry = &host.daemon.state().registry;
+    for name in ["rex", "sol"] {
+        ensure_human(registry, &host.clock, &HumanName::parse(name).unwrap())
+            .await
+            .unwrap();
+    }
+
+    host.seam.set(PIA + 5, Some("rex"));
+    let shared = "/api/v1/shared-project";
+    let (first, second) = tokio::join!(
+        host.shared("GET", shared, None, ""),
+        host.shared("GET", shared, None, "")
+    );
+    assert_eq!((first.0, &first.1["human"]), (200, &json!("rex")));
+    assert_eq!((second.0, &second.1["human"]), (200, &json!("rex")));
+    let rex = projects::find_human(registry.read(), &HumanName::parse("rex").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(rex.unwrap().uid, Some(PIA + 5));
+
+    let own = rustix::process::getuid().as_raw();
+    let peers = [PIA + 6, PIA + 7].map(|uid| {
+        let seam = PeerSeam::default();
+        seam.set(uid, Some("sol"));
+        (
+            uid,
+            Sharing::with_seam(SharingSettings::default(), own, seam),
+        )
+    });
+    let (first, second) = tokio::join!(
+        shared_peer_human(registry, &host.clock, &peers[0].1, &host.root, None),
+        shared_peer_human(registry, &host.clock, &peers[1].1, &host.root, None)
+    );
+    let outcomes = [first, second];
+    let admitted: Vec<u32> = outcomes
+        .iter()
+        .zip(&peers)
+        .filter(|(outcome, _)| outcome.is_ok())
+        .map(|(_, (uid, _))| *uid)
+        .collect();
+    assert_eq!(admitted.len(), 1, "{outcomes:?}");
+    let refused = outcomes.iter().find_map(|outcome| outcome.as_ref().err());
+    assert_eq!(
+        refused.and_then(|error| error.code()),
+        Some("project_not_shared")
+    );
+    let sol = projects::find_human(registry.read(), &HumanName::parse("sol").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(sol.unwrap().uid, Some(admitted[0]));
     host.daemon.shutdown().await;
 }
 
@@ -443,7 +553,7 @@ async fn acceptance_79_a_setgid_fold_folder_with_a_default_acl_gets_the_shared_s
     let fold = host.root.join(".fold");
     assert_eq!(mode(&fold) & 0o2000, 0o2000, ".fold/ keeps its setgid bit");
     let (status, state) = host
-        .owner("GET", "/api/v1/projects/app/shared-socket")
+        .owner("GET", "/api/v1/projects/app/shared-socket", "")
         .await;
     assert_eq!((status, &state), (200, &json!({"state": "serving"})));
     let socket = host.shared_socket();
@@ -473,7 +583,7 @@ async fn acceptance_79_no_socket_without_group_write_and_none_after_the_stop() {
     let private = Host::start(0o755).await;
     assert!(!private.shared_socket().exists());
     let (status, state) = private
-        .owner("GET", "/api/v1/projects/app/shared-socket")
+        .owner("GET", "/api/v1/projects/app/shared-socket", "")
         .await;
     assert_eq!((status, &state), (200, &json!({"state": "not_shared"})));
     private.daemon.shutdown().await;
@@ -496,7 +606,7 @@ async fn acceptance_79_a_shared_folder_gets_no_socket_on_a_platform_other_than_l
     assert!(!host.shared_socket().exists());
     assert!(!host.root.join(".fold").join(".sk").exists());
     let (status, state) = host
-        .owner("GET", "/api/v1/projects/app/shared-socket")
+        .owner("GET", "/api/v1/projects/app/shared-socket", "")
         .await;
     assert_eq!((status, &state), (200, &json!({"state": "unsupported"})));
     fold_daemon::shared_socket::open_on(host.daemon.state(), &handle, true).await;
@@ -514,7 +624,7 @@ async fn acceptance_79_a_database_of_another_user_is_not_opened() {
         Some(Slot::Unavailable)
     ));
     assert!(!host.shared_socket().exists());
-    let (status, refused) = host.owner("GET", "/api/v1/projects/app/folder").await;
+    let (status, refused) = host.owner("GET", "/api/v1/projects/app/folder", "").await;
     assert_eq!(
         (status, code(&refused)),
         (403, "project_owned_by_other_user"),

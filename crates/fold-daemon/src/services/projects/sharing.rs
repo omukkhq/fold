@@ -8,7 +8,7 @@ use fold_core::layout::ProjectPaths;
 use fold_core::policy::{self, FolderFacts, SharedHuman, SharingSettings, StoredHuman};
 use fold_core::{Clock, FoldError, HumanName, codes};
 use fold_store::Store;
-use fold_store::projects::{find_human, insert_shared_human};
+use fold_store::projects::{find_human, insert_shared_human, link_human_uid};
 
 use super::ProjectError;
 use crate::support::blocking;
@@ -170,7 +170,7 @@ pub fn check_database_owner(paths: &ProjectPaths, owner_uid: u32) -> Result<(), 
     })
 }
 
-/// The human behind a connection to the shared socket of the project at `root`, as [`policy::shared_human`] decides from the peer's uid, its account name and the human the registry holds under that name. A name no human has yet is inserted with the peer's uid in the write transaction that decides again, so two first connections of one name make one human. The human header and `FOLD_HUMAN` play no part.
+/// The human behind a connection to the shared socket of the project at `root`, as [`policy::shared_human`] decides from the peer's uid, its account name and the human the registry holds under that name. A name no human has yet is inserted with the peer's uid, and a human without a uid gets the peer's uid with [`link_human_uid`], each in the write transaction that decides again, so two first connections of one name make one human or one link: writes run one at a time, so of two peers that link one name at once the second finds the first's uid when it decides again and is refused. After its own link a peer reads the stored uid and decides once more. The human header and `FOLD_HUMAN` play no part.
 pub async fn shared_peer_human(
     registry: &Store,
     clock: &dyn Clock,
@@ -212,32 +212,47 @@ pub async fn shared_peer_human(
     };
     let name = match decide(stored)? {
         SharedHuman::Known(name) => return Ok(name),
-        SharedHuman::Link(_) => return Err(link_refused().into()),
-        SharedHuman::New(name) => name,
+        SharedHuman::Link(name) | SharedHuman::New(name) => name,
     };
     let now = clock.now();
     registry
         .write(async |tx| -> Result<HumanName, ProjectError> {
             let stored = stored_of(find_human(tx.conn(), &name).await?.map(|row| row.uid));
-            match decide(stored)? {
-                SharedHuman::Known(name) => Ok(name),
-                SharedHuman::Link(_) => Err(link_refused().into()),
+            let linked = match decide(stored)? {
+                SharedHuman::Known(name) => return Ok(name),
                 SharedHuman::New(name) => {
                     insert_shared_human(tx, &name, uid, now).await?;
-                    Ok(name)
+                    return Ok(name);
                 }
+                SharedHuman::Link(name) => {
+                    link_human_uid(tx, &name, uid).await?;
+                    name
+                }
+            };
+            let stored = stored_of(find_human(tx.conn(), &linked).await?.map(|row| row.uid));
+            match decide(stored)? {
+                SharedHuman::Known(name) => Ok(name),
+                SharedHuman::New(_) | SharedHuman::Link(_) => Err(FoldError::new(
+                    codes::INTERNAL_ERROR,
+                    "the uid link of a human did not hold",
+                )
+                .into()),
             }
         })
         .await
 }
 
-/// The registry cannot record a uid on a stored human yet, so a human that [`policy::shared_human`] would link is refused as one of another account.
-fn link_refused() -> FoldError {
-    FoldError::new(
-        codes::PROJECT_NOT_SHARED,
-        "the name of this account belongs to a human of another account",
-    )
-    .with_hint("connect under the account that owns this human")
+/// The human that `x-fold-human` names on the daemon's own socket, registered on first use. A human that another account owns, as a link on a shared socket made it, is refused with `linked_human_refused`, as [`policy::can_act_as_human_on_owner_socket`] decides, because any process of the owner can set the header.
+pub async fn owner_socket_human(
+    registry: &Store,
+    clock: &dyn Clock,
+    sharing: &Sharing,
+    name: &HumanName,
+) -> Result<HumanName, ProjectError> {
+    let row = super::ensure_human(registry, clock, name).await?;
+    policy::can_act_as_human_on_owner_socket(row.uid, sharing.owner_uid)
+        .map_err(FoldError::from)?;
+    Ok(row.name)
 }
 
 fn stored_of(row: Option<Option<u32>>) -> StoredHuman {

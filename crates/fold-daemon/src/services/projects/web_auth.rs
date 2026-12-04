@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use fold_core::policy::{self, TokenUse};
 use fold_core::{Clock, FoldError, HostPaths, HumanName, Timestamp, WebTokenId, codes};
 use fold_store::projects::{self, NewWebSession, WebTokenEntry, WebTokenRow};
 use fold_store::{Store, StoreError};
@@ -39,7 +40,7 @@ fn hash_matches(
     Ok(blake3::Hash::from_bytes(stored) == *hash)
 }
 
-/// Makes a web sign-in token for `human`, creating the human when absent, and returns its plaintext. This is the only time the plaintext exists: the registry keeps its BLAKE3 hash.
+/// Makes a web sign-in token for `human`, creating the human when absent, and returns its plaintext. This is the only time the plaintext exists: the registry keeps its BLAKE3 hash. A human that an account owns gets no token: `linked_human_refused`, as [`policy::can_use_web_token`] decides.
 pub async fn create_web_token(
     registry: &Store,
     human: &HumanName,
@@ -49,9 +50,11 @@ pub async fn create_web_token(
     let token = random_secret()?;
     let hash = blake3::hash(token.as_bytes());
     registry
-        .write(async |tx| {
+        .write(async |tx| -> Result<(), ProjectError> {
             let row = projects::ensure_human(tx, human, now).await?;
-            projects::insert_web_token(tx, hash.as_bytes(), row.id, label, now).await
+            policy::can_use_web_token(row.uid, TokenUse::Create).map_err(FoldError::from)?;
+            projects::insert_web_token(tx, hash.as_bytes(), row.id, label, now).await?;
+            Ok(())
         })
         .await?;
     Ok(token)
@@ -131,7 +134,7 @@ fn later(now: Timestamp, lifetime: Duration) -> Result<Timestamp, FoldError> {
     })
 }
 
-/// Opens a session for the human that `token` signs in, ending at `now + lifetime`, or `None` for a token the registry does not hold or has revoked. The write checks the token again, so a revocation that lands between the read and the write still refuses it.
+/// Opens a session for the human that `token` signs in, ending at `now + lifetime`, or `None` for a token the registry does not hold or has revoked. The write checks the token again, so a revocation that lands between the read and the write still refuses it. A token of a human that an account owns opens no session: `linked_human_refused`, as [`policy::can_use_web_token`] decides; the sessions it opened before the link stay until they end.
 pub async fn create_web_session(
     registry: &Store,
     clock: &dyn Clock,
@@ -152,11 +155,15 @@ pub async fn create_web_session(
     let now = clock.now();
     let expires_at = later(now, lifetime)?;
     let human = registry
-        .write(async |tx| {
+        .write(async |tx| -> Result<Option<HumanName>, ProjectError> {
             let found = projects::find_web_token(tx.conn(), hash.as_bytes()).await?;
             let Some(row) = matching_token(found, &hash)? else {
                 return Ok(None);
             };
+            let owner = projects::find_human(tx.conn(), &row.human)
+                .await?
+                .and_then(|human| human.uid);
+            policy::can_use_web_token(owner, TokenUse::SignIn).map_err(FoldError::from)?;
             projects::delete_expired_web_sessions(tx, now).await?;
             projects::insert_web_session(
                 tx,
@@ -170,7 +177,7 @@ pub async fn create_web_session(
             )
             .await?;
             projects::touch_web_token(tx, row.id, now, now).await?;
-            Ok::<_, StoreError>(Some(row.human))
+            Ok(Some(row.human))
         })
         .await?;
     Ok(human.map(|human| SignedIn { session, human }))

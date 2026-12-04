@@ -221,7 +221,7 @@ pub struct HumanRow {
     pub id: i64,
     pub name: HumanName,
     pub created_at: Timestamp,
-    /// The unix uid of the peer that made the human on a shared project socket; `None` for a human made any other way.
+    /// The unix uid of the peer that made the human on a shared project socket, or that a shared-socket link recorded on it; `None` for a human made another way that no peer has linked.
     pub uid: Option<u32>,
 }
 
@@ -276,6 +276,24 @@ pub async fn insert_shared_human(
         created_at: now,
         uid: Some(uid),
     })
+}
+
+/// Records `uid` on the human `name` only while it has no uid, so of two links of one name only the first holds. True when the row changed; false when no human has the name or it already has a uid.
+pub async fn link_human_uid(
+    tx: &mut WriteTx,
+    name: &HumanName,
+    uid: u32,
+) -> Result<bool, StoreError> {
+    let text = name.as_str();
+    let stored = i64::from(uid);
+    let result = sqlx::query!(
+        "UPDATE humans SET uid = ? WHERE name = ? AND uid IS NULL",
+        stored,
+        text
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 /// Inserts a human. A repeated name fails with a unique violation.

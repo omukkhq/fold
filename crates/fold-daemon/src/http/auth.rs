@@ -179,6 +179,7 @@ pub async fn get_session(
         (status = 204, description = "Signed in", headers(("Set-Cookie" = String, description = "`fold_session`"))),
         (status = 400, description = "`invalid_request`: a malformed body", body = ErrorEnvelope),
         (status = 401, description = "`invalid_token`: the registry holds no such token, or it is revoked; `invalid_sign_in_link`: the registry holds no such link, or it was used or has expired", body = ErrorEnvelope),
+        (status = 403, description = "`linked_human_refused`: the token's human belongs to an account that a shared project socket linked; that account signs in with its own `fld web` link", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )
 )]
@@ -273,7 +274,7 @@ pub struct CreatedToken {
     pub token: String,
 }
 
-/// Creates a web token for `fld token create`. Only over the socket, and never for a process in the tree of a worker that fold started or of a check command that fold runs: a token signs in as the human it names.
+/// Creates a web token for `fld token create`. Only over the socket, and never for a process in the tree of a worker that fold started or of a check command that fold runs: a token signs in as the human it names. A human that an account owns gets none.
 #[utoipa::path(
     post,
     path = "/api/v1/tokens",
@@ -282,7 +283,7 @@ pub struct CreatedToken {
     responses(
         (status = 201, description = "The new token", body = CreatedToken),
         (status = 400, description = "`invalid_name`: the human's name breaks the name pattern", body = ErrorEnvelope),
-        (status = 403, description = "`worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs", body = ErrorEnvelope),
+        (status = 403, description = "`worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: the human belongs to an account that a shared project socket linked", body = ErrorEnvelope),
         (status = 404, description = "Not on the socket", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )

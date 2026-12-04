@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE humans SET uid = ? WHERE name = ? AND uid IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "1ab4e066e2583de4e84300708c3af4c70a42d8877f971a984f67f6a6a4ae0998"
+}
