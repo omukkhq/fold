@@ -1325,6 +1325,28 @@ fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
     );
 }
 
+#[test]
+fn the_templates_describe_the_notify_input_of_watch_tasks() {
+    let more = fold_daemon::services::tasks::EACH_AT_MOST;
+    assert!(REFERENCE.contains(&format!("`watch_tasks(tasks[], notify?)` tells the caller when tasks are Done, without a wait that blocks the turn. `notify` is `each` or `last`, by default `last` when the call names more than {more} tasks, else `each`: with `each` fold sends a message for each Done task; with `last` the main agent gets each Done task in its digest of notices that need no action and any other agent gets none.")));
+    assert!(!REFERENCE.contains("`watch_tasks(tasks[])`"));
+    let skill = role_skill(Role::Main);
+    for rule in [
+        "`watch_tasks(tasks[], notify?)`".to_owned(),
+        format!(
+            "`notify` defaults to `last` when a call names more than {more} tasks, else `each`"
+        ),
+        "With `last`, each Done goes only into your digest: read it there or with `get_task_graph`"
+            .to_owned(),
+        "pass it only when each needs an action".to_owned(),
+    ] {
+        assert!(skill.contains(&rule), "{rule}");
+    }
+    assert!(role_reading(Role::Main).contains(
+        "The Stop hook continues your turn once when messages from others are unread. It ignores a message that you sent to yourself and, for the main agent, a message marked `no_reply`, which waits in its digest."
+    ));
+}
+
 /// A session loads its role skill whole on every start, so each one stays short: the rarer procedures are in the on-demand files.
 #[test]
 fn each_role_skill_stays_within_its_size() {
