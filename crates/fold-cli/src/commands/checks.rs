@@ -26,7 +26,7 @@ pub struct ChecksArgs {
 enum ChecksCommand {
     /// Cancel running check runs: one run, every running run of a task, or every running run of the project. The running command stops, no later command starts, and each run fails with reason cancelled; integration runs are not cancelled
     Cancel(CancelArgs),
-    /// Remove the ignored files of fold's check directory .fold/checks/main, where the integration checks run, such as a stale node_modules that breaks them: every ignored file, or only the given paths. Main's tracked files stay, and the next integration's setup installs again what its checks need. Refused, and nothing removed, while the integration checks or the setup preflight run there
+    /// Remove the ignored files of fold's check directory .fold/checks/main, where the integration checks run, such as a stale node_modules that breaks them: every ignored file, or only the given paths. Main's tracked files stay, and the next integration's setup installs again what its checks need. A clean of every ignored file also lists the venvs and symbolic links that stay and that the daemon's user cannot read through. Refused, and nothing removed, while the integration checks or the setup preflight run there
     Clean(CleanArgs),
 }
 
@@ -71,7 +71,7 @@ impl CancelArgs {
     }
 }
 
-/// Sends the command to the daemon, starting the daemon when none runs, and prints its answer: each cancelled run, or each removed path.
+/// Sends the command to the daemon, starting the daemon when none runs, and prints its answer: each cancelled run, or each removed path and each unreadable one.
 pub fn run(args: &ChecksArgs, out: &mut impl Write) -> Result<(), RemoteError> {
     let (route, body) = match &args.command {
         ChecksCommand::Cancel(cancel) => ("check-runs/cancel", cancel.body()),
@@ -110,13 +110,11 @@ fn cancel_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
     Ok(runs)
 }
 
-/// The lines `fld checks clean` prints for the daemon's answer: each removed path, the number the list leaves out, and the total. `named` says the person named paths, which the daemon leaves out when they are not there. A busy directory and a removal that stopped part way get their own refusal text, chosen by the error code.
+/// The lines `fld checks clean` prints for the daemon's answer: each removed path, the number the list leaves out and the total, then the [`unreadable_lines`]. `named` says the person named paths, which the daemon leaves out when they are not there. A busy directory and a removal that stopped part way get their own refusal text, chosen by the error code.
 fn clean_lines(response: &Response, named: bool) -> Result<Vec<String>, RemoteError> {
     clean_refusal(response)?;
-    let count = response.body["count"]
-        .as_u64()
-        .and_then(|count| usize::try_from(count).ok())
-        .ok_or(RemoteError::Answer)?;
+    let count = number(response, "count")?;
+    let unreadable = unreadable_lines(response)?;
     let removed = response.body["removed"]
         .as_array()
         .ok_or(RemoteError::Answer)?
@@ -133,7 +131,9 @@ fn clean_lines(response: &Response, named: bool) -> Result<Vec<String>, RemoteEr
         } else {
             "fold's check directory holds no ignored file to remove"
         };
-        return Ok(vec![none.to_owned()]);
+        let mut lines = vec![none.to_owned()];
+        lines.extend(unreadable);
+        return Ok(lines);
     }
     let listed = removed.len();
     let mut lines = removed;
@@ -146,6 +146,54 @@ fn clean_lines(response: &Response, named: bool) -> Result<Vec<String>, RemoteEr
     lines.push(format!(
         "{} removed from fold's check directory",
         output::count(count, "path", "paths")
+    ));
+    lines.extend(unreadable);
+    Ok(lines)
+}
+
+fn number(response: &Response, field: &str) -> Result<usize, RemoteError> {
+    response.body[field]
+        .as_u64()
+        .and_then(|number| usize::try_from(number).ok())
+        .ok_or(RemoteError::Answer)
+}
+
+/// The lines of the venvs and symbolic links that stay in fold's check directory and that the daemon's user cannot read through: each path, with the target of a link, the number the list leaves out, and the total. Nothing when there is none.
+fn unreadable_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
+    let total = number(response, "unreadable_count")?;
+    let mut lines = response.body["unreadable"]
+        .as_array()
+        .ok_or(RemoteError::Answer)?
+        .iter()
+        .map(|found| {
+            let path = output::escape_control(found.get("path")?.as_str()?);
+            match found.get("target")? {
+                Value::Null => Some(format!("cannot read {path}")),
+                target => Some(format!(
+                    "cannot read {path} -> {}",
+                    output::escape_control(target.as_str()?)
+                )),
+            }
+        })
+        .collect::<Option<Vec<String>>>()
+        .ok_or(RemoteError::Answer)?;
+    if total == 0 {
+        return Ok(lines);
+    }
+    let listed = lines.len();
+    if total > listed {
+        lines.push(format!(
+            "and {}",
+            output::count(
+                total - listed,
+                "more unreadable path",
+                "more unreadable paths"
+            )
+        ));
+    }
+    lines.push(format!(
+        "{} in .fold/checks/main: a setup run as the daemon's user fails there, so fix the owner or mode by hand",
+        output::count(total, "unreadable path", "unreadable paths")
     ));
     Ok(lines)
 }
@@ -183,6 +231,7 @@ fn clean_refusal(response: &Response) -> Result<(), RemoteError> {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use fold_daemon::http::reviews::checks::{CleanedCheckDirectory, UnreadableCheckPath};
 
     use super::*;
 
@@ -289,7 +338,7 @@ mod tests {
     fn the_clean_lines_name_each_removed_path_and_the_total() {
         let some = response(
             200,
-            json!({"removed": ["node_modules/", ".env.local"], "count": 2}),
+            json!({"removed": ["node_modules/", ".env.local"], "count": 2, "unreadable": [], "unreadable_count": 0}),
         );
         assert_eq!(
             clean_lines(&some, false).unwrap(),
@@ -299,7 +348,10 @@ mod tests {
                 "2 paths removed from fold's check directory"
             ]
         );
-        let one = response(200, json!({"removed": ["target/"], "count": 1}));
+        let one = response(
+            200,
+            json!({"removed": ["target/"], "count": 1, "unreadable": [], "unreadable_count": 0}),
+        );
         assert_eq!(
             clean_lines(&one, false).unwrap(),
             [
@@ -307,7 +359,10 @@ mod tests {
                 "1 path removed from fold's check directory"
             ]
         );
-        let none = response(200, json!({"removed": [], "count": 0}));
+        let none = response(
+            200,
+            json!({"removed": [], "count": 0, "unreadable": [], "unreadable_count": 0}),
+        );
         assert_eq!(
             clean_lines(&none, false).unwrap(),
             ["fold's check directory holds no ignored file to remove"]
@@ -320,7 +375,10 @@ mod tests {
 
     #[test]
     fn a_cut_list_counts_the_paths_it_leaves_out_and_paths_are_escaped() {
-        let cut = response(200, json!({"removed": ["a\u{1b}[31m"], "count": 203}));
+        let cut = response(
+            200,
+            json!({"removed": ["a\u{1b}[31m"], "count": 203, "unreadable": [], "unreadable_count": 0}),
+        );
         assert_eq!(
             clean_lines(&cut, false).unwrap(),
             [
@@ -330,15 +388,100 @@ mod tests {
             ]
         );
         for body in [
-            json!({"removed": []}),
-            json!({"count": 1}),
-            json!({"removed": [7], "count": 1}),
-            json!({"removed": [], "count": -1}),
+            json!({"removed": [], "unreadable": [], "unreadable_count": 0}),
+            json!({"count": 1, "unreadable": [], "unreadable_count": 0}),
+            json!({"removed": [7], "count": 1, "unreadable": [], "unreadable_count": 0}),
+            json!({"removed": [], "count": -1, "unreadable": [], "unreadable_count": 0}),
         ] {
             assert!(matches!(
                 clean_lines(&response(200, body), false),
                 Err(RemoteError::Answer)
             ));
+        }
+    }
+
+    /// The daemon's answer to a clean, serialised from its HTTP response type, so a renamed field fails these tests.
+    fn cleaned(
+        removed: &[&str],
+        unreadable: &[(&str, Option<&str>)],
+        unreadable_count: usize,
+    ) -> Response {
+        let body = CleanedCheckDirectory {
+            removed: removed.iter().map(|path| (*path).to_owned()).collect(),
+            count: removed.len(),
+            unreadable: unreadable
+                .iter()
+                .map(|(path, target)| UnreadableCheckPath {
+                    path: (*path).to_owned(),
+                    target: target.map(str::to_owned),
+                })
+                .collect(),
+            unreadable_count,
+        };
+        response(200, serde_json::to_value(body).unwrap())
+    }
+
+    #[test]
+    fn the_clean_lines_name_each_unreadable_path_its_target_and_the_full_count() {
+        let capped = cleaned(
+            &["target/"],
+            &[
+                ("py", Some("/home/other/python")),
+                ("tools/.venv/", None),
+                ("a\u{1b}", Some("b\n")),
+            ],
+            205,
+        );
+        assert_eq!(
+            clean_lines(&capped, false).unwrap(),
+            [
+                "removed target/",
+                "1 path removed from fold's check directory",
+                "cannot read py -> /home/other/python",
+                "cannot read tools/.venv/",
+                "cannot read a\\u{1b} -> b\\n",
+                "and 202 more unreadable paths",
+                "205 unreadable paths in .fold/checks/main: a setup run as the daemon's user fails there, so fix the owner or mode by hand"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clean_that_removes_nothing_still_names_what_it_cannot_read() {
+        let stays = cleaned(&[], &[("api/env/pyvenv.cfg", None)], 1);
+        assert_eq!(
+            clean_lines(&stays, false).unwrap(),
+            [
+                "fold's check directory holds no ignored file to remove",
+                "cannot read api/env/pyvenv.cfg",
+                "1 unreadable path in .fold/checks/main: a setup run as the daemon's user fails there, so fix the owner or mode by hand"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_answer_with_a_malformed_unreadable_list_is_refused() {
+        for (unreadable, count) in [
+            (None, Some(json!(0))),
+            (Some(json!([])), None),
+            (Some(json!([{"target": null}])), Some(json!(1))),
+            (Some(json!([{"path": "py"}])), Some(json!(1))),
+            (Some(json!([{"path": "py", "target": 7}])), Some(json!(1))),
+        ] {
+            let mut body = json!({"removed": [], "count": 0});
+            if let Some(unreadable) = unreadable {
+                body["unreadable"] = unreadable;
+            }
+            if let Some(count) = count {
+                body["unreadable_count"] = count;
+            }
+            assert!(
+                matches!(
+                    clean_lines(&response(200, body.clone()), false),
+                    Err(RemoteError::Answer)
+                ),
+                "{body}"
+            );
         }
     }
 

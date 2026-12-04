@@ -20,6 +20,7 @@ mod agents_section;
 mod bench_support;
 mod binary;
 mod checks_cancel;
+mod checks_clean;
 mod claude_files;
 mod claude_start;
 mod cost;

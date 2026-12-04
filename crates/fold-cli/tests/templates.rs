@@ -449,7 +449,7 @@ const INVALID_REQUEST_REASONS: [&str; 20] = [
     "shared_path",
 ];
 
-const NON_TOOL_NAMES: [&str; 94] = [
+const NON_TOOL_NAMES: [&str; 97] = [
     "human_approval",
     "not_required",
     "waits_for",
@@ -544,6 +544,9 @@ const NON_TOOL_NAMES: [&str; 94] = [
     "out_of_handles",
     "preflight_finished",
     "user_words",
+    "check_dir_setup",
+    "unreadable_count",
+    "dir_cleaned",
 ];
 
 /// The sections of the index before the shared ones.
@@ -2106,6 +2109,38 @@ fn the_templates_describe_the_argument_forms_and_the_refusal_numbers() {
     ] {
         assert!(errors.contains(rule), "{rule}");
     }
+}
+
+/// A version whose integration setup failed once keeps its approvals until the main agent cleans the check directory on the user's word; the reference gives the clean result and its event.
+#[test]
+fn the_templates_describe_the_check_dir_setup_refusal_and_the_unreadable_clean_result() {
+    use fold_core::events::types;
+    use fold_daemon::services::reviews::checks::CLEANED_LIST_LIMIT;
+    let main = role_skill(Role::Main);
+    for rule in [
+        "only on the user's word call `clean_check_dir(paths?)`",
+        "After such a setup failure, integrate the same version again, unless fold does; ask for no new version without a change.",
+    ] {
+        assert!(main.contains(rule), "{rule}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = errors
+        .lines()
+        .find(|line| line.starts_with("| `workspace_io` |"))
+        .expect("the workspace_io row");
+    assert!(row.contains("With `details.reason` `check_dir_setup`"));
+    assert!(row.contains(
+        "only on the user's word, calls `clean_check_dir`, then integrates the same version"
+    ));
+    let integration = skill_text(ON_DEMAND_FILES[6]);
+    assert!(integration.contains("`details.reason` `check_dir_setup`"));
+    assert!(REFERENCE.contains("`details.reason` `check_dir_setup`"));
+    assert!(REFERENCE.contains(&format!(
+        "`{}`, one for each clean",
+        types::CHECKS_DIR_CLEANED.as_str()
+    )));
+    assert!(REFERENCE.contains(&format!("at most {CLEANED_LIST_LIMIT} `{{path, target}}`")));
+    assert!(REFERENCE.contains("it also prints `unreadable`:"));
 }
 
 #[test]
