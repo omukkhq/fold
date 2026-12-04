@@ -4,6 +4,7 @@ import type {
   NewDraft,
   RequestDraft,
 } from "@/api/requests";
+import { parseId } from "@/format/ids";
 import { MAX_TEXT_CHARS, charCount } from "@/format/text";
 import { MAX_CARDS, MAX_TITLE_CHARS, draftReasonText } from "./errors";
 
@@ -122,6 +123,11 @@ function cyclePath(
 
 const KEY = /^[A-Za-z0-9_-]{1,32}$/;
 
+/** The daemon's rule for a card key. No key has the form of a task id, so `#T-5` in a card's text always means the existing task; only the canonical form is a task id, so `t-5`, `T-0` and `T-05` are keys. */
+export function validKey(key: string): boolean {
+  return KEY.test(key) && parseId(key)?.kind !== "task";
+}
+
 /** The first refusal the daemon would give, in its order; null when the draft can be saved. */
 export function checkDraft(form: DraftForm): Refusal | null {
   const { cards, edges } = form;
@@ -132,7 +138,7 @@ export function checkDraft(form: DraftForm): Refusal | null {
   const keys = new Set<string>();
   for (const [index, card] of cards.entries()) {
     const key = card.key;
-    if (!KEY.test(key))
+    if (!validKey(key))
       return { reason: "invalid_key", details: { position: index + 1 } };
     if (keys.has(key)) return { reason: "duplicate_key", details: { key } };
     keys.add(key);

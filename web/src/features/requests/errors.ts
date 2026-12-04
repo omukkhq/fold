@@ -29,7 +29,7 @@ export function draftReasonText(reason: string, details: Details): string {
     case "too_many_cards":
       return `A draft holds at most ${String(MAX_CARDS)} cards.`;
     case "invalid_key":
-      return `Card ${position} has a key fold does not accept. Use 1 to 32 letters, digits, - or _.`;
+      return `Card ${position} has a key fold does not accept. Use 1 to 32 letters, digits, - or _, and not the form of a task id such as T-5.`;
     case "duplicate_key":
       return `Two cards use the key ${key}.`;
     case "empty_title":
