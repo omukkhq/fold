@@ -181,6 +181,44 @@ describe("connectProject", () => {
     handle.stop();
   });
 
+  it("reads Needs you again after a reconnect that skips no stored event", async () => {
+    const client = new QueryClient();
+    let connection = 0;
+    const transport: Transport = () => {
+      connection += 1;
+      const first = connection === 1;
+      return Promise.resolve(
+        (async function* () {
+          await Promise.resolve();
+          yield `data: ${JSON.stringify({ kind: "snapshot", seq: 1, workspaces: [] })}\n\n`;
+          if (!first) {
+            await new Promise<void>(() => undefined);
+          }
+        })(),
+      );
+    };
+    const handle = connectProject(
+      client,
+      "demo",
+      transport,
+      createLiveStatusStore(),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    // Read while the stream is down, when a `needs_you_changed` frame would be lost.
+    client.setQueryData(keys.needsYou("demo"), []);
+    client.setQueryData(keys.needsYou("other"), []);
+    handle.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection).toBe(2);
+    expect(client.getQueryState(keys.needsYou("demo"))?.isInvalidated).toBe(
+      true,
+    );
+    expect(client.getQueryState(keys.needsYou("other"))?.isInvalidated).toBe(
+      false,
+    );
+    handle.stop();
+  });
+
   it("resumes after the last stored event when the project opens again", async () => {
     const client = new QueryClient();
     const cursors: (number | null)[] = [];

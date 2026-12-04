@@ -96,6 +96,8 @@ export const keys = {
   /** Under the messages prefix, so a thread read on its own refreshes with the list. */
   messagesThread: (slug: string, thread: string) =>
     [slug, "messages", "thread", thread] as const,
+  /** The prefix of every thread read on its own. */
+  messagesThreads: (slug: string) => [slug, "messages", "thread"] as const,
   repository: (slug: string) => [slug, "repository"] as const,
   /** Under the repository prefix, so a write that refreshes the repository also refreshes the shared paths. */
   shared: (slug: string) => [slug, "repository", "shared"] as const,
