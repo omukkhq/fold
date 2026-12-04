@@ -234,6 +234,7 @@ define_codes! {
     SETUP_PREFLIGHT_PENDING = "setup_preflight_pending",
     INTEGRATION_RUNNING = "integration_running",
     LINKED_HUMAN_REFUSED = "linked_human_refused",
+    USER_WORDS_REQUIRED = "user_words_required",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

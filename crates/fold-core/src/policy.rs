@@ -16,6 +16,7 @@ mod requests;
 mod sessions;
 mod shared;
 mod tasks;
+mod user_words;
 mod workers;
 
 pub use batches::{can_change_batch, can_change_plan, can_plan_reviews, can_review_batch};
@@ -48,6 +49,7 @@ pub use shared::{
 pub use tasks::{
     TaskHolder, TaskStart, can_archive_task, can_change_checklist, can_delete_task, can_hold_task,
 };
+pub use user_words::UserWords;
 pub use workers::{
     Starter, can_cancel_check_run, can_change_main_directly, can_check_task,
     can_choose_no_proposal, can_clean_check_dir, can_clear_hold, can_complete_human_task,
@@ -91,7 +93,7 @@ impl AgentStanding {
     }
 }
 
-/// The facts of a proposal's task that decide who reviews it. A task in the built-in area Main is the main agent's own preparation work, so no review agent reviews it: a human approves its proposal, and the main agent approves only while the task has no human review mark. fold puts the mark on every task that comes into Main and only a human takes it off, so its absence is the user's word for that task; a plan the user agreed to can leave it off with `main_approves`.
+/// The facts of a proposal's task that decide who reviews it. A task in the built-in area Main is the main agent's own preparation work, so no review agent reviews it: a human approves its proposal, and the main agent approves only while the task has no human review mark. fold puts the mark on every task that comes into Main, and only a human or the main agent with the user's words takes it off, so its absence is the user's word for that task; a plan the user agreed to can leave it off with `main_approves`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ReviewTask {
     /// The task carries the label of Main.

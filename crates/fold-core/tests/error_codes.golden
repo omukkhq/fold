@@ -218,3 +218,4 @@ setup_preflight_running
 setup_preflight_pending
 integration_running
 linked_human_refused
+user_words_required

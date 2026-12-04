@@ -86,7 +86,8 @@ impl ReviewService {
         actor: &Actor,
         task: TaskId,
     ) -> Result<Option<HumanReviewMark>, ReviewError> {
-        policy::can_clear_human_review(actor).map_err(|denied| refusal(denied, task))?;
+        policy::can_clear_human_review(&policy::Starter::of(actor, None), None)
+            .map_err(|denied| refusal(denied, task))?;
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         let previous = self
