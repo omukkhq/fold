@@ -105,6 +105,48 @@ async fn list_workers_with_an_area_gives_only_that_area_and_its_workers() {
 }
 
 #[tokio::test]
+async fn list_workers_with_a_role_gives_only_the_workers_of_that_role() {
+    let fake = FakeClaude::new("result");
+    let harness = two_areas(&fake).await;
+    harness
+        .call(MAIN, "start_worker", json!({"role": "review_lead"}))
+        .await;
+    let leads = harness
+        .call(MAIN, "list_workers", json!({"role": "area_lead"}))
+        .await;
+    assert_eq!(ids(&leads["workers"], "area"), ["web", "api"], "{leads}");
+    assert_eq!(
+        ids(&leads["areas"], "name"),
+        ["api", "web"],
+        "the areas stay"
+    );
+    let review = harness
+        .call(MAIN, "list_workers", json!({"role": "review_lead"}))
+        .await;
+    let workers = review["workers"].as_array().unwrap();
+    assert_eq!(workers.len(), 1, "{review}");
+    assert_eq!(workers[0]["role"], "review_lead");
+    let web_leads = harness
+        .call(
+            MAIN,
+            "list_workers",
+            json!({"role": "area_lead", "area": "web"}),
+        )
+        .await;
+    assert_eq!(ids(&web_leads["workers"], "area"), ["web"], "{web_leads}");
+    let none = harness
+        .call(MAIN, "list_workers", json!({"role": "reviewer"}))
+        .await;
+    assert_eq!(none["workers"], json!([]));
+    assert_eq!(none["stopped_count"], 0);
+    let wrong = harness
+        .refused(MAIN, "list_workers", json!({"role": "review"}))
+        .await;
+    assert_eq!(wrong["code"], codes::INVALID_REQUEST);
+    assert_eq!(wrong["details"]["field"], "role");
+}
+
+#[tokio::test]
 async fn wait_for_events_with_an_area_wakes_only_for_the_tasks_of_that_area() {
     let fake = FakeClaude::new("result");
     let harness = two_areas(&fake).await;

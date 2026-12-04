@@ -152,7 +152,7 @@ pub struct GetInboxInput {}
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetThreadInput {
     /// The id of the thread's first message, such as m-31. Any message of the thread also names it. With request too, it must be a message of that request's clarification thread.
-    #[serde(default)]
+    #[serde(default, alias = "id")]
     pub thread: Option<String>,
     /// A request, such as RQ-4, to read its clarification thread; it has no messages before anyone wrote about it. Give thread, request or both when they name the same thread.
     #[serde(default)]
@@ -163,6 +163,7 @@ pub struct GetThreadInput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct AcknowledgeMessageInput {
     /// The messages you handled, such as ["m-31", "m-32"]; give at least one. Each must be a message to you.
+    #[serde(alias = "id", deserialize_with = "super::args::one_or_many")]
     #[schemars(length(min = 1))]
     pub ids: Vec<String>,
     /// Also acknowledge every earlier unacknowledged message of yours, for each id.

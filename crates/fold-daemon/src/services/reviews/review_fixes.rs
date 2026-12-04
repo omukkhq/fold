@@ -6,6 +6,7 @@ use fold_core::object::ObjectHash;
 use fold_core::policy::AgentStanding;
 use fold_core::reviews::checks::{Purpose, RunReason, RunState};
 use fold_core::reviews::{MAX_REASON_CHARS, ProposalIntent, proposal_intent};
+use fold_core::text::LineFault;
 use fold_core::{
     Actor, AgentActor, ChangesetId, CheckRunId, CheckpointId, FoldError, NewEvent, ProposalId,
     RevisionId, TaskId, WorkspaceId, codes, policy,
@@ -617,20 +618,35 @@ fn check_fixes(fixes: &[ReviewFix]) -> Result<Vec<ReviewFix>, ReviewError> {
             .with_hint("name each file once and give all its reasons in one line")
             .into());
         }
-        let reason = fold_core::text::one_line(&fix.reason, MAX_REASON_CHARS).map_err(|_| {
-            FoldError::new(
-                codes::INVALID_REQUEST,
-                format!("fixes[{index}]: the reason must be one line of 1 to {MAX_REASON_CHARS} characters"),
-            )
-            .with_details([("field", json!(format!("fixes[{index}].reason")))])
-            .with_hint("say in one short line what was wrong and how the fix and its test show it")
-        })?;
+        let reason = fold_core::text::one_line(&fix.reason, MAX_REASON_CHARS)
+            .map_err(|fault| reason_refusal(index, &fix.reason, fault))?;
         out.push(ReviewFix {
             path,
             reason: reason.to_owned(),
         });
     }
     Ok(out)
+}
+
+/// The refusal of the reason of `fixes[index]`: the message and the details name the field, the reason's length in characters as [`fold_core::text::one_line`] counts it (trimmed) and the limit, never the text.
+fn reason_refusal(index: usize, reason: &str, fault: LineFault) -> FoldError {
+    let field = format!("fixes[{index}].reason");
+    let length = reason.trim().chars().count();
+    let problem = match fault {
+        LineFault::Empty => "is empty (0 characters)".to_owned(),
+        LineFault::NotOneLine => format!("has more than one line ({length} characters)"),
+        LineFault::TooLong => format!("is {length} characters"),
+    };
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        format!("{field} {problem}; it must be one line of 1 to {MAX_REASON_CHARS} characters"),
+    )
+    .with_details([
+        ("field", json!(field)),
+        ("length", json!(length)),
+        ("max_chars", json!(MAX_REASON_CHARS)),
+    ])
+    .with_hint("say in one short line what was wrong and how the fix and its test show it")
 }
 
 fn check_checks(checks: &str) -> Result<String, ReviewError> {

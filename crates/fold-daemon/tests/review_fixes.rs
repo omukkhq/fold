@@ -485,6 +485,28 @@ async fn the_fixes_name_exactly_the_files_that_changed() {
             "unchanged_count": 0,
         })
     );
+    for (reason, message, length) in [
+        (
+            "  ",
+            "fixes[0].reason is empty (0 characters); it must be one line of 1 to 500 characters",
+            0,
+        ),
+        (
+            " y returns 1\nand a test shows it ",
+            "fixes[0].reason has more than one line (31 characters); it must be one line of 1 to 500 characters",
+            31,
+        ),
+    ] {
+        let mut fixes = both_fixes();
+        fixes[0].reason = reason.to_owned();
+        let error = refusal(scene.fix(1, &fixes).await);
+        assert_eq!(error.code(), codes::INVALID_REQUEST);
+        assert_eq!(error.message(), message);
+        assert_eq!(
+            details(&error),
+            json!({"field": "fixes[0].reason", "length": length, "max_chars": 500})
+        );
+    }
     let mut extra = both_fixes();
     extra.push(fix("README.md", "not changed"));
     let error = refusal(scene.fix(1, &extra).await);

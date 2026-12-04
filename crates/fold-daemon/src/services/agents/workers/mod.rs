@@ -404,17 +404,20 @@ impl AgentService {
         Ok(agents::list_worker_processes(&mut conn).await?)
     }
 
-    /// [`AgentService::list_workers`], or only the workers of the area `area` when it is given; an unknown area is `area_not_found`.
+    /// [`AgentService::list_workers`], only the workers of the area `area` and of the role `role` when they are given; an unknown area is `area_not_found`.
     pub async fn list_workers_in(
         &self,
         area: Option<&AreaName>,
+        role: Option<Role>,
     ) -> Result<Vec<WorkerProcessRow>, AgentError> {
-        let Some(name) = area else {
-            return self.list_workers().await;
-        };
-        named_area::<AgentError>(self.store.read(), name).await?;
+        if let Some(name) = area {
+            named_area::<AgentError>(self.store.read(), name).await?;
+        }
         let mut workers = self.list_workers().await?;
-        workers.retain(|worker| worker.area.as_ref() == Some(name));
+        workers.retain(|worker| {
+            area.is_none_or(|name| worker.area.as_ref() == Some(name))
+                && role.is_none_or(|role| worker.role == role)
+        });
         Ok(workers)
     }
 

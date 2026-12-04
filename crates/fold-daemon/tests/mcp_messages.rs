@@ -686,3 +686,50 @@ async fn a_set_of_questions_is_one_ask_that_the_main_agent_lists_compactly() {
     assert_eq!(left["asks"].as_array().unwrap().len(), 1);
     assert_eq!(left["asks"][0]["id"], "m-2");
 }
+
+#[tokio::test]
+async fn get_thread_and_acknowledge_message_take_id_for_their_main_field() {
+    let fixture = Fixture::new().await;
+    let frontend = fixture.connect("frontend").await;
+    let backend = fixture.connect("backend").await;
+    for _ in 0..3 {
+        call(
+            &frontend,
+            "send_message",
+            json!({"to": ["backend"], "body": "x"}),
+        )
+        .await;
+    }
+    let one = call(&backend, "acknowledge_message", json!({"id": "m-1"})).await;
+    assert_eq!(one, json!({"acknowledged": ["m-1"]}));
+    let alone = call(&backend, "acknowledge_message", json!({"ids": "m-2"})).await;
+    assert_eq!(alone, json!({"acknowledged": ["m-2"]}));
+    let listed = call(&backend, "acknowledge_message", json!({"id": ["m-3"]})).await;
+    assert_eq!(listed, json!({"acknowledged": ["m-3"]}));
+    let both = call_raw(
+        &backend,
+        "acknowledge_message",
+        json!({"id": "m-1", "ids": ["m-2"]}),
+    )
+    .await;
+    assert_eq!(both.is_error, Some(true));
+    assert_eq!(body(&both)["error"]["code"], "invalid_request");
+    let thread = call(&frontend, "get_thread", json!({"id": "m-2"})).await;
+    assert_eq!(thread["messages"][0]["id"], "m-2");
+    let named = call(&frontend, "get_thread", json!({"thread": "m-2"})).await;
+    assert_eq!(named, thread);
+    let schema = frontend
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|tool| tool.name == "get_thread" || tool.name == "acknowledge_message")
+        .map(|tool| tool.input_schema["properties"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(schema.len(), 2);
+    assert!(
+        schema
+            .iter()
+            .all(|properties| properties.get("id").is_none())
+    );
+}

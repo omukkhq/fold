@@ -368,11 +368,40 @@ async fn every_request_tool_refuses_with_a_code_and_a_hint() {
     .await;
     assert_eq!(error["code"], "stale_version");
     assert_eq!(error["details"], json!({"expected": 1, "latest": 2}));
+    // `version` is the alias agents send for `expected_version`, and "v1" is the form results print.
+    let error = err(
+        &h,
+        "frontend",
+        "approve_request_draft",
+        json!({"id": "RQ-1", "version": "v1"}),
+    )
+    .await;
+    assert_eq!(error["code"], "stale_version");
+    assert_eq!(error["details"], json!({"expected": 1, "latest": 2}));
+    for wrong in [json!("V2"), json!("2.0"), json!("two")] {
+        let error = err(
+            &h,
+            "frontend",
+            "approve_request_draft",
+            json!({"id": "RQ-1", "expected_version": wrong}),
+        )
+        .await;
+        assert_eq!(error["code"], "invalid_request", "{wrong}");
+        assert_eq!(error["details"]["field"], "expected_version", "{wrong}");
+    }
+    let read = ok(
+        &h,
+        "frontend",
+        "get_request",
+        json!({"id": "RQ-1", "version": "1"}),
+    )
+    .await;
+    assert_eq!(read["draft"]["version"], 1, "{read}");
     ok(
         &h,
         "frontend",
         "approve_request_draft",
-        json!({"id": "RQ-1", "expected_version": 2}),
+        json!({"id": "RQ-1", "expected_version": "2"}),
     )
     .await;
     let error = err(

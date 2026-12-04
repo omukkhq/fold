@@ -73,7 +73,7 @@ pub struct GetRequestInput {
     /// The request, such as RQ-4.
     pub id: String,
     /// The draft version to read. Leave it out for the latest.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::mcp::args::optional_version")]
     pub version: Option<u32>,
 }
 
@@ -165,6 +165,7 @@ pub struct RequestDraftChangesInput {
     /// The request you created, such as RQ-4.
     pub id: String,
     /// The draft version you read, which must be the latest.
+    #[serde(deserialize_with = "crate::mcp::args::version")]
     pub version: u32,
     /// What the drafter must change. In message text `#` names a fold item and `@` names a file; the daemon parses nothing.
     pub comment: String,
@@ -191,6 +192,7 @@ pub struct ApproveRequestDraftInput {
     /// The request you created, such as RQ-4.
     pub id: String,
     /// The draft version you read and approve; an older one is refused with stale_version.
+    #[serde(alias = "version", deserialize_with = "crate::mcp::args::version")]
     pub expected_version: u32,
 }
 

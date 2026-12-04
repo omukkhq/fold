@@ -334,6 +334,124 @@ async fn get_proposal_shows_versions_gates_and_files() {
     assert_eq!(error["code"], "invalid_id");
 }
 
+#[tokio::test]
+async fn get_proposal_names_the_tasks_that_need_the_proposals_task() {
+    let fx = Fixture::new().await;
+    fx.handle
+        .tasks
+        .add_dependency(
+            &human("tanim"),
+            "T-2".parse().unwrap(),
+            "T-1".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    let frontend = connect(&fx, "frontend").await;
+    let review = reviewer(&fx).await;
+    open_p1(&fx, &frontend).await;
+    let view = ok(&review, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(view["needs"], json!([]));
+    assert_eq!(
+        view["needed_by"],
+        json!([{"id": "T-2", "title": "export", "status": "backlog"}])
+    );
+    let alone = connect(&fx, "backend").await;
+    let error = err(&alone, "get_proposal", json!({"id": "P-9"})).await;
+    assert_eq!(error["code"], "proposal_not_found");
+}
+
+#[tokio::test]
+async fn version_arguments_take_a_number_a_numeric_text_or_v_and_digits() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let review = reviewer(&fx).await;
+    open_p1(&fx, &frontend).await;
+    for given in [json!(1), json!("1"), json!("v1")] {
+        let view = ok(
+            &review,
+            "get_proposal",
+            json!({"id": "P-1", "version": given}),
+        )
+        .await;
+        assert_eq!(view["version"], "v1", "{given}");
+        let diff = ok(
+            &review,
+            "get_proposal_diff",
+            json!({"id": "P-1", "version": given}),
+        )
+        .await;
+        assert_eq!(diff["version"], "v1", "{given}");
+        let comments = ok(
+            &review,
+            "get_review_comments",
+            json!({"id": "P-1", "version": given}),
+        )
+        .await;
+        assert!(comments.is_object(), "{given}");
+    }
+    for wrong in [
+        json!("V1"),
+        json!("v"),
+        json!("1.0"),
+        json!("first"),
+        json!(-1),
+    ] {
+        let error = err(
+            &review,
+            "get_proposal",
+            json!({"id": "P-1", "version": wrong}),
+        )
+        .await;
+        assert_eq!(error["code"], "invalid_request", "{wrong}");
+        assert_eq!(error["details"]["field"], "version", "{wrong}");
+        let error = err(
+            &review,
+            "get_proposal_diff",
+            json!({"id": "P-1", "since": wrong}),
+        )
+        .await;
+        assert_eq!(error["details"]["field"], "since", "{wrong}");
+    }
+    give_p1(&fx).await;
+    ok(
+        &review,
+        "submit_review",
+        json!({"id": "P-1", "version": "v1", "verdict": "approve", "body": "good"}),
+    )
+    .await;
+    // `version` is the alias agents send for `expected_version`.
+    let error = err(
+        &review,
+        "integrate_proposal",
+        json!({"id": "P-1", "version": "v2"}),
+    )
+    .await;
+    assert_eq!(error["code"], "stale_version");
+    assert_eq!(
+        error["details"],
+        json!({"expected_version": 2, "current_version": 1})
+    );
+    let integrated = ok(
+        &review,
+        "integrate_proposal",
+        json!({"id": "P-1", "expected_version": "1"}),
+    )
+    .await;
+    assert_eq!(integrated["result"], "succeeded");
+    let schema = review
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|tool| tool.name == "submit_review")
+        .unwrap()
+        .input_schema;
+    assert_eq!(
+        schema["properties"]["version"]["type"], "integer",
+        "{schema:?}"
+    );
+}
+
 /// After `request_changes` on v1 the reviewer reads only what v2 changed, and a `new` comment on those lines lands on v2. Another agent, such as a new reviewer, reads the same earlier verdict.
 #[tokio::test]
 async fn a_reviewer_reads_only_the_change_since_the_last_verdict() {
@@ -820,6 +938,19 @@ async fn submit_review_fix_makes_the_reviewers_version_and_the_reviewer_approves
     let error = err(&frontend, "submit_review_fix", arguments.clone()).await;
     assert_eq!(error["code"], "author_cannot_review");
     assert!(error["hint"].as_str().unwrap().contains("update_proposal"));
+    let mut long = arguments.clone();
+    long["fixes"][0]["reason"] = json!("é".repeat(501));
+    let error = err(&review, "submit_review_fix", long).await;
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(
+        error["message"],
+        "fixes[0].reason is 501 characters; it must be one line of 1 to 500 characters"
+    );
+    assert_eq!(
+        error["details"],
+        json!({"field": "fixes[0].reason", "length": 501, "max_chars": 500})
+    );
+    assert!(!error.to_string().contains("éé"), "{error}");
 
     let fixed = ok(&review, "submit_review_fix", arguments.clone()).await;
     assert_eq!(fixed["id"], "P-1");
@@ -1970,6 +2101,10 @@ async fn every_proposal_version_tool_requires_an_intent_and_get_proposal_shows_i
     .await;
     assert_eq!(refused["code"], "invalid_intent");
     assert_eq!(refused["details"]["reason"], "too_long");
+    assert_eq!(
+        refused["message"],
+        "intent.summary is 1201 characters, the limit is 1200"
+    );
     assert!(
         !refused.to_string().contains(&long),
         "an error never repeats the intent"

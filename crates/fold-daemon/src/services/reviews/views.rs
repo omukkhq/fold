@@ -51,6 +51,8 @@ pub struct ProposalView {
     pub task: TaskRequirements,
     /// The direct prerequisites of the task with their statuses.
     pub prerequisites: Vec<TaskRef>,
+    /// The tasks that need the task directly, with their statuses.
+    pub dependents: Vec<TaskRef>,
     pub claim: Option<ReviewClaimView>,
     /// The reviews of every version, oldest first.
     pub reviews: Vec<ReviewView>,
@@ -110,6 +112,13 @@ impl ReviewService {
             .ok_or(StoreError::Corrupt("proposals.task_id"))?;
         let needs: Vec<TaskId> = facts.prerequisites.iter().map(|(id, _)| *id).collect();
         let prerequisites = tasks::task_refs(&mut read, &needs).await?;
+        let needed_by: Vec<TaskId> = tasks::edges_of(&mut read, task.id)
+            .await?
+            .into_iter()
+            .filter(|edge| edge.needs == task.id)
+            .map(|edge| edge.task)
+            .collect();
+        let dependents = tasks::task_refs(&mut read, &needed_by).await?;
         let holder = reviews::unreleased_review_claim(&mut *read, proposal).await?;
         let checks = ReviewService::version_checks(
             &mut read,
@@ -205,6 +214,7 @@ impl ReviewService {
             },
             detail,
             prerequisites,
+            dependents,
             claim,
             reviews: rows,
             comments,

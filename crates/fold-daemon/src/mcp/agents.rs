@@ -171,6 +171,9 @@ pub struct ListWorkersInput {
     /// Only this area and its workers, such as web, with stopped_count counting its stopped workers. Leave it out for every area.
     #[serde(default)]
     pub area: Option<String>,
+    /// Only the workers of this role: main, area_lead, review_lead, task_worker or reviewer, with stopped_count counting its stopped workers. The areas stay listed. Leave it out for every role.
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -206,6 +209,7 @@ pub struct GetActivityInput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct WriteHandoffInput {
     /// The hand-off note for your next session, at most 8000 characters: what you are doing, your open decisions and what comes next. Tasks, proposals, reviews and messages stay in fold, so leave them out.
+    #[serde(alias = "note")]
     pub text: String,
 }
 
@@ -571,6 +575,17 @@ pub async fn resume_project(
 pub async fn list_workers(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let input: ListWorkersInput = parse(arguments)?;
     let area = input.area.as_deref().map(AreaName::parse).transpose()?;
+    let role = input
+        .role
+        .as_deref()
+        .map(|role| {
+            Role::parse(role).ok_or_else(|| {
+                FoldError::new(codes::INVALID_REQUEST, "role is not a worker role")
+                    .with_details([("field", json!("role"))])
+                    .with_hint("call list_workers with role main, area_lead, review_lead, task_worker or reviewer, or leave role out")
+            })
+        })
+        .transpose()?;
     let areas = server
         .agents
         .list_areas_in(area.as_ref())
@@ -578,7 +593,7 @@ pub async fn list_workers(server: &FoldServer, arguments: &JsonObject) -> Result
         .map_err(from_agent)?;
     let workers = server
         .agents
-        .list_workers_in(area.as_ref())
+        .list_workers_in(area.as_ref(), role)
         .await
         .map_err(from_agent)?;
     let mut notes = server.agents.latest_handoffs().await.map_err(from_agent)?;

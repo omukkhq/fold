@@ -14,6 +14,7 @@ use fold_core::{
     Timestamp, WorkerName, codes,
 };
 use fold_store::reviews::ProposalState;
+use fold_store::tasks::TaskRef;
 use fold_vcs::compare::Totals;
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
@@ -241,7 +242,7 @@ pub struct ProposalVersionInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// A version number, such as 2 for v2. Leave it out for the current version.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
 }
 
@@ -251,7 +252,7 @@ pub struct GetProposalInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// A version number, such as 2 for v2. Leave it out for the current version.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
     /// full adds the evidence text, the whole intent (what each part does, its files, and the contracts, decisions and not_changed it has), the task description and the whole body of each review of an earlier version. Leave it out for the short form, which gives evidence_chars, the intent's summary with each part's name and file_count, and the first 200 characters of those bodies with body_chars.
     #[serde(default)]
@@ -264,10 +265,10 @@ pub struct GetProposalDiffInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// The version to read, such as 2 for v2. Leave it out for the current version.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
     /// An earlier version, such as 1 for v1, to read only what changed since it; pass the last_reviewed version of get_proposal, the newest earlier version that has a verdict. Leave it out for the full change against the version's base.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::args::optional_version")]
     pub since: Option<u32>,
     /// One changed file, such as src/lib.rs. With it the result holds that file's hunks; without it, the list of changed files.
     #[serde(default)]
@@ -357,6 +358,7 @@ pub struct SetReviewScopeInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// The version whose review scope you choose, such as 3: one that came after you assigned the review, such as a reviewer's own fix version, or one whose scope you choose again.
+    #[serde(deserialize_with = "super::args::version")]
     pub version: u32,
     /// change or full: the scope of the review of that version, instead of fold's suggested_scope.
     pub scope: String,
@@ -402,6 +404,7 @@ pub struct SubmitReviewInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// The version you reviewed, such as 2 for v2: the version of your review checkout. When the current version is another one, nothing is written and the error is stale_version.
+    #[serde(deserialize_with = "super::args::version")]
     pub version: u32,
     /// comment, request_changes, approve or reject. Only the main agent and the reviewers that the review lead starts can approve or reject; reject closes the proposal. The review lead gives no verdict (review_lead_delegates).
     pub verdict: String,
@@ -418,7 +421,11 @@ pub struct IntegrateProposalInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// The version you reviewed, such as 2 for v2. When the current version is another one, nothing integrates and the error is stale_version.
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "version",
+        deserialize_with = "super::args::optional_version"
+    )]
     pub expected_version: Option<u32>,
 }
 
@@ -467,6 +474,7 @@ pub struct SubmitReviewFixInput {
     /// The proposal, such as P-3. You must hold its review claim.
     pub id: String,
     /// The version your review checkout holds and you fixed, such as 2 for v2. When the current version is another one, nothing is written and the error is stale_version.
+    #[serde(deserialize_with = "super::args::version")]
     pub version: u32,
     /// Every file that differs from that version in your checkout, each once with its reason, and no other file: 1 to 50 entries.
     pub fixes: Vec<ReviewFixInput>,
@@ -491,7 +499,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_PROPOSAL,
-            "Read one proposal: versions, the intent of the version (its summary of how the change works and the parts of the diff with their files; check every hunk against its part), the evidence size, the task and its prerequisites, related_tasks with plan_hint while it waits for nobody's review (the related open proposals without a review, each with its proposal, and the related tasks that can still open proposals, strongest link first, with the create_review_plan or start_worker call that has one reviewer review them together), the review claim, reviews with the scope of each review of a revised version (the scope followed, fold's suggestion, its rules and the reason of a choice), comment counts, last_reviewed (the newest earlier version that has a verdict, by any reviewer), review_scope (that since version and the review lead's newest chosen scope for the version, which the review follows instead of fold's suggestion), the gate report for integrating (each gate met, unmet with its code, checked_at_integration, or not_required: the human_review gate of a task without the mark, which never blocks), the human review mark with human_approval (not_required, waiting or approved), the conflict report with its files, conflicted_reason while the proposal is flagged (kind merge_conflict, lane_refresh with lane, refresh, fixer and before_turn, or lane_checks_failed with lane, run and fixer; fixer: the reviewer that fixes it, null when the review lead got it; before_turn true when fold found the conflict by its test-merge after another integration moved main, before the proposal's own turn), lane for a member of a serial lane of main's fold-checks.toml (name, position from 1 at the front in the order of first approval, null before one, and held, the reason \"lane <name>, position <n>\" while only the front may integrate), the check runs of the version (read their results instead of running the same checks again), update_run (run and purpose) when the author's update (update_proposal) or a reviewer's fix (review_fix) runs the checks of the next version (approve and integrate wait for its checks.finished) and the changed files. An open proposal whose latest verdict is an approval has queue (position from 1 in the order the automatic integration takes the turns, integrating_now, ahead: the proposal or review batch one place ahead, estimated_start in UTC milliseconds or null without integration run history, and batch when it integrates with a review batch) or waits_for (reason: automatic_off, config_invalid, main_checks_invalid, conflict, checks_failed, lane with lane and position, lane_refresh with lane, batch with batch, fold_failed_checks, next_version_run, prerequisites with prerequisites, human_review with reviewer, or not_approved). The short form gives evidence_chars for the evidence, the intent's summary with each part's name and file_count, the task without its description, and of each review of an earlier version the first 200 characters of its body with body_chars; pass detail full for the evidence text, the whole intent (what each part does, its files, contracts, decisions and not_changed), the task description and every whole body, such as before a review or when the task description matters.",
+            "Read one proposal: versions, the intent of the version (its summary of how the change works and the parts of the diff with their files; check every hunk against its part), the evidence size, the task, needs (its direct prerequisites) and needed_by (the tasks that need it directly), each with its status, related_tasks with plan_hint while it waits for nobody's review (the related open proposals without a review, each with its proposal, and the related tasks that can still open proposals, strongest link first, with the create_review_plan or start_worker call that has one reviewer review them together), the review claim, reviews with the scope of each review of a revised version (the scope followed, fold's suggestion, its rules and the reason of a choice), comment counts, last_reviewed (the newest earlier version that has a verdict, by any reviewer), review_scope (that since version and the review lead's newest chosen scope for the version, which the review follows instead of fold's suggestion), the gate report for integrating (each gate met, unmet with its code, checked_at_integration, or not_required: the human_review gate of a task without the mark, which never blocks), the human review mark with human_approval (not_required, waiting or approved), the conflict report with its files, conflicted_reason while the proposal is flagged (kind merge_conflict, lane_refresh with lane, refresh, fixer and before_turn, or lane_checks_failed with lane, run and fixer; fixer: the reviewer that fixes it, null when the review lead got it; before_turn true when fold found the conflict by its test-merge after another integration moved main, before the proposal's own turn), lane for a member of a serial lane of main's fold-checks.toml (name, position from 1 at the front in the order of first approval, null before one, and held, the reason \"lane <name>, position <n>\" while only the front may integrate), the check runs of the version (read their results instead of running the same checks again), update_run (run and purpose) when the author's update (update_proposal) or a reviewer's fix (review_fix) runs the checks of the next version (approve and integrate wait for its checks.finished) and the changed files. An open proposal whose latest verdict is an approval has queue (position from 1 in the order the automatic integration takes the turns, integrating_now, ahead: the proposal or review batch one place ahead, estimated_start in UTC milliseconds or null without integration run history, and batch when it integrates with a review batch) or waits_for (reason: automatic_off, config_invalid, main_checks_invalid, conflict, checks_failed, lane with lane and position, lane_refresh with lane, batch with batch, fold_failed_checks, next_version_run, prerequisites with prerequisites, human_review with reviewer, or not_approved). The short form gives evidence_chars for the evidence, the intent's summary with each part's name and file_count, the task without its description, and of each review of an earlier version the first 200 characters of its body with body_chars; pass detail full for the evidence text, the whole intent (what each part does, its files, contracts, decisions and not_changed), the task description and every whole body, such as before a review or when the task description matters.",
             schema_for_type::<GetProposalInput>(),
         ),
         Tool::new(
@@ -814,6 +822,15 @@ fn scope_record_json(scope: &ReviewScopeRecord) -> Value {
 /// How much of a review body of an earlier version the short form of `get_proposal` shows: enough to see what the review was about. The reviews of the selected version keep their whole body, which is what its author acts on.
 const EARLIER_REVIEW_HEAD_CHARS: usize = 200;
 
+/// A task the proposal's task needs or that needs it, with its status.
+fn task_ref_json(task: &TaskRef) -> Value {
+    json!({
+        "id": task.id,
+        "title": task.title.as_str(),
+        "status": task.status.as_str(),
+    })
+}
+
 /// The answer of `get_proposal`. Without `full` it leaves out the evidence text, all of the intent but its summary and its parts' names and file counts, the task description and most of each earlier version's review bodies, the largest parts of a proposal that a caller rarely needs on every read.
 fn view_json(view: &ProposalView, full: bool) -> Value {
     let detail = &view.detail;
@@ -879,11 +896,8 @@ fn view_json(view: &ProposalView, full: bool) -> Value {
             "title": view.task.title.as_str(),
             "status": view.task.status.as_str(),
         },
-        "needs": view.prerequisites.iter().map(|task| json!({
-            "id": task.id,
-            "title": task.title.as_str(),
-            "status": task.status.as_str(),
-        })).collect::<Vec<_>>(),
+        "needs": view.prerequisites.iter().map(task_ref_json).collect::<Vec<_>>(),
+        "needed_by": view.dependents.iter().map(task_ref_json).collect::<Vec<_>>(),
         "claim": view.claim.as_ref().map(|claim| json!({
             "holder": claim.holder.as_str(),
             "stale": claim.stale,
