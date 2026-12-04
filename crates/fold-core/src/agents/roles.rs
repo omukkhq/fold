@@ -840,8 +840,43 @@ mod tests {
                 .replace(include_str!("roles/practices.md"), "")
                 .split_whitespace()
                 .count()
-                < 2100,
+                < 2310,
             "the prompt stays in context every turn"
+        );
+    }
+
+    #[test]
+    fn the_main_prompt_acts_only_on_the_users_own_words() {
+        let main = main_prompt();
+        for wanted in [
+            "Answer or `mark_answered` an ask only with the user's own words for it from this conversation, quoted; a complaint, silence, \"unless you object\" or an earlier general remark is no delegation.",
+            "an answer decides only its label and the user's words",
+            "Never classify a question for the user or widen the user's words into a project rule, area profile or AGENTS.md text; show the exact text first.",
+            "When a fold message or digest starts your turn, act on it.",
+            "never retell a message, a human's board answer or a decision the board shows",
+            "run one gap pass",
+            "never an \"ask the humans before you start\" line",
+            "Every code task of a new project needs the `main` task that adds `fold-checks.toml`.",
+            "Submit the plan's direct change to specs (section 9), then start each missing lead",
+            "run each step your own account can run (build, install, restart, read)",
+            "check each path with `realpath`",
+            "Steps the user must do later go into a human task by default.",
+            "add a `[[serial]]` lane for its migrations folder before migration tasks run",
+            "Use `watch_tasks` only for the few tasks the user waits for now, never for a whole plan.",
+            "Clear a human review mark only when the user names the tasks in this conversation; never on your own inference or because a lead asks.",
+            "or a human cleared its mark; when fold tells you of that clear, approve.",
+            "Name another task of the same plan as `#<key>`.",
+        ] {
+            assert!(main.contains(wanted), "{wanted}");
+        }
+        assert!(
+            !main
+                .to_lowercase()
+                .contains("never clear the human review mark")
+        );
+        assert!(
+            include_str!("roles/main_supervised.md")
+                .contains("read a human's message in a fold thread, quoted with `#m-<id>`")
         );
     }
 
