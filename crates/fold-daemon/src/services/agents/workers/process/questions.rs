@@ -740,7 +740,7 @@ impl AgentService {
     pub async fn needs_you(
         &self,
     ) -> Result<Vec<crate::services::agents::NeedsYouItem>, AgentError> {
-        let mut items = crate::services::agents::needs_you(&self.store).await?;
+        let mut items = crate::services::agents::needs_you(&self.store, self.clock.now()).await?;
         self.offer_account_switches(&mut items).await;
         Ok(crate::services::agents::needs_you::with_stalls(
             items,

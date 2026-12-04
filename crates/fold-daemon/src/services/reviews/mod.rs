@@ -56,7 +56,9 @@ pub use comments::{CommentInput, CommentLocation, CommentView};
 pub use conflicts::ConflictedReason;
 pub(crate) use conflicts::{Handoff, NoReviewer, handoff_notice_in_tx, reviewer_turn};
 pub use human_edits::HumanEdit;
-pub use human_review::{AwaitingHumanReview, awaiting_human_review, awaiting_human_review_in};
+pub use human_review::{
+    AwaitingHumanReview, awaiting_human_review, awaiting_human_review_in, awaiting_main_approval,
+};
 pub(crate) use integrate::queued_actor;
 pub use integrate::{
     AutomaticIntegration, DirectChange, DirectOutcome, HumanRecord, IntegrationOutcome,
@@ -71,8 +73,8 @@ pub(crate) use plans::{mark_plan_started, refuse_planned, settle_plans, take_pla
 pub(crate) use proposals::is_human_edit;
 pub(crate) use proposals::proposal_missing;
 pub use proposals::{
-    DEFAULT_PROPOSAL_LIST, MAX_PROPOSAL_LIST, ProposalDetail, ProposalFilter, ProposalListing,
-    ProposalSummary, Proposed, Retirement, Turn, VersionView, retire_proposal,
+    DEFAULT_PROPOSAL_LIST, HumanApproval, MAX_PROPOSAL_LIST, ProposalDetail, ProposalFilter,
+    ProposalListing, ProposalSummary, Proposed, Retirement, Turn, VersionView, retire_proposal,
 };
 pub use queue::{
     ESTIMATE_RUNS, IntegrationQueue, QueueItem, QueuePlace, QueueStanding, QueuedBoard, WaitReason,

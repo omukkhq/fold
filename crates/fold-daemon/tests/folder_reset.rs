@@ -184,7 +184,7 @@ async fn a_reset_drops_the_waiting_human_change_and_abandons_its_merge_workspace
     let notice = notice_with(&mut inbox, "took back").await;
     assert!(notice.contains(&format!("fold abandoned {ws}")), "{notice}");
     assert!(
-        needs_you(&h.handle.store)
+        needs_you(&h.handle.store, h.handle.clock.now())
             .await
             .unwrap()
             .iter()
@@ -443,7 +443,9 @@ async fn a_follow_keeps_the_mark_of_a_workers_file_over_the_size_limit() {
     .await
     .unwrap();
     assert_eq!(open_agent_paths(&h).await, ["README.md", "junk.txt"]);
-    let waiting = needs_you(&h.handle.store).await.unwrap();
+    let waiting = needs_you(&h.handle.store, h.handle.clock.now())
+        .await
+        .unwrap();
     assert!(
         waiting
             .iter()

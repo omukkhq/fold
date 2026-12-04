@@ -158,7 +158,9 @@ async fn a_set_is_one_ask_that_holds_its_questions_and_counts_once_in_needs_you(
     assert_eq!(thread[0].questions, set.questions);
     assert_eq!(thread[0].questions[0].choices.len(), 2);
 
-    let items = needs_you(fixture.project.store()).await.unwrap();
+    let items = needs_you(fixture.project.store(), fixture.project.now())
+        .await
+        .unwrap();
     let asks: Vec<_> = items
         .iter()
         .filter(|item| item.kind == NeedsYouKind::Question)

@@ -3936,7 +3936,7 @@ export interface components {
          */
         GateName: "open" | "version" | "caller" | "approval" | "human_review" | "prerequisites" | "merge";
         /** @enum {string} */
-        GateStatusKind: "met" | "unmet" | "checked_at_integration";
+        GateStatusKind: "met" | "unmet" | "checked_at_integration" | "not_required";
         /**
          * @description Whether the run removed a directory or folder, or would in a dry run, or kept it.
          * @enum {string}
@@ -4150,6 +4150,11 @@ export interface components {
             /** @description The web address links start with; null when notices carry no links. */
             web_url: string | null;
         };
+        /**
+         * @description Where the task's human review mark stands on the current version.
+         * @enum {string}
+         */
+        HumanApprovalState: "not_required" | "waiting" | "approved";
         /** @description The people who use fold on this host. */
         HumanList: {
             /** @description Human names without the `human:` prefix, ordered by name. */
@@ -5314,8 +5319,8 @@ export interface components {
              * @description The highest version number.
              */
             current_version: number;
-            /** @description The task's human review mark is met on the current version: a human it accepts approved it and no later `request_changes` withdrew that. True without a mark, so an approved proposal with this false is an agent's approval that waits for a human. */
-            human_approved: boolean;
+            /** @description Where the task's human review mark stands on the current version: `not_required` without a mark, so an approved proposal with `waiting` is an agent's approval that waits for a human. */
+            human_approval: components["schemas"]["HumanApprovalState"];
             human_review: components["schemas"]["HumanReviewMark"] | null;
             /** @example P-3 */
             id: string;

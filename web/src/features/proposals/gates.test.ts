@@ -181,7 +181,7 @@ describe("gateText", () => {
         proposal(
           {
             human_review: { reviewer: null, reason: " ", set_by: "human:ana" },
-            human_approved: true,
+            human_approval: "approved",
           },
           { reviews: [review(2, "human:ana", "approve")] },
         ),

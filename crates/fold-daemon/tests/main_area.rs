@@ -370,3 +370,248 @@ async fn a_task_that_leaves_main_loses_folds_mark_and_keeps_a_humans() {
         assert_eq!(mark_of(&h, &kept).await["reason"], "billing");
     }
 }
+
+async fn clear_mark(h: &Harness, task: &str) {
+    let (status, cleared) = h
+        .http(
+            Method::DELETE,
+            &path(&format!("/tasks/{task}/human-review")),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+}
+
+fn cleared_notice(task: &str, proposal: &str) -> String {
+    format!("{HUMAN} cleared the review mark of #{task}: approve #{proposal}")
+}
+
+/// The messages from fold to the main agent that tell it of a cleared mark.
+async fn cleared_notices(h: &Harness) -> Vec<String> {
+    h.fold_messages(MAIN)
+        .await
+        .into_iter()
+        .filter(|body| body.contains("cleared the review mark"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_human_who_clears_the_mark_of_an_open_proposal_tells_the_main_agent_to_approve() {
+    let h = harness().await;
+    let task = create_main_task(&h, "Write the agent notes").await;
+    let proposal = build(&h, &task).await;
+    let read = h.call(MAIN, "get_proposal", json!({"id": proposal})).await;
+    assert_eq!(read["human_approval"], "waiting", "{read}");
+    assert!(cleared_notices(&h).await.is_empty());
+
+    clear_mark(&h, &task).await;
+    assert_eq!(
+        cleared_notices(&h).await,
+        [cleared_notice(&task, &proposal)]
+    );
+    let read = h.call(MAIN, "get_proposal", json!({"id": proposal})).await;
+    assert_eq!(read["human_approval"], "not_required", "{read}");
+    let gate = read["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|gate| gate["gate"] == "human_review")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        gate,
+        json!({"gate": "human_review", "status": "not_required"})
+    );
+    let listed = h.call(MAIN, "list_proposals", json!({})).await;
+    assert_eq!(
+        listed["proposals"][0]["human_approval"], "not_required",
+        "{listed}"
+    );
+
+    clear_mark(&h, &task).await;
+    assert_eq!(
+        cleared_notices(&h).await.len(),
+        1,
+        "a clear of a task without a mark tells nobody again"
+    );
+}
+
+#[tokio::test]
+async fn a_mark_cleared_before_the_proposal_tells_the_main_agent_when_the_proposal_opens() {
+    let h = harness().await;
+    let task = create_main_task(&h, "Write the agent notes").await;
+    clear_mark(&h, &task).await;
+    assert!(
+        cleared_notices(&h).await.is_empty(),
+        "no proposal to approve yet"
+    );
+
+    let proposal = build(&h, &task).await;
+    assert_eq!(
+        cleared_notices(&h).await,
+        [cleared_notice(&task, &proposal)]
+    );
+    let version = h.version_of(MAIN, &proposal).await;
+    let submitted = h
+        .call(
+            MAIN,
+            "submit_review",
+            json!({"id": proposal, "version": version, "verdict": "approve", "body": "Checked."}),
+        )
+        .await;
+    assert_eq!(submitted["verdict"], "approve", "{submitted}");
+}
+
+#[tokio::test]
+async fn a_task_of_main_planned_without_the_mark_opens_its_proposal_without_a_notice() {
+    let h = harness().await;
+    let planned = h
+        .call(
+            MAIN,
+            "create_task_plan",
+            json!({"tasks": [
+                {"key": "own", "title": "Ignore build output", "description": "Acceptance: .gitignore lists target", "labels": ["main"], "main_approves": true},
+            ]}),
+        )
+        .await;
+    let task = planned["tasks"][0]["id"].as_str().unwrap().to_owned();
+    build(&h, &task).await;
+    assert!(cleared_notices(&h).await.is_empty());
+}
+
+#[tokio::test]
+async fn needs_you_shows_an_unmarked_proposal_of_main_only_after_ten_minutes_without_an_approval() {
+    use fold_daemon::services::agents::{MAIN_APPROVAL_REASON, NeedsYouKind, needs_you};
+    let h = harness().await;
+    let task = create_main_task(&h, "Write the agent notes").await;
+    clear_mark(&h, &task).await;
+    let proposal = build(&h, &task).await;
+    let waiting = async || {
+        needs_you(&h.handle.store, h.project.now())
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|item| item.kind == NeedsYouKind::HumanReview)
+            .map(|item| (item.proposal.unwrap().to_string(), item.human, item.reason))
+            .collect::<Vec<_>>()
+    };
+    assert!(waiting().await.is_empty());
+    h.project
+        .clock()
+        .advance(std::time::Duration::from_secs(9 * 60))
+        .unwrap();
+    assert!(waiting().await.is_empty(), "the main agent still has time");
+    h.project
+        .clock()
+        .advance(std::time::Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(
+        waiting().await,
+        [(
+            proposal.clone(),
+            None,
+            Some(MAIN_APPROVAL_REASON.to_owned())
+        )]
+    );
+
+    let version = h.version_of(MAIN, &proposal).await;
+    h.call(
+        MAIN,
+        "submit_review",
+        json!({"id": proposal, "version": version, "verdict": "approve", "body": "Checked."}),
+    )
+    .await;
+    assert!(waiting().await.is_empty(), "the main agent approved it");
+}
+
+#[tokio::test]
+async fn a_proposal_that_adds_the_checks_file_after_a_clear_gets_the_mark_again_and_no_notice() {
+    use fold_core::policy::CHECKS_FILE_REASON;
+    let h = harness().await;
+    let task = create_main_task(&h, "Add the project checks").await;
+    clear_mark(&h, &task).await;
+    let work = h.start_work(MAIN, &task).await;
+    work.write(&[(
+        "fold-checks.toml",
+        "[[check]]\nname = \"build\"\nrun = \"true\"\n",
+    )]);
+    let created = h
+        .call(
+            MAIN,
+            "create_proposal",
+            json!({"intent": "Make the change the task asks for.", "task": task, "title": "Add the project checks", "evidence": "fold runs the checks"}),
+        )
+        .await;
+    assert_eq!(created["checks"], "running", "{created}");
+    fold_store::testing::eventually(std::time::Duration::from_secs(30), async || {
+        let listed = h
+            .call(MAIN, "list_proposals", json!({"state": "open"}))
+            .await;
+        match listed["proposals"].as_array() {
+            Some(open) if !open.is_empty() => Ok(()),
+            _ => Err(listed),
+        }
+    })
+    .await;
+
+    assert_eq!(mark_of(&h, &task).await["reason"], CHECKS_FILE_REASON);
+    assert!(
+        cleared_notices(&h).await.is_empty(),
+        "the new version needs a human again"
+    );
+}
+
+#[tokio::test]
+async fn a_mark_that_an_agent_cleared_before_the_proposal_sends_no_notice() {
+    use fold_core::events::{EventActor, types};
+    use fold_core::{NewEvent, TaskId};
+    let h = harness().await;
+    let task = create_main_task(&h, "Write the agent notes").await;
+    let id: TaskId = task.parse().unwrap();
+    let now = h.handle.clock.now();
+    h.handle
+        .store
+        .write(async |tx| {
+            fold_store::tasks::clear_human_review(tx, id, now).await?;
+            let event = NewEvent::new(
+                types::TASK_HUMAN_REVIEW_CLEARED,
+                EventActor::parse(MAIN).unwrap(),
+            )
+            .unwrap()
+            .task(id)
+            .data(json!({"reviewer": null, "reason": MAIN_AREA_REASON}))
+            .unwrap();
+            fold_store::events::append(tx, &event, now).await?;
+            Ok::<_, fold_store::StoreError>(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(mark_of(&h, &task).await, Value::Null);
+
+    build(&h, &task).await;
+    assert!(
+        cleared_notices(&h).await.is_empty(),
+        "only a human's clear tells the main agent"
+    );
+}
+
+#[tokio::test]
+async fn the_main_agent_that_clears_its_own_mark_gets_no_notice() {
+    let h = harness().await;
+    let task = create_main_task(&h, "Write the agent notes").await;
+    let proposal = build(&h, &task).await;
+    h.call(
+        MAIN,
+        "clear_human_review",
+        json!({"tasks": [task], "user_words": "you may approve the notes yourself"}),
+    )
+    .await;
+    assert_eq!(mark_of(&h, &task).await, Value::Null);
+    let read = h.call(MAIN, "get_proposal", json!({"id": proposal})).await;
+    assert_eq!(read["human_approval"], "not_required", "{read}");
+    assert!(
+        cleared_notices(&h).await.is_empty(),
+        "only a human's clear tells the main agent"
+    );
+}

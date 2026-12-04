@@ -167,6 +167,8 @@ pub enum GateStatus {
     Met,
     Unmet(GateRefusal),
     CheckedAtIntegration,
+    /// The gate does not apply to the proposal: the human review gate of a task without the human review mark. It never blocks an integration.
+    NotRequired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +191,13 @@ pub fn gate_report(input: &IntegrateInput<'_>) -> Vec<GateState> {
         .into_iter()
         .map(|(gate, refusal)| GateState {
             gate,
-            status: refusal.map_or(GateStatus::Met, GateStatus::Unmet),
+            status: match refusal {
+                Some(refusal) => GateStatus::Unmet(refusal),
+                None if gate == Gate::HumanReview && input.human_review.is_none() => {
+                    GateStatus::NotRequired
+                }
+                None => GateStatus::Met,
+            },
         })
         .chain([GateState {
             gate: Gate::Merge,
@@ -825,7 +833,9 @@ mod tests {
             let report = case.run(gate_report);
             let unmet = report.iter().find_map(|state| match &state.status {
                 GateStatus::Unmet(refusal) => Some(refusal.clone()),
-                GateStatus::Met | GateStatus::CheckedAtIntegration => None,
+                GateStatus::Met | GateStatus::CheckedAtIntegration | GateStatus::NotRequired => {
+                    None
+                }
             });
             assert_eq!(unmet.map_or(Ok(()), Err), expected, "{name} report");
         }
@@ -864,9 +874,41 @@ mod tests {
         assert!(
             report[..6]
                 .iter()
+                .filter(|state| state.gate != Gate::HumanReview)
                 .all(|state| state.status == GateStatus::Met)
         );
         assert_eq!(report[6].status, GateStatus::CheckedAtIntegration);
+    }
+
+    #[test]
+    fn the_human_review_gate_is_not_required_only_without_a_mark() {
+        let human_gate = |case: &Case| {
+            case.run(gate_report)
+                .into_iter()
+                .find(|state| state.gate == Gate::HumanReview)
+                .unwrap()
+                .status
+        };
+        let unmarked = Case::new();
+        assert_eq!(human_gate(&unmarked), GateStatus::NotRequired);
+        assert_eq!(unmarked.run(can_integrate), Ok(()));
+        let waiting = Case {
+            mark: Some(mark(None)),
+            ..Case::new()
+        };
+        assert_eq!(
+            human_gate(&waiting),
+            GateStatus::Unmet(GateRefusal::HumanApprovalMissing { reviewer: None })
+        );
+        let approved = Case {
+            mark: Some(mark(None)),
+            reviews: vec![
+                review(Verdict::Approve, "decider", 1),
+                review(Verdict::Approve, "human:tanim", 2),
+            ],
+            ..Case::new()
+        };
+        assert_eq!(human_gate(&approved), GateStatus::Met);
     }
 
     #[test]
@@ -1207,7 +1249,7 @@ mod tests {
             prop_assert_eq!(report.len(), 7);
             let first_unmet = report.iter().find_map(|state| match &state.status {
                 GateStatus::Unmet(refusal) => Some(refusal.clone()),
-                GateStatus::Met | GateStatus::CheckedAtIntegration => None,
+                GateStatus::Met | GateStatus::CheckedAtIntegration | GateStatus::NotRequired => None,
             });
             prop_assert_eq!(first_unmet.map_or(Ok(()), Err), decided);
         }

@@ -151,7 +151,7 @@ pub(crate) async fn tell_lead_in_tx(
     Ok(Some(lead))
 }
 
-/// Tells the agent that decides who reviews `proposal` with `text` from fold about its conflict that waits for a reviewer: the main agent for a task of the area main (`main_task`), whose reviews only it or a human decides, else the review lead, else the main agent. Returns the agent told; `None`, and nothing is sent, when none exists. The caller publishes the buffer after the commit.
+/// Tells the agent that decides who reviews `proposal` with `text` from fold, such as about its conflict that waits for a reviewer or a cleared human review mark: the main agent for a task of the area main (`main_task`), whose reviews only it or a human decides, else the review lead, else the main agent. Returns the agent told; `None`, and nothing is sent, when none exists. The caller publishes the buffer after the commit.
 pub(crate) async fn tell_review_decider_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,

@@ -132,7 +132,7 @@ async fn answers(harness: &Harness, workspace: WorkspaceId) -> Answers {
             (task, event.data["told"].clone())
         })
         .collect();
-    let needs_you = needs_you(&harness.handle.store)
+    let needs_you = needs_you(&harness.handle.store, harness.project.now())
         .await
         .unwrap()
         .into_iter()
@@ -186,7 +186,9 @@ async fn the_hot_paths_on_many_worker_rows_are_timed() {
     let leases = started.elapsed() / RUNS;
     let started = Instant::now();
     for _ in 0..RUNS {
-        needs_you(&harness.handle.store).await.unwrap();
+        needs_you(&harness.handle.store, harness.project.now())
+            .await
+            .unwrap();
     }
     let needs = started.elapsed() / RUNS;
     let started = Instant::now();

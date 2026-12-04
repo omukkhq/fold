@@ -100,7 +100,7 @@ async function setup(
             title: "Login form validation",
             author: "web-worker",
             human_review: { reason: "auth", reviewer: "tanim", set_by: "main" },
-            human_approved: false,
+            human_approval: "waiting",
           }),
           proposalSummary("P-4", {
             title: "Login page layout",

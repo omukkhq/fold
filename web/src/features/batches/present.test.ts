@@ -27,7 +27,7 @@ describe("memberRows", () => {
       verdicts: [{ proposal: "P-3", verdict: "approve", version: 2 }],
     });
     const rows = memberRows(b, [
-      proposalSummary("P-3", { human_review: mark, human_approved: false }),
+      proposalSummary("P-3", { human_review: mark, human_approval: "waiting" }),
       proposalSummary("P-4", { author: "web-styles" }),
     ]);
     expect(rows).toEqual([
@@ -65,7 +65,7 @@ describe("memberRows", () => {
       proposalSummary("P-5", { conflicted: true }),
       proposalSummary("P-6", {
         human_review: { ...mark, reviewer: null },
-        human_approved: false,
+        human_approval: "waiting",
       }),
     ]);
     expect(rows.map((r) => r.verdict)).toEqual([

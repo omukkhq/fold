@@ -23,12 +23,14 @@ use serde_json::json;
 
 use super::batches::close_batch_of;
 use super::checks::{GateDecision, Waiting};
-use super::human_review::{awaiting_human_review_in, waiting_for};
+use super::human_review::{
+    awaiting_human_review_in, clear_since_last_proposal, tell_main_mark_cleared, waiting_for,
+};
 use super::{ReviewError, ReviewService};
 use crate::services::events::EventBuffer;
 use crate::services::page_limit;
 use crate::services::tasks::{
-    closed_refusal, proposal_kind_refusal, recompute, task_not_found, worker_row,
+    closed_refusal, proposal_kind_refusal, recompute, task_in_main_area, task_not_found, worker_row,
 };
 use crate::services::workspaces::{
     ArchiveReason, ProposalSnapshot, StateRef, archive_in_tx, auto_checkpoint_in_tx, file_path,
@@ -67,6 +69,38 @@ impl Turn {
     }
 }
 
+/// Where a task's human review mark stands on a proposal's current version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HumanApproval {
+    /// The task has no mark, so no human approval is asked for.
+    NotRequired,
+    /// The mark waits for an approval by a human it accepts.
+    Waiting,
+    /// A human the mark accepts approved, and no later `request_changes` withdrew it.
+    Approved,
+}
+
+impl HumanApproval {
+    /// `facts` are the reviews of the current version.
+    pub fn of(mark: Option<&HumanReviewMark>, facts: &[ReviewFact]) -> Self {
+        match mark {
+            None => HumanApproval::NotRequired,
+            Some(mark) if human_approval_standing(Some(mark), facts, None) => {
+                HumanApproval::Approved
+            }
+            Some(_) => HumanApproval::Waiting,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HumanApproval::NotRequired => "not_required",
+            HumanApproval::Waiting => "waiting",
+            HumanApproval::Approved => "approved",
+        }
+    }
+}
+
 /// A proposal with public ids only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProposalSummary {
@@ -87,8 +121,8 @@ pub struct ProposalSummary {
     pub turn: Option<Turn>,
     /// The latest verdict on the current version; comments are not verdicts.
     pub latest_verdict: Option<Verdict>,
-    /// The human review mark is met on the current version, as the integration gate reads it for an agent; true without a mark. It tells an agent's approval that still waits for a human from a full one.
-    pub human_approved: bool,
+    /// Where the human review mark stands on the current version, as the integration gate reads it for an agent. It tells an agent's approval that still waits for a human from a full one.
+    pub human_approval: HumanApproval,
     pub close_reason: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -98,11 +132,11 @@ pub struct ProposalSummary {
 impl ProposalSummary {
     /// `facts` are the reviews of the current version; a row without a human review mark needs none.
     fn new(row: ProposalRow, facts: &[ReviewFact]) -> Self {
-        let human_approved = human_approval_standing(row.human_review.as_ref(), facts, None);
+        let human_approval = HumanApproval::of(row.human_review.as_ref(), facts);
         Self {
             turn: Turn::of(&row),
             latest_verdict: row.latest_verdict,
-            human_approved,
+            human_approval,
             id: row.id,
             task: row.task,
             title: row.title,
@@ -567,6 +601,10 @@ pub(super) async fn open_in_tx(
         open: reviews::open_for_task(tx.conn(), task).await?,
         live: workspaces::live_task_workspace(tx.conn(), task).await?,
     };
+    let unmarked_main = match &facts.task {
+        Some(row) if row.human_review.is_none() => task_in_main_area(tx.conn(), task).await?,
+        _ => false,
+    };
     let (author, live) = open_checks(actor, task, facts)?;
     same_workspace(input.snapped, &live)?;
     let worker = worker_row(tx, author).await?;
@@ -608,6 +646,11 @@ pub(super) async fn open_in_tx(
         }
         Err(error) => return Err(error.into()),
     }
+    let cleared_by = if unmarked_main {
+        clear_since_last_proposal(tx.conn(), task).await?
+    } else {
+        None
+    };
     let event = NewEvent::new(types::PROPOSAL_OPENED, EventActor::worker(&worker.name))?
         .task(task)
         .proposal(id)
@@ -620,6 +663,11 @@ pub(super) async fn open_in_tx(
         }))?;
     buffer.append(tx, &event, now).await?;
     mark_checks_change(tx, buffer, task, input.checks_changed, now).await?;
+    if let Some(human) = cleared_by
+        && !input.checks_changed
+    {
+        tell_main_mark_cleared(tx, buffer, task, id, &human, now).await?;
+    }
     buffer.extend(recompute(tx, &[task], now).await?.events);
     Ok(id)
 }

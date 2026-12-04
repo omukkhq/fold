@@ -135,7 +135,7 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
     let row = |answer: &Answer| answer.body["proposals"][0].clone();
     let answer = send(&fx, Method::GET, "/proposals", None, None).await;
     assert_eq!(row(&answer)["latest_verdict"], Value::Null);
-    assert_eq!(row(&answer)["human_approved"], false);
+    assert_eq!(row(&answer)["human_approval"], "waiting");
     fx.reviews()
         .submit_review(
             &review,
@@ -149,7 +149,7 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
         .unwrap();
     let answer = send(&fx, Method::GET, "/proposals", None, None).await;
     assert_eq!(row(&answer)["latest_verdict"], "approve");
-    assert_eq!(row(&answer)["human_approved"], false);
+    assert_eq!(row(&answer)["human_approval"], "waiting");
     assert_eq!(answer.body["waiting_for_you"], json!([]), "no human named");
     let waiting = async |human: &'static str| {
         send(
@@ -178,7 +178,7 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
     )
     .await;
     assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.body);
-    assert_eq!(answer.body["summary"]["human_approved"], false);
+    assert_eq!(answer.body["summary"]["human_approval"], "waiting");
     let answer = send(
         &fx,
         Method::POST,
@@ -187,11 +187,11 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
         Some(TANIM),
     )
     .await;
-    assert_eq!(answer.body["summary"]["human_approved"], true);
+    assert_eq!(answer.body["summary"]["human_approval"], "approved");
     assert_eq!(waiting(TANIM).await, json!([]), "tanim's approval stands");
     let detail = send(&fx, Method::GET, "/proposals/P-1", None, Some(TANIM)).await;
     assert_eq!(detail.body["summary"]["latest_verdict"], "approve");
-    assert_eq!(detail.body["summary"]["human_approved"], true);
+    assert_eq!(detail.body["summary"]["human_approval"], "approved");
     fx.reviews()
         .submit_review(
             &review,
@@ -205,14 +205,30 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
         .unwrap();
     let answer = send(&fx, Method::GET, "/proposals", None, None).await;
     assert_eq!(row(&answer)["latest_verdict"], "request_changes");
-    assert_eq!(row(&answer)["human_approved"], false);
+    assert_eq!(row(&answer)["human_approval"], "waiting");
 }
 
 #[tokio::test]
-async fn a_proposal_without_a_mark_counts_as_human_approved() {
+async fn a_proposal_without_a_mark_needs_no_human_approval() {
     let fx = with_p1().await;
     let answer = send(&fx, Method::GET, "/proposals", None, None).await;
-    assert_eq!(answer.body["proposals"][0]["human_approved"], true);
+    assert_eq!(
+        answer.body["proposals"][0]["human_approval"],
+        "not_required"
+    );
+    let detail = send(&fx, Method::GET, "/proposals/P-1", None, Some(TANIM)).await;
+    assert_eq!(detail.body["summary"]["human_approval"], "not_required");
+    let gate = detail.body["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|gate| gate["gate"] == "human_review")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        gate,
+        json!({"gate": "human_review", "status": "not_required", "code": null})
+    );
 }
 
 #[tokio::test]
@@ -518,7 +534,7 @@ async fn get_proposal_reports_the_gates_for_the_requesting_human() {
         ("version", "met"),
         ("caller", "met"),
         ("approval", "met"),
-        ("human_review", "met"),
+        ("human_review", "not_required"),
         ("prerequisites", "met"),
         ("merge", "checked_at_integration"),
     ]

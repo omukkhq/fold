@@ -18,7 +18,7 @@ use fold_store::tasks::requests::{self, RequestFilter};
 use fold_store::{Store, StoreError, messages};
 
 use crate::live::{LiveActivity, LiveState};
-use crate::services::reviews::awaiting_human_review;
+use crate::services::reviews::{awaiting_human_review, awaiting_main_approval};
 use crate::services::tasks::PersonAction;
 use fold_store::tasks::claims::{self, ClaimForPerson, ClaimTarget};
 
@@ -29,7 +29,7 @@ pub enum NeedsYouKind {
     Question,
     /// A worker's tool call that auto mode would not decide.
     Permission,
-    /// A proposal of a marked task that waits for a human approval.
+    /// A proposal of a marked task that waits for a human approval, or an open proposal of a task of Main without the mark that no counted approval stands on: `reason` then says that the main agent approves it, or any human.
     HumanReview,
     /// A card draft that waits for its human requester.
     RequestDraft,
@@ -236,6 +236,10 @@ fn row_key(item: &NeedsYouItem) -> Vec<Option<String>> {
     ]
 }
 
+/// The reason of a `HumanReview` item of a task of Main without the human review mark.
+pub const MAIN_APPROVAL_REASON: &str =
+    "no human review mark: the main agent approves it, or any human approves it";
+
 /// What a human does about a `SharedChanged` item.
 pub const SHARED_CHANGED_NEXT: &str =
     "check the shared files in the project folder, then run `fld share --dismiss`";
@@ -268,7 +272,7 @@ pub struct NeedsYouItem {
     pub first_line: Option<String>,
     /// The proposal title of a `HumanReview`; the request title of a `RequestDraft`, which the claim gave it before any draft; the task title of a `HumanTask` or a `Hold`; Claude Code's error of a `WorkerModelUnreachable`; what fold saw of a `WorkerStalled` at the read, in the words of the board's chip.
     pub title: Option<String>,
-    /// The reason of a `Hold`; the command that brings the branch back for `HeadMoved`, records the folder's changes for `FolderHeld`, ends the conflict for `UnstashConflicted`, or lets a `WorkerUnreachable` worker reach fold again; what to check for a `WorkerModelUnreachable`.
+    /// The reason of a `Hold`; the command that brings the branch back for `HeadMoved`, records the folder's changes for `FolderHeld`, ends the conflict for `UnstashConflicted`, or lets a `WorkerUnreachable` worker reach fold again; what to check for a `WorkerModelUnreachable`; who approves a `HumanReview` of a task of Main without the mark.
     pub reason: Option<String>,
     /// The human's Git commit of a `HumanChange`.
     pub commit: Option<String>,
@@ -513,8 +517,8 @@ pub fn with_folder_attention(
     items
 }
 
-/// Every item that waits for a human, oldest first. The daemon decides each item, so no client derives one.
-pub async fn needs_you(store: &Store) -> Result<Vec<NeedsYouItem>, StoreError> {
+/// Every item that waits for a human at `now`, oldest first. The daemon decides each item, so no client derives one.
+pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem>, StoreError> {
     let mut items = Vec::new();
     let mut conn = store.read().acquire().await?;
     for row in messages::awaiting_human(&mut conn).await? {
@@ -696,12 +700,22 @@ pub async fn needs_you(store: &Store) -> Result<Vec<NeedsYouItem>, StoreError> {
         items.push(item);
     }
     let waiting_reviews = awaiting_human_review(store).await?;
+    let waiting_main = awaiting_main_approval(store, now).await?;
     let mut conn = store.read().acquire().await?;
-    for waiting in waiting_reviews {
+    let reviews = waiting_reviews
+        .into_iter()
+        .map(|waiting| (waiting, None))
+        .chain(
+            waiting_main
+                .into_iter()
+                .map(|waiting| (waiting, Some(MAIN_APPROVAL_REASON))),
+        );
+    for (waiting, reason) in reviews {
         let mut item = NeedsYouItem::new(NeedsYouKind::HumanReview, waiting.since);
         item.task = Some(waiting.task);
         item.proposal = Some(waiting.proposal);
         item.human = waiting.reviewer;
+        item.reason = reason.map(str::to_owned);
         item.title = reviews::get_proposal(&mut *conn, waiting.proposal)
             .await?
             .map(|proposal| proposal.title);

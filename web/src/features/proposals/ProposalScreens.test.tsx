@@ -460,7 +460,7 @@ function routes(): void {
           turn:
             body.verdict === "request_changes" ? "with_author" : p.summary.turn,
           latest_verdict: body.verdict,
-          human_approved: body.verdict === "approve",
+          human_approval: body.verdict === "approve" ? "approved" : "waiting",
         },
         reviews: [
           ...p.reviews,
@@ -1791,6 +1791,21 @@ describe("Proposal detail", () => {
     expect(
       within(panel).getByText("Does not merge onto r8: 5 files conflict"),
     ).toBeTruthy();
+  });
+
+  it("shows a gate that does not apply as not required, never as unmet", async () => {
+    put(
+      proposalDetail(proposalSummary("P-8", { title: "Unmarked" }), {
+        gates: humanGates({ human_review: { status: "not_required" } }),
+      }),
+    );
+    renderAt("/p/demo/proposals/P-8");
+    const panel = await integration();
+    expect(
+      within(panel).getByRole("img", { name: "not required" }),
+    ).toBeTruthy();
+    expect(within(panel).queryByRole("img", { name: "not met" })).toBeNull();
+    expect(within(panel).getByText("No human review asked for")).toBeTruthy();
   });
 
   it("shows each gate's state as the daemon reports it", async () => {

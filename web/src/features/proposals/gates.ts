@@ -90,9 +90,10 @@ export function gateText(
       if (mark === null) return ["No human review asked for"];
       const who = reviewerSegment(mark.reviewer, "any human");
       const reason = mark.reason.trim() ? `: "${mark.reason.trim()}"` : "";
-      const head = p.summary.human_approved
-        ? seg`Approved by ${who}`
-        : seg`Human review by ${who}`;
+      const head =
+        p.summary.human_approval === "approved"
+          ? seg`Approved by ${who}`
+          : seg`Human review by ${who}`;
       return seg`${head} · marked by ${actorSegment(mark.set_by)}${reason}`;
     }
     case "prerequisites": {
@@ -161,7 +162,7 @@ export function waitingSummary(p: ProposalDetail): Segments | null {
   if (s.turn === "with_author") {
     return seg`Waiting for ${author} to send a new version.`;
   }
-  if (s.human_review && !s.human_approved) {
+  if (s.human_review && s.human_approval !== "approved") {
     const who = reviewerSegment(s.human_review.reviewer, "a human");
     return seg`Waiting for ${who}. When ${who} approves ${v}, ${INTEGRATORS}, or ${who} can integrate here.`;
   }

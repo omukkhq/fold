@@ -170,7 +170,7 @@ impl Fixture {
 
     /// The tasks of the `question` items of Needs you.
     async fn needs_you_questions(&self) -> BTreeSet<TaskId> {
-        needs_you(&self.handle.store)
+        needs_you(&self.handle.store, self.project.now())
             .await
             .unwrap()
             .into_iter()
@@ -560,7 +560,7 @@ async fn the_messages_count_means_the_asks_that_wait_for_the_signed_in_human() {
     fixture.ask("backend", &["humans"], 2, None).await;
     assert_eq!(fixture.agreed().await, BTreeSet::from([t(1), t(2)]));
     assert_eq!(fixture.messages_count().await, (vec!["m-2".to_owned()], 1));
-    let ana_ask = needs_you(&fixture.handle.store)
+    let ana_ask = needs_you(&fixture.handle.store, fixture.handle.clock.now())
         .await
         .unwrap()
         .into_iter()

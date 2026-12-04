@@ -89,6 +89,11 @@ const GATE_ICONS: Record<
     label: "checked at integration",
     className: "text-text-2",
   },
+  not_required: {
+    icon: CircleCheck,
+    label: "not required",
+    className: "text-ok",
+  },
 };
 
 const VERDICT_ICONS: Record<Verdict, { icon: LucideIcon; className: string }> =

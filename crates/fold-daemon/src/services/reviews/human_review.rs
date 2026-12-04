@@ -1,21 +1,24 @@
 use fold_core::events::types;
 use fold_core::policy::{self, MarkChange, PolicyDenied, UserWords};
 use fold_core::reviews::{
-    HumanReviewMark, changes_requested, deciding_approval, human_approval_standing,
-    human_review_reason,
+    HumanReviewMark, changes_requested, counted_approval, deciding_approval,
+    human_approval_standing, human_review_reason, main_approval,
 };
 use fold_core::status::ProposalFact;
 use fold_core::{
-    Actor, FoldError, HumanName, NewEvent, ProposalId, TaskId, TaskStatus, Timestamp, codes,
+    Actor, EventFilter, FoldError, HumanName, NewEvent, ProposalId, TaskId, TaskStatus, Timestamp,
+    codes,
 };
-use fold_store::SqliteConnection;
 use fold_store::tasks::TaskRow;
-use fold_store::{Store, StoreError, projects, reviews, tasks};
+use fold_store::{SqliteConnection, WriteTx};
+use fold_store::{Store, StoreError, events, projects, reviews, tasks};
 use serde_json::json;
+use std::time::Duration;
 
 use super::{ReviewError, ReviewService};
 use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
+use crate::services::messages::tell_review_decider_in_tx;
 use crate::services::tasks::{task_in_main_area, task_not_found};
 
 /// The most tasks one clear of the human review mark names, so the call stays one short transaction.
@@ -84,7 +87,7 @@ impl ReviewService {
         Ok(mark)
     }
 
-    /// Turns the marks of `tasks` off in one transaction: every mark clears, or none does. A human clears any mark; the main agent clears only with the user's `words` for this clear, read from its real supervised role, so a task worker or reviewer that carries the `main` tag is refused (`policy::can_clear_human_review`). Each cleared mark appends `task.human_review_cleared`, which keeps the reviewer and reason the mark had and, when given, the user's words. A task named twice is cleared once, and a task without a mark changes nothing and returns `None`. A Done or archived task refuses the whole call with `task_closed`.
+    /// Turns the marks of `tasks` off in one transaction: every mark clears, or none does. A human clears any mark; the main agent clears only with the user's `words` for this clear, read from its real supervised role, so a task worker or reviewer that carries the `main` tag is refused (`policy::can_clear_human_review`). Each cleared mark appends `task.human_review_cleared`, which keeps the reviewer and reason the mark had and, when given, the user's words. When a human clears the mark of a task of Main with an open proposal, fold tells the main agent in the same transaction that it may approve the proposal now; without one, `create_proposal` tells it. A task named twice is cleared once, and a task without a mark changes nothing and returns `None`. A Done or archived task refuses the whole call with `task_closed`.
     pub async fn clear_human_review(
         &self,
         actor: &Actor,
@@ -129,11 +132,17 @@ impl ReviewService {
                     if let Some(words) = words {
                         data["user_words"] = json!(words.as_str());
                     }
-                    let event =
-                        NewEvent::new(types::TASK_HUMAN_REVIEW_CLEARED, actor.event_actor())?
-                            .task(task)
-                            .data(data)?;
+                    let by = actor.event_actor();
+                    let event = NewEvent::new(types::TASK_HUMAN_REVIEW_CLEARED, by.clone())?
+                        .task(task)
+                        .data(data)?;
                     buffer.append(tx, &event, now).await?;
+                    if let Some(human) = by.human_name()
+                        && task_in_main_area(tx.conn(), task).await?
+                        && let Some(open) = reviews::open_for_task(tx.conn(), task).await?
+                    {
+                        tell_main_mark_cleared(tx, &mut buffer, task, open, human, now).await?;
+                    }
                     cleared.push((task, Some(previous)));
                 }
                 Ok::<_, ReviewError>(cleared)
@@ -218,6 +227,99 @@ pub async fn awaiting_human_review_in(
         });
     }
     Ok(waiting)
+}
+
+/// How long the current version of an unmarked proposal of a task of Main waits without a counted approval before [`awaiting_main_approval`] lists it. The main agent approves its own proposal right after it opens when the user said so, and a shorter wait would send the humans a notice for almost every proposal of Main.
+pub const MAIN_APPROVAL_GRACE: Duration = Duration::from_secs(10 * 60);
+
+/// The open proposals of tasks of Main without the human review mark that are with the reviewer and that no approval the integration counts stands on, once their current version has waited [`MAIN_APPROVAL_GRACE`] at `now`: the main agent approves them, or a human does. Each has no named reviewer and waits since its current version. Read in one transaction of `read`'s read pool, in proposal number order.
+pub async fn awaiting_main_approval(
+    read: &Store,
+    now: Timestamp,
+) -> Result<Vec<AwaitingHumanReview>, StoreError> {
+    let mut tx = read.read().begin().await?;
+    let open = reviews::list_proposals(&mut *tx, Some(reviews::ProposalState::Open), None).await?;
+    let mut waiting = Vec::new();
+    for row in open {
+        let with_reviewer =
+            ProposalFact::open(row.changes_requested, row.conflicted || row.checks_failed)
+                == ProposalFact::WithReviewer;
+        if row.human_review.is_some()
+            || !with_reviewer
+            || !task_in_main_area(&mut tx, row.task).await?
+        {
+            continue;
+        }
+        let facts = reviews::review_facts(&mut *tx, row.id, row.current_version).await?;
+        if main_approval(&facts) || counted_approval(&facts, &row.author.agent()) {
+            continue;
+        }
+        let since = reviews::list_versions(&mut *tx, row.id)
+            .await?
+            .last()
+            .map_or(row.created_at, |version| version.created_at);
+        if since
+            .checked_add(MAIN_APPROVAL_GRACE)
+            .is_none_or(|due| now < due)
+        {
+            continue;
+        }
+        waiting.push(AwaitingHumanReview {
+            task: row.task,
+            proposal: row.id,
+            reviewer: None,
+            since,
+        });
+    }
+    tx.commit().await?;
+    Ok(waiting)
+}
+
+/// Tells the main agent that `human` cleared the human review mark of the task of Main `task`, so the main agent approves `proposal` and fold integrates it. Nothing is sent when no agent holds the main tag. The caller publishes the buffer after the commit.
+pub(super) async fn tell_main_mark_cleared(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    task: TaskId,
+    proposal: ProposalId,
+    human: &str,
+    now: Timestamp,
+) -> Result<(), ReviewError> {
+    let text = cleared_text(human, task, proposal);
+    tell_review_decider_in_tx(tx, buffer, task, proposal, text, true, now).await?;
+    Ok(())
+}
+
+fn cleared_text(human: &str, task: TaskId, proposal: ProposalId) -> String {
+    format!("{human} cleared the review mark of #{task}: approve #{proposal}")
+}
+
+/// The human who cleared the human review mark of `task` when no proposal of the task opened after that clear, so a proposal that opens now is told of it; `None` otherwise, and when the newest clear was not a human's. Read before the new proposal's own `proposal.opened`.
+pub(super) async fn clear_since_last_proposal(
+    conn: &mut SqliteConnection,
+    task: TaskId,
+) -> Result<Option<String>, StoreError> {
+    let filter = EventFilter {
+        types: vec![types::TASK_HUMAN_REVIEW_CLEARED, types::PROPOSAL_OPENED],
+        task: Some(task),
+        proposal: None,
+    };
+    let mut after = 0;
+    let mut newest = None;
+    loop {
+        let page = events::read_after(&mut *conn, after, &filter, events::MAX_PAGE).await?;
+        let full = page.len() == events::MAX_PAGE;
+        let Some(last) = page.into_iter().last() else {
+            break;
+        };
+        after = last.seq;
+        newest = Some(last);
+        if !full {
+            break;
+        }
+    }
+    Ok(newest
+        .filter(|event| event.event_type == types::TASK_HUMAN_REVIEW_CLEARED)
+        .and_then(|event| event.actor.human_name().map(str::to_owned)))
 }
 
 /// The task row of an open task: `task_not_found` when it does not exist and `task_closed` when it is Done or archived.

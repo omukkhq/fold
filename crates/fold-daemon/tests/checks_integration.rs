@@ -770,7 +770,7 @@ async fn checks_file_on_main(fx: &Fixture, actor: &fold_core::Actor, text: &str)
 }
 
 async fn held_items(fx: &Fixture) -> Vec<fold_daemon::services::agents::NeedsYouItem> {
-    fold_daemon::services::agents::needs_you(fx.project.store())
+    fold_daemon::services::agents::needs_you(fx.project.store(), fx.project.now())
         .await
         .unwrap()
         .into_iter()

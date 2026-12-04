@@ -188,6 +188,28 @@ impl From<Turn> for ProposalTurn {
     }
 }
 
+/// Where the task's human review mark stands on the current version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanApprovalState {
+    /// The task has no mark, so no human approval is asked for.
+    NotRequired,
+    /// The mark waits for an approval by a human it accepts.
+    Waiting,
+    /// A human the mark accepts approved, and no later `request_changes` withdrew it.
+    Approved,
+}
+
+impl From<service::HumanApproval> for HumanApprovalState {
+    fn from(approval: service::HumanApproval) -> Self {
+        match approval {
+            service::HumanApproval::NotRequired => Self::NotRequired,
+            service::HumanApproval::Waiting => Self::Waiting,
+            service::HumanApproval::Approved => Self::Approved,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewVerdict {
@@ -267,8 +289,8 @@ pub struct ProposalSummary {
     /// The latest verdict on the current version; comments are not verdicts.
     #[schema(required = true)]
     pub latest_verdict: Option<ReviewVerdict>,
-    /// The task's human review mark is met on the current version: a human it accepts approved it and no later `request_changes` withdrew that. True without a mark, so an approved proposal with this false is an agent's approval that waits for a human.
-    pub human_approved: bool,
+    /// Where the task's human review mark stands on the current version: `not_required` without a mark, so an approved proposal with `waiting` is an agent's approval that waits for a human.
+    pub human_approval: HumanApprovalState,
     /// A request to integrate the current version waits in the integration queue; it ends when fold integrates, refuses or sends the proposal back.
     pub integration_queued: bool,
     /// The worker that holds the review claim.
@@ -302,7 +324,7 @@ impl From<service::ProposalSummary> for ProposalSummary {
             current_version: summary.current_version,
             turn: summary.turn.map(ProposalTurn::from),
             latest_verdict: summary.latest_verdict.map(ReviewVerdict::from),
-            human_approved: summary.human_approved,
+            human_approval: summary.human_approval.into(),
             integration_queued: summary.integration_queued,
             review_claim: summary.review_claim.map(|worker| worker.to_string()),
             human_review: summary.human_review.map(HumanReviewMark::from),
@@ -913,6 +935,8 @@ pub enum GateStatusKind {
     Unmet,
     /// Only the integration procedure can tell, such as whether the version merges cleanly.
     CheckedAtIntegration,
+    /// The gate does not apply and never blocks: the human review gate of a task without the human review mark.
+    NotRequired,
 }
 
 /// One gate between the requesting human and integrating the selected version.
@@ -940,6 +964,7 @@ impl From<GateState> for ProposalGate {
             GateStatus::Met => (GateStatusKind::Met, None),
             GateStatus::Unmet(refusal) => (GateStatusKind::Unmet, Some(refusal.code().to_owned())),
             GateStatus::CheckedAtIntegration => (GateStatusKind::CheckedAtIntegration, None),
+            GateStatus::NotRequired => (GateStatusKind::NotRequired, None),
         };
         Self { gate, status, code }
     }

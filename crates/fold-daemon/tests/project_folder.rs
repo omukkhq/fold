@@ -424,7 +424,9 @@ async fn another_branch_checked_out_stops_the_folder_until_the_branch_is_back() 
         other => Err(other),
     })
     .await;
-    let items = needs_you(&h.handle.store).await.unwrap();
+    let items = needs_you(&h.handle.store, h.handle.clock.now())
+        .await
+        .unwrap();
     assert!(
         items
             .iter()

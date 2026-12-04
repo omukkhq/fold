@@ -16,6 +16,7 @@ use fold_core::{
 use fold_daemon::services::agents::AgentService;
 use fold_daemon::services::events::EventBus;
 use fold_daemon::services::projects::ensure_human;
+use fold_daemon::services::reviews::HumanApproval;
 use fold_daemon::services::reviews::{ReviewError, ReviewService};
 use fold_daemon::services::tasks::{CreateTask, TaskError, TaskService};
 use fold_daemon::services::workspaces::{WorkspaceError, WorkspaceService};
@@ -395,7 +396,7 @@ async fn a_human_edit_is_a_new_version_that_keeps_the_approvals() {
     // The kept agent approval lets the marked human approve the edit.
     fx.review(&human("tanim"), Verdict::Approve).await;
     let summary = fx.reviews.get_proposal(p(1), None).await.unwrap().summary;
-    assert!(summary.human_approved);
+    assert_eq!(summary.human_approval, HumanApproval::Approved);
 }
 
 #[tokio::test]
@@ -405,14 +406,14 @@ async fn a_human_edit_keeps_no_human_approval_so_it_never_integrates_on_one() {
     fx.review(&agent("review"), Verdict::Approve).await;
     fx.review(&human("tanim"), Verdict::Approve).await;
     let read = fx.reviews.get_proposal(p(1), None).await.unwrap();
-    assert!(read.summary.human_approved);
+    assert_eq!(read.summary.human_approval, HumanApproval::Approved);
 
     let edit = fx
         .edit(&human("tanim"), 1, "src/lib.rs", EDITED)
         .await
         .unwrap();
     assert_eq!(edit.kept_approvals, 1, "only the agent's approval is kept");
-    assert!(!edit.detail.summary.human_approved);
+    assert_eq!(edit.detail.summary.human_approval, HumanApproval::Waiting);
     let view = fx
         .reviews
         .view_proposal(&human("tanim"), p(1), None)

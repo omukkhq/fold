@@ -232,6 +232,7 @@ async fn list_proposals_shows_turn_claim_and_mark() {
             "turn": "with_reviewer",
             "claim": "review",
             "human_review": {"reviewer": null, "reason": "touches the public API", "set_by": "review"},
+            "human_approval": "waiting",
         }]})
     );
     let unclaimed = ok(&review, "list_proposals", json!({"unclaimed": true})).await;
@@ -279,6 +280,7 @@ async fn get_proposal_shows_versions_gates_and_files() {
     assert_eq!(view["needs"], json!([]));
     assert_eq!(view["claim"], Value::Null);
     assert_eq!(view["human_review"], Value::Null);
+    assert_eq!(view["human_approval"], "not_required");
     assert_eq!(view["conflict"], Value::Null);
     assert_eq!(
         view["files"],
@@ -295,7 +297,7 @@ async fn get_proposal_shows_versions_gates_and_files() {
             {"gate": "version", "status": "met"},
             {"gate": "caller", "status": "met"},
             {"gate": "approval", "status": "unmet", "code": "not_approved"},
-            {"gate": "human_review", "status": "met"},
+            {"gate": "human_review", "status": "not_required"},
             {"gate": "prerequisites", "status": "met"},
             {"gate": "merge", "status": "checked_at_integration"},
         ])

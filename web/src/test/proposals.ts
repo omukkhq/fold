@@ -58,7 +58,7 @@ export function proposalSummary(
     current_version: 1,
     turn: "with_reviewer",
     latest_verdict: null,
-    human_approved: !fields.human_review,
+    human_approval: fields.human_review ? "waiting" : "not_required",
     review_claim: null,
     human_review: null,
     close_reason: null,
