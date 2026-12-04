@@ -1329,6 +1329,31 @@ fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
 }
 
 #[test]
+fn the_templates_give_the_main_change_address_and_the_replaces_key() {
+    let address = "`<address>/p/<slug>/diff?from=<base>&to=main-change`";
+    let skill = role_skill(Role::Main);
+    for rule in [
+        address,
+        "in `replaces` any earlier one: tell the user what `C-n` replaces",
+        "while `<base>` stays, a reload shows each later record",
+    ] {
+        assert!(skill.contains(rule), "{rule}");
+    }
+    assert!(!skill.contains("&to=C-n"));
+    for rule in [
+        address,
+        "it also gives `replaces`, the changeset recorded just before",
+        "A task workspace never gives it",
+        "With `to=main-change` the page needs `from`",
+        "`from=main-change` is `invalid_state_ref`",
+        "the route answers `not_found` with `details.reason` `no_main_change`",
+        "`compare_revisions` takes no `main-change`",
+    ] {
+        assert!(REFERENCE.contains(rule), "{rule}");
+    }
+}
+
+#[test]
 fn the_templates_describe_the_notify_input_of_watch_tasks() {
     let more = fold_daemon::services::tasks::EACH_AT_MOST;
     assert!(REFERENCE.contains(&format!("`watch_tasks(tasks[], notify?)` tells the caller when tasks are Done, without a wait that blocks the turn. `notify` is `each` or `last`, by default `last` when the call names more than {more} tasks, else `each`: with `each` fold sends a message for each Done task; with `last` the main agent gets each Done task in its digest of notices that need no action and any other agent gets none.")));
@@ -1604,7 +1629,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 17] = [
+const REFERENCE_NAMES: [&str; 18] = [
     "checked_at_integration",
     "session_days",
     "check_runs",
@@ -1622,6 +1647,7 @@ const REFERENCE_NAMES: [&str; 17] = [
     "passed_run",
     "set_by",
     "human_review_cleared",
+    "no_main_change",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
