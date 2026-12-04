@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO message_ask_reopens (message_id, reopened_by, after_number, created_at)\n         VALUES ((SELECT id FROM messages WHERE number = ?1), ?2,\n                 (SELECT MAX(t.number) FROM messages t JOIN messages k ON k.thread_id = t.thread_id\n                  WHERE k.number = ?1), ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "886353319ab1a5edc6c7714767901245bc8e81d5605e7e9d7386bc115cc90f2f"
+}

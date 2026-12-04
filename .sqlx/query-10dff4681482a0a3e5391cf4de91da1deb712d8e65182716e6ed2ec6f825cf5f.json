@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT m.number, k.number AS \"ask!: i64\", a.answer\n           FROM message_answers a\n           JOIN messages m ON m.id = a.reply_id\n           JOIN messages k ON k.id = a.ask_id\n           WHERE m.number IN (SELECT value FROM json_each(?))\n           ORDER BY m.number, a.question",
+  "query": "SELECT m.number, k.number AS \"ask!: i64\", a.answer\n           FROM message_answers a\n           JOIN messages m ON m.id = a.reply_id\n           JOIN messages k ON k.id = a.ask_id\n           WHERE m.number IN (SELECT value FROM json_each(?))\n             AND a.round = (SELECT COUNT(*) FROM message_ask_reopens o WHERE o.message_id = k.id)\n           ORDER BY m.number, a.question",
   "describe": {
     "columns": [
       {
@@ -46,5 +46,5 @@
       false
     ]
   },
-  "hash": "e13726f4522cfa20fbd87d20224184ae5384e735349b3fb312f66e03977c9585"
+  "hash": "10dff4681482a0a3e5391cf4de91da1deb712d8e65182716e6ed2ec6f825cf5f"
 }

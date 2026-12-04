@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.answer, r.sender_human AS \"human?: String\", w.name AS \"worker?: String\"\n           FROM message_answers a\n           JOIN messages k ON k.id = a.ask_id\n           JOIN messages r ON r.id = a.reply_id\n           LEFT JOIN workers w ON w.id = r.sender_worker_id\n           WHERE k.number = ?1\n           ORDER BY a.question",
+  "query": "SELECT a.answer, r.sender_human AS \"human?: String\", w.name AS \"worker?: String\"\n           FROM message_answers a\n           JOIN messages k ON k.id = a.ask_id\n           JOIN messages r ON r.id = a.reply_id\n           LEFT JOIN workers w ON w.id = r.sender_worker_id\n           WHERE k.number = ?1\n             AND a.round = (SELECT COUNT(*) FROM message_ask_reopens o WHERE o.message_id = k.id)\n           ORDER BY a.question",
   "describe": {
     "columns": [
       {
@@ -43,8 +43,8 @@
     "nullable": [
       false,
       true,
-      true
+      false
     ]
   },
-  "hash": "e52ccfbe8fc53b395712147769ad9e0db50498c5eaabc9bcf1bc0d87610576e4"
+  "hash": "965cd625dca38f0e3533d5c0b36b15aacc78b45fe30c9604a5ee7a52aa4c21ae"
 }
