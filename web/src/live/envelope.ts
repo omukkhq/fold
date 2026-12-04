@@ -209,6 +209,8 @@ export function isEventEnvelope(value: unknown): value is EventEnvelope {
         isCount(value.log_bytes) &&
         typeof value.running === "boolean"
       );
+    case "direct_change_queue_changed":
+      return typeof value.changeset === "string";
     case "snapshot":
       return (
         isSeq(value.seq) &&

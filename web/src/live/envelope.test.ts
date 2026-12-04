@@ -124,6 +124,21 @@ describe("isEventEnvelope", () => {
     }
   });
 
+  it("accepts a direct_change_queue_changed frame and refuses a malformed one", () => {
+    expect(
+      isEventEnvelope({
+        kind: "direct_change_queue_changed",
+        changeset: "C-40",
+      }),
+    ).toBe(true);
+    for (const bad of [
+      { kind: "direct_change_queue_changed" },
+      { kind: "direct_change_queue_changed", changeset: 40 },
+    ]) {
+      expect(isEventEnvelope(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
   it("accepts a checks_output frame and refuses a malformed one", () => {
     const output = {
       kind: "checks_output",

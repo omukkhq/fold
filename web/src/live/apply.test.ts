@@ -645,6 +645,15 @@ describe("patch rules", () => {
     ]);
   });
 
+  it("refetches only the waiting-changes group for a direct_change_queue_changed frame", () => {
+    applyEvent(
+      client,
+      slug,
+      guarded({ kind: "direct_change_queue_changed", changeset: "C-40" }),
+    );
+    expect(invalidated).toEqual([JSON.stringify(keys.waitingChanges(slug))]);
+  });
+
   it("refetches the agents and the workers when a worker's turn starts or ends", () => {
     for (const step of ["init", "result", "result_error"]) {
       invalidated = [];

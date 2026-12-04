@@ -844,7 +844,11 @@ export function applyEvent(
     void refreshCheckRun(queryClient, slug, event);
     return;
   }
+  // A submit that enters or leaves the queue changes the state of main's direct change, which the "Not in main yet" group shows.
   if (event.kind === "direct_change_queue_changed") {
+    void queryClient.invalidateQueries({
+      queryKey: keys.waitingChanges(slug),
+    });
     return;
   }
   const durable: DurableEvent = {
