@@ -1,12 +1,13 @@
 import { Id } from "@/components/id/Id";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronsDown, Copy, FileX, Link2, Ruler } from "lucide-react";
+import { ChevronsDown, Copy, FileX, Link2, Ruler } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Mono } from "@/components/mono/Mono";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { Skeleton } from "@/components/states/Skeleton";
 import { requestsQuery } from "@/api/queries";
 import { Button } from "@/components/button/Button";
+import { CopyButton } from "@/components/button/CopyButton";
 import { DiffRows } from "@/features/diff/DiffRows";
 import { ROW_LIMIT } from "@/features/diff/layout";
 import { moreRowsText } from "@/features/diff/present";
@@ -14,7 +15,6 @@ import type { DiffSelection } from "@/features/diff/selection";
 import { revisionRequestMarks } from "@/features/requests/codeLocation";
 import { CodeRequestComposer } from "@/features/requests/CodeRequestComposer";
 import { RequestMarker } from "@/features/requests/RequestMarker";
-import { copyOutcome, type CopyState } from "@/components/mono/commitCopy";
 import { fileState, formatSize } from "./describe";
 import { breadcrumb, fileFacts } from "./fileHeader";
 import { fileRows, firstRowLimit, openedSelection } from "./fileLines";
@@ -71,7 +71,9 @@ export function FileView({ slug, revision, path, line }: FileViewProps) {
           <span className="text-13 text-text-2 tabular-nums">{facts}</span>
         )}
         <span className="ml-auto flex items-center gap-10">
-          <CopyPath path={path} />
+          <CopyButton text={path} icon={<Copy aria-hidden size={14} />}>
+            Copy path
+          </CopyButton>
           <Id className="text-13 text-text-2">{revision}</Id>
         </span>
       </header>
@@ -165,34 +167,5 @@ export function FileView({ slug, revision, path, line }: FileViewProps) {
         ) : null}
       </div>
     </section>
-  );
-}
-
-/** Copies the file's path; the button says whether the copy went through. */
-function CopyPath({ path }: { path: string }) {
-  const [state, setState] = useState<CopyState>("idle");
-  return (
-    <Button
-      size="sm"
-      variant="ghost"
-      icon={
-        state === "copied" ? (
-          <Check aria-hidden size={14} />
-        ) : (
-          <Copy aria-hidden size={14} />
-        )
-      }
-      onClick={() => {
-        void copyOutcome(path, navigator.clipboard).then(setState);
-      }}
-      onBlur={() => {
-        setState("idle");
-      }}
-    >
-      Copy path
-      <span role="status" className="sr-only">
-        {state === "copied" ? "Copied" : state === "failed" ? "Not copied" : ""}
-      </span>
-    </Button>
   );
 }

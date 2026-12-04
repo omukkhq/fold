@@ -16,6 +16,29 @@ export interface RevisionLines {
   when: string;
 }
 
+/** The title a revision row shows: a proposal integration's proposal title, the title a direct change or a record of the project folder was given, or what a pull, a record without a title and the genesis are. */
+export function revisionTitle(revision: Revision): string {
+  switch (revision.origin) {
+    case "proposal":
+      return revision.title ?? revision.proposal ?? revision.id;
+    case "pull":
+      return revision.pull === null
+        ? "Pull from a Git remote"
+        : `Pull of the remote commit ${shortCommit(revision.pull)}`;
+    case "direct":
+      return revision.title ?? revision.id;
+    case "record":
+      return (
+        revision.title ??
+        (revision.author === "fold"
+          ? revision.id
+          : "Changes of the project folder")
+      );
+    case "initial":
+      return revision.title ?? "Genesis revision";
+  }
+}
+
 /** A revision in the shape of `fld log`: a proposal integration is titled by its proposal's title and names the proposal, its task and its author; a pull, a direct change of the main agent, a record of the project folder and the genesis say what they are and who made them, and fold's own record says fold made it. */
 export function describeRevision(
   revision: Revision,
@@ -24,11 +47,12 @@ export function describeRevision(
   const when = formatAsOfMinute(now, revision.created_at);
   const by: Segments =
     revision.author === null ? [] : seg` by ${actorSegment(revision.author)}`;
+  const title = revisionTitle(revision);
   switch (revision.origin) {
     case "proposal": {
       const name = revision.proposal ?? "a proposal";
       return {
-        title: revision.title ?? revision.proposal ?? revision.id,
+        title,
         what:
           revision.task === null
             ? seg`${name}${by}`
@@ -38,16 +62,13 @@ export function describeRevision(
     }
     case "pull":
       return {
-        title:
-          revision.pull === null
-            ? "Pull from a Git remote"
-            : `Pull of the remote commit ${shortCommit(revision.pull)}`,
+        title,
         what: seg`pulled from a Git remote${by}`,
         when,
       };
     case "direct":
       return {
-        title: revision.title ?? revision.id,
+        title,
         what: seg`a direct change on main${by}, approved by the user`,
         when,
       };
@@ -55,19 +76,19 @@ export function describeRevision(
       // fold's own record, such as the one that stops tracking its skill files, changes main but records nothing from the folder.
       if (revision.author === "fold") {
         return {
-          title: revision.title ?? revision.id,
+          title,
           what: seg`a change of main made by fold`,
           when,
         };
       }
       return {
-        title: revision.title ?? "Changes of the project folder",
+        title,
         what: seg`recorded from the project folder${by}`,
         when,
       };
     case "initial":
       return {
-        title: revision.title ?? "Genesis revision",
+        title,
         what: seg`the start of main's history${by}`,
         when,
       };

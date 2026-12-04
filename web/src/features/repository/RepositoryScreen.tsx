@@ -1,7 +1,7 @@
 import * as RadixTabs from "@radix-ui/react-tabs";
 import { useQuery } from "@tanstack/react-query";
 import { SearchX } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useNow } from "@/live/useNow";
 import {
   revisionQuery,
@@ -17,6 +17,7 @@ import { focusRing } from "@/lib/focus";
 import { CompareBar } from "./CompareBar";
 import { FilesView } from "./FilesView";
 import { HeaderPanels } from "./HeaderPanels";
+import type { HistoryFilter, HistoryStep } from "./history";
 import { RepositoryHistory } from "./RepositoryHistory";
 import { RevisionPicker } from "./RevisionPicker";
 import { isMissingRevision, pickRevision } from "./revision";
@@ -44,6 +45,12 @@ interface RepositoryScreenProps {
   onSelectRevision: (id: string) => void;
   /** Called with the tab the human picks; the route puts it in the address, which brings it back as `view`. */
   onSelectView: (view: RepositoryView) => void;
+  /** The History list's filters, held by the route so that a revision pick, which mounts the screen again, keeps them. */
+  historyFilter: HistoryFilter;
+  onHistoryFilter: (filter: HistoryFilter) => void;
+  /** The Newer or Older press of the History view, held by the route for the same reason. */
+  historyStep: HistoryStep | null;
+  onHistoryStep: (step: HistoryStep | null) => void;
 }
 
 export function RepositoryScreen({
@@ -55,7 +62,12 @@ export function RepositoryScreen({
   onOpenPath,
   onSelectRevision,
   onSelectView,
+  historyFilter,
+  onHistoryFilter,
+  historyStep,
+  onHistoryStep,
 }: RepositoryScreenProps) {
+  const compareFromId = useId();
   const revisions = useQuery(revisionsQuery(slug));
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(path === undefined ? [] : parentDirs(path)),
@@ -82,7 +94,7 @@ export function RepositoryScreen({
   });
   const shownRevision =
     pick?.kind === "unlisted"
-      ? unlisted.data?.id
+      ? unlisted.data?.revision.id
       : pick?.kind === "listed"
         ? pick.id
         : listed?.[0]?.id;
@@ -154,7 +166,8 @@ export function RepositoryScreen({
   }
   const selected =
     pick?.kind === "unlisted" ? pick.id : (shownRevision ?? newest.id);
-  const shown = unlisted.data ?? history.find((r) => r.id === selected);
+  const shown =
+    unlisted.data?.revision ?? history.find((r) => r.id === selected);
 
   function toggle(path: string) {
     const next = new Set(expanded);
@@ -191,6 +204,7 @@ export function RepositoryScreen({
                 slug={slug}
                 revisions={history}
                 selected={selected}
+                fromId={compareFromId}
               />
             )}
             <HeaderPanels slug={slug} now={now} />
@@ -234,11 +248,32 @@ export function RepositoryScreen({
         className="flex min-h-0 flex-1 flex-col outline-none"
       >
         <RepositoryHistory
+          slug={slug}
           revisions={history}
           more={more}
           selected={selected}
+          addressed={revision !== undefined}
           now={now}
+          filter={historyFilter}
+          onFilter={onHistoryFilter}
+          step={historyStep}
+          onStep={onHistoryStep}
           onSelect={onSelectRevision}
+          onBrowse={() => {
+            onSelectView("files");
+          }}
+          onOpenFile={(file) => {
+            setOpenPath(file);
+            setExpanded(new Set([...expanded, ...parentDirs(file)]));
+            onSelectView("files");
+          }}
+          onCompare={
+            history.length === 1
+              ? undefined
+              : () => {
+                  document.getElementById(compareFromId)?.focus();
+                }
+          }
         />
       </RadixTabs.Content>
     </RadixTabs.Root>

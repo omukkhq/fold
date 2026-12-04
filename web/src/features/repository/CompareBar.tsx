@@ -19,6 +19,8 @@ interface CompareBarProps {
   revisions: Revision[];
   /** The revision the tree shows; it is the default end of the comparison. */
   selected: string;
+  /** The id of the From choice, so the History view can put focus on it. */
+  fromId?: string;
 }
 
 const REASONS = {
@@ -33,7 +35,12 @@ const SELECT = cn(
   "w-auto bg-surface py-7 text-14 tabular-nums",
 );
 
-export function CompareBar({ slug, revisions, selected }: CompareBarProps) {
+export function CompareBar({
+  slug,
+  revisions,
+  selected,
+  fromId,
+}: CompareBarProps) {
   const router = useRouter();
   const errorId = useId();
   const [from, setFrom] = useState(
@@ -78,6 +85,7 @@ export function CompareBar({ slug, revisions, selected }: CompareBarProps) {
       )}
       <select
         {...control}
+        id={fromId}
         aria-label="From"
         value={from}
         onChange={(event) => {

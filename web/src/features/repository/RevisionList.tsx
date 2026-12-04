@@ -7,8 +7,10 @@ import { ActorText } from "@/people/ActorText";
 import { describeRevision } from "./describe";
 
 interface RevisionListProps {
-  /** Main's revisions, newest first: the first is the head of main. */
+  /** Main's revisions, newest first. */
   revisions: Revision[];
+  /** The head of main, marked on its row; the first row when absent, for a list that is not filtered. */
+  head?: string;
   selected: string;
   now: number;
   onSelect: (id: string) => void;
@@ -19,6 +21,7 @@ const DETAIL = "col-start-2 text-13 leading-normal text-text-2 tabular-nums";
 /** Each revision reads as `fld log` prints it: the id and the title, then what it is and who made it, then when, with its Git commit. */
 export function RevisionList({
   revisions,
+  head = revisions[0]?.id,
   selected,
   now,
   onSelect,
@@ -28,7 +31,7 @@ export function RevisionList({
       aria-label="Main revisions"
       className="flex flex-col gap-2 rounded-m bg-surface p-6"
     >
-      {revisions.map((revision, index) => {
+      {revisions.map((revision) => {
         const lines = describeRevision(revision, now);
         const current = revision.id === selected;
         return (
@@ -55,7 +58,7 @@ export function RevisionList({
               </span>
               <span className="flex min-w-0 flex-wrap items-baseline gap-x-8 gap-y-2 text-15 leading-tight font-medium text-text">
                 <span className="min-w-0">{lines.title}</span>
-                {index === 0 ? <Chip>head of main</Chip> : null}
+                {revision.id === head ? <Chip>head of main</Chip> : null}
               </span>
               <span className={cn(DETAIL, "mt-3")}>
                 ↳ <ActorText segments={lines.what} />

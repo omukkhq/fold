@@ -6,6 +6,8 @@ import type { components } from "./schema";
 type Schemas = components["schemas"];
 
 export type Revision = Schemas["RevisionView"];
+/** A revision with its commit message and the files it changed against its parent. */
+export type RevisionDetail = Schemas["RevisionDetailView"];
 export type TreeEntry = Schemas["TreeEntryView"];
 export type RevisionPath = Schemas["RevisionPathView"];
 export type FileView = Schemas["FileContentView"];
@@ -55,17 +57,16 @@ export async function listRevisions(slug: string): Promise<Pages<Revision>> {
   }, MAX_PAGES);
 }
 
-/** One revision by its id, whether or not the listing reached it. Rejects with `revision_not_found` for a revision the project does not have. */
+/** One revision by its id, whether or not the listing reached it, with its commit message and changed files. Rejects with `revision_not_found` for a revision the project does not have. */
 export async function getRevision(
   slug: string,
   revision: string,
-): Promise<Revision> {
-  const detail = await unwrap(
+): Promise<RevisionDetail> {
+  return unwrap(
     api.GET("/api/v1/projects/{slug}/revisions/{r}", {
       params: { path: { slug, r: revision } },
     }),
   );
-  return detail.revision;
 }
 
 /** The entries of one directory (`""` is the root) in name order. Rejects with `revision_not_found` for a revision the project does not have. */
