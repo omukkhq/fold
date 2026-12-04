@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { errorReply, stubFetch } from "../test/stubFetch";
 import { isApiError } from "./errors";
-import { getFile, getRepository, getTree, listRevisions } from "./repository";
+import {
+  getFile,
+  getRepository,
+  getRevisionPaths,
+  getTree,
+  listRevisions,
+} from "./repository";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -56,6 +62,36 @@ describe("getTree", () => {
     });
     await expect(getTree("demo", "r99", "")).rejects.toSatisfy((e: unknown) =>
       isApiError(e, "revision_not_found"),
+    );
+  });
+});
+
+describe("getRevisionPaths", () => {
+  it("reads every path of a revision in one request", async () => {
+    const calls = stubFetch({
+      "GET /api/v1/projects/demo/revisions/r5/paths": {
+        body: {
+          paths: [
+            { path: "a/b.rs", kind: "file" },
+            { path: "link", kind: "symlink" },
+          ],
+        },
+      },
+    });
+    const paths = await getRevisionPaths("demo", "r5");
+    expect(paths.map((p) => p.path)).toEqual(["a/b.rs", "link"]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("rejects with the daemon's code for an unknown revision", async () => {
+    stubFetch({
+      "GET /api/v1/projects/demo/revisions/r99/paths": errorReply(
+        404,
+        "revision_not_found",
+      ),
+    });
+    await expect(getRevisionPaths("demo", "r99")).rejects.toSatisfy(
+      (e: unknown) => isApiError(e, "revision_not_found"),
     );
   });
 });

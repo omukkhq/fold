@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Button } from "@/components/button/Button";
 import { useMediaQuery } from "@/lib/pageState";
 import { FileView } from "./FileView";
+import { GoToFile } from "./GoToFile";
 import { filesPanes, PHONE_WIDTH } from "./layout";
 import { TreeView } from "./TreeView";
 
@@ -31,6 +32,10 @@ export function FilesView({
   const phone = useMediaQuery(PHONE_WIDTH);
   const [treeAsked, setTreeAsked] = useState(false);
   const panes = filesPanes(phone, openPath !== null, treeAsked);
+  const openFile = (path: string) => {
+    setTreeAsked(false);
+    onOpenFile(path);
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-12 px-16 pt-12 pb-16 md:flex-row md:px-24">
       {panes.tree ? (
@@ -38,19 +43,16 @@ export function FilesView({
           <h2 className="shrink-0 px-6 font-title text-13 leading-tight font-semibold text-text-2">
             Files
           </h2>
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <GoToFile slug={slug} revision={revision} onOpenFile={openFile}>
             <TreeView
               slug={slug}
               revision={revision}
               expanded={expanded}
               openPath={openPath}
               onToggle={onToggle}
-              onOpenFile={(path) => {
-                setTreeAsked(false);
-                onOpenFile(path);
-              }}
+              onOpenFile={openFile}
             />
-          </div>
+          </GoToFile>
         </div>
       ) : null}
       {panes.file && openPath !== null ? (
@@ -68,7 +70,7 @@ export function FilesView({
             </Button>
           ) : null}
           <FileView
-            key={`${revision}:${openPath}`}
+            key={`${revision}:${openPath}:${String(line ?? "")}`}
             slug={slug}
             revision={revision}
             path={openPath}

@@ -38,6 +38,8 @@ interface RepositoryScreenProps {
   line?: number;
   /** The view under the header. */
   view: RepositoryView;
+  /** Called with the file the human opens; the route puts it in the address, which brings it back as `path`. */
+  onOpenPath: (path: string) => void;
   /** Called with the revision the human picks; the route puts it in the address, which brings it back as `revision`. */
   onSelectRevision: (id: string) => void;
   /** Called with the tab the human picks; the route puts it in the address, which brings it back as `view`. */
@@ -50,6 +52,7 @@ export function RepositoryScreen({
   path,
   line,
   view,
+  onOpenPath,
   onSelectRevision,
   onSelectView,
 }: RepositoryScreenProps) {
@@ -58,6 +61,15 @@ export function RepositoryScreen({
     () => new Set(path === undefined ? [] : parentDirs(path)),
   );
   const [openPath, setOpenPath] = useState<string | null>(path ?? null);
+  const [seenPath, setSeenPath] = useState(path);
+  if (seenPath !== path) {
+    // Adjusting state while rendering: the address moved to another file, by a pick here or by a link or Back, so the file and its folders follow it.
+    setSeenPath(path);
+    setOpenPath(path ?? null);
+    if (path !== undefined) {
+      setExpanded(new Set([...expanded, ...parentDirs(path)]));
+    }
+  }
   // The clock is read once per mount: the row times are a snapshot, not a ticking display.
   const now = useNow(true, 30_000);
 
@@ -210,7 +222,11 @@ export function RepositoryScreen({
           openPath={deciding ? null : openPath}
           line={openPath === path ? line : undefined}
           onToggle={toggle}
-          onOpenFile={setOpenPath}
+          onOpenFile={(file) => {
+            setOpenPath(file);
+            setExpanded(new Set([...expanded, ...parentDirs(file)]));
+            onOpenPath(file);
+          }}
         />
       </RadixTabs.Content>
       <RadixTabs.Content

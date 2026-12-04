@@ -10,6 +10,7 @@ import {
   getFile,
   getRepository,
   getRevision,
+  getRevisionPaths,
   getShared,
   getTree,
   listRevisions,
@@ -61,6 +62,13 @@ export const treeQuery = (slug: string, revision: string, dir: string) =>
   queryOptions({
     queryKey: keys.revisionTree(slug, revision, dir),
     queryFn: () => getTree(slug, revision, dir),
+    staleTime: Infinity,
+  });
+
+export const pathsQuery = (slug: string, revision: string) =>
+  queryOptions({
+    queryKey: keys.revisionPaths(slug, revision),
+    queryFn: () => getRevisionPaths(slug, revision),
     staleTime: Infinity,
   });
 

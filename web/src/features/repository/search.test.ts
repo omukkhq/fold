@@ -5,6 +5,7 @@ import {
   parentDirs,
   parentOf,
   parseRepositorySearch,
+  pathSearch,
   revisionSearch,
   viewOf,
   viewSearch,
@@ -134,5 +135,20 @@ describe("the view", () => {
     expect(revisionSearch({ path: "a/b.ts" }, "r2")).toEqual({
       revision: "r2",
     });
+  });
+});
+
+describe("pathSearch", () => {
+  it("sets the path, drops the line and keeps the revision and the view", () => {
+    expect(
+      pathSearch(
+        { revision: "r3", path: "a.md", line: 4, view: "history" },
+        "b/c.rs",
+      ),
+    ).toEqual({ revision: "r3", path: "b/c.rs", view: "history" });
+  });
+
+  it("works on an empty search", () => {
+    expect(pathSearch({}, "a.md")).toEqual({ path: "a.md" });
   });
 });

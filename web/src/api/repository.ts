@@ -7,6 +7,7 @@ type Schemas = components["schemas"];
 
 export type Revision = Schemas["RevisionView"];
 export type TreeEntry = Schemas["TreeEntryView"];
+export type RevisionPath = Schemas["RevisionPathView"];
 export type FileView = Schemas["FileContentView"];
 export type RepositoryState = Schemas["RepositoryView"];
 export type SharedState = Schemas["SharedView"];
@@ -92,4 +93,17 @@ export async function getFile(
       params: { path: { slug, r: revision }, query: { path } },
     }),
   );
+}
+
+/** Every file and symlink path of a revision in path order, in one request. Rejects with `revision_not_found` for a revision the project does not have. */
+export async function getRevisionPaths(
+  slug: string,
+  revision: string,
+): Promise<RevisionPath[]> {
+  const { paths } = await unwrap(
+    api.GET("/api/v1/projects/{slug}/revisions/{r}/paths", {
+      params: { path: { slug, r: revision } },
+    }),
+  );
+  return paths;
 }

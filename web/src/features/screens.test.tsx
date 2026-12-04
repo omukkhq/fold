@@ -498,6 +498,7 @@ function renderRepository(
         path={path}
         line={line}
         view={view}
+        onOpenPath={() => undefined}
         onSelectRevision={setRevision}
         onSelectView={setView}
       />
@@ -1113,11 +1114,20 @@ describe("Repository header and Files view", () => {
   function renderRoute(href: string) {
     extraRoutes = {
       ...shellRoutes(["demo"]),
+      "GET /api/v1/projects/demo/revisions/r5/paths": {
+        body: {
+          paths: [
+            { path: "README.md", kind: "file" },
+            { path: "assets/logo.png", kind: "file" },
+            { path: "docs/latest", kind: "symlink" },
+          ],
+        },
+      },
       "GET /api/v1/projects/demo/workers": { body: workerList() },
       "GET /api/v1/projects/demo/events": () =>
         new Promise<StubReply>(() => undefined),
     };
-    stubRepository();
+    repositoryCalls = stubRepository();
     return renderAt(href);
   }
 
@@ -1144,6 +1154,51 @@ describe("Repository header and Files view", () => {
       path: "README.md",
       line: 1,
     });
+  });
+
+  it("opens a file picked in Go to file at the shown revision, sets path in the address and keeps the open folders", async () => {
+    // jsdom draws no layout, so it has no scrollIntoView.
+    Element.prototype.scrollIntoView = () => {};
+    const router = renderRoute(
+      "/p/demo/repository?revision=r5&path=README.md&line=1",
+    );
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "File README.md" });
+    await user.click(await screen.findByRole("button", { name: "assets" }));
+    await screen.findByRole("button", { name: /logo\.png/ });
+    const field = screen.getByRole("combobox", { name: "Go to file" });
+    await user.type(field, "latest");
+    await user.keyboard("{Enter}");
+    expect(
+      await screen.findByRole("region", { name: "File docs/latest" }),
+    ).toBeTruthy();
+    expect(router.state.location.search).toEqual({
+      revision: "r5",
+      path: "docs/latest",
+    });
+    expect(
+      screen
+        .getByRole("button", { name: "docs" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("button", { name: "assets" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      repositoryCalls.filter((c) => c.path.endsWith("/r5/paths")),
+    ).toHaveLength(1);
+    expect(
+      repositoryCalls.find(
+        (c) =>
+          c.path.endsWith("/r5/file") && c.search.get("path") === "docs/latest",
+      ),
+    ).toBeTruthy();
+    router.history.back();
+    expect(
+      await screen.findByRole("region", { name: "File README.md" }),
+    ).toBeTruthy();
   });
 
   it("opens History at a revision from its address, and a pick there stays in History", async () => {

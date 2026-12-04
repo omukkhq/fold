@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { RepositoryScreen } from "../features/repository/RepositoryScreen";
 import {
   parseRepositorySearch,
+  pathSearch,
   revisionSearch,
   viewOf,
   viewSearch,
@@ -18,14 +19,17 @@ function RepositoryRoute() {
   const { revision, path, line } = search;
   const navigate = Route.useNavigate();
   return (
-    // The key leaves out `view`, so a tab switch keeps the open file and the open folders.
+    // The key leaves out `view`, `path` and `line`: a tab switch or an open file keeps the open folders, and the screen follows `path` itself.
     <RepositoryScreen
-      key={`${revision ?? ""}:${path ?? ""}:${String(line ?? "")}`}
+      key={revision ?? ""}
       slug={slug}
       revision={revision}
       path={path}
       line={line}
       view={viewOf(search)}
+      onOpenPath={(file) => {
+        void navigate({ search: pathSearch(search, file) });
+      }}
       onSelectRevision={(id) => {
         void navigate({ search: revisionSearch(search, id) });
       }}

@@ -111,6 +111,9 @@ export const keys = {
     [slug, "revision-tree", revision, dir] as const,
   revisionFile: (slug: string, revision: string, path: string) =>
     [slug, "revision-file", revision, path] as const,
+  /** Outside the repository prefix, like the trees: a revision's path list never changes. */
+  revisionPaths: (slug: string, revision: string) =>
+    [slug, "revision-paths", revision] as const,
   git: (slug: string) => [slug, "git"] as const,
   stash: (slug: string) => [slug, "stash"] as const,
   /** Every task read of the project, under one prefix. */

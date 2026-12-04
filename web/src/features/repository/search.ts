@@ -44,6 +44,16 @@ export function revisionSearch(
     : { revision, view: search.view };
 }
 
+/** The search after a file is opened by its path: the revision and the view stay, and the line goes, because it named a line of the file that was open. */
+export function pathSearch(
+  search: RepositorySearch,
+  path: string,
+): RepositorySearch {
+  const rest: RepositorySearch = { ...search, path };
+  delete rest.line;
+  return rest;
+}
+
 /** Keeps `revision` only when it is exactly one revision id, `path` only when it is relative and normalised, `line` only as a positive whole number beside a path, and `view` only as `history`; any other value is ignored. */
 export function parseRepositorySearch(
   search: Record<string, unknown>,
