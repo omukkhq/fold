@@ -68,7 +68,7 @@ pub use fold_core::removal::{ClosedDecision, KeepReason, RemovalReason};
 pub use human_change::TouchedTask;
 pub use lifecycle::{
     Abandoned, ArchiveReason, CreatedWorkspace, WorkspaceDetails, WorkspaceRef, WorkspaceView,
-    archive_in_tx,
+    abandon_live_in_tx, archive_in_tx,
 };
 pub use reconcile::{Reconciled, Reconciliation};
 pub(crate) use repository::file_path;

@@ -2,6 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
 
+use fold_core::policy::UserWords;
 use fold_core::tasks::decisions::DecisionLine;
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask};
 use fold_core::{
@@ -54,6 +55,8 @@ pub const TAKEOVER_CLAIM: &str = "takeover_claim";
 pub const REPORT_TASK: &str = "report_task";
 pub const COMPLETE_TASK: &str = "complete_task";
 pub const SEND_BACK_TASK: &str = "send_back_task";
+pub const BACK_TO_TODO: &str = "back_to_todo";
+pub const REOPEN_TASK: &str = "reopen_task";
 pub const SET_HOLD: &str = "set_hold";
 pub const CLEAR_HOLD: &str = "clear_hold";
 pub const WATCH_TASKS: &str = "watch_tasks";
@@ -86,6 +89,16 @@ pub struct GetReadyTasksInput {
 pub struct TaskIdInput {
     /// The task, such as T-12.
     pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct UserCorrectionInput {
+    /// The task, such as T-12.
+    pub task: String,
+    /// The user's own instruction for this call, quoted as the user gave it, such as "T-12 is wrong, send it back to To-do": 1 to 2000 characters. The main agent needs it; fold stores it with the change.
+    #[serde(default)]
+    pub user_words: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -502,6 +515,16 @@ pub fn tools() -> Vec<Tool> {
             schema_for_type::<TaskNoteInput>(),
         ),
         Tool::new(
+            BACK_TO_TODO,
+            "Main agent only, and only when the user told you to: send claimed work back to To-do. fold stops the claim holder's task worker when it runs, closes the task's open proposal, abandons its workspace (fold records its unrecorded files in a final checkpoint before it removes the folder) and releases the claim, so the task returns to To-do (or Backlog while a prerequisite is open). It works while the project is paused. The result names the released worker, whether a worker was stopped, and the closed proposal and abandoned workspace, if any. Refusals: main_agent_required (any other agent), user_words_required (no words, or words that show no text), invalid_request (words over 2000 characters), task_not_found, task_closed (a Done or archived task), invalid_request with details.reason reported (a report of a no_proposal task waits for a lead check: complete_task or send_back_task first), not_claimed (nobody holds the task).",
+            schema_for_type::<UserCorrectionInput>(),
+        ),
+        Tool::new(
+            REOPEN_TASK,
+            "Main agent only, and only when the user told you to: reopen a Done human task that a person marked Done by mistake. Its completion is reversed, so it leaves Done and its dependents wait for it again; mark it Done again with complete_task. Refusals: main_agent_required (any other agent), user_words_required, invalid_request (words over 2000 characters), task_not_found, task_kind_mismatch (not a human task), task_not_done (the task is open), task_closed (an archived task, or details.reason done_parent: the task is a linked checklist child of a Done task; create a new task for the missing work).",
+            schema_for_type::<UserCorrectionInput>(),
+        ),
+        Tool::new(
             SET_HOLD,
             "Put a task on hold with the reason it waits for a person, or change the reason. Only a task in Backlog or Todo that no agent has started can be put on hold: a task with a claim, a workspace or an open proposal is refused with task_hold_denied. While it is set, no agent claims the task, no lead starts a task worker for it and get_ready_tasks leaves it out; the status does not change. Only a human, the main agent or the lead of the task's area puts a task on hold.",
             schema_for_type::<SetHoldInput>(),
@@ -723,6 +746,8 @@ async fn run(
         REPORT_TASK => report_task(server, actor, arguments).await?,
         COMPLETE_TASK => complete_task(server, actor, arguments).await?,
         SEND_BACK_TASK => send_back_task(server, actor, arguments).await?,
+        BACK_TO_TODO => back_to_todo(server, actor, arguments).await?,
+        REOPEN_TASK => reopen_task(server, actor, arguments).await?,
         SET_HOLD => set_hold(server, actor, arguments).await?,
         CLEAR_HOLD => clear_hold(server, actor, arguments).await?,
         WATCH_TASKS => watch_tasks(server, actor, arguments).await?,
@@ -1379,6 +1404,54 @@ async fn complete_task(
         .await
         .map_err(from_task)?;
     Ok(json!({"id": view.id, "status": view.status.as_str()}))
+}
+
+/// The user's words of a correction, parsed when given; the policy refuses the main agent without them.
+fn user_words(input: &UserCorrectionInput) -> Result<Option<UserWords>, FoldError> {
+    input
+        .user_words
+        .as_deref()
+        .map(UserWords::parse)
+        .transpose()
+}
+
+async fn back_to_todo(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: UserCorrectionInput = parse(arguments)?;
+    let task = id(&input.task)?;
+    let words = user_words(&input)?;
+    let sent = server
+        .agents
+        .back_to_todo(actor, task, words.as_ref())
+        .await
+        .map_err(from_agent)?;
+    Ok(json!({
+        "task": sent.task,
+        "status": sent.status.as_str(),
+        "released": sent.released.as_str(),
+        "stopped": sent.stopped,
+        "workspace": sent.workspace,
+        "proposal": sent.proposal,
+    }))
+}
+
+async fn reopen_task(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: UserCorrectionInput = parse(arguments)?;
+    let task = id(&input.task)?;
+    let words = user_words(&input)?;
+    let view = server
+        .tasks
+        .reopen_task(actor, task, words.as_ref())
+        .await
+        .map_err(from_task)?;
+    Ok(json!({"task": view.id, "status": view.status.as_str()}))
 }
 
 async fn set_hold(

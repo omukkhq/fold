@@ -26,6 +26,7 @@ use crate::services::tasks::assign_in_tx;
 use tokio::sync::OwnedMutexGuard;
 
 mod account;
+mod back_to_todo;
 mod fresh;
 mod handoff;
 mod limits;
@@ -37,6 +38,7 @@ mod resume_groups;
 mod streams;
 
 pub use account::ProjectAccount;
+pub use back_to_todo::SentBackToTodo;
 pub use limits::WorkerLimitsChanged;
 pub use pause::PauseState;
 #[cfg(feature = "dev-launcher")]

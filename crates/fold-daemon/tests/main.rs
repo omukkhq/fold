@@ -270,6 +270,7 @@ mod sse_stream;
 mod stall_after_review_fix;
 mod supervised_main;
 mod takeover;
+mod task_corrections;
 mod task_plan_drafts;
 mod task_read;
 mod task_views;

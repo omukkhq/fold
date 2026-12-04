@@ -59,8 +59,8 @@ pub use takeover::{
 pub use workers::{
     DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, Launcher, MCP_RETRY_TURN, PAUSE_TURN, PauseState,
     ProjectAccount, QueueEntry, QueuedWorkerStart, RESTART_TURN, RestartOutcome, ResumeGroups,
-    StartOutcome, StartWorker, StartedWorker, StopTimeouts, StreamFacts, Supervisor,
-    WorkerLimitsChanged, WorkerStreams, follow_queued_starts, new_session_id,
+    SentBackToTodo, StartOutcome, StartWorker, StartedWorker, StopTimeouts, StreamFacts,
+    Supervisor, WorkerLimitsChanged, WorkerStreams, follow_queued_starts, new_session_id,
 };
 #[cfg(feature = "dev-launcher")]
 pub use workers::{DEV_STUB_COMMAND, DEV_STUB_DIR};

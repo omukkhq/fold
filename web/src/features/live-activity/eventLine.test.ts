@@ -525,6 +525,15 @@ describe("eventLine", () => {
     );
   });
 
+  it("names the reopened task and never the user's words", () => {
+    const line = eventLine(
+      event("task.reopened", {
+        data: { user_words: "T-12 is not done, open it again" },
+      }),
+    );
+    expect(line.text).toBe("reopened T-12");
+  });
+
   it("falls back to a plain noun when an id is missing", () => {
     const bare = {
       task: null,

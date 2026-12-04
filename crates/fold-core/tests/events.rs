@@ -163,6 +163,7 @@ fn all_equals_the_plans_event_types() {
         "direct_change.queue_changed",
         "needs_you.changed",
         "checks.dir_cleaned",
+        "task.reopened",
     ]);
     assert_eq!(declared, expected);
 }
@@ -226,6 +227,8 @@ fn only_the_live_types_are_live() {
             &types::NEEDS_YOU_CHANGED
         ]
     );
+    assert!(!types::TASK_REOPENED.is_live());
+    assert!(NewEvent::new(types::TASK_REOPENED, EventActor::fold()).is_ok());
     assert!(matches!(
         NewEvent::new(types::CHECKS_OUTPUT, EventActor::fold()),
         Err(EventError::LiveNotStored)

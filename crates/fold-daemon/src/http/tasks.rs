@@ -42,6 +42,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(archive_task))
         .routes(routes!(complete_task))
         .routes(routes!(send_back_task))
+        .routes(routes!(back_to_todo))
+        .routes(routes!(reopen_task))
         .routes(routes!(set_hold, clear_hold))
         .routes(routes!(add_dependency))
         .routes(routes!(remove_dependency))
@@ -1634,6 +1636,72 @@ pub async fn send_back_task(
     let tasks = &project.0.tasks;
     tasks
         .send_back_task(&human.actor(), task, &body.note)
+        .await?;
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
+}
+
+/// Sends claimed work back to To-do: fold stops the claim holder's running task worker, closes the task's open proposal, abandons its workspace (fold records its unrecorded files in a final checkpoint before it removes the folder) and releases the claim, so the task returns to To-do, or to Backlog while a prerequisite is open. It works while the project is paused.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/tasks/{id}/back-to-todo",
+    operation_id = "back_to_todo",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The task id, such as T-12"),
+    ),
+    responses(
+        (status = 200, description = "The task, back in To-do or Backlog", body = TaskView),
+        (status = 400, description = "`invalid_request` with `details.reason` `reported` (a report waits for a lead check: complete or send back the task first), `invalid_id` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`task_not_found`, `not_claimed` (nobody holds the task) or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`task_closed`: the task is Done or archived", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn back_to_todo(
+    human: Human,
+    project: Project,
+    Path((_slug, task)): Path<(String, String)>,
+) -> Result<Json<TaskView>, ApiError> {
+    let task: TaskId = id(&task)?;
+    project
+        .0
+        .agents()
+        .back_to_todo(&human.actor(), task, None)
+        .await?;
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
+}
+
+/// Reopens a Done human task that a person marked Done by mistake: its completion is reversed, so it leaves Done and its dependents wait for it again. A linked checklist child of a Done task is refused, and nothing changes.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/tasks/{id}/reopen",
+    operation_id = "reopen_task",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The task id, such as T-12"),
+    ),
+    responses(
+        (status = 200, description = "The reopened task", body = TaskView),
+        (status = 400, description = "`invalid_id` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`task_not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`task_kind_mismatch` (not a human task), `task_not_done` (the task is open) or `task_closed` (archived, or `details.reason` `done_parent` with `details.parent`: a linked checklist child of a Done task)", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn reopen_task(
+    human: Human,
+    project: Project,
+    Path((_slug, task)): Path<(String, String)>,
+) -> Result<Json<TaskView>, ApiError> {
+    let task: TaskId = id(&task)?;
+    project
+        .0
+        .tasks
+        .reopen_task(&human.actor(), task, None)
         .await?;
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }

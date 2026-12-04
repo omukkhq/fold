@@ -192,6 +192,7 @@ define_event_types! {
     DIRECT_CHANGE_QUEUE_CHANGED = "direct_change.queue_changed",
     NEEDS_YOU_CHANGED = "needs_you.changed",
     CHECKS_DIR_CLEANED = "checks.dir_cleaned",
+    TASK_REOPENED = "task.reopened",
 }
 
 /// Types that record what the machinery does, not what the work needs: sessions, workers, claims, checkpoints, workspace upkeep and acknowledgements. They never concern an agent, even on one of its tasks.

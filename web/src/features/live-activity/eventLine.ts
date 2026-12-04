@@ -470,6 +470,10 @@ const SPECS: Record<EventType, Spec> = {
     icon: CircleCheck,
     text: (e) => `${taskOf(e)} is Done`,
   },
+  "task.reopened": {
+    icon: Undo2,
+    text: (e) => `reopened ${taskOf(e)}`,
+  },
   "task.status_changed": { icon: Undo2, text: statusText },
   "task.reported": {
     icon: ClipboardCheck,

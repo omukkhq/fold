@@ -163,6 +163,7 @@ fn status_of(code: &str) -> Option<StatusCode> {
         }
         codes::FILE_NOT_EDITABLE => Some(StatusCode::UNPROCESSABLE_ENTITY),
         codes::TASK_KIND_MISMATCH
+        | codes::TASK_NOT_DONE
         | codes::TASK_ALREADY_REPORTED
         | codes::TASK_NOT_REPORTED
         | codes::AGENT_APPROVAL_REQUIRED
@@ -346,6 +347,7 @@ mod tests {
             (codes::PROJECT_NOT_SHARED, StatusCode::FORBIDDEN),
             (codes::SHARED_COMMAND_REFUSED, StatusCode::FORBIDDEN),
             (codes::LINKED_HUMAN_REFUSED, StatusCode::FORBIDDEN),
+            (codes::TASK_NOT_DONE, StatusCode::CONFLICT),
             (codes::PROJECT_OWNED_BY_OTHER_USER, StatusCode::FORBIDDEN),
             (codes::NOTIFY_TARGET_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::NOTIFY_SEND_NOT_FOUND, StatusCode::NOT_FOUND),

@@ -32,6 +32,7 @@ mod plans;
 mod ready;
 mod recompute;
 mod removal;
+mod reopen;
 mod requests;
 mod views;
 mod waits;

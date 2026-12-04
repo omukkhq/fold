@@ -342,6 +342,8 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "report_task",
             "complete_task",
             "send_back_task",
+            "back_to_todo",
+            "reopen_task",
             "set_hold",
             "clear_hold",
             "watch_tasks",

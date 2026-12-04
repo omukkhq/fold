@@ -125,7 +125,7 @@ async fn revision_objects(store: &Store, paths: &ProjectPaths, problems: &mut Ve
     }
 }
 
-/// Done means a completion: an `integration` completion belongs to the task of a succeeded proposal integration, a succeeded proposal integration completes exactly one task, and a pull or a direct change completes none.
+/// Done means a completion that no reopen reversed: an `integration` completion belongs to the task of a succeeded proposal integration, a succeeded proposal integration completes exactly one task, and a pull or a direct change completes none.
 async fn completions(store: &Store, problems: &mut Vec<String>) {
     offenders(
         store,
@@ -143,7 +143,9 @@ async fn completions(store: &Store, problems: &mut Vec<String>) {
         problems,
         "a Done task without a completion",
         "SELECT 'T-' || number FROM tasks
-         WHERE status = 'done' AND id NOT IN (SELECT task_id FROM completions)",
+         WHERE status = 'done'
+           AND id NOT IN (SELECT c.task_id FROM completions c
+                          WHERE c.id NOT IN (SELECT completion_id FROM task_reopens))",
     )
     .await;
     offenders(
@@ -151,7 +153,8 @@ async fn completions(store: &Store, problems: &mut Vec<String>) {
         problems,
         "a completion of a task that is not Done",
         "SELECT 'T-' || t.number FROM completions c JOIN tasks t ON t.id = c.task_id
-         WHERE t.status <> 'done' AND t.archived_at IS NULL",
+         WHERE t.status <> 'done' AND t.archived_at IS NULL
+           AND c.id NOT IN (SELECT completion_id FROM task_reopens)",
     )
     .await;
     offenders(
@@ -326,7 +329,7 @@ async fn events(store: &Store, problems: &mut Vec<String>) {
 }
 
 /// The tables whose rows never change once written; a crash may only add whole rows to them.
-const APPEND_ONLY: [&str; 9] = [
+const APPEND_ONLY: [&str; 10] = [
     "events",
     "revisions",
     "changesets",
@@ -335,6 +338,7 @@ const APPEND_ONLY: [&str; 9] = [
     "review_comments",
     "integrations",
     "completions",
+    "task_reopens",
     "messages",
 ];
 
