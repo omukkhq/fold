@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT g.name AS \"agent!: String\", nm.number AS \"notice!: i64\",\n                  am.number AS \"ask!: i64\", pr.number AS \"proposal?: i64\"\n           FROM message_ask_notices n\n           JOIN messages nm ON nm.id = n.notice_id\n           JOIN messages am ON am.id = n.ask_id\n           JOIN message_recipients r ON r.message_id = n.notice_id\n           JOIN workers k ON k.id = r.worker_id\n           JOIN agents g ON g.id = k.agent_id\n           JOIN worker_processes p ON p.agent_id = g.id\n           LEFT JOIN proposals pr ON pr.id = am.proposal_id\n           WHERE p.state IN (?1, ?2) AND p.parked_by = g.id\n             AND r.delivered_at IS NULL AND r.acked_at IS NULL AND r.pushed_at IS NULL\n             AND r.forwarded_at IS NULL\n             AND NOT EXISTS (\n                 SELECT 1 FROM sessions s\n                 WHERE s.agent_id = g.id AND (s.ended_at IS NULL OR s.started_at > p.stopped_at)\n             )\n           ORDER BY nm.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "agent!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "notice!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "ask!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "proposal?: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "83e720d9d2f60065bcd6d129a4f9838a5b7dadaa242a4a28c7811d99d777ed00"
+}

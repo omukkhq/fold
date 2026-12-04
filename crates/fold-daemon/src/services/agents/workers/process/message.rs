@@ -45,7 +45,7 @@ impl Supervisor {
         }
     }
 
-    /// Resumes the worker of `agent` in its own session for one turn that names the messages it owes. A parked worker starts only for a message from the agent that parked it or from a person; the turn then names every message it owes. Whether the worker starts, waits or sends the messages on is [`message_start`]'s decision. A worker whose own resume is owed, such as requested changes to a task worker or a new version to a reviewer, waits for that resume, which moves its start, and answers once it stops again: a start for a message first would move the start too and leave the owed work untold. A task worker that is not coding starts beyond full worker limits and stops again once it has answered. When the worker cannot start, because a worker limit refuses it or the owed resume, because its session is gone or because its process ends before it runs, every message goes on to a lead; see [`forward_in_tx`].
+    /// Resumes the worker of `agent` in its own session for one turn that names the messages it owes. A parked worker starts only for a message from the agent that parked it or from a person, or for the review lead's message to a reviewer that fold's notice of an unanswered ask told it may ask (see [`Supervisor::review_lead_go`]); the turn then names every message it owes. Whether the worker starts, waits or sends the messages on is [`message_start`]'s decision. A worker whose own resume is owed, such as requested changes to a task worker or a new version to a reviewer, waits for that resume, which moves its start, and answers once it stops again: a start for a message first would move the start too and leave the owed work untold. A task worker that is not coding starts beyond full worker limits and stops again once it has answered. When the worker cannot start, because a worker limit refuses it or the owed resume, because its session is gone or because its process ends before it runs, every message goes on to a lead; see [`forward_in_tx`].
     async fn answer_messages(&self, agent: &AgentName) -> Result<(), AgentError> {
         if !self.start_ticket().await {
             return Ok(());
@@ -81,6 +81,7 @@ impl Supervisor {
         }
         if let Some(park) = &row.park
             && !owed.iter().any(|owed| is_go(&owed.sender, &park.by))
+            && !self.review_lead_go(&row, &owed).await?
         {
             return Ok(());
         }

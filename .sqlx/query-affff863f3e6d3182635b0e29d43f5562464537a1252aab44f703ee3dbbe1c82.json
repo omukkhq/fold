@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO message_ask_notices (ask_id, notice_id, created_at)\n         VALUES ((SELECT id FROM messages WHERE number = ?1),\n                 (SELECT id FROM messages WHERE number = ?2), ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "affff863f3e6d3182635b0e29d43f5562464537a1252aab44f703ee3dbbe1c82"
+}

@@ -34,6 +34,7 @@ INSERT INTO review_again_requests (version_id, requested_by_human, created_at) V
 INSERT INTO messages (id, number, thread_id, sender_kind, sender_worker_id, body, created_at, asks_human) VALUES (9, 9, 9, 'worker', 1, 'b', 0, 1);
 INSERT INTO message_recipients (message_id, human, addressed_as) VALUES (9, 'ana', 'human');
 INSERT INTO message_ask_closures (message_id, reason, closed_by, created_at) VALUES (9, 'dismissed', 'human:ana', 0);
+INSERT INTO message_ask_notices (ask_id, notice_id, created_at) VALUES (9, 1, 0);
 INSERT INTO messages (id, number, thread_id, sender_kind, sender_human, proposal_id, body, created_at) VALUES (10, 10, 10, 'human', 'ana', 1, 'why', 0);
 INSERT INTO message_line_refs (message_id, version_id, path, side, start_line, end_line, excerpt, excerpt_cut) VALUES (10, 1, 'a.rs', 'new', 1, 2, 'a', 0);
 INSERT INTO messages (id, number, thread_id, sender_kind, sender_worker_id, body, created_at) VALUES (11, 11, 11, 'worker', 1, 'two questions', 0);
@@ -55,7 +56,7 @@ INSERT INTO task_plans (id, name, author_human, summary, approval, approved_at, 
 INSERT INTO task_plan_tasks (plan_id, task_number, key, created_at) VALUES (1, 2, 'two', 0);
 ";
 
-const APPEND_ONLY: [&str; 30] = [
+const APPEND_ONLY: [&str; 31] = [
     "completions",
     "revisions",
     "changesets",
@@ -75,6 +76,7 @@ const APPEND_ONLY: [&str; 30] = [
     "message_choices",
     "review_again_requests",
     "message_ask_closures",
+    "message_ask_notices",
     "message_line_refs",
     "worker_turns",
     "request_code_refs",
@@ -160,6 +162,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "labels",
         "message_answers",
         "message_ask_closures",
+        "message_ask_notices",
         "message_choices",
         "message_line_refs",
         "message_question_choices",

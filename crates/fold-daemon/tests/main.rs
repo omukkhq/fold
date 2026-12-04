@@ -94,6 +94,7 @@ mod acceptance_80_setup_preflight;
 mod acceptance_81_draft_plan_publish;
 mod acceptance_82_project_reset;
 mod acceptance_83_a_check_shows_its_output_and_keeps_its_whole_log;
+mod acceptance_84_a_reviewer_asks_the_review_lead_after_30_minutes_without_an_answer;
 mod acceptance_8_restart_recovery;
 mod acceptance_9_offline;
 mod accounts;
@@ -101,6 +102,9 @@ mod accounts;
 mod accounts_failpoints;
 mod adoption;
 mod area_profiles;
+mod ask_notices;
+#[cfg(feature = "failpoints")]
+mod ask_notices_failpoints;
 mod attention_question;
 mod auto_checkpoints;
 mod auto_integrate;

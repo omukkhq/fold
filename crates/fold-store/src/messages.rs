@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 use fold_core::reviews::Side;
 use fold_core::{
     AddressedAs, AgentName, Choice, Directory, DirectoryAgent, DirectoryArea, EventActor,
-    HumanName, MessageId, ProposalId, Recipient, RequestId, Sender, SetQuestion, Tag, Target,
-    TaskId, Timestamp, WorkerName,
+    HumanName, MessageId, ProposalId, Recipient, RequestId, Role, Sender, SetQuestion, Tag, Target,
+    TaskId, Timestamp, WorkerName, WorkerState,
 };
 use sqlx::{SqliteConnection, SqliteExecutor};
 
@@ -1123,6 +1123,157 @@ pub async fn close_ask(
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// An open ask of a reviewer to the humans that waits for fold's notice of no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnansweredAsk {
+    pub id: MessageId,
+    pub thread: MessageId,
+    pub task: Option<TaskId>,
+    pub proposal: Option<ProposalId>,
+    pub sender: WorkerName,
+}
+
+/// The open asks to the humans, by the rule of the `open_human_questions` view, sent before `sent_before` by a reviewer whose process runs or is parked, with no notice yet, in number order. A worker's `AskUserQuestion` message is left out, because its worker waits inside the call for the human's reply.
+pub async fn unanswered_reviewer_asks(
+    conn: &mut SqliteConnection,
+    sent_before: Timestamp,
+) -> Result<Vec<UnansweredAsk>, StoreError> {
+    let before = sent_before.as_millis();
+    let reviewer = Role::Reviewer.as_str();
+    let (stopped, failed) = (WorkerState::Stopped.as_str(), WorkerState::Failed.as_str());
+    let rows = sqlx::query!(
+        r#"SELECT q.number AS "number!: i64", q.thread_id AS "thread!: i64",
+                  t.number AS "task?: i64", pr.number AS "proposal?: i64",
+                  w.name AS "worker!: String"
+           FROM open_human_questions q
+           JOIN messages m ON m.id = q.id
+           JOIN workers w ON w.id = m.sender_worker_id
+           JOIN worker_processes p ON p.agent_id = w.agent_id
+           LEFT JOIN tasks t ON t.id = q.task_id
+           LEFT JOIN proposals pr ON pr.id = m.proposal_id
+           WHERE m.created_at < ?1 AND p.role = ?2
+             AND (p.state NOT IN (?3, ?4) OR p.parked_at IS NOT NULL)
+             AND NOT EXISTS (SELECT 1 FROM worker_question_messages x WHERE x.message_id = q.id)
+             AND NOT EXISTS (SELECT 1 FROM message_ask_notices n WHERE n.ask_id = q.id)
+           ORDER BY q.number"#,
+        before,
+        reviewer,
+        stopped,
+        failed
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(UnansweredAsk {
+                id: message_id(row.number, "messages.number")?,
+                thread: message_id(row.thread, "messages.thread_id")?,
+                task: row.task.map(task_id).transpose()?,
+                proposal: row.proposal.map(proposal_id).transpose()?,
+                sender: WorkerName::parse(&row.worker)
+                    .map_err(|_| StoreError::Corrupt("workers.name"))?,
+            })
+        })
+        .collect()
+}
+
+/// Records that fold's message `notice` told the asking reviewer that `ask` has no answer; `false` when the ask has a notice already, so each ask gets one ever.
+pub async fn record_ask_notice(
+    tx: &mut WriteTx,
+    ask: MessageId,
+    notice: MessageId,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
+    let (ask, notice, now) = (ask.to_db(), notice.to_db(), now.as_millis());
+    let done = sqlx::query!(
+        "INSERT OR IGNORE INTO message_ask_notices (ask_id, notice_id, created_at)
+         VALUES ((SELECT id FROM messages WHERE number = ?1),
+                 (SELECT id FROM messages WHERE number = ?2), ?3)",
+        ask,
+        notice,
+        now
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// The open asks of `agent` to the humans, by the rule of the `open_human_questions` view, that fold's notice of no answer told it of, in number order.
+pub async fn noticed_open_asks(
+    conn: &mut SqliteConnection,
+    agent: &AgentName,
+) -> Result<Vec<MessageId>, StoreError> {
+    let agent = agent.as_str();
+    let numbers = sqlx::query_scalar!(
+        r#"SELECT q.number AS "number!: i64"
+           FROM open_human_questions q
+           JOIN message_ask_notices n ON n.ask_id = q.id
+           JOIN messages m ON m.id = q.id
+           JOIN workers w ON w.id = m.sender_worker_id
+           JOIN agents g ON g.id = w.agent_id
+           WHERE g.name = ?
+           ORDER BY q.number"#,
+        agent
+    )
+    .fetch_all(conn)
+    .await?;
+    numbers
+        .into_iter()
+        .map(|number| message_id(number, "messages.number"))
+        .collect()
+}
+
+/// fold's notice of an unanswered ask that waits for its parked reviewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwedAskNotice {
+    pub agent: AgentName,
+    pub notice: MessageId,
+    pub ask: MessageId,
+    pub proposal: Option<ProposalId>,
+}
+
+/// The notices of unanswered asks whose reviewer parked itself and ended, with no delivery, push, acknowledgement or forward on the notice and no session of the agent since the stop, in notice order. Each one is owed a resume of its reviewer; a park that another agent made waits for that agent's go.
+pub async fn ask_notices_owed_to_parked(
+    executor: impl SqliteExecutor<'_>,
+) -> Result<Vec<OwedAskNotice>, StoreError> {
+    let (stopped, failed) = (WorkerState::Stopped.as_str(), WorkerState::Failed.as_str());
+    let rows = sqlx::query!(
+        r#"SELECT DISTINCT g.name AS "agent!: String", nm.number AS "notice!: i64",
+                  am.number AS "ask!: i64", pr.number AS "proposal?: i64"
+           FROM message_ask_notices n
+           JOIN messages nm ON nm.id = n.notice_id
+           JOIN messages am ON am.id = n.ask_id
+           JOIN message_recipients r ON r.message_id = n.notice_id
+           JOIN workers k ON k.id = r.worker_id
+           JOIN agents g ON g.id = k.agent_id
+           JOIN worker_processes p ON p.agent_id = g.id
+           LEFT JOIN proposals pr ON pr.id = am.proposal_id
+           WHERE p.state IN (?1, ?2) AND p.parked_by = g.id
+             AND r.delivered_at IS NULL AND r.acked_at IS NULL AND r.pushed_at IS NULL
+             AND r.forwarded_at IS NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM sessions s
+                 WHERE s.agent_id = g.id AND (s.ended_at IS NULL OR s.started_at > p.stopped_at)
+             )
+           ORDER BY nm.number"#,
+        stopped,
+        failed
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(OwedAskNotice {
+                agent: AgentName::parse(&row.agent)
+                    .map_err(|_| StoreError::Corrupt("agents.name"))?,
+                notice: message_id(row.notice, "messages.number")?,
+                ask: message_id(row.ask, "messages.number")?,
+                proposal: row.proposal.map(proposal_id).transpose()?,
+            })
+        })
+        .collect()
 }
 
 fn id_list(ids: &[i64]) -> Result<String, StoreError> {

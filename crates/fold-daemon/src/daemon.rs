@@ -327,6 +327,8 @@ impl Daemon {
             jobs::REQUEST_ESCALATION_TICK,
             stopped.clone(),
         );
+        let ask_notices =
+            jobs::spawn_ask_notices(state.clone(), jobs::ASK_NOTICE_TICK, stopped.clone());
         let http = tokio::spawn(serve_http(listener, http::router(state.clone()), stopped));
         state
             .projects
@@ -351,6 +353,7 @@ impl Daemon {
             notify,
             plan_deadlines,
             request_escalations,
+            ask_notices,
             stop,
             _lock: lock,
         })
@@ -393,6 +396,7 @@ pub struct RunningDaemon {
     notify: Job,
     plan_deadlines: Job,
     request_escalations: Job,
+    ask_notices: Job,
     stop: watch::Sender<bool>,
     /// The advisory lock lives as long as this file is open.
     _lock: File,
@@ -430,6 +434,7 @@ impl RunningDaemon {
             self.notify.stopped(DRAIN_TIMEOUT),
             self.plan_deadlines.stopped(DRAIN_TIMEOUT),
             self.request_escalations.stopped(DRAIN_TIMEOUT),
+            self.ask_notices.stopped(DRAIN_TIMEOUT),
         );
         let handles = self.state.projects.handles();
         // The projects end their workers at the same time, so the stop that systemd and `fld restart` wait for does not grow with the number of projects.

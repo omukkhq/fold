@@ -72,6 +72,7 @@ impl Supervisor {
             Box::pin(self.clone().resume_owed_reviewers(None)),
             Box::pin(self.clone().give_owed_conflicts()),
             Box::pin(self.clone().resume_owed_messages()),
+            Box::pin(self.clone().resume_owed_ask_notices()),
             Box::pin(self.clone().catch_up_main()),
         ])
         .await;
@@ -222,6 +223,7 @@ impl Supervisor {
         tokio::spawn(self.clone().resume_owed_reviewers(None));
         tokio::spawn(self.clone().give_owed_conflicts());
         tokio::spawn(self.clone().resume_owed_messages());
+        tokio::spawn(self.clone().resume_owed_ask_notices());
         tokio::spawn(self.clone().catch_up_main());
         self.owed_turns_changed(Vec::new());
         Ok(())

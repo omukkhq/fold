@@ -500,7 +500,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Does from the stored state what the events the watcher missed would have done: answers each `ask` question whose messages all have their replies, stops each short-lived worker whose work is done, tells each running task worker about changes requested of it, and serves the resumes, send-backs, failed proposal checks and reviews of new versions the limits held back.
+    /// Does from the stored state what the events the watcher missed would have done: answers each `ask` question whose messages all have their replies, stops each short-lived worker whose work is done, tells each running task worker about changes requested of it, and serves the resumes, send-backs, failed proposal checks, reviews of new versions and notices of unanswered asks the limits held back.
     async fn recover(self) {
         self.answer_open_asks().await;
         self.stop_done_workers().await;
@@ -511,6 +511,7 @@ impl Supervisor {
         self.clone().resume_owed_reviewers(None).await;
         self.clone().give_owed_conflicts().await;
         self.clone().resume_owed_messages().await;
+        self.clone().resume_owed_ask_notices().await;
         self.resume_pending().await;
     }
 }
@@ -629,6 +630,15 @@ pub(super) async fn watch_done(
             || event.event_type == types::WORKER_FAILED
         {
             tokio::spawn(supervisor.clone().resume_owed_messages());
+        }
+        // fold's notice of an unanswered ask starts the reviewer that parked itself to wait for a person, also once a place under the limits frees.
+        if (event.event_type == types::MESSAGE_SENT
+            && event.actor.as_str() == fold_core::EventActor::FOLD)
+            || event.event_type == types::WORKER_STOPPED
+            || event.event_type == types::WORKER_FAILED
+            || event.event_type == types::WORKERS_LIMITS_CHANGED
+        {
+            tokio::spawn(supervisor.clone().resume_owed_ask_notices());
         }
         // A freed worker slot or a raised limit can serve a resume that the limits refused earlier.
         if event.event_type == types::WORKER_STOPPED

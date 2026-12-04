@@ -62,6 +62,11 @@ pub const PLAN_DEADLINE_TICK: Duration = Duration::from_secs(30);
 /// How often the request job looks for area requests that nobody claimed within `request_escalate_minutes`, which bounds how late the other leads hear of one.
 pub const REQUEST_ESCALATION_TICK: Duration = Duration::from_secs(30);
 
+/// How often the ask job looks for reviewers' asks to the humans that had no answer within [`ASK_NOTICE_WAIT`], which bounds how late a reviewer hears that it may ask the review lead.
+///
+/// [`ASK_NOTICE_WAIT`]: crate::services::messages::ASK_NOTICE_WAIT
+pub const ASK_NOTICE_TICK: Duration = Duration::from_secs(30);
+
 /// How many workspaces [`reconcile_workspaces`] scans at once.
 pub const RECONCILE_PARALLEL: usize = 4;
 
@@ -396,6 +401,54 @@ async fn request_escalations(
         progress.send_modify(|seen| {
             seen.checks += 1;
             seen.cycles += u64::from(escalated > 0);
+        });
+    }
+}
+
+/// Starts the ask job: every `tick` it tells, through [`MessageService::notice_unanswered_asks`], each reviewer of each open project whose ask to the humans had no human answer within [`ASK_NOTICE_WAIT`] by the project's clock, so the reviewer may ask the review lead. A cycle is a tick that sent at least one notice. It stops when `stop` changes.
+///
+/// [`MessageService::notice_unanswered_asks`]: crate::services::messages::MessageService::notice_unanswered_asks
+/// [`ASK_NOTICE_WAIT`]: crate::services::messages::ASK_NOTICE_WAIT
+pub fn spawn_ask_notices(state: AppState, tick: Duration, stop: watch::Receiver<bool>) -> Job {
+    let (progress, watcher) = watch::channel(JobProgress::default());
+    let task = tokio::spawn(ask_notices(state, tick, stop, progress));
+    Job {
+        task,
+        progress: watcher,
+    }
+}
+
+async fn ask_notices(
+    state: AppState,
+    tick: Duration,
+    mut stop: watch::Receiver<bool>,
+    progress: watch::Sender<JobProgress>,
+) {
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = ticks.tick() => {}
+        }
+        let mut sent = 0;
+        for handle in state.projects.handles() {
+            match handle
+                .messages(&state.registry)
+                .notice_unanswered_asks()
+                .await
+            {
+                Ok(count) => sent += count,
+                Err(error) => tracing::warn!(
+                    project = %handle.slug,
+                    code = error.log_code(),
+                    "the unanswered asks were not checked; the next tick tries again"
+                ),
+            }
+        }
+        progress.send_modify(|seen| {
+            seen.checks += 1;
+            seen.cycles += u64::from(sent > 0);
         });
     }
 }

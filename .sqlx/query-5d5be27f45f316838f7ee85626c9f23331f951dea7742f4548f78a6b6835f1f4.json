@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT q.number AS \"number!: i64\", q.thread_id AS \"thread!: i64\",\n                  t.number AS \"task?: i64\", pr.number AS \"proposal?: i64\",\n                  w.name AS \"worker!: String\"\n           FROM open_human_questions q\n           JOIN messages m ON m.id = q.id\n           JOIN workers w ON w.id = m.sender_worker_id\n           JOIN worker_processes p ON p.agent_id = w.agent_id\n           LEFT JOIN tasks t ON t.id = q.task_id\n           LEFT JOIN proposals pr ON pr.id = m.proposal_id\n           WHERE m.created_at < ?1 AND p.role = ?2\n             AND (p.state NOT IN (?3, ?4) OR p.parked_at IS NOT NULL)\n             AND NOT EXISTS (SELECT 1 FROM worker_question_messages x WHERE x.message_id = q.id)\n             AND NOT EXISTS (SELECT 1 FROM message_ask_notices n WHERE n.ask_id = q.id)\n           ORDER BY q.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "thread!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "thread_id"
+          }
+        }
+      },
+      {
+        "name": "task?: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "proposal?: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "worker!: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workers",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "5d5be27f45f316838f7ee85626c9f23331f951dea7742f4548f78a6b6835f1f4"
+}
