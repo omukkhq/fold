@@ -880,6 +880,48 @@ mod tests {
     }
 
     #[test]
+    fn workers_read_with_tools_run_one_shell_command_and_keep_the_intent_limits() {
+        use crate::reviews::{
+            MAX_ENTRY_CHARS, MAX_PART_CHARS, MAX_REASON_CHARS, MAX_SUMMARY_CHARS,
+        };
+        for role in [
+            Role::TaskWorker,
+            Role::AreaLead,
+            Role::Reviewer,
+            Role::ReviewLead,
+        ] {
+            let prompt = role.prompt();
+            for wanted in [
+                "Read and search project files with the Read, Grep and Glob tools by absolute path in your workspace; a session without Grep or Glob runs one `grep` or `find` as below.",
+                "as `cd '<absolute path of your workspace>' && <one command>`; never chain more commands with `&&`, `;` or `|`.",
+                "opens a file for every word of an unquoted redirect target",
+            ] {
+                assert!(prompt.contains(wanted), "{role}: {wanted}");
+            }
+            assert!(!prompt.contains("&& <command>`"), "{role}");
+        }
+        let limits = format!(
+            "The summary has at most {MAX_SUMMARY_CHARS} characters, each part's `does` {MAX_PART_CHARS}, and each entry of contracts, decisions and not_changed is one line of at most {MAX_ENTRY_CHARS}."
+        );
+        for role in [Role::TaskWorker, Role::Reviewer] {
+            assert!(role.prompt().contains(&limits), "{role}");
+        }
+        assert!(Role::Reviewer.prompt().contains(&format!(
+            "its reason (one line of at most {MAX_REASON_CHARS} characters)"
+        )));
+        assert!(Role::TaskWorker.prompt().contains(
+            "update that document in the same proposal; never ask the main agent for a docs change your task can carry."
+        ));
+        let lead = Role::AreaLead.prompt();
+        for wanted in [
+            "put that update into the task that carries the decision, so its worker changes the document in the same proposal",
+            "Before `start_worker`, check that each route, field, type or command a task uses from another area is on main or comes from a prerequisite of the task. If not, call `add_dependency` and tell that area's lead",
+        ] {
+            assert!(lead.contains(wanted), "{wanted}");
+        }
+    }
+
+    #[test]
     fn the_main_prompt_acts_only_on_the_users_own_words() {
         let main = main_prompt();
         for wanted in [
