@@ -23,7 +23,9 @@ pub use handoff::{
     default_handoff_percent, handoff_due, handoff_overdue, handoff_reask_due, refresh_turn,
 };
 pub use message_start::{BoundTask, MessageStart, MessageStartFacts, message_start};
-pub use owed::{OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead, waits_for_place};
+pub use owed::{
+    OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead, owed_resume_hint, waits_for_place,
+};
 pub use profile::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, FieldChange, MAX_AREA_INSTRUCTIONS_CHARS,
     MAX_DENY_RULE_CHARS, area_prompt, check_deny_rules, merged_deny_rules,

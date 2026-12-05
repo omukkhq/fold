@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use fold_core::events::types;
-use fold_core::roles::OWED_RESUME_WAITS;
+use fold_core::roles::{OWED_RESUME_WAITS, owed_resume_hint};
 use fold_core::start_queue::{QueuedStart, queue_order};
 use fold_core::tasks::dag::Dag;
 use fold_core::{
@@ -160,15 +160,7 @@ pub(super) fn with_limit_hint(error: AgentError, call: RefusedCall) -> AgentErro
     let owed = detail("reason") == Some(OWED_RESUME_WAITS);
     let zero = zero_limit(&refusal);
     let hint = match (owed, detail("agent"), detail("role"), refusal.hint()) {
-        (true, _, Some(role), _) if zero => {
-            format!(
-                "ask the main agent or a human to raise the {role} limit with set_worker_limits"
-            )
-        }
-        (true, Some(agent), Some(role), _) => format!(
-            "fold resumes @{agent} first: {}, then end the turn; or ask the main agent or a human to raise the {role} limit with set_worker_limits",
-            call.queued_step()
-        ),
+        (true, Some(agent), Some(role), _) => owed_resume_hint(agent, role, &call.queued_step()),
         (false, _, _, Some(hint)) if !zero => format!("{hint}; or {}", call.queued_step()),
         _ => return AgentError::Fold(refusal),
     };
@@ -1064,12 +1056,6 @@ mod tests {
         ];
         for call in calls {
             assert_eq!(hint_of(full(0), call).as_deref(), Some("wait"));
-            assert_eq!(
-                hint_of(owed(0), call).as_deref(),
-                Some(
-                    "ask the main agent or a human to raise the reviewer limit with set_worker_limits"
-                )
-            );
         }
         let area = FoldError::new(codes::WORKER_LIMIT_REACHED, "none")
             .with_details([("max_per_area", json!(0))])

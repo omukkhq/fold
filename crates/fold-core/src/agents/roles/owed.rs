@@ -58,7 +58,14 @@ pub fn owed_ahead<'a>(
     ahead
 }
 
-/// Refuses a start of a worker of `role` that would take a place an owed resume of the role waits for, so fold serves its owed resumes, in the order they became owed, before any other start. `running` and `in_area` are those of [`check_limits`], `owed` the owed resumes of `role`, and `starting` the worker that starts again, `None` for a new agent. The refusal is `worker_limit_reached` with the reason [`OWED_RESUME_WAITS`]; its hint names `tool`, the call to make again with `queue: true`. A start that a limit of 0 applies to is never refused here, because no place frees under that limit: [`check_limits`] refuses it. A person's own start never comes here.
+/// The hint of an [`OWED_RESUME_WAITS`] refusal, which sends the caller to `queued_step`, the call that waits for a place. It is public because only the daemon's start knows whether the caller passed `queue` or review scopes, which decide that call.
+pub fn owed_resume_hint(agent: &str, role: &str, queued_step: &str) -> String {
+    format!(
+        "fold resumes @{agent} first: {queued_step}, then end the turn; or ask the main agent or a human to raise the {role} limit with set_worker_limits"
+    )
+}
+
+/// Refuses a start of a worker of `role` that would take a place an owed resume of the role waits for, so fold serves its owed resumes, in the order they became owed, before any other start. `running` and `in_area` are those of [`check_limits`], `owed` the owed resumes of `role`, and `starting` the worker that starts again, `None` for a new agent. The refusal is `worker_limit_reached` with the reason [`OWED_RESUME_WAITS`]; its hint is [`owed_resume_hint`] with the step to make the call `tool` again with `queue: true`. A start that a limit of 0 applies to is never refused here, because no place frees under that limit: [`check_limits`] refuses it. A person's own start never comes here.
 pub fn check_owed_first(
     limits: WorkerLimits,
     role: Role,
@@ -108,11 +115,15 @@ pub fn check_owed_first(
     }
     Err(FoldError::new(
         codes::WORKER_LIMIT_REACHED,
-        format!("fold owes @{agent} a resume for {work}, so the next free {role} place goes to it first"),
+        format!(
+            "fold owes @{agent} a resume for {work}, so the next free {role} place goes to it first"
+        ),
     )
     .with_details(details)
-    .with_hint(format!(
-        "fold resumes @{agent} first: call {tool} again with queue: true, and fold runs it when a place frees, then end the turn; or ask the main agent or a human to raise the {role} limit with set_worker_limits"
+    .with_hint(owed_resume_hint(
+        agent.as_str(),
+        role.as_str(),
+        &format!("call {tool} again with queue: true, and fold runs it when a place frees"),
     )))
 }
 
@@ -225,6 +236,30 @@ mod tests {
             full.unwrap_err().details().unwrap()["reason"],
             OWED_RESUME_WAITS,
             "a full role names the owed resume too"
+        );
+    }
+
+    #[test]
+    fn the_owed_hint_frames_a_queue_step_and_the_owed_check_uses_it() {
+        assert_eq!(
+            owed_resume_hint("b-worker", "reviewer", "call it later"),
+            "fold resumes @b-worker first: call it later, then end the turn; or ask the main agent or a human to raise the reviewer limit with set_worker_limits"
+        );
+        let refused = check_owed_first(
+            LIMITS,
+            Role::TaskWorker,
+            1,
+            None,
+            &[owed_to("b-worker", 10)],
+            None,
+            "restart_worker",
+        )
+        .unwrap_err();
+        let step =
+            "call restart_worker again with queue: true, and fold runs it when a place frees";
+        assert_eq!(
+            refused.hint(),
+            Some(owed_resume_hint("b-worker", "task_worker", step).as_str())
         );
     }
 
