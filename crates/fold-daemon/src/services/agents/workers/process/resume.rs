@@ -561,18 +561,14 @@ impl Supervisor {
         }
     }
 
-    /// Resumes the stopped reviewer whose pending fix of `version` fold dropped for a refusal, with the notice as its turn; the message from fold alone starts no worker. The reviewer is the owner of the review checkout `checkout` that held the fix. A running reviewer has the message already, and a reviewer that another agent parked waits for that agent's go, whose turn names the message. A drop for a new version needs none of this: the new version resumes the reviewer through its owed review.
+    /// Resumes the stopped reviewer that holds the review claim of `proposal` when fold dropped its pending fix of `version` for a refusal, with the notice as its turn; the message from fold alone starts no worker. The holder got the notice, and need not be the reviewer that sent the fix; without a holder nobody is resumed. A running reviewer has the message already, and a reviewer that another agent parked waits for that agent's go, whose turn names the message. A drop for a new version needs none of this: the new version resumes the claim holder through its owed review.
     pub(super) async fn resume_for_dropped_fix(
         self,
         proposal: ProposalId,
         version: u32,
-        checkout: WorkspaceId,
         reason: String,
     ) {
-        if let Err(error) = self
-            .resume_fix_reviewer(proposal, version, checkout, &reason)
-            .await
-        {
+        if let Err(error) = self.resume_fix_reviewer(proposal, version, &reason).await {
             tracing::warn!(%proposal, code = crate::services::agents::code_of(&error), "could not resume a reviewer for its dropped review fix");
         }
     }
@@ -581,12 +577,12 @@ impl Supervisor {
         &self,
         proposal: ProposalId,
         version: u32,
-        checkout: WorkspaceId,
         reason: &str,
     ) -> Result<(), AgentError> {
         if !self.start_ticket().await {
             return Ok(());
         }
+        // The claim is read under the lock, as for an owed review, so the resume serves the reviewer that holds it now.
         let resuming = self.inner.resuming.lock().await;
         let mut conn = self
             .inner
@@ -595,13 +591,10 @@ impl Supervisor {
             .acquire()
             .await
             .map_err(StoreError::from)?;
-        let Some(owner) = workspaces::get_workspace(&mut *conn, checkout)
-            .await?
-            .and_then(|row| row.worker)
-        else {
+        let Some(holder) = reviews::unreleased_review_claim(&mut *conn, proposal).await? else {
             return Ok(());
         };
-        let agent = owner.agent();
+        let agent = holder.worker.agent();
         let Some(worker) = agents::find_worker_process(&mut conn, &agent).await? else {
             return Ok(());
         };

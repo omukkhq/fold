@@ -618,9 +618,9 @@ pub(super) async fn watch_done(
         {
             tokio::spawn(supervisor.clone().resume_owed_reviewers(Some(proposal)));
         }
-        // fold's message of a fix it dropped for a refusal starts no worker, so the reviewer that waits stopped hears of it here; a drop for a new version, of the author or of a human's edit, resumes the reviewer through its owed review above.
+        // fold's message of a fix it dropped for a refusal starts no worker, so the review claim holder that waits stopped hears of it here; a drop for a new version, of the author or of a human's edit, resumes the reviewer through its owed review above.
         if event.event_type == types::PROPOSAL_REVIEW_FIX_DROPPED
-            && let (Some(proposal), Some(checkout)) = (event.proposal, event.workspace)
+            && let Some(proposal) = event.proposal
             && let Some(version) = event
                 .data
                 .get("version")
@@ -635,7 +635,6 @@ pub(super) async fn watch_done(
             tokio::spawn(supervisor.clone().resume_for_dropped_fix(
                 proposal,
                 version,
-                checkout,
                 reason.to_owned(),
             ));
         }

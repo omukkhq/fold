@@ -20,7 +20,8 @@ use crate::common::roles::{give_review_claim, give_role};
 use crate::proposal_tools_support::{Fixture, t};
 use crate::worker_resume::{
     MAIN, REVIEWER, TASK_WORKER, post_next_version, proposed_by_a_task_worker, request_changes,
-    reviewed_by_a_started_reviewer, task_worker_for, until_runs, until_state, worker,
+    review_claim_holder, reviewed_by_a_started_reviewer, task_worker_for, until_runs, until_state,
+    worker,
 };
 use crate::workers_support::FakeClaude;
 
@@ -543,7 +544,12 @@ async fn record_newer_work(harness: &Harness, work: &Work) {
 
 /// The second run of the reviewer, which resumed its own session, and the text of its first turn.
 async fn the_resumed_reviewer(fake: &FakeClaude, stopped: &WorkerProcessRow) -> String {
-    let runs = until_runs(fake, REVIEWER, 2).await;
+    the_resumed(fake, REVIEWER, stopped).await
+}
+
+/// The second run of the reviewer `agent`, which resumed its own session, and the text of its first turn.
+async fn the_resumed(fake: &FakeClaude, agent: &str, stopped: &WorkerProcessRow) -> String {
+    let runs = until_runs(fake, agent, 2).await;
     assert_eq!(runs[1].flag("--resume"), Some(stopped.session_id.as_str()));
     runs[1].stdin.join("\n")
 }
@@ -649,6 +655,113 @@ async fn a_fix_dropped_for_a_new_version_resumes_a_reviewer_that_parked_itself()
     );
 }
 
+/// The second reviewer that the review lead starts for `P-1` once the first one stopped, so the review claim moves to it.
+const SECOND: &str = "reviewer-2";
+
+/// [`a_stopped_reviewer_with_a_pending_fix`], then the review lead starts [`SECOND`] for `P-1`, which takes the claim over; its own fix meets `fix_pending`, and the review lead stops it with the claim.
+async fn a_second_reviewer_stopped_after_fix_pending(
+    fake: &FakeClaude,
+) -> (Harness, WorkerProcessRow) {
+    let (mut harness, _work, _first) = a_stopped_reviewer_with_a_pending_fix(fake).await;
+    let started = harness
+        .call(
+            "review-lead",
+            "start_worker",
+            json!({"role": "reviewer", "proposals": ["P-1"]}),
+        )
+        .await;
+    assert_eq!(started["worker"]["name"], SECOND, "{started}");
+    until_state(&harness, SECOND, WorkerState::Idle).await;
+    harness.connect(SECOND).await;
+    assert_eq!(review_claim_holder(&harness).await, SECOND);
+    let checkout = harness
+        .call(SECOND, "create_review_checkout", json!({"id": "P-1"}))
+        .await;
+    let dir = Path::new(harness.root()).join(checkout["path"].as_str().unwrap());
+    std::fs::write(dir.join("page.html"), "<h1>the page</h1>\n").unwrap();
+    let busy = harness
+        .refused(
+            SECOND,
+            "submit_review_fix",
+            json!({
+                "intent": "Make the change the task asks for.",
+                "id": "P-1",
+                "version": 1,
+                "fixes": [{"path": "page.html", "reason": "the page had no heading"}],
+                "checks": "none",
+            }),
+        )
+        .await;
+    assert_eq!(busy["code"], codes::WORKER_BUSY, "{busy}");
+    assert_eq!(busy["details"]["reason"], "fix_pending", "{busy}");
+    harness
+        .call("review-lead", "stop_worker", json!({"name": SECOND}))
+        .await;
+    let second = until_state(&harness, SECOND, WorkerState::Stopped).await;
+    assert_eq!(review_claim_holder(&harness).await, SECOND);
+    (harness, second)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_fix_tells_and_resumes_the_reviewer_that_holds_the_claim_now_not_its_sender() {
+    let fake = FakeClaude::new("result");
+    let (harness, second) = a_second_reviewer_stopped_after_fix_pending(&fake).await;
+    assert_eq!(fake.runs_of(REVIEWER).len(), 1);
+    end_an_author_turn(&harness).await;
+    let dropped = until_event(&harness, "proposal.review_fix_dropped").await;
+    assert_eq!(dropped.data["reason"], "review_claim_required");
+    let notice = format!(
+        "{DROPPED}: the fix was refused with review_claim_required; read the current version and fix it again if it still needs the fix."
+    );
+    let turn = the_resumed(&fake, SECOND, &second).await;
+    assert!(turn.contains(&notice), "{turn}");
+    let told = harness.fold_messages(SECOND).await;
+    assert_eq!(
+        told.iter().filter(|body| **body == notice).count(),
+        1,
+        "{told:?}"
+    );
+    let sender = harness.fold_messages(REVIEWER).await;
+    assert_eq!(with_text(&sender, DROPPED), 0, "{sender:?}");
+    assert_eq!(fake.runs_of(REVIEWER).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fix_dropped_while_nobody_holds_the_claim_of_the_open_proposal_tells_and_resumes_nobody()
+{
+    let fake = FakeClaude::new("result");
+    let (harness, _work, _stopped) = a_stopped_reviewer_with_a_pending_fix(&fake).await;
+    harness
+        .call(REVIEWER, "release_review", json!({"id": "P-1"}))
+        .await;
+    assert_eq!(review_claim_holder(&harness).await, Value::Null);
+    end_an_author_turn(&harness).await;
+    let dropped = until_event(&harness, "proposal.review_fix_dropped").await;
+    assert_eq!(dropped.data["reason"], "review_claim_required");
+    let told = harness.fold_messages(REVIEWER).await;
+    assert_eq!(with_text(&told, DROPPED), 0, "{told:?}");
+    assert_eq!(fake.runs_of(REVIEWER).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fix_dropped_because_its_proposal_closed_tells_and_resumes_nobody() {
+    let fake = FakeClaude::new("result");
+    let (harness, _work, _stopped) = a_stopped_reviewer_with_a_pending_fix(&fake).await;
+    harness
+        .call(
+            TASK_WORKER,
+            "close_proposal",
+            json!({"id": "P-1", "reason": "the task changed"}),
+        )
+        .await;
+    let dropped = until_event(&harness, "proposal.review_fix_dropped").await;
+    assert_eq!(dropped.data["reason"], "proposal_not_open");
+    assert_eq!(dropped.data["version"], 1);
+    let told = harness.fold_messages(REVIEWER).await;
+    assert_eq!(with_text(&told, DROPPED), 0, "{told:?}");
+    assert_eq!(fake.runs_of(REVIEWER).len(), 1);
+}
+
 /// The human `HUMAN` reviews `T-1` and edits `page.html` of `P-1` v1 over HTTP while the reviewer's fix of v1 waits. The author's row goes idle without a turn end, so the fix still waits when the edit, v2, drops it.
 async fn edit_as_the_human(harness: &Harness) {
     know_the_human(harness).await;
@@ -718,7 +831,7 @@ async fn a_fix_dropped_for_a_human_edit_leaves_a_reviewer_its_lead_parked_until_
 }
 
 #[tokio::test]
-async fn closing_the_proposal_drops_its_pending_fix_with_a_notice() {
+async fn closing_the_proposal_drops_its_pending_fix_with_its_event() {
     let scene = Scene::new().await;
     scene.set_author_state(WorkerState::Working).await;
     let pending = scene.fix().await.unwrap();

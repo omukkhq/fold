@@ -57,7 +57,7 @@ impl DropReason<'_> {
 }
 
 impl ReviewService {
-    /// Applies each pending review fix of the proposals that a worker of `author` wrote, or every pending fix when `author` is `None`, as fold does when a worker's turn ends and when the project opens. A fix whose author works again waits for the next turn end; a refusal of the fix drops it with `proposal.review_fix_dropped` and a message from fold to the reviewer. Each failure that is not a refusal is logged and leaves the fix pending.
+    /// Applies each pending review fix of the proposals that a worker of `author` wrote, or every pending fix when `author` is `None`, as fold does when a worker's turn ends and when the project opens. A fix whose author works again waits for the next turn end; a refusal of the fix drops it with `proposal.review_fix_dropped` and a message from fold to the review claim holder. Each failure that is not a refusal is logged and leaves the fix pending.
     pub(crate) async fn apply_pending_fixes(&self, author: Option<&AgentName>) {
         let rows = match pending_fixes::list_by_author(self.store.read(), author).await {
             Ok(rows) => rows,
@@ -258,7 +258,7 @@ impl ReviewService {
     }
 }
 
-/// Deletes the pending fix of `proposal` in the caller's write, when it has one, with `proposal.review_fix_dropped` and a message from fold to the reviewer.
+/// Deletes the pending fix of `proposal` in the caller's write, when it has one, with `proposal.review_fix_dropped` and a message from fold to the worker that holds the review claim now, which need not be the reviewer that sent the fix: a reviewer that took the claim over got `fix_pending` and waits for this notice. Without a claim holder, such as after a close or an integration, nobody gets the message.
 pub(crate) async fn drop_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -287,11 +287,14 @@ pub(crate) async fn drop_in_tx(
         .workspace(pending.checkout)
         .data(data)?;
     buffer.append(tx, &event, now).await?;
+    let Some(holder) = reviews::unreleased_review_claim(tx.conn(), proposal).await? else {
+        return Ok(());
+    };
     let body = dropped_notice(proposal, pending.version, reason.code());
-    tell_reviewer(tx, buffer, &pending.worker, task, proposal, &body, now).await
+    tell_reviewer(tx, buffer, &holder.worker, task, proposal, &body, now).await
 }
 
-/// The reviewer's notice that fold dropped its pending fix of `version` for the `proposal.review_fix_dropped` reason `reason`. The supervisor repeats it as the turn that resumes a stopped reviewer, because fold's own messages start no worker.
+/// The review claim holder's notice that fold dropped the pending fix of `version` for the `proposal.review_fix_dropped` reason `reason`. The supervisor repeats it as the turn that resumes a stopped holder, because fold's own messages start no worker.
 pub(crate) fn dropped_notice(proposal: ProposalId, version: u32, reason: &str) -> String {
     let why = if reason == DropReason::NewVersion.code() {
         "the author sent a new version first".to_owned()
@@ -303,7 +306,7 @@ pub(crate) fn dropped_notice(proposal: ProposalId, version: u32, reason: &str) -
     )
 }
 
-/// Sends `body` from fold to the reviewer's worker, linked to the task and the proposal. It starts no stopped worker: a new version resumes a stopped reviewer through its owed review, and the supervisor resumes it for a drop by a refusal.
+/// Sends `body` from fold to the reviewer's worker, linked to the task and the proposal. It starts no stopped worker: a new version resumes a stopped claim holder through its owed review, and the supervisor resumes it for a drop by a refusal.
 pub(super) async fn tell_reviewer(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
