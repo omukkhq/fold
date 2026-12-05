@@ -1637,6 +1637,18 @@ fn the_review_lead_skill_groups_only_linked_proposals_and_plans_first() {
     assert!(!skill.contains("then the open proposals of the same area"));
 }
 
+#[test]
+fn only_the_review_lead_skill_says_that_a_released_review_claim_needs_a_new_reviewer() {
+    let rule = "When the review claim of an open proposal is released with no verdict, fold tells you that the proposal has no reviewer: start a reviewer for it with `start_worker`.";
+    for role in Role::ALL {
+        assert_eq!(
+            role_skill(role).contains(rule),
+            role == Role::ReviewLead,
+            "{role}"
+        );
+    }
+}
+
 const SUBCOMMANDS: [&str; 15] = [
     "init", "serve", "mcp", "doctor", "setup", "gc", "agent", "claude", "new", "token", "remote",
     "push", "pull", "hook", "dev",
