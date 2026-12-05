@@ -209,7 +209,7 @@ const FOLD_TOOLS: [&str; 114] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 1] = ["reopen_ask"];
+const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 210] = [
@@ -429,7 +429,7 @@ const FOLD_ERROR_CODES: [&str; 210] = [
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 20] = [
+const INVALID_REQUEST_REASONS: [&str; 21] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -450,6 +450,7 @@ const INVALID_REQUEST_REASONS: [&str; 20] = [
     "branch_exists",
     "folder_held",
     "shared_path",
+    "not_an_ask",
 ];
 
 const NON_TOOL_NAMES: [&str; 107] = [
@@ -2159,6 +2160,40 @@ fn the_skills_carry_the_rules_on_asks_and_work_flow() {
     assert!(worker.contains(&format!("at most {MAX_SUMMARY_CHARS} characters: the flow")));
     assert!(worker.contains(&format!("Each entry of contracts, decisions and not_changed is one sentence on one line of at most {MAX_ENTRY_CHARS} characters, and each list has at most {MAX_ENTRIES} entries.")));
     assert!(reviewer.contains(&format!("Each reason is one line of at most {MAX_REASON_CHARS} characters. The intent's summary has at most {MAX_SUMMARY_CHARS} characters, each part's `name` {MAX_PART_NAME_CHARS} and `does` {MAX_PART_CHARS}, and each entry of contracts, decisions and not_changed is one sentence on one line of at most {MAX_ENTRY_CHARS} characters.")));
+}
+
+/// The main agent passes the user's words on both paths of `mark_answered`, and every role reopens its own ask that was answered in error.
+#[test]
+fn the_skills_teach_the_user_words_of_an_ask_and_its_reopen() {
+    for role in Role::ALL {
+        assert!(
+            role_skill(role).contains(
+                "`reopen_ask(message)` reopens its ask answered or marked answered in error"
+            ),
+            "{role}"
+        );
+    }
+    for call in [
+        "`mark_answered(message, answers, user_words)`",
+        "`mark_answered(message, user_words)`",
+    ] {
+        assert!(role_skill(Role::Main).contains(call), "{call}");
+        assert!(skill_text(ON_DEMAND_FILES[8]).contains(call), "{call}");
+    }
+    assert!(
+        skill_text(claude_files::ERRORS_FILE).lines().any(|line| {
+            line.starts_with("| `ask_not_open` |") && line.contains("`user_words`")
+        })
+    );
+    for text in [
+        "`mark_answered(message, answers?, user_words?)`",
+        "`reopen_ask(message)`",
+        "`not_an_ask`",
+        "`ask_reopen_denied`",
+        "`ask_still_open`",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
 }
 
 /// Every role acts on the `similar` and `flaky` fields of the `create_request` result, and the reference gives their form with the limits of the matcher and the flaky window.

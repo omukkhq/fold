@@ -22,7 +22,7 @@ A path that `get_task` lists in `shared` is an ignored reference file or folder 
 
 Use fold's `send_message`, `get_inbox`, `get_thread`, `acknowledge_message`, `mark_answered` and, as the main agent, `list_open_asks` to talk with fold agents and humans. Terminal output is not a message to a lead.
 
-`send_message(to[], body, task?, proposal?, request?, reply_to?, choices?, asks_human?, questions?, no_reply?)` sends to an agent by name, `tag:<name>`, `human:<name>`, `humans` or `all`. A reply with `reply_to` joins the message's thread and acknowledges it. Each agent asks the humans directly about its own work, with `asks_human`, `choices` or `questions`.
+`send_message(to[], body, task?, proposal?, request?, reply_to?, choices?, asks_human?, questions?, no_reply?)` sends to an agent by name, `tag:<name>`, `human:<name>`, `humans` or `all`. A reply with `reply_to` joins the message's thread and acknowledges it. Each agent asks the humans directly about its own work, with `asks_human`, `choices` or `questions`; `reopen_ask(message)` reopens its ask answered or marked answered in error.
 
 A message does not change a task. When a conversation decides something about the work, put the result into the task graph: create the task, add the dependency or update the description.
 
