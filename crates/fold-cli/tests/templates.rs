@@ -1792,7 +1792,8 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 21] = [
+const REFERENCE_NAMES: [&str; 22] = [
+    "one_at_a_time",
     "start_queued",
     "checked_at_integration",
     "session_days",
@@ -2338,6 +2339,23 @@ fn the_templates_describe_the_check_dir_setup_refusal_and_the_unreadable_clean_r
     )));
     assert!(REFERENCE.contains(&format!("at most {CLEANED_LIST_LIMIT} `{{path, target}}`")));
     assert!(REFERENCE.contains("it also prints `unreadable`:"));
+}
+
+/// A queued batch integration answers before fold knows how it goes, so the reference gives the refused members and fold's messages, and the integration file says what the caller does with them.
+#[test]
+fn the_templates_describe_the_refused_members_of_a_batch_integration() {
+    for text in [
+        "`refused`, a `{proposal, code, reason}` for each member whose own integration fold refused",
+        "`fold did not integrate every member of rb-1:` and a line for each, conflicts first, `P-3 (<code>, <reason>): <message>. <hint>`",
+        "`fold did not integrate rb-1: <message>. <hint>`",
+        "`fold met a fault of its own (<code>). Integrate again once it is fixed; the daemon log names its code.`",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
+    let integration = skill_text(ON_DEMAND_FILES[6]);
+    assert!(integration.contains(
+        "and each refused or conflicting member by its code and hint. A fault of fold's own needs a fix before you integrate again."
+    ));
 }
 
 /// A task worker's or a reviewer's start queues by default, so no template sends a lead back to `start_worker` with `queue: true`, and each place that tells a starter about the queue names `priority`.
