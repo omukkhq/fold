@@ -1258,6 +1258,13 @@ async fn a_check_run_names_who_cancelled_it_and_why_and_only_a_cancelled_run_doe
         assert_eq!(view["cancelled_by"], "frontend", "{view}");
         assert_eq!(view["cancel_cause"], cause, "{view}");
     }
+
+    let first = by_agent["id"].as_str().unwrap().parse().unwrap();
+    let first = ended_run(&fx, first).await;
+    assert_eq!(
+        first["cancelled_by"], "frontend",
+        "a later cancel of the same task changes no earlier run: {first}"
+    );
 }
 
 #[tokio::test]

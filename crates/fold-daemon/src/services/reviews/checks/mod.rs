@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use fold_core::events::{EventFilter, types};
+use fold_core::events::types;
 use fold_core::object::ObjectHash;
 use fold_core::reviews::ProposalIntent;
 use fold_core::reviews::checks::{
@@ -890,23 +890,25 @@ async fn view_of(
     })
 }
 
-/// The `by` and the [`CancelCause`] of the `checks.finished` event of `run` when it ended as `cancelled`, read in pages of the task's `checks.finished` events, as the cancel stores no column for them.
+/// The `by` and the [`CancelCause`] of the `checks.finished` event of `run` when it ended as `cancelled`, read newest first in pages of its task's `checks.finished` events, as the cancel stores no column for them. A run without a task, a direct change's, has no stored cancel to read: no command cancels it.
 async fn cancelled_by(
     conn: &mut SqliteConnection,
     run: &CheckRunRow,
 ) -> Result<(Option<String>, Option<CancelCause>), ReviewError> {
-    if run.reason != Some(RunReason::Cancelled) {
+    let (Some(RunReason::Cancelled), Some(task)) = (run.reason, run.task) else {
         return Ok((None, None));
-    }
-    let filter = EventFilter {
-        types: vec![types::CHECKS_FINISHED],
-        task: run.task,
-        proposal: None,
     };
     let id = run.id.to_string();
-    let mut after = 0;
+    let mut before = None;
     loop {
-        let page = events::read_after(&mut *conn, after, &filter, events::MAX_PAGE).await?;
+        let page = events::newest_for_task_of_types(
+            &mut *conn,
+            task,
+            &[types::CHECKS_FINISHED],
+            before,
+            events::MAX_PAGE,
+        )
+        .await?;
         let finished = page
             .iter()
             .find(|event| event.data.get("run").and_then(serde_json::Value::as_str) == Some(&id));
@@ -919,7 +921,7 @@ async fn cancelled_by(
             return Ok((by, CancelCause::from_event_data(&event.data)));
         }
         match page.last() {
-            Some(last) if page.len() == events::MAX_PAGE => after = last.seq,
+            Some(last) if page.len() == events::MAX_PAGE => before = Some(last.seq),
             _ => return Ok((None, None)),
         }
     }

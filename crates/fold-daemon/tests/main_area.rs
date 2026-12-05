@@ -464,6 +464,26 @@ async fn a_mark_cleared_before_the_proposal_tells_the_main_agent_when_the_propos
 }
 
 #[tokio::test]
+async fn a_clear_that_a_later_proposal_already_heard_of_sends_no_second_notice() {
+    let h = harness().await;
+    let task = create_main_task(&h, "Write the agent notes").await;
+    clear_mark(&h, &task).await;
+    let work = h.start_work(MAIN, &task).await;
+    work.write(&[("AGENTS.md", "# Notes\n")]);
+    let first = h.propose(MAIN, &work, "Write the agent notes").await;
+    h.call(
+        MAIN,
+        "close_proposal",
+        json!({"id": first, "reason": "start again"}),
+    )
+    .await;
+
+    work.write(&[("AGENTS.md", "# Notes again\n")]);
+    h.propose(MAIN, &work, "Write the agent notes").await;
+    assert_eq!(cleared_notices(&h).await, [cleared_notice(&task, &first)]);
+}
+
+#[tokio::test]
 async fn a_task_of_main_planned_without_the_mark_opens_its_proposal_without_a_notice() {
     let h = harness().await;
     let planned = h

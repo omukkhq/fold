@@ -8,6 +8,7 @@ use fold_core::{
 use fold_store::testing::{TestProject, assert_append_only};
 use fold_store::{StoreError, events};
 use serde_json::json;
+use sqlx::Row;
 
 #[cfg(test)]
 fn task(n: u32) -> TaskId {
@@ -340,6 +341,93 @@ async fn newest_by_agent_reads_the_agent_and_its_children_only() {
         .await
         .unwrap();
     assert_eq!(two.iter().map(|e| e.seq).collect::<Vec<_>>(), [8, 6]);
+}
+
+#[tokio::test]
+async fn newest_for_task_of_types_reads_the_task_and_types_newest_first_before_a_seq() {
+    let project = TestProject::new().await;
+    append_all(
+        &project,
+        vec![
+            new_event(types::CHECKS_FINISHED).task(task(7)),
+            new_event(types::TASK_UPDATED).task(task(7)),
+            new_event(types::PROPOSAL_OPENED).task(task(8)),
+            new_event(types::PROPOSAL_OPENED).task(task(7)),
+            new_event(types::CHECKS_FINISHED),
+            new_event(types::CHECKS_FINISHED).task(task(7)),
+            new_event(types::MAIN_ADVANCED),
+            new_event(types::CHECKS_FINISHED).task(task(8)),
+        ],
+    )
+    .await;
+    let pool = project.store().read();
+    let wanted = [types::CHECKS_FINISHED, types::PROPOSAL_OPENED];
+    let seqs = |of: TaskId, before: Option<u64>, limit: usize| async move {
+        events::newest_for_task_of_types(pool, of, &wanted, before, limit)
+            .await
+            .unwrap()
+            .iter()
+            .map(|e| e.seq)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(seqs(task(7), None, 100).await, [6, 4, 1]);
+    assert_eq!(seqs(task(7), None, 2).await, [6, 4]);
+    assert_eq!(seqs(task(7), Some(4), 100).await, [1]);
+    assert!(seqs(task(7), Some(1), 100).await.is_empty());
+    assert_eq!(seqs(task(8), None, 100).await, [8, 3]);
+    assert!(seqs(task(99), None, 100).await.is_empty());
+    assert!(
+        events::newest_for_task_of_types(pool, task(7), &[], None, 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn newest_for_task_of_types_caps_the_page_at_one_thousand() {
+    let project = TestProject::new().await;
+    let batch = (0..1005)
+        .map(|_| new_event(types::TASK_UPDATED).task(task(1)))
+        .collect();
+    append_all(&project, batch).await;
+    let read = |before: Option<u64>| {
+        events::newest_for_task_of_types(
+            project.store().read(),
+            task(1),
+            &[types::TASK_UPDATED],
+            before,
+            5000,
+        )
+    };
+    let page = read(None).await.unwrap();
+    assert_eq!(page.len(), events::MAX_PAGE);
+    let rest = read(Some(page.last().unwrap().seq)).await.unwrap();
+    assert_eq!(rest.len(), 5);
+}
+
+#[tokio::test]
+async fn the_newest_reads_of_a_task_and_of_a_proposal_use_their_index() {
+    let project = TestProject::new().await;
+    for (column, index) in [
+        ("task_id", "events_task_seq"),
+        ("proposal_id", "events_proposal_seq"),
+    ] {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT seq, type, actor, task_id, proposal_id, workspace_id, revision_id, data, created_at FROM events WHERE {column} = ?1 AND type IN (SELECT value FROM json_each(?2)) AND seq < ?3 ORDER BY seq DESC LIMIT ?4"
+        );
+        let plan = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_all(project.store().read())
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        println!("{column}: {plan}");
+        let search = format!("SEARCH events USING INDEX {index} ({column}=? AND seq<?)");
+        assert!(plan.starts_with(&search), "{plan}");
+    }
 }
 
 #[tokio::test]

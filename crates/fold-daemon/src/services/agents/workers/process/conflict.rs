@@ -1,12 +1,11 @@
 use std::sync::atomic::Ordering;
 
-use fold_core::events::EventFilter;
 use fold_core::events::types;
 use fold_core::{
     AgentName, CheckRunId, Event, EventActor, NewEvent, ProposalId, Role, WorkerState, codes,
 };
 use fold_store::reviews::{self, ProposalRow, ProposalState, checks};
-use fold_store::{StoreError, agents, events};
+use fold_store::{Store, StoreError, agents, events};
 use serde_json::{Value, json};
 
 use super::message::SESSION_LOST;
@@ -77,17 +76,54 @@ pub(super) fn conflict_fixer(event: &Event) -> Option<Owed> {
     })
 }
 
+fn of_version(event: &Event, version: u32) -> bool {
+    event.data.get("version").and_then(Value::as_u64) == Some(u64::from(version))
+}
+
+/// [`owed_fixer`] over the stored events of `proposal`, read newest first until a page holds a handoff of `version`: nothing older than the newest handoff decides what is owed.
+async fn stored_owed_fixer(
+    store: &Store,
+    proposal: ProposalId,
+    version: u32,
+) -> Result<Option<Owed>, StoreError> {
+    let decisive = [
+        types::INTEGRATION_CONFLICTED,
+        types::CHECKS_FINISHED,
+        types::WORKER_RESUMED,
+    ];
+    let mut found = Vec::new();
+    let mut before = None;
+    loop {
+        let page = events::newest_for_proposal(
+            store.read(),
+            proposal,
+            &decisive,
+            before,
+            events::MAX_PAGE,
+        )
+        .await?;
+        let more = page.len() == events::MAX_PAGE
+            && !page
+                .iter()
+                .any(|event| is_handoff(event) && of_version(event, version));
+        before = page.last().map(|event| event.seq);
+        found.extend(page);
+        if !more {
+            break;
+        }
+    }
+    found.reverse();
+    Ok(owed_fixer(&found, version))
+}
+
 /// What the reviewer still owes for `version`, from the handoff and `worker.resumed` events of one proposal in `seq` order: the newest handoff of that version, unless a `worker.resumed` of reason `conflict` for that version follows it: a resume that ran, or with `resumed` false the notice that handed the conflict to the review lead.
 pub(super) fn owed_fixer(events: &[Event], version: u32) -> Option<Owed> {
-    let of_version = |event: &Event| {
-        event.data.get("version").and_then(Value::as_u64) == Some(u64::from(version))
-    };
     let at = events
         .iter()
-        .rposition(|event| is_handoff(event) && of_version(event))?;
+        .rposition(|event| is_handoff(event) && of_version(event, version))?;
     let taken = events[at..].iter().any(|event| {
         event.event_type == types::WORKER_RESUMED
-            && of_version(event)
+            && of_version(event, version)
             && event.data.get("reason").and_then(Value::as_str) == Some("conflict")
     });
     if taken {
@@ -159,17 +195,9 @@ impl Supervisor {
             .into_iter()
             .filter(|row| row.conflicted && !row.changes_requested)
         {
-            let filter = EventFilter {
-                types: vec![
-                    types::INTEGRATION_CONFLICTED,
-                    types::CHECKS_FINISHED,
-                    types::WORKER_RESUMED,
-                ],
-                task: None,
-                proposal: Some(row.id),
-            };
-            let owed = match events::read_after(read, 0, &filter, events::MAX_PAGE).await {
-                Ok(found) => owed_fixer(&found, row.current_version),
+            let owed = match stored_owed_fixer(&self.inner.store, row.id, row.current_version).await
+            {
+                Ok(owed) => owed,
                 Err(error) => {
                     tracing::warn!(proposal = %row.id, code = error.log_code(), "could not read the events of a conflicted proposal");
                     continue;

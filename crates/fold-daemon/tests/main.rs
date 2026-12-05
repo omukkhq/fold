@@ -223,6 +223,7 @@ mod no_proposal_tasks;
 mod notifications;
 mod one_area;
 mod openapi;
+mod owed_conflicts;
 mod owed_work_time_order;
 #[cfg(feature = "failpoints")]
 mod owed_work_time_order_failpoints;

@@ -6,8 +6,7 @@ use fold_core::reviews::{
 };
 use fold_core::status::ProposalFact;
 use fold_core::{
-    Actor, EventFilter, FoldError, HumanName, NewEvent, ProposalId, TaskId, TaskStatus, Timestamp,
-    codes,
+    Actor, FoldError, HumanName, NewEvent, ProposalId, TaskId, TaskStatus, Timestamp, codes,
 };
 use fold_store::tasks::TaskRow;
 use fold_store::{SqliteConnection, WriteTx};
@@ -327,27 +326,11 @@ pub(super) async fn clear_since_last_proposal(
     conn: &mut SqliteConnection,
     task: TaskId,
 ) -> Result<Option<String>, StoreError> {
-    let filter = EventFilter {
-        types: vec![types::TASK_HUMAN_REVIEW_CLEARED, types::PROPOSAL_OPENED],
-        task: Some(task),
-        proposal: None,
-    };
-    let mut after = 0;
-    let mut newest = None;
-    loop {
-        let page = events::read_after(&mut *conn, after, &filter, events::MAX_PAGE).await?;
-        let full = page.len() == events::MAX_PAGE;
-        let Some(last) = page.into_iter().last() else {
-            break;
-        };
-        after = last.seq;
-        newest = Some(last);
-        if !full {
-            break;
-        }
-    }
+    let decisive = [types::TASK_HUMAN_REVIEW_CLEARED, types::PROPOSAL_OPENED];
+    let newest = events::newest_for_task_of_types(conn, task, &decisive, None, 1).await?;
     Ok(newest
-        .filter(|event| event.event_type == types::TASK_HUMAN_REVIEW_CLEARED)
+        .into_iter()
+        .find(|event| event.event_type == types::TASK_HUMAN_REVIEW_CLEARED)
         .and_then(|event| event.actor.human_name().map(str::to_owned)))
 }
 
