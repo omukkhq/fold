@@ -95,6 +95,8 @@ impl Supervisor {
                 wait_for: format!(
                     "a person's answer to its question about {listed} or, after fold's notice that 30 minutes passed with no answer, the review lead's answer"
                 ),
+                tasks: Vec::new(),
+                ask: None,
             },
             row.id,
         )))

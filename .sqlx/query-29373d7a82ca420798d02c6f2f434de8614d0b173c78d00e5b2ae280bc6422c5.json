@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT x.worker_process_id AS \"worker!: i64\", t.number AS \"task?: i64\", m.number AS \"message?: i64\"\n           FROM worker_park_waits x\n           LEFT JOIN tasks t ON t.id = x.task_id\n           LEFT JOIN messages m ON m.id = x.message_id\n           WHERE x.worker_process_id IN (SELECT value FROM json_each(?1))\n           ORDER BY x.worker_process_id, t.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "worker!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_park_waits",
+            "name": "worker_process_id"
+          }
+        }
+      },
+      {
+        "name": "task?: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "message?: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "29373d7a82ca420798d02c6f2f434de8614d0b173c78d00e5b2ae280bc6422c5"
+}

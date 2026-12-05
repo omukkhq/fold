@@ -9,8 +9,8 @@ use fold_core::roles::{
 };
 use fold_core::tasks::areas::{check_led_area, check_new_area};
 use fold_core::{
-    Actor, AgentName, AreaName, FoldError, LabelName, NewEvent, ProjectConfig, ProposalId,
-    ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkspaceId, codes,
+    Actor, AgentName, AreaName, FoldError, LabelName, MessageId, NewEvent, ProjectConfig,
+    ProposalId, ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkspaceId, codes,
 };
 use fold_store::agents::{self, AreaRow, NewWorkerProcess, WorkerProcessRow, WorkerRow};
 use fold_store::{SqliteConnection, StoreError, WriteTx};
@@ -31,6 +31,7 @@ mod fresh;
 mod handoff;
 mod limits;
 mod output;
+mod park_waits;
 mod pause;
 mod process;
 mod queue;
@@ -40,6 +41,7 @@ mod streams;
 pub use account::ProjectAccount;
 pub use back_to_todo::SentBackToTodo;
 pub use limits::WorkerLimitsChanged;
+pub use park_waits::{MAX_PARK_TASKS, follow_park_waits};
 pub use pause::PauseState;
 #[cfg(feature = "dev-launcher")]
 pub use process::{DEV_STUB_COMMAND, DEV_STUB_DIR};
@@ -860,26 +862,56 @@ impl AgentService {
     }
 
     /// Stops the worker `agent` as [`AgentService::stop_worker`] does and parks it: it waits for the go of the agent that calls, which `wait_for` describes in a few words. While that agent runs, fold keeps the worker's claims from going stale, and every view shows the wait instead of a stall; the caller's message, or a person's, resumes it in its own session, and another agent's message waits for that go. A worker that has ended already is parked without a stop and keeps its check runs; a worker that the park stops has its running check runs cancelled as for a stop. Only an agent parks a worker; `wait_for` is refused with `invalid_request` when it is blank, holds a line break or is longer than [`WAIT_FOR_MAX`] characters.
+    ///
+    /// `tasks` (1 to [`MAX_PARK_TASKS`], a repeat counted once) and `ask` name what the go waits for: once every named task is Done or archived and the ask is answered or closed, fold tells the caller with one message (see [`follow_park_waits`]). Either one parks the worker without `wait_for`, which then gets a text that names them. Each park replaces the waits of the last, and a start of the worker ends them. The checks of the waits are those of the park transaction: `task_not_found`, `task_closed` for an archived task that is not Done, `message_not_found` and `ask_not_open`.
     pub async fn park_worker(
         &self,
         actor: &Actor,
         agent: &AgentName,
-        wait_for: &str,
+        wait_for: Option<&str>,
+        tasks: Option<&[TaskId]>,
+        ask: Option<MessageId>,
     ) -> Result<WorkerProcessRow, AgentError> {
-        let wait_for = wait_for.trim();
-        if wait_for.is_empty()
-            || wait_for.contains(['\n', '\r'])
-            || wait_for.chars().count() > WAIT_FOR_MAX
-        {
-            return Err(invalid(
-                "wait_for must be a few words on one line, at most 200 characters",
-                "pass what the worker waits for, such as wait_for: \"my go after the T-288 migration\", or leave wait_for out for a plain stop",
-            ));
-        }
+        let tasks: Vec<TaskId> = match tasks {
+            None => Vec::new(),
+            Some(tasks) => {
+                let distinct: BTreeSet<TaskId> = tasks.iter().copied().collect();
+                if distinct.is_empty() || distinct.len() > MAX_PARK_TASKS {
+                    return Err(FoldError::new(
+                        codes::INVALID_REQUEST,
+                        format!("wait_for_tasks names 1 to {MAX_PARK_TASKS} tasks"),
+                    )
+                    .with_details([("field", json!("wait_for_tasks"))])
+                    .with_hint("pass the tasks the worker waits for, or leave wait_for_tasks out")
+                    .into());
+                }
+                distinct.into_iter().collect()
+            }
+        };
+        let wait_for = match wait_for.map(str::trim) {
+            Some(text) => {
+                if text.is_empty()
+                    || text.contains(['\n', '\r'])
+                    || text.chars().count() > WAIT_FOR_MAX
+                {
+                    return Err(invalid(
+                        "wait_for must be a few words on one line, at most 200 characters",
+                        "pass what the worker waits for, such as wait_for: \"my go after the T-288 migration\", or leave wait_for out for a plain stop",
+                    ));
+                }
+                text.to_owned()
+            }
+            None => park_waits::default_wait_for(&tasks, ask).ok_or_else(|| {
+                invalid(
+                    "a park names wait_for, wait_for_tasks or wait_for_ask",
+                    "pass what the worker waits for, or call stop_worker with only name for a plain stop",
+                )
+            })?,
+        };
         let Actor::Agent(parker) = actor else {
             return Err(invalid(
                 "only an agent parks a worker, to wait for its own go",
-                "call stop_worker without wait_for",
+                "call stop_worker without wait_for, wait_for_tasks and wait_for_ask",
             ));
         };
         let supervisor = self.supervisor()?.clone();
@@ -889,7 +921,9 @@ impl AgentService {
         let park = Park {
             actor: actor.event_actor(),
             by: parker.agent.clone(),
-            wait_for: wait_for.to_owned(),
+            wait_for,
+            tasks,
+            ask,
         };
         if supervisor.stop_and_park(agent, &park).await? {
             self.cancel_check_runs(actor, CancelTarget::Worker(agent.clone()))

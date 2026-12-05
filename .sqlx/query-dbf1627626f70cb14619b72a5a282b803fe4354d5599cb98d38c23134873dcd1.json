@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM worker_park_waits WHERE worker_process_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "dbf1627626f70cb14619b72a5a282b803fe4354d5599cb98d38c23134873dcd1"
+}

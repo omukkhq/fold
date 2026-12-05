@@ -29,8 +29,8 @@ mod forward;
 mod inbox;
 mod threads;
 
-pub(crate) use asks::asked_proposals;
 pub use asks::{ASK_NOTICE_WAIT, DismissScope, OpenAskView};
+pub(crate) use asks::{asked_proposals, not_open as ask_not_open};
 pub(crate) use forward::{
     forward_in_tx, tell_actor_in_tx, tell_lead_in_tx, tell_main_in_tx, tell_review_decider_in_tx,
 };
@@ -963,7 +963,7 @@ fn other_thread(request: RequestId, parent: MessageId) -> FoldError {
     .with_hint("call get_thread with the request to see its messages, then leave out reply_to to join the request's thread, or leave out request to reply")
 }
 
-fn message_not_found(message: MessageId) -> FoldError {
+pub(crate) fn message_not_found(message: MessageId) -> FoldError {
     FoldError::new(
         codes::MESSAGE_NOT_FOUND,
         format!("{message} does not exist"),

@@ -231,6 +231,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "tasks",
         "tool_schema_hashes",
         "worker_cursors",
+        "worker_park_waits",
         "worker_permission_answers",
         "worker_permission_closures",
         "worker_permission_questions",

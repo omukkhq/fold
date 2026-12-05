@@ -293,6 +293,7 @@ mod worker_folders;
 mod worker_history;
 mod worker_limits;
 mod worker_park;
+mod worker_park_waits;
 mod worker_questions;
 mod worker_queue;
 mod worker_restart;

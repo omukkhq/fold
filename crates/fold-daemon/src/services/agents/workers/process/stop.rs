@@ -3,9 +3,13 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use fold_core::events::types;
-use fold_core::{AgentName, EventActor, FoldError, NewEvent, Role, WorkerState, codes};
-use fold_store::StoreError;
+use fold_core::{
+    AgentName, EventActor, FoldError, MessageId, NewEvent, Role, TaskId, TaskStatus, WorkerState,
+    codes,
+};
 use fold_store::agents::{self, ProcessEnd, WorkerProcessRow};
+use fold_store::messages::{self, AskScope};
+use fold_store::{SqliteConnection, StoreError, tasks};
 use serde_json::json;
 use tokio::sync::watch;
 
@@ -816,15 +820,48 @@ impl Drop for KillLeft<'_> {
     }
 }
 
-/// Who parks a worker and what the worker waits for: the parking agent's event actor and agent, and its words.
+/// Who parks a worker and what the worker waits for: the parking agent's event actor and agent, its words, and the tasks and the ask whose end fold tells the parking agent of (see [`crate::services::agents::follow_park_waits`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Park {
     pub actor: EventActor,
     pub by: AgentName,
     pub wait_for: String,
+    /// Distinct tasks, in number order.
+    pub tasks: Vec<TaskId>,
+    pub ask: Option<MessageId>,
 }
 
-/// Parks the stopping or ended `row` for `park` and appends `worker.parked`.
+/// Refuses a park on a task that does not exist (`task_not_found`) or that is archived without being Done (`task_closed`, as it never becomes Done), and on an ask that does not exist (`message_not_found`) or is not open by the rule of the `open_human_questions` view (`ask_not_open`). A task that is Done already counts as met at once.
+async fn check_park_waits(conn: &mut SqliteConnection, park: &Park) -> Result<(), AgentError> {
+    for task in &park.tasks {
+        let row = tasks::fetch(conn, *task)
+            .await?
+            .ok_or_else(|| crate::services::tasks::task_missing(*task))?;
+        if row.archived_at.is_some() && row.status != TaskStatus::Done {
+            return Err(
+                FoldError::new(codes::TASK_CLOSED, format!("{task} is archived"))
+                    .with_details([("reason", json!("archived")), ("task", json!(task))])
+                    .with_hint(
+                        "an archived task never becomes Done; leave it out of wait_for_tasks",
+                    )
+                    .into(),
+            );
+        }
+    }
+    if let Some(ask) = park.ask
+        && messages::open_asks(conn, AskScope::Message(ask))
+            .await?
+            .is_empty()
+    {
+        if messages::find(conn, ask).await?.is_none() {
+            return Err(crate::services::messages::message_not_found(ask).into());
+        }
+        return Err(crate::services::messages::ask_not_open(ask).into());
+    }
+    Ok(())
+}
+
+/// Parks the stopping or ended `row` for `park` and appends `worker.parked`, whose data names the waited tasks and ask when the park has them.
 async fn park_row(
     tx: &mut fold_store::WriteTx,
     buffer: &mut EventBuffer,
@@ -832,18 +869,35 @@ async fn park_row(
     park: &Park,
     now: fold_core::Timestamp,
 ) -> Result<(), AgentError> {
+    check_park_waits(tx.conn(), park).await?;
     let by = agents::find_agent(tx.conn(), &park.by)
         .await?
         .ok_or(StoreError::Invalid("the parking agent is not registered"))?;
-    agents::park_worker(tx, row.id, by.id, &park.wait_for, now).await?;
+    agents::park_worker(
+        tx,
+        row.id,
+        by.id,
+        &park.wait_for,
+        &park.tasks,
+        park.ask,
+        now,
+    )
+    .await?;
     // A full lease from the park, so no reader sees the claims lapse before the sweeper renews them while the parker runs.
     let renewal = fold_store::tasks::claims::renew_of_agent(tx, row.agent_id, now).await?;
     crate::services::tasks::append_renewed::<AgentError>(tx, buffer, &renewal, now).await?;
-    let event = NewEvent::new(types::WORKER_PARKED, park.actor.clone())?.data(json!({
+    let mut data = json!({
         "agent": row.agent.as_str(),
         "by": park.by.as_str(),
         "wait_for": park.wait_for,
-    }))?;
+    });
+    if !park.tasks.is_empty() {
+        data["wait_for_tasks"] = json!(park.tasks);
+    }
+    if let Some(ask) = park.ask {
+        data["wait_for_ask"] = json!(ask);
+    }
+    let event = NewEvent::new(types::WORKER_PARKED, park.actor.clone())?.data(data)?;
     buffer.append(tx, &event, now).await?;
     Ok(())
 }

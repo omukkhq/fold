@@ -58,6 +58,7 @@ mod tasks;
 mod test_project;
 mod tool_schema_hashes_schema;
 mod worker_cursors_schema;
+mod worker_park_waits;
 mod worker_questions_schema;
 mod worker_reads;
 mod worker_turns_schema;

@@ -16,7 +16,8 @@ use crate::live::{LiveConfig, LiveState, WatchStart, follow_watch_owners};
 use crate::push::{self, PushTargets, PushTask};
 use crate::services::agents::environment::WorkerEnvironment;
 use crate::services::agents::{
-    AgentService, Launcher, ResumeGroups, SeenPresence, Supervisor, code_of, follow_queued_starts,
+    AgentService, Launcher, ResumeGroups, SeenPresence, Supervisor, code_of, follow_park_waits,
+    follow_queued_starts,
 };
 use crate::services::events::EventBus;
 use crate::services::messages::MessageService;
@@ -99,6 +100,8 @@ pub struct ProjectHandle {
     task_watches: ProjectTask,
     /// Runs the queued worker starts when a place frees.
     queued_starts: ProjectTask,
+    /// Tells each parker whose park's tasks are Done or whose ask is answered.
+    park_waits: ProjectTask,
     /// The device and inode of the database file this handle opened. SQLite keeps reading a file that was deleted, so only this tells the handle's database from a new one at the same path.
     database_file: Option<(u64, u64)>,
     /// The socket in `.fold/` that serves the project to the other users of its group, and what became of it.
@@ -270,6 +273,11 @@ impl ProjectHandle {
             bus.clone(),
             bus.subscribe(),
         ));
+        let park_waits = ProjectTask::spawn(follow_park_waits(
+            AgentService::new(store.clone(), bus.clone(), clock.clone()),
+            bus.clone(),
+            bus.subscribe(),
+        ));
         let workspace_cleanup = ProjectTask::spawn(follow_closed_workspaces(
             cleanup,
             bus.clone(),
@@ -310,6 +318,7 @@ impl ProjectHandle {
             watch_owners,
             task_watches,
             queued_starts,
+            park_waits,
             database_file,
             shared_socket: SharedSocketSlot::default(),
         })
@@ -428,6 +437,7 @@ impl ProjectHandle {
             self.watch_owners.stopped(timeout),
             self.task_watches.stopped(timeout),
             self.queued_starts.stopped(timeout),
+            self.park_waits.stopped(timeout),
         );
     }
 

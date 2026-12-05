@@ -56,6 +56,9 @@ pub use workers::{
 };
 pub use workers::{EndedWorker, ended_short_lived_workers};
 pub use workers::{
+    MetPark, clear_park_waits, met_park_waits, park_worker, parked_holders, turn_waiting_holders,
+};
+pub use workers::{
     OwedReview, OwedStart, PendingResume, owed_starts, pending_resumes,
     reviews_owed_to_ended_reviewers, unreviewed_claims_of_ended_reviewer,
 };
@@ -72,7 +75,6 @@ pub use workers::{
     list_worker_processes_of_agents, list_worker_processes_of_role, running_worker_states,
     worker_agents_of_role,
 };
-pub use workers::{park_worker, parked_holders, turn_waiting_holders};
 
 /// Row ids of these tables stay inside the daemon; the public handles are the names.
 #[derive(Debug, Clone, PartialEq, Eq)]

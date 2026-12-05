@@ -399,7 +399,7 @@ async fn close(
     Ok(())
 }
 
-pub(super) fn not_open(message: MessageId) -> FoldError {
+pub(crate) fn not_open(message: MessageId) -> FoldError {
     FoldError::new(
         codes::ASK_NOT_OPEN,
         format!("{message} is not an open ask to a human"),

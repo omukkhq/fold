@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes SET parked_by = ?2, parked_for = ?3, parked_at = ?4, parked_on_waits = ?5 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "8058dee710ae1bb9f97c5758881d1f050fd3c8a80a2803f44398afe631a2874a"
+}

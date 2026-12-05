@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worker_park_waits (worker_process_id, task_id)\n             SELECT ?1, id FROM tasks WHERE number = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e8828ccacf48a3e7e90477244e9395ba33f2bed88887f14ca6b0825ede4df313"
+}
