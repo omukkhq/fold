@@ -594,6 +594,7 @@ async fn acceptance_80_a_queued_start_that_meets_a_check_of_the_stored_result_ru
 }
 
 /// A human's POST of a run again, at once.
+#[cfg(feature = "failpoints")]
 async fn run_again(harness: &Harness) -> (StatusCode, Value) {
     harness
         .http(
@@ -606,11 +607,13 @@ async fn run_again(harness: &Harness) -> (StatusCode, Value) {
 }
 
 /// A start of a task worker for `task` that answers at once instead of queueing.
+#[cfg(feature = "failpoints")]
 fn start_now(task: &str) -> Value {
     json!({"role": "task_worker", "tasks": [task], "queue": false})
 }
 
 /// The main agent changes `path` on main to `text` by a direct change, which runs the check of main's setup preflight.
+#[cfg(feature = "failpoints")]
 async fn change_main(harness: &Harness, path: &str, text: &str) {
     let recorded = harness
         .record_on_main(MAIN, &[(path, text)], "Change main")
@@ -626,6 +629,7 @@ async fn change_main(harness: &Harness, path: &str, text: &str) {
 }
 
 /// Waits until `count` `setup.preflight_finished` events are stored and gives them.
+#[cfg(feature = "failpoints")]
 async fn finished(harness: &Harness, count: usize) -> Vec<Value> {
     eventually(SETUP_WAIT, async || {
         let finished = events_of(harness, "setup.preflight_finished").await;
@@ -639,6 +643,7 @@ async fn finished(harness: &Harness, count: usize) -> Vec<Value> {
 }
 
 /// Waits until `path` exists.
+#[cfg(feature = "failpoints")]
 async fn until_exists(path: &Path) {
     eventually(SETUP_WAIT, async || {
         if path.exists() {
