@@ -536,6 +536,21 @@ impl ReviewService {
         proposal: ProposalId,
         error: &ReviewError,
     ) -> Result<(), ReviewError> {
+        let Some(row) = reviews::get_proposal(self.store.read(), proposal).await? else {
+            return Ok(());
+        };
+        let text = format!("fold did not integrate {proposal}: {}", refusal_text(error));
+        self.tell_queued_caller(actor, (row.task, Some(proposal)), text)
+            .await
+    }
+
+    /// Sends `text` from fold to the agent or the human that queued an integration, linked to `about`. The automatic integration has no caller, so nothing is sent for it.
+    pub(super) async fn tell_queued_caller(
+        &self,
+        actor: &Actor,
+        (task, proposal): (TaskId, Option<ProposalId>),
+        text: String,
+    ) -> Result<(), ReviewError> {
         let to = match actor {
             Actor::Agent(agent) => Recipient {
                 target: Target::Worker(agent.worker.clone()),
@@ -547,32 +562,14 @@ impl ReviewService {
             },
             Actor::System => return Ok(()),
         };
-        let (ReviewError::Fold(refusal) | ReviewError::Task(TaskError::Fold(refusal))) = error
-        else {
-            return Ok(());
-        };
-        let Some(row) = reviews::get_proposal(self.store.read(), proposal).await? else {
-            return Ok(());
-        };
-        let body = MessageBody::parse(format!(
-            "fold did not integrate {proposal}: {}. {}",
-            refusal.message(),
-            refusal.hint().unwrap_or_default()
-        ))?;
+        let body = MessageBody::parse(text)?;
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         self.store
             .write(async |tx| {
-                send_from_fold_in_tx(
-                    tx,
-                    &mut buffer,
-                    vec![to],
-                    (row.task, Some(proposal)),
-                    &body,
-                    now,
-                )
-                .await
-                .map_err(ReviewError::from)
+                send_from_fold_in_tx(tx, &mut buffer, vec![to], (task, proposal), &body, now)
+                    .await
+                    .map_err(ReviewError::from)
             })
             .await?;
         self.bus.publish(buffer);
@@ -1345,8 +1342,31 @@ pub(super) fn checks_failed_refusal(proposal: ProposalId, version: u32) -> FoldE
     .with_hint("the author sends a new version with update_proposal; call get_proposal to read the failed check run")
 }
 
+/// The typed refusal inside `error`, when it is one.
+pub(super) fn refusal_of(error: &ReviewError) -> Option<&FoldError> {
+    match error {
+        ReviewError::Fold(refusal) | ReviewError::Task(TaskError::Fold(refusal)) => Some(refusal),
+        _ => None,
+    }
+}
+
+/// What a message to a queued caller says of `error`: the refusal and what to do about it. A fault of fold's own gives only its code, since its text may name content.
+pub(super) fn refusal_text(error: &ReviewError) -> String {
+    match refusal_of(error) {
+        Some(refusal) => format!(
+            "{}. {}",
+            refusal.message(),
+            refusal.hint().unwrap_or_default()
+        ),
+        None => format!(
+            "fold met a fault of its own ({}). Integrate again once it is fixed; the daemon log names its code.",
+            error.log_code()
+        ),
+    }
+}
+
 /// The answer to an integration that main's invalid checks file holds, when no queued request keeps it.
-fn held_refusal(proposal: ProposalId) -> FoldError {
+pub(super) fn held_refusal(proposal: ProposalId) -> FoldError {
     FoldError::new(
         codes::CHECKS_FILE_INVALID,
         format!("fold-checks.toml on main is not valid, so fold did not integrate {proposal}"),
@@ -2093,4 +2113,23 @@ fn approved_last(reviews: &[ReviewFact], human: &HumanName) -> bool {
         latest.verdict == Verdict::Approve
             && matches!(&latest.approver, Approver::Human(name) if name == human)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use fold_core::{FoldError, codes};
+    use fold_store::StoreError;
+
+    use super::*;
+
+    #[test]
+    fn a_queued_caller_reads_a_refusal_in_words_and_a_fault_of_folds_own_by_its_code() {
+        let refusal = FoldError::new(codes::HEAD_MOVED, "main moved").with_hint("integrate again");
+        assert_eq!(refusal_text(&refusal.into()), "main moved. integrate again");
+        let fault = refusal_text(&ReviewError::Store(StoreError::Corrupt("tasks.number")));
+        assert!(
+            fault.contains("(internal_error)") && !fault.contains("tasks.number"),
+            "{fault}"
+        );
+    }
 }

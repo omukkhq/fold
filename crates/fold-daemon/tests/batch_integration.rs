@@ -18,6 +18,7 @@ use fold_daemon::services::reviews::{
     ReviewError,
 };
 use fold_daemon::services::tasks::{CreateTask, TaskError};
+use fold_daemon::services::workspaces::WorkspaceRef;
 use fold_store::reviews::ProposalState;
 use fold_store::testing::eventually;
 use serde_json::Value;
@@ -560,6 +561,12 @@ async fn after_a_batch_setup_failure_each_member_keeps_its_version_until_a_clean
         "the main agent hears of each member's own run, not of the batch's"
     );
     assert!(
+        told(&scene, "review", "fold did not integrate")
+            .await
+            .is_empty(),
+        "the automatic integration has no caller"
+    );
+    assert!(
         scene
             .fx
             .reviews()
@@ -621,22 +628,16 @@ async fn the_main_agent_that_integrates_a_batch_hears_each_member_kept_after_a_s
         .await
         .unwrap();
     assert_eq!(outcome, BatchIntegration::Queued);
-    eventually(WAIT, async || {
-        match told(&scene, "review", "fold did not integrate P-")
-            .await
-            .len()
-        {
-            2 => Ok(()),
-            other => Err(other),
-        }
-    })
-    .await;
-    let refusals = told(&scene, "review", "fold did not integrate P-").await;
-    for (refusal, member) in refusals.iter().zip(["P-1", "P-2"]) {
+    queued_batches_end(&scene).await;
+    let refusals = told(&scene, "review", "fold did not integrate").await;
+    assert_eq!(refusals.len(), 1, "one message for the batch: {refusals:?}");
+    let lines: Vec<&str> = refusals[0].lines().collect();
+    assert_eq!(lines.len(), 3, "{refusals:?}");
+    for (line, member) in lines[1..].iter().zip(["P-1", "P-2"]) {
         assert!(
-            refusal.starts_with(&format!("fold did not integrate {member}:"))
-                && refusal.contains("clean_check_dir"),
-            "{refusal}"
+            line.starts_with(&format!("{member} (workspace_io, check_dir_setup): "))
+                && line.contains("clean_check_dir"),
+            "{line}"
         );
     }
     assert!(
@@ -647,7 +648,7 @@ async fn the_main_agent_that_integrates_a_batch_hears_each_member_kept_after_a_s
         )
         .await
         .is_empty(),
-        "the main agent got the refusals, not a second message"
+        "the main agent got the batch's message, not a notice for each member too"
     );
     for member in [1, 2] {
         let summary = scene
@@ -659,6 +660,221 @@ async fn the_main_agent_that_integrates_a_batch_hears_each_member_kept_after_a_s
             .summary;
         assert!(!summary.checks_failed, "P-{member} is not sent back");
     }
+}
+
+/// An integration check that fails the first time it sees all three members, so the batch falls back, and that breaks the settings file the second time, in the own run of P-3: fold cannot then read its check directory and ends that run as `fold_failed`.
+const FOLD_FAILS_FOR_P3: &str = "if test -f src/m3.rs; then if test -f ../../ran; then echo '[' > ../../config.toml; else touch ../../ran; exit 1; fi; fi";
+
+/// Waits until no stored request of a batch's integration waits: its turn ran and told what it had to.
+async fn queued_batches_end(scene: &Scene) {
+    eventually(WAIT, async || {
+        match scene
+            .count("SELECT COUNT(*) FROM review_batch_requests WHERE ended_at IS NULL")
+            .await
+        {
+            0 => Ok(()),
+            waiting => Err(waiting),
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_queued_batch_tells_its_caller_of_the_member_fold_could_not_run_in_one_message() {
+    let scene = Scene::with_checks(FOLD_FAILS_FOR_P3, |_, _| {}).await;
+    let batch = scene.batch(&[1, 2, 3]).await;
+    scene.review(batch, &[1, 2, 3], &[]).await;
+
+    let outcome = scene
+        .fx
+        .reviews()
+        .integrate_review_batch(&scene.review, batch)
+        .await
+        .unwrap();
+    assert_eq!(outcome, BatchIntegration::Queued);
+    queued_batches_end(&scene).await;
+
+    assert_eq!(
+        scene
+            .integrations()
+            .await
+            .iter()
+            .map(|row| row.0)
+            .collect::<Vec<_>>(),
+        [6, 1, 2],
+        "the other members integrate"
+    );
+    let told = told(&scene, "review", "fold did not integrate").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("P-3 (workspace_io, fold_failed)")
+            && told[0].contains("integrate again once it is fixed")
+            && !told[0].contains("P-1")
+            && !told[0].contains("P-2"),
+        "{}",
+        told[0]
+    );
+    assert_consistent(&scene.fx.project).await;
+}
+
+#[tokio::test]
+async fn the_automatic_integration_tells_nobody_of_a_member_fold_could_not_run() {
+    let scene = Scene::with_checks(FOLD_FAILS_FOR_P3, |_, _| {}).await;
+    let batch = scene.batch(&[1, 2, 3]).await;
+    scene.review(batch, &[1, 2, 3], &[]).await;
+    let from_fold = "SELECT COUNT(*) FROM messages WHERE sender_kind = 'fold' AND (body LIKE '%P-3%' OR body LIKE '%rb-1%')";
+    let before = scene.count(from_fold).await;
+
+    let done = scene.fx.reviews().integrate_ready().await.unwrap();
+
+    assert_eq!(
+        done.iter().map(|done| done.proposal).collect::<Vec<_>>(),
+        [p(1), p(2)]
+    );
+    assert_eq!(
+        scene
+            .count("SELECT COUNT(*) FROM check_runs WHERE reason = 'fold_failed'")
+            .await,
+        1
+    );
+    assert_eq!(scene.count(from_fold).await, before);
+}
+
+#[tokio::test]
+async fn a_queued_batch_names_a_conflicting_member_to_its_caller() {
+    let scene = Scene::with_checks("test -f src/lib.rs", |task, dir| match task {
+        2 => std::fs::write(dir.join("README.md"), "# demo\nfrom two\n").unwrap(),
+        4 => std::fs::write(dir.join("README.md"), "# demo\nfrom four\n").unwrap(),
+        _ => {}
+    })
+    .await;
+    let batch = scene.batch(&[2, 4]).await;
+    scene.review(batch, &[2, 4], &[]).await;
+
+    scene
+        .fx
+        .reviews()
+        .integrate_review_batch(&scene.review, batch)
+        .await
+        .unwrap();
+    queued_batches_end(&scene).await;
+
+    let told = told(&scene, "review", "fold did not integrate").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("\nP-4 (integration_conflicted): ") && !told[0].contains("\nP-2 "),
+        "{}",
+        told[0]
+    );
+}
+
+/// `fold-checks.toml` on main becomes not valid: the main agent prepares it and `tanim` records the tree straight onto main, which runs no checks.
+async fn break_the_checks_file_on_main(scene: &Scene) {
+    use fold_daemon::services::reviews::{HumanRecord, RecordAuthor, RecordIntegration};
+    let workspaces = scene.fx.workspaces();
+    // Only a session with the `main` tag writes onto main.
+    let main = Actor::Agent(AgentActor {
+        agent: AgentName::parse("review").unwrap(),
+        worker: WorkerName::parse("review").unwrap(),
+        tags: vec![fold_core::Tag::parse(fold_core::MAIN_TAG).unwrap()],
+    });
+    let opened = workspaces.open_main_workspace(&main).await.unwrap();
+    let dir = scene.fx.project.paths().root().join(&opened.workspace.path);
+    std::fs::write(dir.join("fold-checks.toml"), "[").unwrap();
+    let changes = workspaces
+        .record_changes(&main, opened.workspace.id, "the checks")
+        .await
+        .unwrap();
+    let store = &scene.fx.handle.store;
+    let changeset = fold_store::workspaces::get_changeset(store.read(), changes.changeset)
+        .await
+        .unwrap()
+        .unwrap();
+    let base_tree = fold_store::workspaces::get_by_number(store.read(), changeset.base_revision)
+        .await
+        .unwrap()
+        .tree_hash;
+    scene
+        .fx
+        .reviews()
+        .integrate_record(
+            &human("tanim"),
+            RecordIntegration {
+                commit: None,
+                base_tree,
+                tree: changeset.tree,
+                by: RecordAuthor::Human(HumanRecord {
+                    human: fold_core::HumanName::parse("tanim").unwrap(),
+                    data: serde_json::json!({}),
+                }),
+                title: None,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_member_that_mains_invalid_checks_file_holds_in_the_fallback_is_named_to_the_caller() {
+    // P-2 mends the checks file, so the batch's merged tree is valid and its run fails; P-1 alone leaves main's file as it is.
+    let scene = Scene::with_checks("true", |_, _| {}).await;
+    // A marked task never joins a batch, so P-2 joins before its change of the checks file marks it.
+    let batch = scene.batch(&[1, 2]).await;
+    break_the_checks_file_on_main(&scene).await;
+    let author = &scene.authors[1];
+    let workspace = scene
+        .fx
+        .workspaces()
+        .get(WorkspaceRef::Task(t(2)))
+        .await
+        .unwrap()
+        .id;
+    scene
+        .fx
+        .workspaces()
+        .sync_workspace(author, workspace)
+        .await
+        .unwrap();
+    scene
+        .fx
+        .write(2, "fold-checks.toml", &checks_text("test ! -f src/m1.rs"));
+    scene
+        .fx
+        .reviews()
+        .update_proposal_covering(author, p(2), Some("tests pass"))
+        .await
+        .unwrap()
+        .detail()
+        .unwrap();
+    scene.review(batch, &[1, 2], &[]).await;
+    // A change of the checks file waits for a human, after an agent's approval.
+    for approver in [&scene.review, &human("tanim")] {
+        scene
+            .fx
+            .reviews()
+            .submit_review(approver, p(2), 2, Verdict::Approve, "ok", Vec::new())
+            .await
+            .unwrap();
+    }
+
+    let outcome = scene
+        .fx
+        .reviews()
+        .integrate_review_batch(&scene.review, batch)
+        .await
+        .unwrap();
+    assert_eq!(outcome, BatchIntegration::Queued);
+    queued_batches_end(&scene).await;
+
+    assert_eq!(scene.state(2).await, ProposalState::Integrated);
+    assert_eq!(scene.state(1).await, ProposalState::Open);
+    let told = told(&scene, "review", "fold did not integrate").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("\nP-1 (checks_file_invalid, main): "),
+        "{}",
+        told[0]
+    );
 }
 
 #[tokio::test]
@@ -679,7 +895,7 @@ async fn a_member_that_conflicts_goes_back_alone_and_the_others_integrate_togeth
         .integrate_review_batch(&human("tanim"), batch)
         .await
         .unwrap();
-    let BatchIntegration::Together { members } = outcome else {
+    let BatchIntegration::Together { members, .. } = outcome else {
         panic!("expected the members together, got {outcome:?}");
     };
     assert_eq!(succeeded(&members), [(p(2), r(2)), (p(3), r(3))]);
@@ -840,7 +1056,7 @@ async fn a_deciding_agent_or_a_human_integrates_a_batch_with_one_command() {
         .integrate_review_batch(&scene.review, batch)
         .await
         .unwrap();
-    let BatchIntegration::Together { members } = outcome else {
+    let BatchIntegration::Together { members, .. } = outcome else {
         panic!("expected the members together, got {outcome:?}");
     };
     assert_eq!(succeeded(&members), [(p(1), r(2)), (p(2), r(3))]);
@@ -1007,7 +1223,7 @@ async fn a_crash_inside_the_batch_transaction_publishes_none_of_its_revisions() 
         .integrate_review_batch(&human("tanim"), batch)
         .await
         .unwrap();
-    let BatchIntegration::Together { members } = outcome else {
+    let BatchIntegration::Together { members, .. } = outcome else {
         panic!("expected the members together, got {outcome:?}");
     };
     assert_eq!(succeeded(&members).len(), 3);
@@ -1054,7 +1270,7 @@ async fn a_stop_after_the_revision_objects_publishes_none_of_them_and_the_batch_
         .integrate_review_batch(&human("tanim"), batch)
         .await
         .unwrap();
-    let BatchIntegration::Together { members } = outcome else {
+    let BatchIntegration::Together { members, .. } = outcome else {
         panic!("expected the members together, got {outcome:?}");
     };
     assert_eq!(
@@ -1474,7 +1690,7 @@ async fn a_batch_member_whose_lane_moved_on_main_goes_back_for_its_refresh_and_t
         .integrate_review_batch(&human("tanim"), batch)
         .await
         .unwrap();
-    let BatchIntegration::Together { members } = outcome else {
+    let BatchIntegration::Together { members, .. } = outcome else {
         panic!("expected the members together, got {outcome:?}");
     };
     assert_eq!(succeeded(&members), [(p(3), r(3)), (p(4), r(4))]);
@@ -1517,7 +1733,7 @@ async fn a_member_that_needs_a_member_sent_back_for_its_refresh_waits() {
         .integrate_review_batch(&human("tanim"), batch)
         .await
         .unwrap();
-    let BatchIntegration::Together { members } = outcome else {
+    let BatchIntegration::Together { members, .. } = outcome else {
         panic!("expected the members together, got {outcome:?}");
     };
     assert_eq!(succeeded(&members), [(p(4), r(3))]);
@@ -1543,7 +1759,7 @@ async fn a_batch_member_after_an_earlier_member_of_its_lane_goes_back_for_its_re
         .integrate_review_batch(&human("tanim"), batch)
         .await
         .unwrap();
-    let BatchIntegration::Together { members } = outcome else {
+    let BatchIntegration::Together { members, .. } = outcome else {
         panic!("expected the members together, got {outcome:?}");
     };
     assert_eq!(succeeded(&members), [(p(2), r(3)), (p(4), r(4))]);
@@ -1569,7 +1785,7 @@ async fn a_batch_whose_lane_names_no_refresh_integrates_together_after_main_move
         .integrate_review_batch(&human("tanim"), batch)
         .await
         .unwrap();
-    let BatchIntegration::Together { members } = outcome else {
+    let BatchIntegration::Together { members, .. } = outcome else {
         panic!("expected the members together, got {outcome:?}");
     };
     assert_eq!(succeeded(&members), [(p(2), r(3)), (p(3), r(4))]);

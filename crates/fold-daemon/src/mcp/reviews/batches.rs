@@ -11,7 +11,7 @@ use super::super::parse;
 use super::{ScopeChoiceInput, id, proposal_id, scope_choices, version};
 use crate::services::reviews::{
     BatchComment, BatchIntegration, BatchIntegrationView, BatchLines, BatchVerdict,
-    IntegrationOutcome, MemberIntegration, ReviewBatchView, ReviewService,
+    IntegrationOutcome, MemberIntegration, MemberRefusal, ReviewBatchView, ReviewService,
 };
 
 pub const CREATE_REVIEW_BATCH: &str = "create_review_batch";
@@ -133,7 +133,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             INTEGRATE_REVIEW_BATCH,
-            "Integrate the approved members of a submitted batch together; only the main agent, the review lead, a reviewer that wrote none of them, or a human may. fold integrates a ready batch by itself when the project integrates automatically; call this when it does not. A batch is ready when every member has its final state: approved, or out (changes requested, rejected, closed, removed, or waiting for a human or for a member that is out). The ready members merge onto main in dependency order, the integration checks run once on the whole merge, and one transaction publishes one revision per member (result together). A member that conflicts integrates alone, and the reviewer that approved it fixes the conflict (or the review lead starts one) while its task stays in Review; when the one check run fails, fold integrates the members one at a time, each with its own run, and sends back only the member whose run fails (result one_at_a_time). With integration checks the call is queued and fold sends each member's result as a message. Refusals: invalid_request with the reason batch_not_submitted, batch_waiting (details name the pending members), batch_integrated or integration_queued, update_checks_running while the author's update or a reviewer's fix of a member runs its checks, and the caller gates of integrate_proposal. A member can still be integrated alone with integrate_proposal.",
+            "Integrate the approved members of a submitted batch together; only the main agent, the review lead, a reviewer that wrote none of them, or a human may. fold integrates a ready batch by itself when the project integrates automatically; call this when it does not. A batch is ready when every member has its final state: approved, or out (changes requested, rejected, closed, removed, or waiting for a human or for a member that is out). The ready members merge onto main in dependency order, the integration checks run once on the whole merge, and one transaction publishes one revision per member (result together). A member that conflicts integrates alone, and the reviewer that approved it fixes the conflict (or the review lead starts one) while its task stays in Review; when the one check run fails, fold integrates the members one at a time, each with its own run, and sends back only the member whose run fails (result one_at_a_time). In both results, members names each member's integration and refused names each member whose own integration fold refused, with its code and reason; it stays open. With integration checks the call is queued: fold sends the caller one message that names every member it refused or found in conflict, each with its code and reason, and a success and failed checks send their own messages. Refusals: invalid_request with the reason batch_not_submitted, batch_waiting (details name the pending members), batch_integrated or integration_queued, update_checks_running while the author's update or a reviewer's fix of a member runs its checks, and the caller gates of integrate_proposal. A member can still be integrated alone with integrate_proposal.",
             schema_for_type::<ReviewBatchIdInput>(),
         ),
     ]
@@ -304,20 +304,38 @@ async fn integrate_review_batch(
         .integrate_review_batch(actor, batch)
         .await
         .map_err(from_review)?;
-    Ok(match outcome {
-        BatchIntegration::Together { members } => json!({
+    Ok(integration_result_json(batch, outcome))
+}
+
+fn integration_result_json(batch: ReviewBatchId, outcome: BatchIntegration) -> Value {
+    match outcome {
+        BatchIntegration::Together { members, refused } => json!({
             "id": batch,
             "result": "together",
             "members": members.iter().map(member_json).collect::<Vec<Value>>(),
+            "refused": refused.iter().map(refusal_json).collect::<Vec<Value>>(),
         }),
-        BatchIntegration::OneAtATime { run, members } => json!({
+        BatchIntegration::OneAtATime {
+            run,
+            members,
+            refused,
+        } => json!({
             "id": batch,
             "result": "one_at_a_time",
             "run": run,
             "members": members.iter().map(member_json).collect::<Vec<Value>>(),
+            "refused": refused.iter().map(refusal_json).collect::<Vec<Value>>(),
         }),
         BatchIntegration::Nothing => json!({"id": batch, "result": "nothing"}),
         BatchIntegration::Queued => json!({"id": batch, "result": "queued"}),
+    }
+}
+
+fn refusal_json(refusal: &MemberRefusal) -> Value {
+    json!({
+        "proposal": refusal.proposal,
+        "code": refusal.code,
+        "reason": refusal.reason,
     })
 }
 
@@ -494,4 +512,40 @@ fn comment_input(index: usize, input: BatchCommentInput) -> Result<BatchComment,
         members,
         body: input.body,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use fold_core::{CheckRunId, FoldError, ProposalId, ReviewBatchId, codes};
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_batch_result_names_each_refused_member_with_its_code_and_reason() {
+        let p = |number| ProposalId::from_number(number).unwrap();
+        let batch = ReviewBatchId::from_number(1).unwrap();
+        let fault = FoldError::new(codes::WORKSPACE_IO, "fold could not run the checks")
+            .with_details([("reason", json!("fold_failed"))]);
+        let refused = vec![MemberRefusal::new(p(2), &fault.into())];
+        let expected =
+            json!([{"proposal": "P-2", "code": "workspace_io", "reason": "fold_failed"}]);
+        let together = integration_result_json(
+            batch,
+            BatchIntegration::Together {
+                members: Vec::new(),
+                refused: refused.clone(),
+            },
+        );
+        assert_eq!(together["refused"], expected);
+        let alone = integration_result_json(
+            batch,
+            BatchIntegration::OneAtATime {
+                run: CheckRunId::from_number(9).unwrap(),
+                members: Vec::new(),
+                refused,
+            },
+        );
+        assert_eq!(alone["refused"], expected);
+    }
 }

@@ -744,16 +744,13 @@ pub(crate) fn setup_failed_refusal(at: Integrating<'_>, run: CheckRunId) -> Fold
         ),
     )
     .with_details([
-        ("reason", json!(CHECK_DIR_SETUP)),
+        ("reason", json!("check_dir_setup")),
         ("proposal", json!(at.proposal.to_string())),
         ("version", json!(at.version)),
         ("run", json!(run.to_string())),
     ])
     .with_hint("read the setup log with get_check_run; a human, or the main agent on the user's word, cleans the directory with clean_check_dir, then integrate again: the same version runs once more, and a second setup failure sends it back to its author")
 }
-
-/// The `details.reason` of [`setup_failed_refusal`].
-pub(crate) const CHECK_DIR_SETUP: &str = "check_dir_setup";
 
 /// [`fold_failed_refusal`] for a direct change: nothing was published and the main workspace stays open.
 pub(crate) fn direct_fold_failed_refusal(at: DirectIntegrating<'_>, run: CheckRunId) -> FoldError {

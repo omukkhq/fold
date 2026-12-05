@@ -1504,7 +1504,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** A named human integrates the approved members of a submitted batch together, once every member has its final state: one run of the integration checks on their merge with main, then one revision per member in one transaction. A member that conflicts goes back alone; a failed run integrates the members one at a time. */
+        /** A named human integrates the approved members of a submitted batch together, once every member has its final state: one run of the integration checks on their merge with main, then one revision per member in one transaction. A member that conflicts goes back alone; a failed run integrates the members one at a time. `refused` names each member whose own integration fold refused; when the call is `queued`, one message from fold names them, and the members that conflict, instead. */
         post: operations["integrate_review_batch"];
         delete?: never;
         options?: never;
@@ -2646,6 +2646,8 @@ export interface components {
             batch: string;
             /** @description Each member's integration in the order it ran. */
             members: components["schemas"]["BatchMemberResult"][];
+            /** @description The members whose own integration fold refused, for `together` and `one_at_a_time`; they are not in `members` and stay open. */
+            refused: components["schemas"]["BatchMemberRefusal"][];
             result: components["schemas"]["BatchIntegrationResultKind"];
             /**
              * @description The failed check run of the members together, for `one_at_a_time`.
@@ -2655,6 +2657,21 @@ export interface components {
         };
         /** @enum {string} */
         BatchIntegrationResultKind: "together" | "one_at_a_time" | "nothing" | "queued";
+        /** @description A member whose own integration fold refused. */
+        BatchMemberRefusal: {
+            /**
+             * @description The stable error code of the refusal, or `internal_error`.
+             * @example workspace_io
+             */
+            code: string;
+            /** @example P-3 */
+            proposal: string;
+            /**
+             * @description The refusal's `details.reason`, when it has one.
+             * @example fold_failed
+             */
+            reason: string | null;
+        };
         /** @description What one member's integration did. */
         BatchMemberResult: {
             /** @example P-3 */

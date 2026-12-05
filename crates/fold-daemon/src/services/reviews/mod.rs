@@ -39,7 +39,7 @@ mod views;
 
 pub use batch_changes::{BatchMergedChange, MergedBasis, MergedConflict, MergedMember};
 pub use batch_integration::{
-    BatchIntegration, BatchIntegrationView, BatchStanding, MemberIntegration,
+    BatchIntegration, BatchIntegrationView, BatchStanding, MemberIntegration, MemberRefusal,
 };
 pub use batches::{
     BatchCheckout, BatchComment, BatchCommentView, BatchLines, BatchMemberView, BatchReviewed,

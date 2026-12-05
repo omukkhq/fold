@@ -41,7 +41,7 @@ mod setup;
 pub use cancel::{CancelCause, CancelTarget};
 pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS, UnreadablePath};
 pub(crate) use integration::{
-    CHECK_DIR_SETUP, Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
+    Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
     direct_fold_failed_refusal, fold_failed_refusal, setup_failed_refusal,
 };
 pub use logs::{
