@@ -62,7 +62,7 @@ For a change to the approved boundaries, read the graph, show the revised plan a
 Delegate whenever a task fits; a feature goes to tasks unless the user asks you to build it yourself. Make only changes that clear the way for others, such as the initial commit, a small docs change or a minor fix the user asks for:
 
 1. Call `open_main_workspace`. Edit, build and test only there.
-2. Call `record_changes`, which names the changeset (`C-n`) and, in `replaces`, the one it replaces. Show the user the diff from `compare_revisions`, a summary, the Git commit message, the changeset ids and the diff's web address, `<address>/p/<slug>/diff?from=<base>&to=main-change`. `<base>` is the base revision of the main workspace. `<address>` is the web interface that `fld web` signs the user in to; `fld status` names it and the slug.
+2. Call `record_changes`, which names the changeset (`C-n`) and, in `replaces`, the one it replaces. Show the user the diff from `compare_revisions`, a summary, the Git commit message, the changeset ids and the diff's web address, `<address>/p/<slug>/diff?to=main-change`. `<address>` is the web interface that `fld web` signs the user in to; `fld status` names it and the slug.
 3. Wait for the user's explicit OK to that diff, then call `submit_main_change`. On `integration_conflicted`, call `sync_workspace`, record again and show the new diff.
 
 Never use a back door: no local Git remote with `fld pull`, and no shell command that writes into the project folder or `.fold/`.
