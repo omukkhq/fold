@@ -453,7 +453,7 @@ const INVALID_REQUEST_REASONS: [&str; 21] = [
     "not_an_ask",
 ];
 
-const NON_TOOL_NAMES: [&str; 109] = [
+const NON_TOOL_NAMES: [&str; 110] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -563,6 +563,7 @@ const NON_TOOL_NAMES: [&str; 109] = [
     "review_fix_pending",
     "review_fix_dropped",
     "reviewer_fixed",
+    "park_ended",
 ];
 
 /// The sections of the index before the shared ones.
@@ -1433,17 +1434,25 @@ fn the_templates_describe_a_park_on_tasks_or_an_ask() {
             "`ask_not_open`",
             "`invalid_id`",
             "`invalid_request`",
+            "A resume, a new park or a plain stop drops the waits",
+            "`park_ended`",
         ] {
             assert!(text.contains(rule), "{rule}");
         }
     }
-    assert!(
-        REFERENCE
-            .contains("the `worker.parked` event holds `agent`, `by`, `wait_for` and the same two")
-    );
+    assert!(workers.contains("a plain stop also ends the park"));
+    for rule in [
+        "the `worker.parked` event holds `agent`, `by`, `wait_for` and the same two",
+        "a plain stop of a parked worker, running or ended, also ends its park",
+        "the `worker.stopped` data has `park_ended` true too",
+        "the worker's claims go stale after their lease",
+    ] {
+        assert!(REFERENCE.contains(rule), "{rule}");
+    }
     let area_lead = role_skill(Role::AreaLead);
     assert!(area_lead.contains(call), "{call}");
     assert!(area_lead.contains("so you need not watch the tasks"));
+    assert!(area_lead.contains("of a running or parked worker, with none of the three"));
     assert!(role_skill(Role::ReviewLead).contains("Read it before you park a reviewer"));
     for role in [Role::Main, Role::ReviewLead] {
         assert!(role_reading(role).contains(call), "{role}");
