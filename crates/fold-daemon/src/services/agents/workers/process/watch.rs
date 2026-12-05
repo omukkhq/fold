@@ -118,13 +118,17 @@ impl Supervisor {
             permission,
         } = effect_of(&message);
         if let Some(went) = resume::session_signal(&message, process.resumed) {
-            process.session.send_if_modified(|seen| {
+            let first = process.session.send_if_modified(|seen| {
                 let first = seen.is_none();
                 if first {
                     *seen = Some(went);
                 }
                 first
             });
+            // The session read the turn of its start, so a later new session must not tell the own work of that turn again.
+            if first && went {
+                lock(&self.inner.resumed_own_work).remove(&process.agent);
+            }
             // A lost session ran no turn, so its error result counts none.
             if !went {
                 change = RowChange::None;

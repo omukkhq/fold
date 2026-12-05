@@ -17,6 +17,7 @@ use fold_store::{StoreError, counters, messages, projects};
 use serde_json::{Value, json};
 
 use super::super::output::ToolRequest;
+use super::own_work::OwnWork;
 use super::{Input, Process, Supervisor, lock};
 use crate::services::agents::claude::{
     ASK_USER_QUESTION, AskUserQuestion, ClaudeInput, PermissionDecision,
@@ -500,7 +501,7 @@ impl Supervisor {
         Ok(Some((answers, by)))
     }
 
-    /// Sends an answered question's decision to every live request that waits for it. A worker whose process ended while it waited, at a daemon stop, resumes with the answer as its first turn, and its first repeat of the call takes the stored answer.
+    /// Sends an answered question's decision to every live request that waits for it. A worker whose process ended while it waited, at a daemon stop, resumes with the answer as its first turn, and its first repeat of the call takes the stored answer; the own work that came since its row's start follows the answer (see [`Supervisor::relaunch_told`]).
     pub(in crate::services::agents::workers) async fn deliver(
         &self,
         question: &QuestionRow,
@@ -554,19 +555,9 @@ impl Supervisor {
         {
             return Ok(());
         }
-        let clock = &*self.inner.clock;
-        self.inner
-            .store
-            .write(async |tx| {
-                let now = crate::services::start_ordered_now(tx, clock).await?;
-                agents::restart_worker_process(tx, row.id, now).await
-            })
-            .await?;
         self.replay(question);
-        if let Some(watch) = self.launch(&row, true, Some(turn)).await? {
-            tokio::spawn(self.clone().restart_lost(row.agent.clone(), watch, None));
-        }
-        Ok(())
+        self.relaunch_told(&row, Some(turn), None, &OwnWork::default())
+            .await
     }
 
     /// The newest question of the worker that a human answered at or after `paused_at`, which the worker never heard of because the pause had ended its process.

@@ -1858,12 +1858,19 @@ async fn unreviewed_of(
         return Ok(held);
     }
     let owed: std::collections::BTreeSet<fold_core::ProposalId> =
-        agents::reviews_owed_to_ended_reviewers(store.read(), None)
-            .await?
-            .into_iter()
-            .filter(|review| review.agent == *agent)
-            .map(|review| review.proposal)
-            .collect();
+        agents::reviews_owed_to_reviewers(
+            store.read(),
+            &[
+                fold_core::WorkerState::Stopped,
+                fold_core::WorkerState::Failed,
+            ],
+            None,
+        )
+        .await?
+        .into_iter()
+        .filter(|review| review.agent == *agent)
+        .map(|review| review.proposal)
+        .collect();
     // A reviewer that asked the humans about a proposal waits for their answer, which resumes it.
     let asked = crate::services::messages::asked_proposals(store, agent).await?;
     Ok(held

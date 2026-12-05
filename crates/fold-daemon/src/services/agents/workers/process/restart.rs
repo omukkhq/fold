@@ -16,6 +16,7 @@ use fold_store::tasks::LabelRow;
 use fold_store::tasks::requests;
 use fold_store::{StoreError, tasks};
 
+use super::own_work::OwnWork;
 use super::{Supervisor, lock, resume, reviewer_batch};
 use crate::services::agents::AgentError;
 use crate::services::agents::workers::code_of;
@@ -27,6 +28,9 @@ pub const RESTART_TURN: &str = "fold restarted while you were working. Check you
 
 /// The turn of a worker that could not reach fold, which a daemon start resumed. Its claims stayed with it, but their leases ran on.
 pub const MCP_RETRY_TURN: &str = "fold resumed you after your fold MCP server failed to start or connect, so your last turn may have run without the fold tools. You kept your claims, but a lease can have expired while you waited: check your claims before you continue. Check your inbox and your workspace, then continue your work.";
+
+/// What comes before the own work that a start of a row tells when the row's earlier process may have had its notices.
+pub const OWN_WORK_AGAIN: &str = "fold tells you this work again because your earlier process ended before fold knew whether it read the notices of the work. You may know some of it already: check the current state of each item before you act on it.";
 
 /// The first turn of each worker that the resume of a pause runs again in its own session. Its claims kept their leases through the pause.
 pub const PAUSE_TURN: &str = "fold resumed you after a pause of every agent of the project. Your claims kept their leases. Check your inbox, your claims and your workspace, then continue your work.";
@@ -95,14 +99,17 @@ impl Supervisor {
                 if matches!(row.role, Role::AreaLead | Role::ReviewLead) && row.wait.is_none() =>
             {
                 match self.lead_owed_turn(row, kept).await {
-                    Some(turn) => self.relaunch(row, Some(turn), None).await?,
+                    Some(turn) => {
+                        self.relaunch(row, Some(turn), None, &OwnWork::default())
+                            .await?;
+                    }
                     None => self.keep_dormant(&row.agent),
                 }
             }
             WorkerState::Working | WorkerState::Idle => {
                 let turn = (row.state == WorkerState::Working).then(|| RESTART_TURN.to_owned());
                 let turn = self.with_catch_up(row, turn, kept).await;
-                self.relaunch(row, turn, None).await?;
+                self.relaunch(row, turn, None, &OwnWork::default()).await?;
             }
             WorkerState::Starting => self.fail(row.id, &row.agent, "daemon_restart").await?,
             WorkerState::Stopping => self.stopped_without_process(row).await?,
@@ -110,19 +117,20 @@ impl Supervisor {
                 let turn = self
                     .with_catch_up(row, Some(MCP_RETRY_TURN.to_owned()), kept)
                     .await;
-                self.relaunch(row, turn, None).await?;
+                self.relaunch(row, turn, None, &OwnWork::default()).await?;
             }
             WorkerState::Stopped | WorkerState::Failed => {}
         }
         Ok(())
     }
 
-    /// Runs a worker whose row kept its state without a process again in its own session with `--resume`, after a daemon start or a pause; a worker whose session is gone starts again in a new one, which also gets `lost` after its own note. A worker with an open question waits without a process until a human answers it.
+    /// Runs a worker whose row kept its state without a process again in its own session with `--resume`, after a daemon start or a pause; a worker whose session is gone starts again in a new one, which also gets `lost` after its own note. A worker with an open question waits without a process until a human answers it. `told` is the own work that `turn` tells; see [`Supervisor::relaunch_told`].
     pub(super) async fn relaunch(
         &self,
         row: &WorkerProcessRow,
         turn: Option<String>,
         lost: Option<String>,
+        told: &OwnWork,
     ) -> Result<(), AgentError> {
         if self.waits_for_answer(row).await? {
             return Ok(());
@@ -133,17 +141,65 @@ impl Supervisor {
                 return self.end_unallowed_main(row).await;
             }
         }
+        self.relaunch_told(row, turn, lost, told).await
+    }
+
+    /// The start of [`Supervisor::relaunch`] and of the delivery of an answer: the row's own work since its `started_at` is read on the writer, in the row's own state, before the start moves `started_at`, and the work that `told` does not name follows `turn`, so nothing that committed before the start is marked served untold. The earlier process of the row lived for part of that time and fold keeps no record of which notices it read, so that work comes with [`OWN_WORK_AGAIN`]. A row that another start changed meanwhile is left to that start. After the launch, the work that committed before the process's stdin took notices is told too.
+    pub(super) async fn relaunch_told(
+        &self,
+        row: &WorkerProcessRow,
+        turn: Option<String>,
+        lost: Option<String>,
+        told: &OwnWork,
+    ) -> Result<(), AgentError> {
         let clock = &*self.inner.clock;
-        self.inner
+        let started = self
+            .inner
             .store
             .write(async |tx| {
+                let Some(current) = agents::find_worker_process(tx.conn(), &row.agent).await?
+                else {
+                    return Ok::<_, AgentError>(None);
+                };
+                if current.id != row.id || current.state != row.state {
+                    return Ok(None);
+                }
+                let rest = OwnWork::read(tx.conn(), &current, std::slice::from_ref(&current.state))
+                    .await?
+                    .without(told);
                 let now = crate::services::start_ordered_now(tx, clock).await?;
-                agents::restart_worker_process(tx, row.id, now).await
+                agents::restart_worker_process(tx, current.id, now).await?;
+                // The turn tells the rest, so its tasks hold the worker as the caller's own do.
+                for task in rest.tasks(tx).await? {
+                    agents::bind_task(tx, current.id, task).await?;
+                }
+                let current = agents::find_worker_process(tx.conn(), &row.agent)
+                    .await?
+                    .ok_or(StoreError::Corrupt("worker_processes"))?;
+                Ok(Some((current, rest)))
             })
             .await?;
-        if let Some(watch) = self.launch(row, true, turn).await? {
-            tokio::spawn(self.clone().restart_lost(row.agent.clone(), watch, lost));
+        let Some((current, rest)) = started else {
+            return Ok(());
+        };
+        let agent = &current.agent;
+        self.keep_resumed_own_work(agent, rest.clone());
+        // The row already runs, so a read that fails leaves the rest untold rather than the process unlaunched.
+        let more = match self.own_work_turn(agent, &rest).await {
+            Ok(more) => more.map(|text| format!("{OWN_WORK_AGAIN}\n\n{text}")),
+            Err(error) => {
+                tracing::warn!(%agent, code = code_of(&error), "could not read the own work a start marks served");
+                None
+            }
+        };
+        let turn = match (turn, more) {
+            (Some(turn), Some(more)) => Some(format!("{turn}\n\n{more}")),
+            (turn, more) => turn.or(more),
+        };
+        if let Some(watch) = self.launch(&current, true, turn).await? {
+            tokio::spawn(self.clone().restart_lost(agent.clone(), watch, lost));
         }
+        self.tell_owed_since_start(agent).await;
         Ok(())
     }
 
@@ -153,7 +209,7 @@ impl Supervisor {
             .is_paused())
     }
 
-    /// Ends a pause that began at `paused_at`: each worker that was working, idle or starting runs again in its own session with [`PAUSE_TURN`], followed by the first turn a starting worker never read, the answer to a question a human answered during the pause, the requested changes, failed integration checks and send-backs its task worker missed, and the work that waits for a lead; a worker left `stopping` ends `stopped`. When the daemon started during the pause, each worker that could not reach fold runs again with [`MCP_RETRY_TURN`], as that start would have resumed it. The resumes, send-backs, reviews of new versions, conflicts whose reviewer has not taken them and fresh starts of lost sessions that the pause held back are then served. A row that cannot be served is logged and the next row is served.
+    /// Ends a pause that began at `paused_at`: each worker that was working, idle or starting runs again in its own session with [`PAUSE_TURN`], followed by the first turn a starting worker never read, the answer to a question a human answered during the pause, the own work that came since its process started, read inside its start (see [`Supervisor::relaunch_told`]), and the work that waits for a lead; a worker left `stopping` ends `stopped`. When the daemon started during the pause, each worker that could not reach fold runs again with [`MCP_RETRY_TURN`], as that start would have resumed it. The resumes, send-backs, reviews of new versions, conflicts whose reviewer has not taken them and fresh starts of lost sessions that the pause held back are then served. A row that cannot be served is logged and the next row is served.
     pub(in crate::services::agents::workers) async fn resume_after_pause(
         &self,
         paused_at: fold_core::Timestamp,
@@ -167,8 +223,6 @@ impl Supervisor {
             .map_err(StoreError::from)?;
         let rows = agents::list_worker_processes(&mut conn).await?;
         drop(conn);
-        let mut owed = self.owed_to_running().await;
-        let mut sent_back = self.send_backs_owed_to_paused().await;
         let unreachable = self.inner.unreachable_owed.swap(false, Ordering::SeqCst);
         let fld = unreachable && self.fld_present().await;
         let kept: BTreeSet<AgentName> = rows
@@ -189,14 +243,10 @@ impl Supervisor {
             }
             let served = match row.state {
                 WorkerState::Working | WorkerState::Idle | WorkerState::Starting => {
-                    let owed_here = owed.remove(&row.agent);
-                    let sent_back_here = sent_back.remove(&row.agent);
-                    match self
-                        .unpaused_turn(&row, paused_at, owed_here, sent_back_here, &kept)
-                        .await
-                    {
-                        Ok((parts, first)) => {
-                            self.relaunch(&row, Some(parts.join("\n\n")), first).await
+                    match self.unpaused_turn(&row, paused_at, &kept).await {
+                        Ok((parts, first, told)) => {
+                            self.relaunch(&row, Some(parts.join("\n\n")), first, &told)
+                                .await
                         }
                         Err(error) => Err(error),
                     }
@@ -206,7 +256,7 @@ impl Supervisor {
                     let turn = self
                         .with_catch_up(&row, Some(MCP_RETRY_TURN.to_owned()), &kept)
                         .await;
-                    self.relaunch(&row, turn, None).await
+                    self.relaunch(&row, turn, None, &OwnWork::default()).await
                 }
                 WorkerState::Stopped | WorkerState::Failed => Ok(()),
             };
@@ -230,15 +280,13 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The parts of the turn that ends a pause for `row`: [`PAUSE_TURN`], then the first turn of a `starting` worker, whose process never read it, the answer to its question that a human gave during the pause, which the worker's repeat of the call then takes, the work owed to it, and the work that waits for a lead, where `kept` names the workers the resume runs again. A running worker owes `owed` and `sent_back`, recorded since its process started; a `starting` worker owes what its bound proposals and reports still ask for, because the turn that told of it went unread. The first turn also comes back on its own, for a worker whose session turns out to be gone.
+    /// The parts of the turn that ends a pause for `row`: [`PAUSE_TURN`], then the first turn of a `starting` worker, whose process never read it, the answer to its question that a human gave during the pause, which the worker's repeat of the call then takes, the work a `starting` worker owes, and the work that waits for a lead, where `kept` names the workers the resume runs again. A `starting` worker owes what its bound proposals and reports still ask for, because the turn that told of it went unread; the own work since the row's start follows in the start itself, less the work these parts tell, which comes back as the last item. The first turn also comes back on its own, for a worker whose session turns out to be gone.
     async fn unpaused_turn(
         &self,
         row: &WorkerProcessRow,
         paused_at: fold_core::Timestamp,
-        owed: Option<Vec<resume::Found>>,
-        sent_back: Option<String>,
         kept: &BTreeSet<AgentName>,
-    ) -> Result<(Vec<String>, Option<String>), AgentError> {
+    ) -> Result<(Vec<String>, Option<String>, OwnWork), AgentError> {
         let mut parts = vec![PAUSE_TURN.to_owned()];
         let first = if row.state == WorkerState::Starting {
             Some(self.rebuilt_first_turn(row).await?)
@@ -254,21 +302,20 @@ impl Supervisor {
             self.replay(&question);
             parts.push(answer);
         }
-        let (owed, sent_back) = if row.state == WorkerState::Starting {
+        let mut told = OwnWork::default();
+        if row.state == WorkerState::Starting {
             let owed = self.owed_to_unstarted(row).await?;
-            (
-                (!owed.is_empty()).then_some(owed),
-                self.send_backs_of_unstarted(row).await?,
-            )
-        } else {
-            (owed, sent_back)
-        };
-        if let Some(found) = owed {
-            parts.push(resume::notice_turn(&found));
+            if !owed.is_empty() {
+                told.items = owed.iter().map(resume::Found::item).collect();
+                parts.push(resume::notice_turn(&owed));
+            }
+            if let Some((text, tasks)) = self.send_backs_of_unstarted(row).await? {
+                told.send_backs = tasks;
+                parts.push(text);
+            }
         }
-        parts.extend(sent_back);
         parts.extend(self.catch_up(row, kept).await);
-        Ok((parts, first))
+        Ok((parts, first, told))
     }
 
     /// `turn` with the work that waits for a lead joined to it. A lead whose process starts again in its own session may have missed the notices of that work, because fold stores none and one sent while the lead had no process is lost. Joining it to the turn the start sends anyway gives the lead one turn, never two, and a lead with nothing waiting and no turn stays idle.
@@ -285,7 +332,7 @@ impl Supervisor {
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
-    /// The work that waits for a lead, see [`catch_up_turn`]. A claim hides its task or proposal while its worker runs or is among `kept`, the workers the same start runs again; a review claim also hides its proposal while fold owes its reviewer that has ended a resume for the newest version (see [`agents::reviews_owed_to_ended_reviewers`]). A read that fails is logged and names nothing, so the lead still runs.
+    /// The work that waits for a lead, see [`catch_up_turn`]. A claim hides its task or proposal while its worker runs or is among `kept`, the workers the same start runs again; a review claim also hides its proposal while fold owes its reviewer that has ended a resume for the newest version (see [`agents::reviews_owed_to_reviewers`]). A read that fails is logged and names nothing, so the lead still runs.
     pub(super) async fn catch_up(
         &self,
         row: &WorkerProcessRow,
@@ -328,7 +375,7 @@ impl Supervisor {
             Role::ReviewLead => {
                 let open = reviews::list_proposals(read, Some(ProposalState::Open), None).await?;
                 let owed: BTreeSet<ProposalId> =
-                    agents::reviews_owed_to_ended_reviewers(read, None)
+                    agents::reviews_owed_to_reviewers(read, &super::own_work::ENDED, None)
                         .await?
                         .into_iter()
                         .map(|review| review.proposal)

@@ -47,7 +47,7 @@ mod waits;
 mod watch;
 
 pub use groups::ResumeGroups;
-pub use restart::{MCP_RETRY_TURN, PAUSE_TURN, RESTART_TURN};
+pub use restart::{MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, RESTART_TURN};
 pub use stop::Park;
 
 /// The folder below a project's `.fold/` that, in a build for development, makes every worker of the project run fld's scripted stand-in for Claude Code instead of `claude`. It holds one script per agent, `<agent>.json`; the development seed writes it.
@@ -227,6 +227,8 @@ struct Inner {
     registry: Mutex<Option<Store>>,
     /// The workers whose session was gone and whose fresh start a pause refused, with the starter's instructions; the resume of the pause starts each fresh.
     held_lost: Mutex<HashMap<AgentName, Option<String>>>,
+    /// The own work that the latest `--resume` start of each worker added to its turn and marked served. When that session turns out to be gone, the start of the new session tells it again, because the new session never read the turn; once the session runs its turn, the entry is dropped.
+    resumed_own_work: Mutex<HashMap<AgentName, own_work::OwnWork>>,
     /// Set when the daemon started while the project was paused, so the resume of the pause resumes the workers that could not reach fold, as the daemon start would have.
     unreachable_owed: AtomicBool,
     /// The workers that fold started again to answer a message, which stop once they have answered.
@@ -323,6 +325,7 @@ impl Supervisor {
                 replays: Mutex::new(HashMap::new()),
                 registry: Mutex::new(None),
                 held_lost: Mutex::new(HashMap::new()),
+                resumed_own_work: Mutex::new(HashMap::new()),
                 unreachable_owed: AtomicBool::new(false),
                 answering: Mutex::new(HashSet::new()),
                 kept_waiting: Mutex::new(HashSet::new()),

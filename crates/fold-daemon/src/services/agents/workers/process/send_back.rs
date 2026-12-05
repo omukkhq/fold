@@ -70,49 +70,11 @@ impl Supervisor {
         }
     }
 
-    /// The send-backs recorded since each working, idle or starting task worker's process started, as the turn text that tells the task worker of them, by task worker: what a paused task worker missed.
-    pub(super) async fn send_backs_owed_to_paused(&self) -> BTreeMap<AgentName, String> {
-        let owed = match reports::owed_send_backs(
-            self.inner.store.read(),
-            &[
-                WorkerState::Working,
-                WorkerState::Idle,
-                WorkerState::Starting,
-            ],
-        )
-        .await
-        {
-            Ok(owed) => owed,
-            Err(error) => {
-                tracing::warn!(
-                    code = error.log_code(),
-                    "could not read the send-backs owed to paused task workers"
-                );
-                return BTreeMap::new();
-            }
-        };
-        let mut by_agent: BTreeMap<AgentName, Vec<SentBack>> = BTreeMap::new();
-        for owed in owed {
-            let latest = reports::latest_for_task(self.inner.store.read(), owed.task).await;
-            if let Ok(Some(report)) = latest {
-                by_agent.entry(owed.agent).or_default().push(SentBack {
-                    task: owed.task,
-                    by: report.resolved_by.unwrap_or_default(),
-                    note: report.send_back_note.unwrap_or_default(),
-                });
-            }
-        }
-        by_agent
-            .into_iter()
-            .map(|(agent, found)| (agent, sections(&found)))
-            .collect()
-    }
-
-    /// The send-backs that a task worker, caught by a pause before its process read its first turn, still owes on its bound tasks, as turn text: a task whose newest report is a send-back of the task worker's report, which only a new report clears.
+    /// The send-backs that a task worker, caught by a pause before its process read its first turn, still owes on its bound tasks, as turn text with its tasks: a task whose newest report is a send-back of the task worker's report, which only a new report clears.
     pub(super) async fn send_backs_of_unstarted(
         &self,
         row: &fold_store::agents::WorkerProcessRow,
-    ) -> Result<Option<String>, AgentError> {
+    ) -> Result<Option<(String, Vec<TaskId>)>, AgentError> {
         if row.role != Role::TaskWorker {
             return Ok(None);
         }
@@ -130,7 +92,12 @@ impl Supervisor {
                 });
             }
         }
-        Ok((!found.is_empty()).then(|| sections(&found)))
+        Ok((!found.is_empty()).then(|| {
+            (
+                sections(&found),
+                found.iter().map(|sent| sent.task).collect(),
+            )
+        }))
     }
 
     async fn resume_reporter(&self, agent: &AgentName, tasks: &[TaskId]) -> Result<(), AgentError> {

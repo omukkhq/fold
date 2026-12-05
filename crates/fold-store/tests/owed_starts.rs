@@ -100,3 +100,44 @@ async fn a_stopped_approving_reviewer_is_owed_the_conflict_of_its_open_proposal_
         "a conflict sent back to its author is not the reviewer's"
     );
 }
+
+#[tokio::test]
+async fn the_reviews_owed_to_reviewers_follow_the_states_the_caller_chooses() {
+    use fold_core::WorkerState;
+    let (_dir, _paths, store) = open().await;
+    for statement in ROWS.lines().filter(|line| !line.is_empty()) {
+        exec(&store, statement).await.unwrap();
+    }
+    exec(
+        &store,
+        "UPDATE worker_processes SET state = 'working', stopped_at = NULL WHERE id = 6",
+    )
+    .await
+    .unwrap();
+    let owed = async |states: &[WorkerState]| -> Vec<(String, String, u32)> {
+        agents::reviews_owed_to_reviewers(store.read(), states, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|owed| {
+                (
+                    owed.agent.as_str().to_owned(),
+                    owed.proposal.to_string(),
+                    owed.version,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        owed(&[WorkerState::Working]).await,
+        [("rv-review".to_owned(), "P-5".to_owned(), 1)],
+        "a working reviewer is owed the version that came after its start"
+    );
+    assert!(
+        owed(&[WorkerState::Stopped, WorkerState::Failed])
+            .await
+            .iter()
+            .all(|(agent, _, _)| agent != "rv-review"),
+        "the ended states leave the working reviewer out"
+    );
+}

@@ -19,7 +19,7 @@ const RUNNING: [WorkerState; 3] = [
     WorkerState::Idle,
 ];
 
-/// The own work that fold owes an ended worker: for a task worker requested changes, failed integration checks, send-backs and failed proposal checks, for a reviewer new versions of the proposals whose review claim it holds. Each owed query compares with the row's `started_at`, so the next start marks all of it served, whether its turn tells it or not.
+/// The own work that fold owes a worker since its row's `started_at`: for a task worker requested changes, failed integration checks, send-backs and failed proposal checks, for a reviewer new versions of the proposals whose review claim it holds. Each owed query compares with the row's `started_at`, so the next start marks all of it served, whether its turn tells it or not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct OwnWork {
     pub items: Vec<ResumeItem>,
@@ -29,27 +29,28 @@ pub(super) struct OwnWork {
 }
 
 impl OwnWork {
-    /// The own work owed to the ended worker of `row`. Read on the writer inside a start, it holds every change that committed before the start, so the start can tell it or leave it owed.
+    /// The own work owed to the worker of `row`, read only while its row is in one of `states`: [`ENDED`] for a worker that a resume serves, or the row's own state for a start of a row whose process ended without the row. Read on the writer inside a start, it holds every change that committed before the start, so the start can tell it or leave it owed.
     pub(super) async fn read(
         conn: &mut SqliteConnection,
         row: &WorkerProcessRow,
+        states: &[WorkerState],
     ) -> Result<Self, StoreError> {
         let agent = &row.agent;
         let mut work = Self::default();
         match row.role {
             Role::TaskWorker => {
-                for owed in agents::pending_resumes(&mut *conn, &ENDED).await? {
+                for owed in agents::pending_resumes(&mut *conn, states).await? {
                     if owed.agent == *agent {
                         work.items.extend(items_of(&owed));
                     }
                 }
-                work.send_backs = reports::owed_send_backs(&mut *conn, &ENDED)
+                work.send_backs = reports::owed_send_backs(&mut *conn, states)
                     .await?
                     .into_iter()
                     .filter(|owed| owed.agent == *agent)
                     .map(|owed| owed.task)
                     .collect();
-                work.gate_runs = checks::owed_gate_runs(&mut *conn, &ENDED)
+                work.gate_runs = checks::owed_gate_runs(&mut *conn, states)
                     .await?
                     .into_iter()
                     .filter(|owed| owed.agent == *agent)
@@ -57,7 +58,7 @@ impl OwnWork {
                     .collect();
             }
             Role::Reviewer => {
-                work.reviews = agents::reviews_owed_to_ended_reviewers(&mut *conn, None)
+                work.reviews = agents::reviews_owed_to_reviewers(&mut *conn, states, None)
                     .await?
                     .into_iter()
                     .filter(|owed| owed.agent == *agent)
@@ -87,6 +88,16 @@ impl OwnWork {
             && self.send_backs.is_empty()
             && self.gate_runs.is_empty()
             && self.reviews.is_empty()
+    }
+
+    /// `self` with the work of `other` that it does not name yet.
+    pub(super) fn join(mut self, other: Self) -> Self {
+        let other = other.without(&self);
+        self.items.extend(other.items);
+        self.send_backs.extend(other.send_backs);
+        self.gate_runs.extend(other.gate_runs);
+        self.reviews.extend(other.reviews);
+        self
     }
 
     /// The work of `self` that `told` does not name.
@@ -126,7 +137,24 @@ impl Supervisor {
             .acquire()
             .await
             .map_err(StoreError::from)?;
-        Ok(!OwnWork::read(&mut conn, row).await?.is_empty())
+        Ok(!OwnWork::read(&mut conn, row, &ENDED).await?.is_empty())
+    }
+
+    /// Keeps `told`, the own work that a `--resume` start of `agent` added to its turn, for the start of a new session if that session is gone (see [`Supervisor::take_resumed_own_work`]). Each such start replaces what the one before kept, and a session that runs its turn drops it.
+    pub(super) fn keep_resumed_own_work(&self, agent: &AgentName, told: OwnWork) {
+        let mut kept = lock(&self.inner.resumed_own_work);
+        if told.is_empty() {
+            kept.remove(agent);
+        } else {
+            kept.insert(agent.clone(), told);
+        }
+    }
+
+    /// The own work that the latest `--resume` start of `agent` added to a turn its session never read, because the session was gone.
+    pub(super) fn take_resumed_own_work(&self, agent: &AgentName) -> OwnWork {
+        lock(&self.inner.resumed_own_work)
+            .remove(agent)
+            .unwrap_or_default()
     }
 
     /// The turn text that tells `work`, one part for each kind, or `None` when there is nothing to tell.
@@ -243,5 +271,30 @@ mod tests {
         assert!(!rest.is_empty());
         assert!(rest.clone().without(&rest).is_empty());
         assert!(OwnWork::default().is_empty());
+    }
+
+    #[test]
+    fn a_join_adds_only_the_work_not_named_yet() {
+        let task = |number| TaskId::from_number(number).unwrap();
+        let first = OwnWork {
+            items: vec![item(1, Reason::Changes)],
+            send_backs: vec![task(3)],
+            ..OwnWork::default()
+        };
+        let second = OwnWork {
+            items: vec![item(1, Reason::Changes), item(2, Reason::Checks)],
+            send_backs: vec![task(3), task(4)],
+            gate_runs: vec![CheckRunId::from_number(5).unwrap()],
+            reviews: vec![(ProposalId::from_number(6).unwrap(), 2)],
+        };
+        assert_eq!(
+            first.join(second),
+            OwnWork {
+                items: vec![item(1, Reason::Changes), item(2, Reason::Checks)],
+                send_backs: vec![task(3), task(4)],
+                gate_runs: vec![CheckRunId::from_number(5).unwrap()],
+                reviews: vec![(ProposalId::from_number(6).unwrap(), 2)],
+            }
+        );
     }
 }

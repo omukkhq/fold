@@ -16,7 +16,7 @@ use fold_store::{StoreError, workspaces};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::own_work::{OwnWork, items_of};
+use super::own_work::{ENDED, OwnWork, items_of};
 use super::{Input, Supervisor, lock, reviewer_batch};
 use crate::services::agents::AgentError;
 use crate::services::agents::claude::{ClaudeMessage, SystemMessage};
@@ -216,6 +216,12 @@ pub(super) struct Found {
     section: Section,
 }
 
+impl Found {
+    pub(super) fn item(&self) -> ResumeItem {
+        self.item
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Section {
     Changes {
@@ -329,7 +335,7 @@ impl Supervisor {
                     .into());
                 }
                 refuse_while_paused(tx).await?;
-                let owed = OwnWork::read(tx.conn(), &row).await?;
+                let owed = OwnWork::read(tx.conn(), &row, &ENDED).await?;
                 let rest = match tells {
                     Tells::Answer if !owed.is_empty() => return Ok(None),
                     Tells::Answer => OwnWork::default(),
@@ -376,6 +382,7 @@ impl Supervisor {
         if !beyond_limits {
             self.inner.push.release_owed_work(agent);
         }
+        self.keep_resumed_own_work(agent, rest.clone());
         // The row already runs, so a read that fails leaves the rest untold rather than the process unlaunched.
         let turn = match self.own_work_turn(agent, &rest).await {
             Ok(Some(more)) => format!("{turn}\n\n{more}"),
@@ -439,10 +446,14 @@ impl Supervisor {
         }
     }
 
-    /// Resumes each reviewer that has ended while it holds the review claim of a proposal whose newest version waits for it (see [`agents::reviews_owed_to_ended_reviewers`]), in its own session with a turn that names the versions: a new version never waits for the claim's lease to run out, and the review lead never takes it over. `proposal` is the proposal whose new version an event announced; without it every owed review is served. A resume that a pause or the worker limits refuse leaves the review owed, and the resume of the pause or the next stopped worker serves it. A reviewer whose session is gone starts in a new one with the same turn.
+    /// Resumes each reviewer that has ended while it holds the review claim of a proposal whose newest version waits for it (see [`agents::reviews_owed_to_reviewers`]), in its own session with a turn that names the versions: a new version never waits for the claim's lease to run out, and the review lead never takes it over. `proposal` is the proposal whose new version an event announced; without it every owed review is served. A resume that a pause or the worker limits refuse leaves the review owed, and the resume of the pause or the next stopped worker serves it. A reviewer whose session is gone starts in a new one with the same turn.
     pub(super) async fn resume_owed_reviewers(self, proposal: Option<ProposalId>) {
-        let owed = match agents::reviews_owed_to_ended_reviewers(self.inner.store.read(), proposal)
-            .await
+        let owed = match agents::reviews_owed_to_reviewers(
+            self.inner.store.read(),
+            &ENDED,
+            proposal,
+        )
+        .await
         {
             Ok(owed) => owed,
             Err(error) => {
@@ -1077,7 +1088,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The worker's session is gone: the same row, so the same author, reviewer or lead, starts again with a new session, its binding and `instructions`, which name the work that `resumed`, its `worker.resumed` events, records. Without them it records one `worker.resumed` of reason `session_lost`. A row that did not end `failed` was stopped on purpose and stays stopped.
+    /// The worker's session is gone: the same row, so the same author, reviewer or lead, starts again with a new session, its binding and `instructions`, which name the work that `resumed`, its `worker.resumed` events, records. Without them it records one `worker.resumed` of reason `session_lost`. A row that did not end `failed` was stopped on purpose and stays stopped. The new session never read the turn of the lost one, so its first turn also tells the own work that the lost start added to that turn, and the own work that came since the lost start, read inside this start, which marks it served (see [`OwnWork`]).
     async fn start_fresh(
         &self,
         agent: &AgentName,
@@ -1110,9 +1121,13 @@ impl Supervisor {
                     Turn::Limits,
                 )
                 .await?;
+                let since = OwnWork::read(tx.conn(), &row, &ENDED).await?;
                 agents::record_previous_session(tx, row.id, agents::SessionEnd::Lost, now)
                     .await?;
                 agents::refresh_session(tx, row.id, &session, now).await?;
+                for task in since.tasks(tx).await? {
+                    agents::bind_task(tx, row.id, task).await?;
+                }
                 let event =
                     NewEvent::new(types::WORKER_STARTED, EventActor::fold())?.data(json!({
                         "agent": agent.as_str(),
@@ -1130,12 +1145,23 @@ impl Supervisor {
                     )?;
                     buffer.append(tx, &event, now).await?;
                 }
-                Ok::<_, AgentError>(agents::find_worker_process(tx.conn(), agent).await?)
+                let row = agents::find_worker_process(tx.conn(), agent).await?;
+                Ok::<_, AgentError>(row.map(|row| (row, since)))
             })
             .await?;
         self.inner.bus.publish(buffer);
-        let Some(row) = row else {
+        let Some((row, since)) = row else {
             return Ok(());
+        };
+        let own = self.take_resumed_own_work(agent).join(since);
+        // The row already runs, so a read that fails leaves the own work untold rather than the process unlaunched.
+        let instructions = match self.own_work_turn(agent, &own).await {
+            Ok(Some(more)) => format!("{instructions}\n\n{more}"),
+            Ok(None) => instructions.to_owned(),
+            Err(error) => {
+                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work of a lost session");
+                instructions.to_owned()
+            }
         };
         let label = match &row.area {
             Some(area) => agents::find_area(self.inner.store.read(), area)
@@ -1150,9 +1176,10 @@ impl Supervisor {
             tasks: &row.tasks,
             proposals: &row.proposals,
             batch: reviewer_batch(&self.inner.store, &row).await?,
-            instructions: Some(instructions),
+            instructions: Some(&instructions),
         });
         self.launch(&row, false, Some(turn)).await?;
+        self.tell_owed_since_start(agent).await;
         Ok(())
     }
 }

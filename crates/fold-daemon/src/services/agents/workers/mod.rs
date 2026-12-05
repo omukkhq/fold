@@ -46,8 +46,8 @@ pub use pause::PauseState;
 #[cfg(feature = "dev-launcher")]
 pub use process::{DEV_STUB_COMMAND, DEV_STUB_DIR};
 pub use process::{
-    Launcher, MCP_RETRY_TURN, PAUSE_TURN, Park, RESTART_TURN, ResumeGroups, StopTimeouts,
-    Supervisor,
+    Launcher, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park, RESTART_TURN, ResumeGroups,
+    StopTimeouts, Supervisor,
 };
 pub(crate) use queue::ordered as ordered_starts;
 pub use queue::{

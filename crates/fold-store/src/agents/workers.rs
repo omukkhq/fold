@@ -1663,7 +1663,7 @@ pub async fn pending_resumes(
         .collect()
 }
 
-/// The newest version of an open proposal that waits on a reviewer that has ended: the reviewer is bound to the proposal and its agent still holds the unreleased review claim, the version has no verdict, and the version came, or a human sent it for review again, after the reviewer last started.
+/// The newest version of an open proposal that waits on a reviewer: the reviewer is bound to the proposal and its agent still holds the unreleased review claim, the version has no verdict, and the version came, or a human sent it for review again, after the reviewer last started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwedReview {
     pub agent: AgentName,
@@ -1671,11 +1671,19 @@ pub struct OwedReview {
     pub version: u32,
 }
 
-/// The reviews owed to stopped or failed reviewers, by reviewer and proposal. Each start moves the row's `started_at`, so a version that a resumed reviewer did not review before it stopped again is not owed a second time; a resume that the worker limits or a pause refused leaves the row as it was, so the review stays owed until a start succeeds. With `proposal`, only that proposal, whose new version an event just announced, whatever the times: the event itself says the version came after the reviewer's verdict.
-pub async fn reviews_owed_to_ended_reviewers(
+/// The reviews owed to the reviewers whose row is in one of `states`, by reviewer and proposal; the caller chooses the states, such as stopped and failed for the reviewers a resume serves, or the row's own state for a start that reads it inside its transaction. Each start moves the row's `started_at`, so a version that a resumed reviewer did not review before it stopped again is not owed a second time; a resume that the worker limits or a pause refused leaves the row as it was, so the review stays owed until a start succeeds. With `proposal`, only that proposal, whose new version an event just announced, whatever the times: the event itself says the version came after the reviewer's verdict.
+pub async fn reviews_owed_to_reviewers(
     executor: impl SqliteExecutor<'_>,
+    states: &[WorkerState],
     proposal: Option<ProposalId>,
 ) -> Result<Vec<OwedReview>, StoreError> {
+    let states = serde_json::Value::from(
+        states
+            .iter()
+            .map(|state| state.as_str())
+            .collect::<Vec<_>>(),
+    )
+    .to_string();
     let number = proposal.map(ProposalId::to_db);
     let rows = sqlx::query!(
         r#"SELECT g.name AS "agent!: String", p.number AS "proposal!: i64", v.version AS "version!: i64"
@@ -1686,7 +1694,7 @@ pub async fn reviews_owed_to_ended_reviewers(
            JOIN proposal_versions v ON v.proposal_id = p.id
            JOIN claims c ON c.proposal_id = p.id AND c.kind = 'review' AND c.released_at IS NULL
            JOIN workers k ON k.id = c.worker_id AND k.agent_id = w.agent_id
-           WHERE w.role = 'reviewer' AND w.state IN ('stopped', 'failed')
+           WHERE w.role = 'reviewer' AND w.state IN (SELECT value FROM json_each(?2))
              AND v.version = (SELECT MAX(x.version) FROM proposal_versions x WHERE x.proposal_id = p.id)
              AND (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) IS NULL
              AND CASE WHEN ?1 IS NULL
@@ -1695,7 +1703,8 @@ pub async fn reviews_owed_to_ended_reviewers(
                                       WHERE q.version_id = v.id AND q.created_at > w.started_at)
                       ELSE p.number = ?1 END
            ORDER BY w.id, p.number"#,
-        number
+        number,
+        states
     )
     .fetch_all(executor)
     .await?;
@@ -1719,7 +1728,7 @@ pub struct OwedStart {
     pub resume: fold_core::roles::OwedResume,
 }
 
-/// Every resume that fold owes a stopped or failed task worker or reviewer, one per worker, oldest first: the requested changes, conflicts and failed integration checks of [`pending_resumes`], the send-backs of `reports::owed_send_backs`, the failed proposal checks of `checks::owed_gate_runs`, the reviews of [`reviews_owed_to_ended_reviewers`] and the conflicts, or lane failures of integration checks, of an open proposal whose newest version the reviewer approved and whose review claim it holds, while the latest verdict does not request changes and the reviewer's session is not gone, each dated by the time its work came after the worker last started. A worker owed several is dated by its oldest. Each comes with the running workers of its role in its area, so the limits can say whether it can take a place.
+/// Every resume that fold owes a stopped or failed task worker or reviewer, one per worker, oldest first: the requested changes, conflicts and failed integration checks of [`pending_resumes`], the send-backs of `reports::owed_send_backs`, the failed proposal checks of `checks::owed_gate_runs`, the reviews of [`reviews_owed_to_reviewers`] for stopped and failed reviewers and the conflicts, or lane failures of integration checks, of an open proposal whose newest version the reviewer approved and whose review claim it holds, while the latest verdict does not request changes and the reviewer's session is not gone, each dated by the time its work came after the worker last started. A worker owed several is dated by its oldest. Each comes with the running workers of its role in its area, so the limits can say whether it can take a place.
 pub async fn owed_starts(executor: impl SqliteExecutor<'_>) -> Result<Vec<OwedStart>, StoreError> {
     let rows = sqlx::query!(
         r#"WITH latest AS (

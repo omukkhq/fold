@@ -59,8 +59,8 @@ pub use workers::{
     MetPark, clear_park_waits, met_park_waits, park_worker, parked_holders, turn_waiting_holders,
 };
 pub use workers::{
-    OwedReview, OwedStart, PendingResume, owed_starts, pending_resumes,
-    reviews_owed_to_ended_reviewers, unreviewed_claims_of_ended_reviewer,
+    OwedReview, OwedStart, PendingResume, owed_starts, pending_resumes, reviews_owed_to_reviewers,
+    unreviewed_claims_of_ended_reviewer,
 };
 pub use workers::{
     StoredWait, clear_refused_login, clear_turn_wait, record_refused_login, record_turn_wait,

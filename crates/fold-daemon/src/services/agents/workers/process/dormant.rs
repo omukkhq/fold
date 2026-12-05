@@ -186,7 +186,14 @@ impl Supervisor {
             return Ok(());
         }
         lock(&self.inner.dormant).remove(agent);
-        let launched = self.relaunch(&row, Some(parts.join("\n\n")), None).await;
+        let launched = self
+            .relaunch(
+                &row,
+                Some(parts.join("\n\n")),
+                None,
+                &super::own_work::OwnWork::default(),
+            )
+            .await;
         if launched.is_err() && !self.is_running(agent) {
             lock(&self.inner.dormant).insert(agent.clone());
         }

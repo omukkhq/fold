@@ -226,6 +226,9 @@ mod openapi;
 mod owed_work_time_order;
 #[cfg(feature = "failpoints")]
 mod owed_work_time_order_failpoints;
+mod own_work_starts;
+#[cfg(feature = "failpoints")]
+mod own_work_starts_failpoints;
 mod pending_review_fixes;
 mod plan_keys;
 mod presence_events;
