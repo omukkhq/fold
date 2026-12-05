@@ -339,7 +339,7 @@ impl WorkerLimitsChange {
     }
 }
 
-/// Refuses one more running worker of `role` when its role or its area is full. `running` counts the running workers of `role`, and `in_area` is the worker's area with the running workers of `role` in it, `None` for a worker without an area. A lead is never refused.
+/// Refuses one more running worker of `role` when its role or its area is full. `running` counts the running workers of `role`, and `in_area` is the worker's area with the running workers of `role` in it, `None` for a worker without an area. A lead is never refused. When both are full the refusal names the role limit, except that a limit of 0 comes before a limit that is only full, because no stop frees a place under it.
 pub fn check_limits(
     limits: WorkerLimits,
     role: Role,
@@ -349,7 +349,9 @@ pub fn check_limits(
     let Some(max) = limits.of(role) else {
         return Ok(());
     };
-    if running >= max {
+    let area = in_area.zip(limits.max_per_area);
+    let area_closed = area.is_some_and(|(_, max)| max == 0);
+    if running >= max && (max == 0 || !area_closed) {
         // A limit of 0 frees no place when a worker stops, so only raising it helps.
         let (message, hint) = if max == 0 {
             (
@@ -373,7 +375,7 @@ pub fn check_limits(
             ])
             .with_hint(hint));
     }
-    if let Some(((area, count), max)) = in_area.zip(limits.max_per_area)
+    if let Some(((area, count), max)) = area
         && count >= max
     {
         let (message, hint) = if max == 0 {
@@ -1537,6 +1539,34 @@ mod tests {
         );
         assert!(area_full.hint().unwrap().contains("limit of area web is 2"));
         assert!(area_full.hint().unwrap().contains("set_worker_limits"));
+    }
+
+    #[test]
+    fn a_limit_of_zero_is_reported_before_a_full_limit() {
+        let web = area("web");
+        let refused = |task_worker, max_per_area, running, in_area: Option<u64>| {
+            let limits = WorkerLimits {
+                task_worker,
+                reviewer: 3,
+                max_per_area: Some(max_per_area),
+            };
+            let in_area = in_area.map(|count| (&web, count));
+            check_limits(limits, Role::TaskWorker, running, in_area).unwrap_err()
+        };
+        let details = |error: &FoldError| serde_json::json!(error.details());
+        let role = |max: u64| serde_json::json!({ "role": "task_worker", "max": max });
+        let per_area = |max: u64| serde_json::json!({ "role": "task_worker", "area": "web", "max_per_area": max });
+
+        let area_zero = refused(2, 0, 2, Some(0));
+        assert_eq!(details(&area_zero), per_area(0));
+        assert_eq!(
+            area_zero.hint(),
+            Some("ask the main agent or a human to raise max_per_area with set_worker_limits")
+        );
+        assert_eq!(details(&refused(0, 2, 0, Some(2))), role(0));
+        assert_eq!(details(&refused(0, 0, 0, Some(0))), role(0));
+        assert_eq!(details(&refused(2, 2, 2, Some(2))), role(2));
+        assert_eq!(details(&refused(2, 0, 2, None)), role(2));
     }
 
     #[test]
