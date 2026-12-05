@@ -617,6 +617,68 @@ async fn priority_needs_a_start_that_queues_and_a_task_worker_cannot_set_it() {
     assert_eq!(listed["queue"], json!([]));
 }
 
+/// Each refusal of `priority` or `scopes` names a start that is not refused: it queues while the limit is full, and a lead starts.
+#[tokio::test]
+async fn a_refused_priority_or_scope_names_a_start_that_is_not_refused() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+    let scopes = json!([{"proposal": "P-1", "scope": "full", "reason": "new"}]);
+
+    for (task, queue, scoped, field, hint) in [
+        (
+            "T-2",
+            Some(false),
+            false,
+            "priority",
+            "call start_worker again without queue: false, and fold starts it, or queues it with priority when it cannot start yet",
+        ),
+        (
+            "T-3",
+            None,
+            true,
+            "priority",
+            "call start_worker again without scopes, and fold starts it, or queues it with priority when it cannot start yet",
+        ),
+        ("T-4", Some(true), true, "scopes", "leave scopes out"),
+    ] {
+        let mut plain = json!({"role": "task_worker", "tasks": [task], "priority": true});
+        let mut arguments = plain.clone();
+        if let Some(queue) = queue {
+            arguments["queue"] = json!(queue);
+        }
+        if scoped {
+            arguments["scopes"] = scopes.clone();
+        }
+        if queue == Some(true) {
+            plain["queue"] = json!(true);
+        }
+        let refused = harness.refused(WEB_LEAD, "start_worker", arguments).await;
+        assert_eq!(refused["code"], codes::INVALID_REQUEST, "{refused}");
+        assert_eq!(refused["details"]["field"], field, "{refused}");
+        assert_eq!(refused["hint"], hint);
+        let queued = harness.call(WEB_LEAD, "start_worker", plain).await;
+        assert_eq!(queued["queued"], true, "{queued}");
+        assert_eq!(queued["priority"], true, "{queued}");
+    }
+
+    let lead = harness
+        .refused(
+            MAIN,
+            "start_worker",
+            json!({"role": "review_lead", "priority": true, "scopes": scopes}),
+        )
+        .await;
+    assert_eq!(lead["details"]["field"], "priority", "{lead}");
+    assert_eq!(lead["hint"], "leave priority and scopes out for this role");
+    let started = harness
+        .call(MAIN, "start_worker", json!({"role": "review_lead"}))
+        .await;
+    assert!(started["worker"]["name"].is_string(), "{started}");
+}
+
 #[tokio::test]
 async fn a_refused_start_or_restart_names_the_call_that_queues() {
     let fake = FakeClaude::new("result");

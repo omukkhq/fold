@@ -308,6 +308,10 @@ async fn a_first_version_takes_no_scope_and_a_scope_names_a_proposal_of_the_call
     .await;
     assert_eq!(outside["code"], codes::INVALID_REQUEST);
     assert_eq!(outside["details"]["field"], "scopes");
+    assert_eq!(
+        outside["hint"],
+        "give at most one scope for each proposal of the review, and none for another proposal"
+    );
     let first = err(
         &review,
         "create_review_batch",

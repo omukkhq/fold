@@ -111,7 +111,7 @@ fn priority_refused(message: &str, hint: &str) -> AgentError {
         .into()
 }
 
-/// The call that the worker limits refused, which decides the step its hint names.
+/// A refused start or restart, which decides the call its hint names instead.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum RefusedCall {
     /// `start_worker`: `no_queue` for `queue: false`, `scoped` for review scopes. Each keeps the start out of the queue.
@@ -121,25 +121,34 @@ pub(super) enum RefusedCall {
 }
 
 impl RefusedCall {
+    /// The call to make instead, one that can wait in the queue: a start without what keeps it out, a restart with `queue: true`.
+    fn queuing_call(self) -> &'static str {
+        match self {
+            Self::Restart => "restart_worker again with queue: true",
+            Self::Start {
+                no_queue: true,
+                scoped: true,
+            } => "start_worker again without queue: false and without scopes",
+            Self::Start { scoped: true, .. } => "start_worker again without scopes",
+            Self::Start { .. } => "start_worker again without queue: false",
+        }
+    }
+
+    /// Where a reviewer's scope goes once its start leaves `scopes` out; empty for a call without scopes.
+    fn scope_step(self) -> &'static str {
+        match self {
+            Self::Start { scoped: true, .. } => " (choose the scope with set_review_scope)",
+            Self::Start { .. } | Self::Restart => "",
+        }
+    }
+
     /// The call that waits for a place instead.
     fn queued_step(self) -> String {
-        let (call, choose) = match self {
-            Self::Restart => ("restart_worker again with queue: true", ""),
-            Self::Start { no_queue, scoped } => {
-                let call = match (no_queue, scoped) {
-                    (true, true) => "start_worker again without queue: false and without scopes",
-                    (false, true) => "start_worker again without scopes",
-                    (_, false) => "start_worker again without queue: false",
-                };
-                let choose = if scoped {
-                    " (choose the scope with set_review_scope)"
-                } else {
-                    ""
-                };
-                (call, choose)
-            }
-        };
-        format!("call {call}, and fold runs it when a place frees{choose}")
+        format!(
+            "call {}, and fold runs it when a place frees{}",
+            self.queuing_call(),
+            self.scope_step()
+        )
     }
 }
 
@@ -347,31 +356,45 @@ impl AgentService {
         let queues = request
             .role
             .is_some_and(|role| matches!(role, Role::TaskWorker | Role::Reviewer));
+        let scoped = !request.scopes.is_empty();
+        let reviewer = request.role == Some(Role::Reviewer);
         if priority && !queues {
             return Err(priority_refused(
                 "only a task worker's or a reviewer's start waits in the queue",
-                "leave priority out for this role",
+                if scoped {
+                    "leave priority and scopes out for this role"
+                } else {
+                    "leave priority out for this role"
+                },
             ));
         }
         let chosen = queue.is_some();
         let call = RefusedCall::Start {
             no_queue: queue == Some(false),
-            scoped: !request.scopes.is_empty(),
+            scoped,
         };
-        let queue = queue.unwrap_or(queues && request.scopes.is_empty());
+        let queue = queue.unwrap_or(queues && !scoped);
         if priority && !queue {
+            let choose = if reviewer { call.scope_step() } else { "" };
             return Err(priority_refused(
                 "priority puts a queued start first, and this start does not queue",
-                "leave queue out or pass queue: true with priority",
+                &format!(
+                    "call {}, and fold starts it, or queues it with priority when it cannot start yet{choose}",
+                    call.queuing_call()
+                ),
             ));
         }
-        if queue && !request.scopes.is_empty() {
+        if queue && scoped {
             return Err(FoldError::new(
                 codes::INVALID_REQUEST,
                 "a queued start keeps no review scopes",
             )
             .with_details([("field", json!("scopes"))])
-            .with_hint("leave scopes out, then call set_review_scope after the start")
+            .with_hint(if reviewer {
+                "leave scopes out, then call set_review_scope after the start"
+            } else {
+                "leave scopes out"
+            })
             .into());
         }
         match self.start_worker(actor, request.clone()).await {

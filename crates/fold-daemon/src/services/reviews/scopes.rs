@@ -192,7 +192,7 @@ pub(crate) fn check_choices(
                 ("field", json!("scopes")),
                 ("proposal", json!(choice.proposal.to_string())),
             ])
-            .with_hint("give at most one scope for each proposal you pass in proposals")
+            .with_hint("give at most one scope for each proposal of the review, and none for another proposal")
             .into());
         }
     }

@@ -1590,11 +1590,9 @@ async fn a_limit_of_0_with_an_owed_resume_names_only_the_raise_of_the_limit() {
     assert_eq!(queued["queued"], true, "{queued}");
 }
 
-/// A reviewer start with `scopes` that the limit refuses, plain or for an owed resume, names the same start without `scopes`, which queues, and `set_review_scope`.
-#[tokio::test]
-async fn a_scoped_reviewer_start_over_the_limit_names_the_start_that_queues() {
-    let fake = FakeClaude::new("result");
-    let (mut harness, work) = reviewed_by_a_started_reviewer(&fake).await;
+/// [`reviewed_by_a_started_reviewer`] with a reviewer limit of 1, which `reviewer-2` takes: it waits idle with its review of `P-2`, the proposal of a second task.
+async fn with_the_one_reviewer_place_taken(fake: &FakeClaude) -> (Harness, Work) {
+    let (mut harness, work) = reviewed_by_a_started_reviewer(fake).await;
     let config = std::path::Path::new(harness.root()).join(".fold/config.toml");
     std::fs::write(&config, "[workers]\nreviewer = 1\n").unwrap();
     harness
@@ -1625,6 +1623,51 @@ async fn a_scoped_reviewer_start_over_the_limit_names_the_start_that_queues() {
         )
         .await;
     until_state(&harness, "reviewer-2", WorkerState::Idle).await;
+    (harness, work)
+}
+
+/// A reviewer start with `scopes` and `priority` does not queue, so its refusal names the same start without `scopes`, which queues with priority, and `set_review_scope`.
+#[tokio::test]
+async fn a_scoped_reviewer_start_with_priority_names_the_start_that_queues() {
+    let fake = FakeClaude::new("result");
+    let (harness, _work) = with_the_one_reviewer_place_taken(&fake).await;
+    let plain = json!({"role": "reviewer", "proposals": ["P-1"], "priority": true});
+    let mut scoped = plain.clone();
+    scoped["scopes"] = json!([{"proposal": "P-1", "scope": "full", "reason": "new"}]);
+
+    for (queue, call) in [
+        (None, "start_worker again without scopes"),
+        (
+            Some(false),
+            "start_worker again without queue: false and without scopes",
+        ),
+    ] {
+        let mut arguments = scoped.clone();
+        if let Some(queue) = queue {
+            arguments["queue"] = json!(queue);
+        }
+        let refused = harness
+            .refused("review-lead", "start_worker", arguments)
+            .await;
+        assert_eq!(refused["code"], codes::INVALID_REQUEST, "{refused}");
+        assert_eq!(refused["details"]["field"], "priority", "{refused}");
+        assert_eq!(
+            refused["hint"],
+            format!(
+                "call {call}, and fold starts it, or queues it with priority when it cannot start yet (choose the scope with set_review_scope)"
+            )
+        );
+    }
+    let queued = harness.call("review-lead", "start_worker", plain).await;
+    assert_eq!(queued["queued"], true, "{queued}");
+    assert_eq!(queued["priority"], true, "{queued}");
+}
+
+/// A reviewer start with `scopes` that the limit refuses, plain or for an owed resume, names the same start without `scopes`, which queues, and `set_review_scope`.
+#[tokio::test]
+async fn a_scoped_reviewer_start_over_the_limit_names_the_start_that_queues() {
+    let fake = FakeClaude::new("result");
+    let (harness, work) = with_the_one_reviewer_place_taken(&fake).await;
     let reviewer = |proposal: &str| json!({"role": "reviewer", "proposals": [proposal]});
     let scoped = |proposal: &str| json!({"role": "reviewer", "proposals": [proposal], "scopes": [{"proposal": proposal, "scope": "full", "reason": "new"}]});
 
