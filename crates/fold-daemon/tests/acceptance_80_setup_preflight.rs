@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 use crate::common::acceptance::{HUMAN, Harness, SLUG};
 use crate::worker_resume::MAIN;
+#[cfg(feature = "failpoints")]
+use crate::workers_failpoints::{arrival, hold};
 use crate::workers_support::FakeClaude;
 
 const AREA_LEAD: &str = "web-lead";
@@ -19,6 +21,11 @@ const SETUP_WAIT: Duration = Duration::from_secs(30);
 /// A setup that passes only once `.fold/checks/ready` is there; it runs in fold's check directory `.fold/checks/main`, like a setup that needs a `.env` file the human makes.
 const NEEDS_READY: &str =
     "[setup]\nrun = \"test -f ../ready || { echo the ready file is missing >&2; exit 4; }\"\n";
+
+/// A shell loop that a command waits in while a test keeps the file `hold`.
+fn waits_while(hold: &Path) -> String {
+    format!("while [ -e '{}' ]; do sleep 0.05; done", hold.display())
+}
 
 /// The step that the hint of a `setup_preflight_pending` refusal names: a queued start. A wait for `setup.preflight_finished` is no step, since that event has no task and a lead's filtered `wait_for_events` drops it.
 fn assert_pending_hint(refused: &Value) {
@@ -170,6 +177,7 @@ async fn acceptance_80_a_failed_setup_refuses_task_worker_starts_until_it_passes
         finished,
         vec![json!({"revision": "r1", "result": "failed", "exit_code": 4})]
     );
+    harness.handle.checks.wait_idle().await;
 
     let refused = harness
         .refused(
@@ -231,12 +239,12 @@ async fn acceptance_80_a_failed_setup_refuses_task_worker_starts_until_it_passes
 /// Acceptance 80, the first start: while the preflight of the project's open still runs, a task worker start answers at once with `setup_preflight_pending`, and a start with `queue: true` waits in the queue. The setup fails, so the queued start keeps waiting and the item opens.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn acceptance_80_a_start_answers_at_once_while_the_preflight_runs() {
+    let gate = tempfile::tempdir().unwrap();
+    let hold = gate.path().join("hold");
+    std::fs::write(&hold, "").unwrap();
+    let checks = format!("[setup]\nrun = \"{}; exit 4\"\n", waits_while(&hold));
     let fake = FakeClaude::new("result");
-    let harness = project(
-        &fake,
-        &[("fold-checks.toml", "[setup]\nrun = \"sleep 3; exit 4\"\n")],
-    )
-    .await;
+    let harness = project(&fake, &[("fold-checks.toml", &checks)]).await;
 
     let asked = std::time::Instant::now();
     let refused = harness
@@ -267,6 +275,7 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_runs() {
         .await;
     assert_eq!(queued["queued"], true, "{queued}");
 
+    std::fs::remove_file(&hold).unwrap();
     failed_item(&harness).await;
     assert_eq!(
         events_of(&harness, "setup.preflight_finished").await,
@@ -331,18 +340,11 @@ async fn acceptance_80_a_fixed_checks_file_on_main_clears_the_item() {
     let harness = project(&fake, &[("fold-checks.toml", NEEDS_READY)]).await;
     failed_item(&harness).await;
 
-    let opened = harness.call(MAIN, "open_main_workspace", json!({})).await;
-    let main_dir = Path::new(harness.root()).join(opened["path"].as_str().unwrap());
-    std::fs::write(
-        main_dir.join("fold-checks.toml"),
-        "[setup]\nrun = \"true\"\n",
-    )
-    .unwrap();
     let recorded = harness
-        .call(
+        .record_on_main(
             MAIN,
-            "record_changes",
-            json!({"ws": opened["workspace"], "message": "Drop the ready file from the setup"}),
+            &[("fold-checks.toml", "[setup]\nrun = \"true\"\n")],
+            "Drop the ready file from the setup",
         )
         .await;
     let submitted = harness
@@ -367,6 +369,7 @@ async fn acceptance_80_a_fixed_checks_file_on_main_clears_the_item() {
 async fn acceptance_80_no_setup_means_no_preflight() {
     let fake = FakeClaude::new("result");
     let harness = project(&fake, &[]).await;
+    harness.handle.checks.wait_idle().await;
 
     let started = harness
         .call(
@@ -394,12 +397,11 @@ async fn acceptance_80_no_setup_means_no_preflight() {
 /// Acceptance 80, one preflight at a time: a run again while one runs is refused with `setup_preflight_running`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn acceptance_80_one_preflight_runs_at_a_time() {
+    let gate = tempfile::tempdir().unwrap();
+    let hold = gate.path().join("hold");
+    let checks = format!("[setup]\nrun = \"{}\"\n", waits_while(&hold));
     let fake = FakeClaude::new("result");
-    let harness = project(
-        &fake,
-        &[("fold-checks.toml", "[setup]\nrun = \"sleep 2\"\n")],
-    )
-    .await;
+    let harness = project(&fake, &[("fold-checks.toml", &checks)]).await;
     eventually(SETUP_WAIT, async || {
         let finished = events_of(&harness, "setup.preflight_finished").await;
         if finished.is_empty() {
@@ -410,6 +412,7 @@ async fn acceptance_80_one_preflight_runs_at_a_time() {
     })
     .await;
 
+    std::fs::write(&hold, "").unwrap();
     let (status, body) = post(&harness, "runs").await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     let (status, body) = harness
@@ -422,6 +425,7 @@ async fn acceptance_80_one_preflight_runs_at_a_time() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "setup_preflight_running");
+    std::fs::remove_file(&hold).unwrap();
     eventually(SETUP_WAIT, async || {
         let finished = events_of(&harness, "setup.preflight_finished").await;
         if finished.len() == 2 {
@@ -440,9 +444,9 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_waits_for_the
     let hold = gate.path().join("hold");
     let busy = gate.path().join("busy");
     let checks = format!(
-        "[setup]\nrun = \"true\"\n\n[[check]]\nname = \"e2e\"\nrun = \"touch '{}'; while [ -e '{}' ]; do sleep 0.05; done\"\nstage = \"integration\"\n",
+        "[setup]\nrun = \"true\"\n\n[[check]]\nname = \"e2e\"\nrun = \"touch '{}'; {}\"\nstage = \"integration\"\n",
         busy.display(),
-        hold.display()
+        waits_while(&hold)
     );
     let fake = FakeClaude::new("result");
     let harness = project(&fake, &[("fold-checks.toml", &checks)]).await;
@@ -458,15 +462,8 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_waits_for_the
     harness.handle.checks.wait_idle().await;
 
     std::fs::write(&hold, "").unwrap();
-    let opened = harness.call(MAIN, "open_main_workspace", json!({})).await;
-    let main_dir = Path::new(harness.root()).join(opened["path"].as_str().unwrap());
-    std::fs::write(main_dir.join("notes.md"), "notes\n").unwrap();
     let recorded = harness
-        .call(
-            MAIN,
-            "record_changes",
-            json!({"ws": opened["workspace"], "message": "Add the notes"}),
-        )
+        .record_on_main(MAIN, &[("notes.md", "notes\n")], "Add the notes")
         .await;
     let submit = harness.call(
         MAIN,
@@ -543,4 +540,55 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_waits_for_the
         }
     })
     .await;
+}
+
+/// Acceptance 80, a change of main that keeps the checks file: its preflight finds the result stored, holds the preflight lock meanwhile and commits nothing. A queued start that a human's override wakes meets the held lock and runs once the lock is free.
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_80_a_queued_start_that_meets_a_check_of_the_stored_result_runs_after_it() {
+    let scenario = fail::FailScenario::setup();
+    let fake = FakeClaude::new("result");
+    let harness = project(&fake, &[("fold-checks.toml", NEEDS_READY)]).await;
+    failed_item(&harness).await;
+    harness.handle.checks.wait_idle().await;
+    let queued = harness
+        .call(
+            AREA_LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"], "queue": true}),
+        )
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+
+    let (checking, end_check) = hold("setup_preflight_before_unlock");
+    let recorded = harness
+        .record_on_main(MAIN, &[("notes.md", "notes\n")], "Add the notes")
+        .await;
+    let submitted = harness
+        .call(
+            MAIN,
+            "submit_main_change",
+            json!({"changeset": recorded["changeset"], "message": "Add the notes"}),
+        )
+        .await;
+    assert_eq!(submitted["result"], "succeeded", "{submitted}");
+    arrival(checking).await;
+
+    let (met, go_on) = hold("queued_start_met_the_preflight");
+    let (status, body) = post(&harness, "override").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    arrival(met).await;
+    end_check.send(()).unwrap();
+    go_on.send(()).unwrap();
+
+    eventually(SETUP_WAIT, async || {
+        let task = harness.call(MAIN, "get_task", json!({"id": "T-1"})).await;
+        if task["claim"]["holder"].is_string() {
+            Ok(())
+        } else {
+            Err(task)
+        }
+    })
+    .await;
+    scenario.teardown();
 }

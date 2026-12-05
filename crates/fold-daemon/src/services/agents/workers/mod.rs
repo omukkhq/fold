@@ -435,7 +435,7 @@ impl AgentService {
             .ok_or_else(|| not_supervised(agent))
     }
 
-    /// Whether a task worker start waits for the setup preflight of main: one runs now, or main's checks file has no stored result, which this starts in the background. A service without the review service reads only the running preflight; its queued starts run again when the result is stored.
+    /// Whether a task worker start waits for the setup preflight of main: one runs now, or main's checks file has no stored result, which this starts in the background. A service without the review service reads only the preflight lock.
     async fn setup_preflight_due(&self) -> Result<bool, AgentError> {
         if let Some(reviews) = &self.reviews {
             return Ok(reviews.setup_preflight_due().await?);

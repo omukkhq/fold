@@ -152,7 +152,7 @@ pub struct AgentService {
     ops: Arc<WorkspaceLocks>,
     /// The project's review service, through which a stop, a park and a pause cancel the check runs nobody reads any more. Without it they cancel none.
     reviews: Option<ReviewService>,
-    /// The lock of the project's setup preflight, which a task worker start without `reviews` reads to wait while a preflight runs.
+    /// The lock of the project's setup preflight, which a task worker start without `reviews` reads to wait while it is held.
     preflight: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
@@ -181,7 +181,7 @@ impl AgentService {
         }
     }
 
-    /// Lets a task worker start of a service without the review service refuse while the project's setup preflight runs.
+    /// Lets a task worker start of a service without the review service refuse while the lock of the project's setup preflight is held.
     #[must_use]
     pub fn with_preflight_lock(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
         self.preflight = Some(lock);

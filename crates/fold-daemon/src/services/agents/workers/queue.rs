@@ -275,6 +275,8 @@ enum Ran {
     Waits {
         role_full: bool,
     },
+    /// The setup preflight holds its lock, so no later task worker start runs in the same pass.
+    WaitsForPreflight,
 }
 
 /// Whether a start failed for a cause that passes, such as a config file that does not parse for a moment or a file system error, so its queued start waits instead of dropping.
@@ -517,8 +519,8 @@ impl AgentService {
             .collect())
     }
 
-    /// Runs the waiting starts while places are free, one write transaction for each start, in the order of [`queue_order`] read again after each start. A start that the limits refuse, or a resume fold owes first, or a pause, waits; one whose work was claimed, Done, archived or ended drops with `worker.queued_start_dropped` and a notice to its starter, and so does one whose start fails for another reason. Two runs at once start each row once, since the start's own transaction ends its row.
-    pub async fn run_queued_starts(&self) -> Result<(), AgentError> {
+    /// Runs the waiting starts while places are free, one write transaction for each start, in the order of [`queue_order`] read again after each start. A start that the limits refuse, or a resume fold owes first, or a pause, waits; one whose work was claimed, Done, archived or ended drops with `worker.queued_start_dropped` and a notice to its starter, and so does one whose start fails for another reason. Two runs at once start each row once, since the start's own transaction ends its row. Gives true when a start waits because the setup preflight holds its lock.
+    pub async fn run_queued_starts(&self) -> Result<bool, AgentError> {
         loop {
             let order = {
                 let mut conn = self
@@ -531,6 +533,7 @@ impl AgentService {
             };
             let mut started = false;
             let mut full: BTreeSet<Role> = BTreeSet::new();
+            let mut met_preflight = false;
             for row in order {
                 let may_start = !full.contains(&row.role);
                 match self.run_one(&row, may_start).await? {
@@ -541,12 +544,24 @@ impl AgentService {
                     Ran::Waits { role_full: true } => {
                         full.insert(row.role);
                     }
+                    Ran::WaitsForPreflight => {
+                        full.insert(row.role);
+                        met_preflight = true;
+                    }
                     Ran::Dropped | Ran::Waits { role_full: false } => {}
                 }
             }
             if !started {
-                return Ok(());
+                return Ok(met_preflight);
             }
+        }
+    }
+
+    /// Waits until the lock of the setup preflight is free; never ends for a service without the lock.
+    async fn preflight_unlocked(&self) {
+        match &self.preflight {
+            Some(lock) => drop(lock.lock().await),
+            None => std::future::pending().await,
         }
     }
 
@@ -668,6 +683,11 @@ impl AgentService {
                 role_full: role_full(&error),
             }),
             Err(error) if super::is_paused_refusal(&error) => Ok(Ran::Waits { role_full: true }),
+            Err(AgentError::Fold(error)) if error.code() == codes::SETUP_PREFLIGHT_PENDING => {
+                #[cfg(feature = "failpoints")]
+                fail::fail_point!("queued_start_met_the_preflight");
+                Ok(Ran::WaitsForPreflight)
+            }
             // Every task worker start waits until the setup preflight passes or a human lets starts continue.
             Err(error) if is_preflight_refusal(&error) => Ok(Ran::Waits { role_full: true }),
             Err(AgentError::Fold(error))
@@ -821,7 +841,7 @@ fn moves_the_queue(event: &fold_core::Event) -> bool {
     .contains(&event.event_type)
 }
 
-/// Runs the queued starts after each commit that can free a place or end a queued start's work. A queued start runs after the resumes fold owes, since its start lets those take the free places first. It ends when the project closes.
+/// Runs the queued starts after each commit that can free a place or end a queued start's work, and, after a pass in which a start met the held lock of the setup preflight, once that lock is free: a check that finds main's result stored holds the lock and commits nothing. A queued start runs after the resumes fold owes, since its start lets those take the free places first. It ends when the project closes.
 pub async fn follow_queued_starts(
     service: AgentService,
     bus: EventBus,
@@ -830,6 +850,7 @@ pub async fn follow_queued_starts(
     let mut closing = bus.closing();
     // The starts a stopped daemon left in the queue run once at the open.
     let mut due = true;
+    let mut met_preflight = false;
     loop {
         if due {
             // Everything sent so far was committed before it was sent, so the run below covers it.
@@ -837,12 +858,13 @@ pub async fn follow_queued_starts(
                 events.try_recv(),
                 Err(TryRecvError::Empty | TryRecvError::Closed)
             ) {}
-            if let Err(error) = service.run_queued_starts().await {
+            met_preflight = service.run_queued_starts().await.unwrap_or_else(|error| {
                 tracing::warn!(
                     code = super::code_of(&error),
                     "the queued worker starts did not run; the next stop runs them"
                 );
-            }
+                false
+            });
         }
         due = tokio::select! {
             biased;
@@ -853,6 +875,7 @@ pub async fn follow_queued_starts(
                 Err(RecvError::Lagged(_)) => true,
                 Err(RecvError::Closed) => return,
             },
+            () = service.preflight_unlocked(), if met_preflight => true,
         };
     }
 }

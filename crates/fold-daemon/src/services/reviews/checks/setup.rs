@@ -240,6 +240,8 @@ impl ReviewService {
         let lock = self.checks.preflight();
         let running = lock.lock().await;
         let ended = self.preflight_main(false).await;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("setup_preflight_before_unlock");
         // The queue service reads only the lock, so a queued start that the event wakes must find it free.
         drop(running);
         if let Some(buffer) = ended? {
