@@ -832,8 +832,16 @@ async fn claim_review_names_the_holder_and_release_review_gives_it_up() {
     open_p1(&fx, &frontend).await;
     let error = err(&frontend, "claim_review", json!({"id": "P-1"})).await;
     assert_eq!(error["code"], "author_cannot_review");
-    let error = err(&review, "release_review", json!({"id": "P-1"})).await;
-    assert_eq!(error["code"], "claim_not_found");
+    // The main agent may claim this review and its author may not; both get the same step.
+    for client in [&review, &frontend] {
+        let error = err(client, "release_review", json!({"id": "P-1"})).await;
+        assert_eq!(error["code"], "claim_not_found");
+        assert_eq!(
+            error["hint"],
+            "the proposal has no review claim, so nothing is released: call get_proposal to see its state"
+        );
+    }
+    ok(&frontend, "get_proposal", json!({"id": "P-1"})).await;
     let claim = ok(&review, "claim_review", json!({"id": "P-1"})).await;
     assert_eq!(claim["id"], "P-1");
     assert_eq!(claim["holder"], "review");

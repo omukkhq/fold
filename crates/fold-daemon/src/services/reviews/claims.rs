@@ -107,7 +107,9 @@ impl ReviewService {
                         format!("{proposal} has no review claim to release"),
                     )
                     .with_details([("proposal", json!(proposal.to_string()))])
-                    .with_hint("call claim_review to take the review")
+                    .with_hint(
+                        "the proposal has no review claim, so nothing is released: call get_proposal to see its state",
+                    )
                     .into());
                 };
                 policy::can_release_review(actor, &holder.worker).map_err(|denied| {

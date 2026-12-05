@@ -125,7 +125,9 @@ impl TaskService {
                         codes::CLAIM_NOT_FOUND,
                         format!("{task} has no claim to release"),
                     )
-                    .with_hint("call claim_task to take the task")
+                    .with_hint(
+                        "the task has no claim, so nothing is released: call get_task to see its state",
+                    )
                     .into());
                 };
                 if claim.worker_id != worker.id {

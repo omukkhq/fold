@@ -1127,6 +1127,39 @@ async fn only_a_planner_publishes_a_plan_and_a_lead_only_for_its_own_area() {
 }
 
 #[tokio::test]
+async fn a_task_worker_that_releases_an_unclaimed_task_is_told_to_read_it() {
+    let fx = Fixture::new().await;
+    let lead = fx.connect("lead").await;
+    give_role(fx.project.store(), "lead", Role::AreaLead, None).await;
+    let task_worker = fx.connect("task-worker").await;
+    give_role(fx.project.store(), "task-worker", Role::TaskWorker, None).await;
+    ok(
+        &lead,
+        "create_task",
+        json!({"title": "Form", "labels": ["work"]}),
+    )
+    .await;
+    give_claim(
+        fx.project.store(),
+        "task-worker",
+        "T-1".parse().unwrap(),
+        fx.project.clock().now(),
+    )
+    .await;
+    ok(&task_worker, "release_task", json!({"id": "T-1"})).await;
+
+    let again = err(&task_worker, "release_task", json!({"id": "T-1"})).await;
+    assert_eq!(again["code"], "claim_not_found");
+    assert_eq!(again["message"], "T-1 has no claim to release");
+    assert_eq!(
+        again["hint"],
+        "the task has no claim, so nothing is released: call get_task to see its state"
+    );
+    let task = ok(&task_worker, "get_task", json!({"id": "T-1"})).await;
+    assert_eq!(task["claim"], Value::Null);
+}
+
+#[tokio::test]
 async fn a_checklist_is_changed_by_its_holder_its_lead_the_main_agent_or_a_human() {
     let fx = Fixture::new().await;
     let lead = fx.connect("lead").await;
