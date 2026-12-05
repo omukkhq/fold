@@ -27,5 +27,5 @@ The review lead keeps the open proposals moving. It never reviews a proposal its
 These files are next to the `fold` skill, in `.claude/skills/fold/`. Read a file when its work comes up, before the first step of that work, and follow it as part of this skill.
 
 - `INTEGRATION.md`: how fold integrates proposals, batches and serial lanes, with `integrate_proposal` and `integrate_review_batch`. Read it before you act on an integration, a conflict or a serial lane.
-- `WORKERS.md`: the worker agents. Read it before you act on a stalled reviewer, a stale claim, a queued start or a hand-off.
+- `WORKERS.md`: the worker agents. Read it before you park a reviewer, or act on a stalled reviewer, a stale claim, a queued start or a hand-off.
 - `SHARED.md`: the shared rules in full. Read it before you ask a human or acknowledge a message, and when a request, a subagent or a recovery needs more than the shared rules below say.

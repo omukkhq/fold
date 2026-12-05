@@ -453,7 +453,7 @@ const INVALID_REQUEST_REASONS: [&str; 21] = [
     "not_an_ask",
 ];
 
-const NON_TOOL_NAMES: [&str; 107] = [
+const NON_TOOL_NAMES: [&str; 109] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -538,6 +538,8 @@ const NON_TOOL_NAMES: [&str; 107] = [
     "request_escalate_minutes",
     "reviewed_alone",
     "wait_for",
+    "wait_for_tasks",
+    "wait_for_ask",
     "needs_person",
     "waiting_for",
     "build_slot",
@@ -1410,6 +1412,42 @@ fn the_templates_describe_the_notify_input_of_watch_tasks() {
     assert!(role_reading(Role::Main).contains(
         "The Stop hook continues your turn once when messages from others are unread. It ignores a message that you sent to yourself and, for the main agent, a message marked `no_reply`, which waits in its digest."
     ));
+}
+
+/// A lead that parks on tasks or an ask learns the inputs, the limits and the one message from here, so it never watches the tasks itself.
+#[test]
+fn the_templates_describe_a_park_on_tasks_or_an_ask() {
+    let most = fold_daemon::services::agents::MAX_PARK_TASKS;
+    let call = "`stop_worker(name, wait_for?, wait_for_tasks?, wait_for_ask?)`";
+    let notice = "T-2, T-3 are Done: resume web-worker with send_message.";
+    let limit = format!("takes 1 to {most} task ids, a repeat counted once");
+    let workers = skill_text(ON_DEMAND_FILES[0]);
+    for text in [workers, REFERENCE] {
+        for rule in [
+            call,
+            &limit,
+            notice,
+            "`task_not_found`",
+            "`task_closed`",
+            "`message_not_found`",
+            "`ask_not_open`",
+            "`invalid_id`",
+            "`invalid_request`",
+        ] {
+            assert!(text.contains(rule), "{rule}");
+        }
+    }
+    assert!(
+        REFERENCE
+            .contains("the `worker.parked` event holds `agent`, `by`, `wait_for` and the same two")
+    );
+    let area_lead = role_skill(Role::AreaLead);
+    assert!(area_lead.contains(call), "{call}");
+    assert!(area_lead.contains("so you need not watch the tasks"));
+    assert!(role_skill(Role::ReviewLead).contains("Read it before you park a reviewer"));
+    for role in [Role::Main, Role::ReviewLead] {
+        assert!(role_reading(role).contains(call), "{role}");
+    }
 }
 
 /// fold writes a task id for each `#<key>` of its own plan or draft, so a planner who is not told replaces the keys by hand. A mention in the text of a heading is replaced too, so the limits name none. A key in the form of a task id is refused, so the plan rule and the card rule state it in the same words.
