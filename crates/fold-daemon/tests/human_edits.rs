@@ -594,6 +594,10 @@ async fn a_human_edit_waits_while_the_task_worker_may_change_the_workspace() {
         assert_eq!(busy.code(), codes::WORKER_BUSY, "{state:?}");
         assert_eq!(busy.details().unwrap()["reason"], json!("working"));
         assert_eq!(busy.details().unwrap()["worker"], json!("frontend"));
+        assert_eq!(
+            busy.hint(),
+            Some("try again when the task worker is idle, or comment and request changes")
+        );
     }
     fx.set_frontend_state(WorkerState::Idle).await;
 
@@ -610,6 +614,12 @@ async fn a_human_edit_waits_while_the_task_worker_may_change_the_workspace() {
     assert_eq!(
         unfinished.details().unwrap()["reason"],
         json!("unfinished_write")
+    );
+    assert_eq!(
+        unfinished.hint(),
+        Some(
+            "comment and request changes, or wait until the author syncs the workspace, then review the current version"
+        )
     );
     fx.set_sync_mark(workspace, None).await;
 
@@ -649,6 +659,12 @@ async fn a_human_edit_waits_while_the_task_worker_may_change_the_workspace() {
     let newer = refusal(fx.edit(&human("tanim"), 3, "src/lib.rs", "y\n").await);
     assert_eq!(newer.code(), codes::WORKER_BUSY);
     assert_eq!(newer.details().unwrap()["reason"], json!("newer_work"));
+    assert_eq!(
+        newer.hint(),
+        Some(
+            "comment and request changes, or wait until the author sends the work as a new version, then review that version"
+        )
+    );
 }
 
 #[tokio::test]

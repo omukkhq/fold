@@ -324,10 +324,20 @@ pub(super) async fn workspace_checks(
 }
 
 pub(super) fn busy(workspace: &WorkspaceRow, reason: &str) -> ReviewError {
-    let message = match reason {
-        "working" => "the task worker is working, so a change of its proposal waits",
-        "unfinished_write" => "the task workspace waits for a sync or restore to finish",
-        _ => "the task workspace holds work that the current version does not",
+    // The end of the author's turn clears only `working`.
+    let (message, hint) = match reason {
+        "working" => (
+            "the task worker is working, so a change of its proposal waits",
+            "try again when the task worker is idle, or comment and request changes",
+        ),
+        "unfinished_write" => (
+            "the task workspace waits for a sync or restore to finish",
+            "comment and request changes, or wait until the author syncs the workspace, then review the current version",
+        ),
+        _ => (
+            "the task workspace holds work that the current version does not",
+            "comment and request changes, or wait until the author sends the work as a new version, then review that version",
+        ),
     };
     FoldError::new(codes::WORKER_BUSY, message)
         .with_details([
@@ -338,7 +348,7 @@ pub(super) fn busy(workspace: &WorkspaceRow, reason: &str) -> ReviewError {
                 json!(workspace.worker.as_ref().map(|worker| worker.as_str())),
             ),
         ])
-        .with_hint("try again when the task worker is idle, or comment and request changes")
+        .with_hint(hint)
         .into()
 }
 

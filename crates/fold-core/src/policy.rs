@@ -595,7 +595,12 @@ pub fn can_fix_in_review<'a>(
         Actor::Agent(_) | Actor::Human { .. } | Actor::System => Err(PolicyDenied {
             code: codes::REVIEW_CLAIM_REQUIRED,
             message: "only the agent that holds the review claim can fix the proposal",
-            hint: "call claim_review and create_review_checkout, fix the files there, then call submit_review_fix",
+            // Of the agents only the main agent claims a review itself.
+            hint: if matches!(actor, Actor::Agent(_)) && !standing.is_main_agent() {
+                "only the review claim holder fixes a proposal: tell the review lead with send_message, then end your turn"
+            } else {
+                "call claim_review and create_review_checkout, fix the files there, then call submit_review_fix"
+            },
         }),
     }
 }
@@ -1249,5 +1254,24 @@ mod tests {
             &author,
         );
         assert_eq!(outcome(result), Some(codes::REVIEW_LEAD_DELEGATES));
+    }
+
+    #[test]
+    fn a_fix_without_the_claim_names_the_step_that_the_actor_can_take() {
+        let author = worker("frontend");
+        let hint = |standing| {
+            let denied = can_fix_in_review(&agent("review", &[]), standing, None, &author)
+                .map(drop)
+                .unwrap_err();
+            assert_eq!(denied.code(), codes::REVIEW_CLAIM_REQUIRED);
+            denied.hint()
+        };
+
+        for standing in [supervised(Role::Reviewer), UNSUPERVISED] {
+            assert!(hint(standing).contains("send_message"), "{standing:?}");
+        }
+        for standing in [supervised(Role::Main), MAIN] {
+            assert!(hint(standing).contains("claim_review"), "{standing:?}");
+        }
     }
 }

@@ -333,7 +333,7 @@ pub(super) fn fix_pending(proposal: ProposalId, version: u32) -> ReviewError {
         ("proposal", json!(proposal.to_string())),
         ("version", json!(version)),
     ])
-    .with_hint(format!("a fix of v{version} waits for the author's turn to end; wait for the applied (proposal.reviewer_fixed) or dropped (proposal.review_fix_dropped) notice, then fix again"))
+    .with_hint("do not send a fix again and do not approve: end your turn and act on fold's message. When fold applied the fix, review and approve the new version with submit_review; when fold dropped it, read the current version and fix it again if it still needs the fix")
     .into()
 }
 

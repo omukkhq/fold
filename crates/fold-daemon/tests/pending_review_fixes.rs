@@ -98,6 +98,10 @@ async fn a_fix_while_the_author_works_waits_and_becomes_the_next_version_when_it
     assert_eq!(second["code"], codes::WORKER_BUSY, "{second}");
     assert_eq!(second["details"]["reason"], "fix_pending");
     assert_eq!(second["details"]["version"], 1);
+    assert_eq!(
+        second["hint"],
+        "do not send a fix again and do not approve: end your turn and act on fold's message. When fold applied the fix, review and approve the new version with submit_review; when fold dropped it, read the current version and fix it again if it still needs the fix"
+    );
 
     fake.release(1, None);
     eventually(WAIT, async || {
@@ -355,6 +359,12 @@ async fn only_a_working_author_holds_a_fix_and_a_workspace_that_waits_or_holds_n
             unfinished.details().unwrap()["reason"],
             json!("unfinished_write")
         );
+        assert_eq!(
+            unfinished.hint(),
+            Some(
+                "comment and request changes, or wait until the author syncs the workspace, then review the current version"
+            )
+        );
     }
     scene
         .fx
@@ -380,6 +390,12 @@ async fn only_a_working_author_holds_a_fix_and_a_workspace_that_waits_or_holds_n
         let newer = refusal(scene.fix().await);
         assert_eq!(newer.code(), codes::WORKER_BUSY);
         assert_eq!(newer.details().unwrap()["reason"], json!("newer_work"));
+        assert_eq!(
+            newer.hint(),
+            Some(
+                "comment and request changes, or wait until the author sends the work as a new version, then review that version"
+            )
+        );
     }
     assert!(
         pending_fixes::get(scene.fx.handle.store.read(), p1())
@@ -662,5 +678,24 @@ async fn closing_the_proposal_drops_its_pending_fix_with_a_notice() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_fix_of_a_closed_proposal_names_no_step_of_its_author() {
+    let scene = Scene::new().await;
+    scene
+        .fx
+        .reviews()
+        .close_proposal(&scene.frontend, p1(), "the task changed")
+        .await
+        .unwrap();
+    let closed = refusal(scene.fix().await);
+    assert_eq!(closed.code(), codes::PROPOSAL_NOT_OPEN);
+    assert_eq!(
+        closed.hint(),
+        Some(
+            "the proposal takes no fix: call get_proposal to see its state, then end your turn; describe work it still misses with create_request"
+        )
     );
 }

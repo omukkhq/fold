@@ -87,7 +87,7 @@ impl ReviewService {
             .acquire()
             .await
             .map_err(StoreError::from)?;
-        let row = require_open(reviews::get_proposal(&mut *conn, proposal).await?, proposal)?;
+        let row = open_to_fix(reviews::get_proposal(&mut *conn, proposal).await?, proposal)?;
         let holder = reviews::unreleased_review_claim(&mut *conn, proposal).await?;
         let standing = agents::standing_of(&mut *conn, actor).await?;
         let reviewer = fix_gate(actor, standing, &row, holder.as_ref())?;
@@ -245,8 +245,7 @@ impl ReviewService {
         let run = self
             .store
             .write(async |tx| {
-                let row =
-                    require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
+                let row = open_to_fix(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                 let holder = reviews::unreleased_review_claim(tx.conn(), proposal).await?;
                 let standing = agents::standing_of(tx.conn(), actor).await?;
                 let reviewer = fix_gate(actor, standing, &row, holder.as_ref())?;
@@ -531,7 +530,7 @@ pub(super) async fn fix_in_tx(
 ) -> Result<FixWrite, ReviewError> {
     let (actor, proposal, version) = (input.actor, input.proposal, input.fix.version);
     let (fixed, checkout_id, now) = (input.fixed, input.fix.checkout, input.fixed.taken_at);
-    let row = require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
+    let row = open_to_fix(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
     let holder = reviews::unreleased_review_claim(tx.conn(), proposal).await?;
     let standing = agents::standing_of(tx.conn(), actor).await?;
     let reviewer = fix_gate(actor, standing, &row, holder.as_ref())?;
@@ -686,6 +685,16 @@ pub(super) async fn fix_in_tx(
         changeset: changeset.id,
         checkpoint: checkpoint.id,
     }))
+}
+
+/// [`require_open`] with the next step of a reviewer, which opens no proposal.
+fn open_to_fix(row: Option<ProposalRow>, proposal: ProposalId) -> Result<ProposalRow, ReviewError> {
+    require_open(row, proposal).map_err(|error| match error {
+        ReviewError::Fold(refusal) if refusal.code() == codes::PROPOSAL_NOT_OPEN => refusal
+            .with_hint("the proposal takes no fix: call get_proposal to see its state, then end your turn; describe work it still misses with create_request")
+            .into(),
+        other => other,
+    })
 }
 
 fn fix_gate<'a>(
