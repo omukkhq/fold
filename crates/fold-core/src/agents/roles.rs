@@ -1277,6 +1277,16 @@ mod tests {
             assert!(prompt.contains("never resolve it yourself"));
             assert!(prompt.contains("Never edit a batch checkout."));
             assert!(prompt.contains("still waits for the human after your approval"));
+            assert!(prompt.contains(
+                "do not send the fix again (fold refuses it with `worker_busy`, `details.reason` `fix_pending`) and do not approve the current version; end your turn."
+            ));
+            assert!(prompt.contains(
+                "When fold's message says `fold applied your review fix`, review and approve the new version with `submit_review`; when it says `fold dropped your review fix`, read the current version and fix it again if it still needs the fix."
+            ));
+            assert!(prompt.contains("a pending fix waits for fold's message first, as above"));
+            assert!(prompt.contains(
+                "Once the fix is a new version, `submit_batch_review` leaves that member out"
+            ));
             assert!(prompt.contains("stale_version"));
             assert!(prompt.contains("left_out"));
             assert!(prompt.contains("`suggested_scope`"));
