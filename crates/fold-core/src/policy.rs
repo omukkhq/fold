@@ -320,8 +320,8 @@ pub fn can_take_auto_checkpoint(
     }
 }
 
-/// Whether the hint of a refusal for a missing claim says whom the actor tells instead of which claim tool it calls, as it does for every agent but the main agent: only the main agent claims a review itself, and of the agents that build a task only the main agent claims one itself.
-fn tells_instead_of_claims(actor: &Actor, standing: AgentStanding) -> bool {
+/// Whether `actor` cannot take the claim it lacks itself and must ask for the work, so the hint of a refusal says whom it tells instead of which claim tool it calls. That is every agent but the main agent: only the main agent claims a review itself, and of the agents that build a task only the main agent claims one itself. It is false for a human and the system.
+pub fn tells_instead_of_claims(actor: &Actor, standing: AgentStanding) -> bool {
     matches!(actor, Actor::Agent(_)) && !standing.is_main_agent()
 }
 
@@ -490,7 +490,7 @@ pub fn can_integrate_while_updating(update_running: bool) -> Result<(), PolicyDe
     Ok(())
 }
 
-/// A review is a second agent's look at the work, so the author's agent never claims its own proposal. A claim lets its holder check out, fix and verdict the proposal for the user, so only the main agent claims one, for a review of its own. The review lead gives a reviewer its claims when it starts it and never claims ([`can_review`]), and the reviewer never claims. An area lead or a task worker asks the review lead instead. Nobody claims the review of a task of Main (`main_task`), as [`can_assign_review`] says. Only an agent's worker holds a claim. `standing` is the acting agent's. It returns the admitted agent, which becomes the reviewer.
+/// A review is a second agent's look at the work, so the author's agent never claims its own proposal. A claim lets its holder check out, fix and verdict the proposal for the user, so only the main agent claims one, for a review of its own. The review lead gives a reviewer its claims when it starts it and never claims ([`can_review`]), and the reviewer never claims. An area lead or a task worker asks the review lead instead. Nobody claims the review of a task of Main (`main_task`), as [`can_assign_review`] says. Only an agent's worker holds a claim. `standing` is the acting agent's, which also chooses the hint of the author's refusal. It returns the admitted agent, which becomes the reviewer.
 pub fn can_claim_review<'a>(
     actor: &'a Actor,
     standing: AgentStanding,
@@ -501,7 +501,11 @@ pub fn can_claim_review<'a>(
         Actor::Agent(agent) if author.belongs_to(&agent.agent) => Err(PolicyDenied {
             code: codes::AUTHOR_CANNOT_REVIEW,
             message: "an agent cannot review its own proposal",
-            hint: "ask another agent to call claim_review",
+            hint: if tells_instead_of_claims(actor, standing) {
+                "the review lead gives your proposal to a reviewer: wait, or tell the review lead with send_message, then end your turn"
+            } else {
+                "with the user's OK, approve your proposal of a task of main that has no human review mark with submit_review; otherwise call wait_for_events for the review"
+            },
         }),
         Actor::Agent(_) if standing.role == Some(Role::Reviewer) => Err(worker_claim_denied()),
         Actor::Agent(_) if standing.role == Some(Role::ReviewLead) => Err(review_lead_delegates()),
@@ -566,7 +570,7 @@ pub fn can_release_review<'a>(
     }
 }
 
-/// A review checkout serves the review the claim holds, so only the holder's agent creates one: each review worker gets a directory of its own. The review lead never reviews ([`can_review`]), whatever it holds. `holder` is the claim's worker; an unclaimed proposal is refused too. `standing` is the acting agent's.
+/// A review checkout serves the review the claim holds, so only the holder's agent creates one: each review worker gets a directory of its own. The review lead never reviews ([`can_review`]), whatever it holds. `holder` is the claim's worker; an unclaimed proposal is refused too. `standing` is the acting agent's, which also chooses the hint of a refusal for a missing claim.
 pub fn can_create_review_checkout<'a>(
     actor: &'a Actor,
     standing: AgentStanding,
@@ -580,7 +584,11 @@ pub fn can_create_review_checkout<'a>(
         Actor::Agent(_) | Actor::Human { .. } | Actor::System => Err(PolicyDenied {
             code: codes::REVIEW_CLAIM_REQUIRED,
             message: "only the agent that holds the review claim can check out the proposal",
-            hint: "call claim_review, then create_review_checkout",
+            hint: if tells_instead_of_claims(actor, standing) {
+                "only the review claim holder checks out a proposal: tell the review lead with send_message, then end your turn"
+            } else {
+                "call claim_review, then create_review_checkout"
+            },
         }),
     }
 }
@@ -1145,6 +1153,31 @@ mod tests {
     }
 
     #[test]
+    fn the_author_refused_a_review_claim_gets_a_step_it_can_take() {
+        let author = worker("backend/api");
+        let hint = |standing| {
+            let denied = can_claim_review(&agent("backend", &[]), standing, &author, false)
+                .map(drop)
+                .unwrap_err();
+            assert_eq!(denied.code(), codes::AUTHOR_CANNOT_REVIEW);
+            denied.hint()
+        };
+
+        for standing in [
+            supervised(Role::Reviewer),
+            supervised(Role::TaskWorker),
+            UNSUPERVISED,
+        ] {
+            assert!(hint(standing).contains("send_message"), "{standing:?}");
+        }
+        for standing in [supervised(Role::Main), MAIN] {
+            let hint = hint(standing);
+            assert!(hint.contains("submit_review"), "{standing:?}");
+            assert!(hint.contains("wait_for_events"), "{standing:?}");
+        }
+    }
+
+    #[test]
     fn only_an_area_lead_in_its_area_or_the_main_agent_claims_a_task() {
         let label = |name: &str| LabelName::parse(name).unwrap();
         let web = [label("web")];
@@ -1264,6 +1297,46 @@ mod tests {
             Some(&worker("review")),
         );
         assert_eq!(outcome(result), Some(codes::REVIEW_LEAD_DELEGATES));
+    }
+
+    #[test]
+    fn a_checkout_without_the_claim_names_the_step_that_the_actor_can_take() {
+        let refusal = |actor: Actor, standing| {
+            can_create_review_checkout(&actor, standing, None)
+                .map(drop)
+                .unwrap_err()
+        };
+        let hint = |actor, standing| {
+            let denied = refusal(actor, standing);
+            assert_eq!(denied.code(), codes::REVIEW_CLAIM_REQUIRED);
+            denied.hint()
+        };
+        let caller = || agent("review", &[]);
+
+        for standing in [
+            supervised(Role::Reviewer),
+            supervised(Role::TaskWorker),
+            UNSUPERVISED,
+        ] {
+            assert!(
+                hint(caller(), standing).contains("send_message"),
+                "{standing:?}"
+            );
+        }
+        for standing in [supervised(Role::Main), MAIN] {
+            assert!(
+                hint(caller(), standing).contains("claim_review"),
+                "{standing:?}"
+            );
+        }
+        for actor in [human(), Actor::System] {
+            assert!(
+                hint(actor.clone(), AgentStanding::NO_RIGHTS).contains("claim_review"),
+                "{actor:?}"
+            );
+        }
+        let denied = refusal(caller(), supervised(Role::ReviewLead));
+        assert_eq!(denied.code(), codes::REVIEW_LEAD_DELEGATES);
     }
 
     #[test]
