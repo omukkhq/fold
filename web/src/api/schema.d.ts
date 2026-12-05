@@ -2054,7 +2054,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The thread that a message belongs to, every message in number order. */
+        /** The thread that a message belongs to, every message in number order. Each worker's ask to a human carries its `ask` status, with `can_reopen` read for the signed-in human. */
         get: operations["show_thread"];
         put?: never;
         post?: never;
@@ -2617,6 +2617,11 @@ export interface components {
              */
             version: number;
         };
+        /**
+         * @description `open`: the ask waits for a human. `answered`: a reply ended it, a human's message in its thread or a reply with its answers. `closed`: the asking agent, the main agent or a human marked it answered without a reply.
+         * @enum {string}
+         */
+        AskState: "open" | "answered" | "closed";
         AttentionItem: {
             action: components["schemas"]["PersonAction"] | null;
             /** @description For a `question`: one of the task's open asks is closable, so a human can mark it answered with the asks route, because it is no worker's `AskUserQuestion`, which only a reply in its thread ends. False for every other kind. */
@@ -4564,6 +4569,22 @@ export interface components {
              */
             answered: string[];
         };
+        /** @description Where a worker's ask to a human stands, read for the human who made the request. */
+        MessageAsk: {
+            /** @description Whether the human who made the request may reopen the ask with the reopen route: false without a named human, while the ask is `open`, and for a worker's `AskUserQuestion`. */
+            can_reopen: boolean;
+            /**
+             * @description The main agent that relayed the user's answers or closure of the current round, as events name it. Null when a human or the asking agent gave them, and while the ask is `open`.
+             * @example main
+             */
+            relayed_by: string | null;
+            state: components["schemas"]["AskState"];
+            /**
+             * @description The user's own words that the main agent relayed with the answers or the closure; null when `relayed_by` is null.
+             * @example Use SQLite, it is only a demo
+             */
+            user_words: string | null;
+        };
         /** @description One option of a multiple-choice question. */
         MessageChoice: {
             /**
@@ -4624,6 +4645,7 @@ export interface components {
              * @example m-30
              */
             answers_ask: string | null;
+            ask: components["schemas"]["MessageAsk"] | null;
             /** @description The sending agent marked the message as asking a human for an answer. A question with choices and a worker's `AskUserQuestion` message ask without the mark. */
             asks_human: boolean;
             /** @description Plain text. */
@@ -19130,7 +19152,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;

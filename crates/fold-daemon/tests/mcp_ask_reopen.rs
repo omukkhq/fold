@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use axum::http::{Method, StatusCode};
-use fold_core::MessageId;
+use fold_core::{Actor, AgentActor, MessageId, WorkerName};
 use serde_json::{Value, json};
 
 use fold_store::testing::eventually;
@@ -448,4 +448,156 @@ async fn a_workers_answered_ask_user_question_never_reopens() {
         .await;
     assert_eq!(denied["code"], "ask_reopen_denied");
     assert!(reopened_events(&h).await.is_empty());
+}
+
+/// The `ask` of message `id` in its thread, as the thread route reads it for [`HUMAN`].
+async fn thread_ask(h: &Harness, id: &str) -> Value {
+    let (status, thread) = h
+        .http(
+            Method::GET,
+            &format!("/api/v1/projects/demo/threads/{id}"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{thread}");
+    thread["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["id"] == id)
+        .unwrap()["ask"]
+        .clone()
+}
+
+fn ask_status(state: &str, can_reopen: bool, relay: Option<&str>) -> Value {
+    json!({
+        "state": state,
+        "can_reopen": can_reopen,
+        "relayed_by": relay.map(|_| MAIN),
+        "user_words": relay,
+    })
+}
+
+#[tokio::test]
+async fn the_thread_routes_show_each_asks_state_its_reopen_right_and_the_users_relayed_words() {
+    let h = Harness::start_without_leads().await;
+    h.make_main(MAIN).await;
+
+    let asked = marked_ask(&h, "Recharts or plain SVG?").await;
+    assert_eq!(
+        thread_ask(&h, &asked).await,
+        ask_status("open", false, None)
+    );
+    let (status, reply) = h
+        .http(
+            Method::POST,
+            "/api/v1/projects/demo/feedback",
+            Some(&json!({"reply_to": asked, "body": "Plain SVG."})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+    assert_eq!(reply["ask"], Value::Null, "a human's reply is no ask");
+    assert_eq!(
+        thread_ask(&h, &asked).await,
+        ask_status("answered", true, None)
+    );
+
+    // The main agent's closure without answers: the words come on the ask itself.
+    let closed = marked_ask(&h, "Is the token renewed?").await;
+    h.call(
+        MAIN,
+        "mark_answered",
+        json!({"message": closed, "user_words": "yes, I renewed it"}),
+    )
+    .await;
+    assert_eq!(
+        thread_ask(&h, &closed).await,
+        ask_status("closed", true, Some("yes, I renewed it"))
+    );
+
+    // The main agent's picked answers, sent as its reply in the ask's thread.
+    let set = set_ask(&h).await;
+    let picked = h
+        .call(
+            MAIN,
+            "mark_answered",
+            json!({"message": set, "answers": ["Yes", "Production keys"], "user_words": "yes, use production"}),
+        )
+        .await;
+    assert_eq!(
+        thread_ask(&h, &set).await,
+        ask_status("answered", true, Some("yes, use production"))
+    );
+    let pick_reply = picked["reply"].as_str().unwrap();
+    assert_eq!(thread_ask(&h, pick_reply).await, Value::Null);
+    let (status, list) = h
+        .http(Method::GET, "/api/v1/projects/demo/messages", None, HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let listed = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|thread| thread["messages"].as_array().unwrap())
+        .find(|message| message["id"] == set.as_str())
+        .unwrap();
+    assert_eq!(
+        listed["ask"],
+        ask_status("answered", true, Some("yes, use production")),
+        "the thread list reads the same status"
+    );
+
+    // After a reopen and a new answer only the new round shows.
+    let (status, reopened) = h
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/demo/asks/{set}/reopen"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    assert_eq!(thread_ask(&h, &set).await, ask_status("open", false, None));
+    let (status, answer) = h
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/demo/asks/{set}/answer"),
+            Some(&json!({"answers": ["Not yet", "Mock the calls"]})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(
+        thread_ask(&h, &set).await,
+        ask_status("answered", true, None)
+    );
+
+    let report = h.send(ASKER, &["humans"], "The build passes.").await;
+    assert_eq!(thread_ask(&h, &report).await, Value::Null);
+
+    // Without a reader nobody may reopen; the main agent and another agent may not, the asker may.
+    let messages = h.handle.messages(h.project.registry());
+    let read = async |reader: Option<&Actor>| {
+        messages
+            .thread_view(asked.parse().unwrap(), reader)
+            .await
+            .unwrap()
+            .messages[0]
+            .ask
+            .clone()
+            .unwrap()
+            .can_reopen
+    };
+    assert!(!read(None).await);
+    for (agent, right) in [(MAIN, false), (ASKER, true)] {
+        let worker = WorkerName::parse(agent).unwrap();
+        let actor = Actor::Agent(AgentActor {
+            agent: worker.agent(),
+            worker,
+            tags: Vec::new(),
+        });
+        assert_eq!(read(Some(&actor)).await, right, "{agent}");
+    }
 }

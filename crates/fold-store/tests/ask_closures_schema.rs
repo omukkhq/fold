@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use crate::common::{count, exec, open};
 use fold_core::policy::UserWords;
 use fold_core::{EventActor, HumanName, MessageId, Timestamp, WorkerName};
-use fold_store::messages::{self, AskClosure};
+use fold_store::messages::{self, AskClosure, AskState};
 use fold_store::testing::assert_append_only;
 use fold_store::{Store, StoreError};
 use sqlx::Connection;
@@ -592,5 +592,99 @@ async fn a_reopened_ask_takes_answers_of_its_new_round_only() {
         )
         .await,
         0
+    );
+}
+
+/// Each ask of the threads `threads` as (number, state, relayed_by, user_words).
+#[cfg(test)]
+async fn statuses(
+    store: &Store,
+    threads: &[u32],
+) -> Vec<(u32, AskState, Option<String>, Option<String>)> {
+    let threads: Vec<MessageId> = threads.iter().map(|number| ask(*number)).collect();
+    let mut conn = store.read().acquire().await.unwrap();
+    messages::ask_statuses(&mut conn, &threads)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.id.number(), row.state, row.relayed_by, row.user_words))
+        .collect()
+}
+
+#[tokio::test]
+async fn ask_statuses_read_the_state_and_the_relay_of_the_current_round() {
+    let (_dir, store) = seeded().await;
+    for sql in MAIN {
+        exec(&store, sql).await.unwrap();
+    }
+    assert_eq!(statuses(&store, &[]).await, []);
+    assert_eq!(
+        statuses(&store, &[1, 2]).await,
+        [
+            (1, AskState::Open, None, None),
+            (2, AskState::Open, None, None)
+        ]
+    );
+    assert_eq!(
+        statuses(&store, &[2]).await,
+        [(2, AskState::Open, None, None)],
+        "an ask of a thread outside the list is left out"
+    );
+
+    reply(&store, 3, 1, Some("ana")).await;
+    close_relayed(&store, 2, "Not before Monday").await.unwrap();
+    assert_eq!(
+        statuses(&store, &[1, 2]).await,
+        [
+            (1, AskState::Answered, None, None),
+            (
+                2,
+                AskState::Closed,
+                Some("main".into()),
+                Some("Not before Monday".into())
+            )
+        ]
+    );
+
+    reopen(&store, 2, "human:ana").await.unwrap();
+    assert_eq!(
+        statuses(&store, &[2]).await,
+        [(2, AskState::Open, None, None)],
+        "a reopened ask without a new answer waits and shows no relay"
+    );
+
+    reply(&store, 4, 2, None).await;
+    let words = UserWords::parse("Ship on Monday").unwrap();
+    store
+        .write(async |tx| {
+            messages::insert_relayed_answers(
+                tx,
+                ask(4),
+                ask(2),
+                &["Monday".to_owned()],
+                "main",
+                &words,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        statuses(&store, &[2]).await,
+        [(
+            2,
+            AskState::Answered,
+            Some("main".into()),
+            Some("Ship on Monday".into())
+        )],
+        "only the newest round's relay shows"
+    );
+
+    reopen(&store, 2, "frontend").await.unwrap();
+    close(&store, 2, "human:ana").await.unwrap();
+    assert_eq!(
+        statuses(&store, &[2]).await,
+        [(2, AskState::Closed, None, None)],
+        "a human's closure of the new round shows no earlier relay"
     );
 }

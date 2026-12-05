@@ -29,7 +29,7 @@ mod forward;
 mod inbox;
 mod threads;
 
-pub use asks::{ASK_NOTICE_WAIT, DismissScope, OpenAskView};
+pub use asks::{ASK_NOTICE_WAIT, AskStatus, DismissScope, OpenAskView};
 pub(crate) use asks::{asked_proposals, not_open as ask_not_open};
 pub(crate) use forward::{
     forward_in_tx, tell_actor_in_tx, tell_lead_in_tx, tell_main_in_tx, tell_review_decider_in_tx,
@@ -126,6 +126,8 @@ pub struct MessageView {
     pub answers_ask: Option<MessageId>,
     /// The message stands for a worker's `AskUserQuestion` call, which only a human's reply in its thread ends.
     pub worker_question: bool,
+    /// Where the message stands as a worker's ask to a human. Only the thread reads, [`MessageService::threads`] and [`MessageService::thread_view`], set it; it is `None` for any other message and in every other read and send result.
+    pub ask: Option<AskStatus>,
 }
 
 /// The questions of a stored message as a set, as [`ask_questions`] decides them.
@@ -172,6 +174,7 @@ fn message_view(row: MessageRow) -> MessageView {
         answers: row.answers,
         answers_ask: row.answers_ask,
         worker_question: row.worker_question,
+        ask: None,
     }
 }
 
@@ -766,6 +769,7 @@ async fn write_message(
             .unwrap_or_default(),
         answers_ask: draft.answers.map(|(_, ask)| ask),
         worker_question: false,
+        ask: None,
     })
 }
 

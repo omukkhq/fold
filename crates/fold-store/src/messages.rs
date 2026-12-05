@@ -1589,6 +1589,76 @@ pub async fn answers_of(
     Ok(Some((rows.into_iter().map(|row| row.answer).collect(), by)))
 }
 
+/// Where a worker's ask to a human stands in its current answer round, the `round` of the `human_asks` view: the number of its reopens, so a reopen starts a new round and sets aside the earlier answers and closures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskState {
+    /// It waits for a human, as the `open_human_questions` view decides.
+    Open,
+    /// A reply ended it: a human's message in its thread, or a reply that carries its answers.
+    Answered,
+    /// A closure ended it without a reply: the asking agent, the main agent or a human marked it answered.
+    Closed,
+}
+
+/// An ask's state in its current answer round, and who relayed that round's answers or closure for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskStatusRow {
+    pub id: MessageId,
+    pub state: AskState,
+    /// The main agent that relayed the answers or the closure, as events name it; `None` when a human or the asking agent gave them, and while the ask waits.
+    pub relayed_by: Option<String>,
+    /// The user's quoted words that came with the relay. They are for people to read; never write them to a log.
+    pub user_words: Option<String>,
+}
+
+/// The status of every ask of the `human_asks` view in the threads `threads`, in number order. Answers and a closure of one round exclude each other, and every answer row of one reply holds the same relay, so the newest relayed row of the round is the relay.
+pub async fn ask_statuses(
+    conn: &mut SqliteConnection,
+    threads: &[MessageId],
+) -> Result<Vec<AskStatusRow>, StoreError> {
+    if threads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let threads = id_list(&threads.iter().map(|id| id.to_db()).collect::<Vec<_>>())?;
+    let rows = sqlx::query!(
+        r#"SELECT k.number AS "number!: i64",
+                  EXISTS (SELECT 1 FROM open_human_questions o WHERE o.id = k.id) AS "open!: bool",
+                  EXISTS (SELECT 1 FROM message_ask_closures x
+                          WHERE x.message_id = k.id AND x.round = k.round) AS "closed!: bool",
+                  COALESCE(a.relayed_by, c.relayed_by) AS "relayed_by?: String",
+                  COALESCE(a.user_words, c.user_words) AS "user_words?: String"
+           FROM human_asks k
+           LEFT JOIN message_answers a ON a.id = (
+               SELECT r.id FROM message_answers r
+               WHERE r.ask_id = k.id AND r.round = k.round AND r.relayed_by IS NOT NULL
+               ORDER BY r.id DESC LIMIT 1)
+           LEFT JOIN message_ask_closures c ON c.id = (
+               SELECT x.id FROM message_ask_closures x
+               WHERE x.message_id = k.id AND x.round = k.round AND x.relayed_by IS NOT NULL
+               ORDER BY x.id DESC LIMIT 1)
+           WHERE k.thread_id IN (SELECT value FROM json_each(?))
+           ORDER BY k.number"#,
+        threads
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let state = match (row.open, row.closed) {
+                (true, _) => AskState::Open,
+                (false, true) => AskState::Closed,
+                (false, false) => AskState::Answered,
+            };
+            Ok(AskStatusRow {
+                id: message_id(row.number, "messages.number")?,
+                state,
+                relayed_by: row.relayed_by,
+                user_words: row.user_words,
+            })
+        })
+        .collect()
+}
+
 /// What a message asks beyond its body: the options and the header of a question, and the lines of a proposal version it asks about.
 #[derive(Debug, Clone, Default)]
 struct Asked {

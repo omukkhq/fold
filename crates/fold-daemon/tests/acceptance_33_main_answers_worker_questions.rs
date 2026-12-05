@@ -178,6 +178,23 @@ async fn acceptance_33_the_main_agent_answers_two_waiting_ask_user_questions_for
         assert_eq!(answer["from"], MAIN);
         assert_eq!(answer["answers_ask"], ask["id"]);
         assert_eq!(answer["answers"], json!(["Blue", "Large"]));
+        let (status, shown) = h
+            .http(
+                Method::GET,
+                &format!(
+                    "/api/v1/projects/demo/threads/{}",
+                    ask["id"].as_str().unwrap()
+                ),
+                None,
+                "ana",
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{shown}");
+        assert_eq!(
+            shown["messages"][0]["ask"],
+            json!({"state": "answered", "can_reopen": false, "relayed_by": MAIN, "user_words": "blue, and large"}),
+            "the web shows the relayed words; a worker's AskUserQuestion never reopens"
+        );
         let lead = ask["agent"].as_str().unwrap();
         let echoed = format!("message {reply} arrived");
         assert!(

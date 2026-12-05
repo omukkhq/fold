@@ -101,6 +101,7 @@ export function requestMessage(
     questions: [],
     answers: [],
     answers_ask: null,
+    ask: null,
     worker_question: false,
     body,
     sent_at: T0 + n * 1000,

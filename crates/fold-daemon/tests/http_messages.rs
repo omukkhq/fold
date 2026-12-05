@@ -288,6 +288,7 @@ async fn the_list_filters_by_agent_task_proposal_and_awaiting_human() {
         [
             "answers",
             "answers_ask",
+            "ask",
             "asks_human",
             "body",
             "choices",

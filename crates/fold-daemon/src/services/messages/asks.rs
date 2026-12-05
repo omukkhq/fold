@@ -1,5 +1,6 @@
 use fold_core::events::types;
 use fold_core::messages::first_line;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use fold_core::policy::UserWords;
@@ -7,12 +8,14 @@ use fold_core::{
     Actor, AddressedAs, AgentName, FoldError, MessageBody, MessageId, NewEvent, ProposalId,
     Recipient, RequestId, Sender, SetQuestion, Target, TaskId, Timestamp, codes, policy,
 };
-use fold_store::messages::{self, AskClosure, AskScope, OpenAsk, UnansweredAsk};
+use fold_store::messages::{
+    self, AskClosure, AskScope, AskState, AskStatusRow, OpenAsk, UnansweredAsk,
+};
 use fold_store::{StoreError, WriteTx, agents};
 use serde_json::json;
 
 use super::{
-    MessageError, MessageService, message_not_found, require_task, row_questions,
+    MessageError, MessageService, MessageView, message_not_found, require_task, row_questions,
     send_from_fold_in_tx,
 };
 use crate::services::events::EventBuffer;
@@ -44,6 +47,50 @@ pub struct OpenAskView {
     pub questions: Vec<SetQuestion>,
     /// A worker's `AskUserQuestion` call, which only a human's reply in its thread ends.
     pub worker_question: bool,
+}
+
+/// Where a worker's ask to a human stands in its current answer round, for the one who reads its thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskStatus {
+    pub state: AskState,
+    /// The reader may reopen the ask now, by [`policy::can_reopen_ask`]: the ask no longer waits, it is no worker's `AskUserQuestion`, and the reader is a human or the asking agent.
+    pub can_reopen: bool,
+    /// The main agent that relayed the user's answers or closure, as events name it; `None` when a human or the asking agent gave them, and while the ask waits.
+    pub relayed_by: Option<String>,
+    /// The user's quoted words that the main agent relayed with them.
+    pub user_words: Option<String>,
+}
+
+/// The rows of [`messages::ask_statuses`] by the id of their ask, as [`mark_asks`] takes them.
+pub(super) fn by_ask(rows: Vec<AskStatusRow>) -> HashMap<MessageId, AskStatusRow> {
+    rows.into_iter().map(|row| (row.id, row)).collect()
+}
+
+/// Sets `ask` on each message of `messages` that `statuses` holds, taking its row out, with `can_reopen` for `reader`; `None` reads as no reader, who may reopen nothing.
+pub(super) fn mark_asks(
+    messages: &mut [MessageView],
+    statuses: &mut HashMap<MessageId, AskStatusRow>,
+    reader: Option<&Actor>,
+) {
+    for message in messages {
+        let Some(row) = statuses.remove(&message.id) else {
+            continue;
+        };
+        let can_reopen = row.state != AskState::Open
+            && !message.worker_question
+            && match (&message.sender, reader) {
+                (Sender::Worker(asker), Some(reader)) => {
+                    policy::can_reopen_ask(reader, asker).is_ok()
+                }
+                _ => false,
+            };
+        message.ask = Some(AskStatus {
+            state: row.state,
+            can_reopen,
+            relayed_by: row.relayed_by,
+            user_words: row.user_words,
+        });
+    }
 }
 
 impl MessageService {

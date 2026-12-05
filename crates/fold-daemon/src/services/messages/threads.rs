@@ -11,6 +11,7 @@ use fold_store::messages::{self, MessageRow, ThreadFilter};
 use fold_store::tasks::requests;
 use serde_json::json;
 
+use super::asks::{by_ask, mark_asks};
 use super::{
     MessageError, MessageService, MessageView, SendMessage, message_not_found, message_view,
 };
@@ -80,8 +81,12 @@ pub struct Feedback {
 }
 
 impl MessageService {
-    /// One page of threads, newest message first, read in one read transaction.
-    pub async fn threads(&self, query: &ThreadQuery) -> Result<ThreadPage, MessageError> {
+    /// One page of threads, newest message first, read in one read transaction. Each worker's ask to a human carries its status, with `can_reopen` for `reader`.
+    pub async fn threads(
+        &self,
+        query: &ThreadQuery,
+        reader: Option<&Actor>,
+    ) -> Result<ThreadPage, MessageError> {
         let (filter, limit) = parse_query(query)?;
         let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
         let mut heads = messages::thread_page(&mut tx, &filter, limit + 1).await?;
@@ -89,6 +94,7 @@ impl MessageService {
         heads.truncate(limit as usize);
         let ids: Vec<MessageId> = heads.iter().map(|head| head.thread).collect();
         let rows = messages::threads(&mut tx, &ids).await?;
+        let mut statuses = by_ask(messages::ask_statuses(&mut tx, &ids).await?);
         let awaiting = messages::threads_awaiting_human(&mut *tx, filter.human.as_ref()).await?;
         let connected = self.connected(&mut tx).await?;
         tx.commit().await.map_err(StoreError::from)?;
@@ -98,6 +104,7 @@ impl MessageService {
             .collect();
         for item in &mut items {
             self.mark_reach(&mut item.messages, &connected);
+            mark_asks(&mut item.messages, &mut statuses, reader);
         }
         items.sort_by_key(|thread| std::cmp::Reverse(last_number(thread)));
         let next = more.then(|| heads.last().map(|head| head.last)).flatten();
@@ -108,18 +115,24 @@ impl MessageService {
         })
     }
 
-    /// The thread that `message` belongs to; any message of the thread names it.
-    pub async fn thread_view(&self, message: MessageId) -> Result<ThreadView, MessageError> {
+    /// The thread that `message` belongs to; any message of the thread names it. Each worker's ask to a human carries its status, with `can_reopen` for `reader`.
+    pub async fn thread_view(
+        &self,
+        message: MessageId,
+        reader: Option<&Actor>,
+    ) -> Result<ThreadView, MessageError> {
         let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
         let head = messages::find(&mut tx, message)
             .await?
             .ok_or_else(|| message_not_found(message))?;
         let rows = messages::thread(&mut tx, head.thread).await?;
+        let mut statuses = by_ask(messages::ask_statuses(&mut tx, &[head.thread]).await?);
         let awaiting = awaiting_set(&mut tx, head.thread).await?;
         let connected = self.connected(&mut tx).await?;
         tx.commit().await.map_err(StoreError::from)?;
         let mut view = thread_view(head.thread, rows, &awaiting);
         self.mark_reach(&mut view.messages, &connected);
+        mark_asks(&mut view.messages, &mut statuses, reader);
         Ok(view)
     }
 

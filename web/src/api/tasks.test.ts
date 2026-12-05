@@ -439,6 +439,7 @@ describe("the task's messages", () => {
     questions: [],
     answers: [],
     answers_ask: null,
+    ask: null,
     worker_question: false,
     ...over,
   });

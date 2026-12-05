@@ -488,6 +488,7 @@ function registerDaemon(): void {
         questions: [],
         answers: [],
         answers_ask: null,
+        ask: null,
         worker_question: false,
         recipients: [],
         body: body.body,
@@ -693,6 +694,7 @@ describe("the task dialog route", () => {
         questions: [],
         answers: [],
         answers_ask: null,
+        ask: null,
         worker_question: false,
         recipients: [
           {
@@ -1969,6 +1971,7 @@ describe("the task's messages", () => {
     questions: [],
     answers: [],
     answers_ask: null,
+    ask: null,
     worker_question: false,
     recipients: [],
     body: `message ${String(n)}`,
