@@ -339,6 +339,11 @@ impl WorkerLimitsChange {
     }
 }
 
+/// Whether a limit of 0 applies to a start: `max`, the limit of its role, or the area limit for a start with an area. No stop frees a place under it.
+fn zero_limit_applies(limits: WorkerLimits, max: u64, in_area: Option<(&AreaName, u64)>) -> bool {
+    max == 0 || (in_area.is_some() && limits.max_per_area == Some(0))
+}
+
 /// Refuses one more running worker of `role` when its role or its area is full. `running` counts the running workers of `role`, and `in_area` is the worker's area with the running workers of `role` in it, `None` for a worker without an area. A lead is never refused. When both are full the refusal names the role limit, except that a limit of 0 comes before a limit that is only full, because no stop frees a place under it.
 pub fn check_limits(
     limits: WorkerLimits,
@@ -350,8 +355,7 @@ pub fn check_limits(
         return Ok(());
     };
     let area = in_area.zip(limits.max_per_area);
-    let area_closed = area.is_some_and(|(_, max)| max == 0);
-    if running >= max && (max == 0 || !area_closed) {
+    if running >= max && (max == 0 || !zero_limit_applies(limits, max, in_area)) {
         // A limit of 0 frees no place when a worker stops, so only raising it helps.
         let (message, hint) = if max == 0 {
             (

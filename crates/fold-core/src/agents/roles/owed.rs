@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{Role, WorkerLimits, check_limits};
+use super::{Role, WorkerLimits, check_limits, zero_limit_applies};
 use crate::agents::{AgentName, AreaName};
 use crate::error::{FoldError, codes};
 use crate::ids::{ProposalId, TaskId};
@@ -58,7 +58,7 @@ pub fn owed_ahead<'a>(
     ahead
 }
 
-/// Refuses a start of a worker of `role` that would take a place an owed resume of the role waits for, so fold serves its owed resumes, in the order they became owed, before any other start. `running` and `in_area` are those of [`check_limits`], `owed` the owed resumes of `role`, and `starting` the worker that starts again, `None` for a new agent. The refusal is `worker_limit_reached` with the reason [`OWED_RESUME_WAITS`]; its hint names `tool`, the call to make again with `queue: true`. A person's own start never comes here.
+/// Refuses a start of a worker of `role` that would take a place an owed resume of the role waits for, so fold serves its owed resumes, in the order they became owed, before any other start. `running` and `in_area` are those of [`check_limits`], `owed` the owed resumes of `role`, and `starting` the worker that starts again, `None` for a new agent. The refusal is `worker_limit_reached` with the reason [`OWED_RESUME_WAITS`]; its hint names `tool`, the call to make again with `queue: true`. A start that a limit of 0 applies to is never refused here, because no place frees under that limit: [`check_limits`] refuses it. A person's own start never comes here.
 pub fn check_owed_first(
     limits: WorkerLimits,
     role: Role,
@@ -71,6 +71,9 @@ pub fn check_owed_first(
     let Some(max) = limits.of(role) else {
         return Ok(());
     };
+    if zero_limit_applies(limits, max, in_area) {
+        return Ok(());
+    }
     let ahead = owed_ahead(limits, owed, starting);
     let free = max.saturating_sub(running);
     let first = match ahead.first() {
@@ -317,6 +320,57 @@ mod tests {
             )
             .is_ok(),
             "another area keeps its own place"
+        );
+    }
+
+    #[test]
+    fn a_start_under_a_limit_of_0_is_left_to_the_limit_refusal() {
+        let web = AreaName::parse("web").unwrap();
+        let waiting = [owed_to("b-worker", 10)];
+        let closed_role = WorkerLimits {
+            task_worker: 0,
+            ..LIMITS
+        };
+        let room = [OwedResume {
+            area: Some((web.clone(), 0)),
+            ..owed_to("b-worker", 10)
+        }];
+        for (owed, in_area) in [(&waiting, None), (&room, Some((&web, 0)))] {
+            assert!(
+                check_owed_first(closed_role, Role::TaskWorker, 0, in_area, owed, None, "x")
+                    .is_ok()
+            );
+            let refused = check_limits(closed_role, Role::TaskWorker, 0, in_area).unwrap_err();
+            assert_eq!(refused.details().unwrap()["max"], 0);
+        }
+        let closed_area = WorkerLimits {
+            task_worker: 1,
+            max_per_area: Some(0),
+            ..LIMITS
+        };
+        for running in [0, 1] {
+            let in_area = Some((&web, 0));
+            assert!(
+                check_owed_first(
+                    closed_area,
+                    Role::TaskWorker,
+                    running,
+                    in_area,
+                    &waiting,
+                    None,
+                    "x"
+                )
+                .is_ok()
+            );
+            let refused =
+                check_limits(closed_area, Role::TaskWorker, running, in_area).unwrap_err();
+            assert_eq!(refused.details().unwrap()["max_per_area"], 0);
+        }
+        let no_area = check_owed_first(closed_area, Role::TaskWorker, 0, None, &waiting, None, "x");
+        assert_eq!(
+            no_area.unwrap_err().details().unwrap()["reason"],
+            OWED_RESUME_WAITS,
+            "an area limit does not apply to a start without an area"
         );
     }
 
