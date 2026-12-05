@@ -19,11 +19,7 @@ pub(crate) async fn start_ordered_now(
     clock: &dyn fold_core::Clock,
 ) -> Result<fold_core::Timestamp, fold_store::StoreError> {
     let now = clock.now();
-    let newest = fold_store::agents::process_starts(tx.conn())
-        .await?
-        .into_iter()
-        .map(|(_, started_at)| started_at)
-        .max();
+    let newest = fold_store::agents::newest_process_start(tx.conn()).await?;
     Ok(newest
         .and_then(|newest| newest.checked_add(std::time::Duration::from_millis(1)))
         .map_or(now, |after| now.max(after)))

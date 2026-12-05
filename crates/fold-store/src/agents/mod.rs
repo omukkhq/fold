@@ -67,8 +67,8 @@ pub use workers::{
     refused_logins,
 };
 pub use workers::{
-    clear_turn_error, forget_made_up_model, process_starts, record_turn_error, set_exit_error,
-    set_fold_fingerprint,
+    clear_turn_error, forget_made_up_model, newest_process_start, process_starts,
+    record_turn_error, set_exit_error, set_fold_fingerprint,
 };
 pub use workers::{
     list_running_worker_processes, list_unstopped_worker_processes,

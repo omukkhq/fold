@@ -787,6 +787,17 @@ pub async fn process_starts(
         .collect()
 }
 
+/// The latest `started_at` of any worker process, ended ones included, or `None` before the first start.
+pub async fn newest_process_start(
+    executor: impl SqliteExecutor<'_>,
+) -> Result<Option<Timestamp>, StoreError> {
+    let newest =
+        sqlx::query_scalar!(r#"SELECT MAX(started_at) AS "newest: i64" FROM worker_processes"#)
+            .fetch_one(executor)
+            .await?;
+    optional_time(newest, "worker_processes.started_at")
+}
+
 /// The agent of the project's review lead, the first one started, or `None` before any.
 pub async fn review_lead(
     executor: impl SqliteExecutor<'_>,
