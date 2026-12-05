@@ -320,9 +320,15 @@ pub fn can_take_auto_checkpoint(
     }
 }
 
-/// A proposal offers the work done under the implementation claim, so only the worker that holds the claim opens one. `holder` is the claim's worker; a human, the system, another worker and an unclaimed task are refused. It returns the admitted agent, which becomes the author.
+/// Whether the hint of a refusal for a missing claim says whom the actor tells instead of which claim tool it calls, as it does for every agent but the main agent: only the main agent claims a review itself, and of the agents that build a task only the main agent claims one itself.
+fn tells_instead_of_claims(actor: &Actor, standing: AgentStanding) -> bool {
+    matches!(actor, Actor::Agent(_)) && !standing.is_main_agent()
+}
+
+/// A proposal offers the work done under the implementation claim, so only the worker that holds the claim opens one. `holder` is the claim's worker; a human, the system, another worker and an unclaimed task are refused. `standing` is the acting agent's, which only chooses the hint of a refusal. It returns the admitted agent, which becomes the author.
 pub fn can_open_proposal<'a>(
     actor: &'a Actor,
+    standing: AgentStanding,
     holder: Option<&WorkerName>,
 ) -> Result<&'a AgentActor, PolicyDenied> {
     match actor {
@@ -330,7 +336,11 @@ pub fn can_open_proposal<'a>(
         Actor::Agent(_) | Actor::Human { .. } | Actor::System => Err(PolicyDenied {
             code: codes::NOT_CLAIM_HOLDER,
             message: "only the worker that holds the implementation claim can open a proposal",
-            hint: "call claim_task and create_workspace, then create_proposal",
+            hint: if tells_instead_of_claims(actor, standing) {
+                "your task has no claim of yours: tell your lead or the main agent with send_message, then end your turn"
+            } else {
+                "call claim_task and create_workspace, then create_proposal"
+            },
         }),
     }
 }
@@ -595,8 +605,7 @@ pub fn can_fix_in_review<'a>(
         Actor::Agent(_) | Actor::Human { .. } | Actor::System => Err(PolicyDenied {
             code: codes::REVIEW_CLAIM_REQUIRED,
             message: "only the agent that holds the review claim can fix the proposal",
-            // Of the agents only the main agent claims a review itself.
-            hint: if matches!(actor, Actor::Agent(_)) && !standing.is_main_agent() {
+            hint: if tells_instead_of_claims(actor, standing) {
                 "only the review claim holder fixes a proposal: tell the review lead with send_message, then end your turn"
             } else {
                 "call claim_review and create_review_checkout, fix the files there, then call submit_review_fix"
@@ -671,22 +680,55 @@ mod tests {
             Some(codes::NOT_CLAIM_HOLDER),
         ];
         for ((case, actor), expected) in actors().into_iter().zip(expected) {
-            let result = can_open_proposal(&actor, Some(&holder));
+            let result = can_open_proposal(&actor, standing_of(case), Some(&holder));
             assert_eq!(outcome(result), expected, "{case}");
         }
         let author = agent("backend/api", &[]);
-        let admitted = can_open_proposal(&author, Some(&holder)).unwrap();
+        let admitted = can_open_proposal(&author, UNSUPERVISED, Some(&holder)).unwrap();
         assert_eq!(admitted.worker, holder);
         for (case, actor) in actors() {
-            let result = can_open_proposal(&actor, None);
+            let result = can_open_proposal(&actor, standing_of(case), None);
             assert_eq!(
                 outcome(result),
                 Some(codes::NOT_CLAIM_HOLDER),
                 "{case} on an unclaimed task"
             );
         }
-        let denied = can_open_proposal(&human(), Some(&holder)).unwrap_err();
-        assert!(denied.hint().contains("claim_task"));
+    }
+
+    #[test]
+    fn a_proposal_without_the_claim_names_the_step_that_the_actor_can_take() {
+        let hint = |actor: Actor, standing| {
+            let denied = can_open_proposal(&actor, standing, None)
+                .map(drop)
+                .unwrap_err();
+            assert_eq!(denied.code(), codes::NOT_CLAIM_HOLDER);
+            denied.hint()
+        };
+        let caller = || agent("backend/api", &[]);
+
+        for standing in [
+            supervised(Role::TaskWorker),
+            supervised(Role::AreaLead),
+            UNSUPERVISED,
+        ] {
+            assert!(
+                hint(caller(), standing).contains("send_message"),
+                "{standing:?}"
+            );
+        }
+        for standing in [supervised(Role::Main), MAIN] {
+            assert!(
+                hint(caller(), standing).contains("claim_task"),
+                "{standing:?}"
+            );
+        }
+        for actor in [human(), Actor::System] {
+            assert!(
+                hint(actor.clone(), AgentStanding::NO_RIGHTS).contains("claim_task"),
+                "{actor:?}"
+            );
+        }
     }
 
     #[test]

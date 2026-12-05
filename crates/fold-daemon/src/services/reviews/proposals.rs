@@ -3,6 +3,7 @@ use fold_core::claims::stale_cutoff;
 use fold_core::events::types;
 use fold_core::merge::ConflictReport;
 use fold_core::object::ObjectHash;
+use fold_core::policy::AgentStanding;
 use fold_core::reviews::checks::Purpose;
 use fold_core::reviews::{HumanReviewMark, ReviewFact, Verdict, human_approval_standing};
 use fold_core::reviews::{MAX_REASON_CHARS, ProposalIntent, intent_coverage, proposal_intent};
@@ -337,6 +338,7 @@ impl ReviewService {
         let evidence = check_evidence(evidence);
         let read = self.store.read();
         let facts = OpenFacts {
+            standing: agents::standing_of(read, actor).await?,
             task: tasks::get_by_number(read, task).await?,
             holder: claims::unreleased_for_task(read, task).await?,
             open: reviews::open_for_task(read, task).await?,
@@ -616,6 +618,7 @@ pub(super) async fn open_in_tx(
 ) -> Result<ProposalId, ReviewError> {
     let (actor, recorded, now) = (input.actor, input.recorded, input.now);
     let facts = OpenFacts {
+        standing: agents::standing_of(tx.conn(), actor).await?,
         task: tasks::fetch(tx.conn(), task).await?,
         holder: claims::unreleased_for_task(tx.conn(), task).await?,
         open: reviews::open_for_task(tx.conn(), task).await?,
@@ -930,8 +933,9 @@ pub async fn retire_proposal(
     Ok(row.task)
 }
 
-/// What decides whether a worker may open a proposal for a task, read on the read pool before the snapshot and again in the transaction.
+/// What decides whether a worker may open a proposal for a task, with the actor's standing for the hint of a refusal, read on the read pool before the snapshot and again in the transaction.
 struct OpenFacts {
+    standing: AgentStanding,
     task: Option<TaskRow>,
     holder: Option<claims::ClaimRow>,
     open: Option<ProposalId>,
@@ -949,12 +953,13 @@ fn open_checks(
         return Err(refusal.into());
     }
     let holder = facts.holder.map(|claim| claim.worker);
-    let author = policy::can_open_proposal(actor, holder.as_ref()).map_err(|denied| {
-        FoldError::from(denied).with_details([
-            ("task", json!(task.to_string())),
-            ("holder", json!(holder.as_ref().map(WorkerName::as_str))),
-        ])
-    })?;
+    let author =
+        policy::can_open_proposal(actor, facts.standing, holder.as_ref()).map_err(|denied| {
+            FoldError::from(denied).with_details([
+                ("task", json!(task.to_string())),
+                ("holder", json!(holder.as_ref().map(WorkerName::as_str))),
+            ])
+        })?;
     if let Some(open) = facts.open {
         return Err(proposal_exists(task, open));
     }

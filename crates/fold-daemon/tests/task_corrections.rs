@@ -598,6 +598,44 @@ async fn back_to_todo_stops_a_running_task_worker() {
 }
 
 #[tokio::test]
+async fn a_task_worker_sent_back_is_told_whom_to_tell_when_it_opens_a_proposal() {
+    let fake = FakeClaude::new("result");
+    let harness = task_worker_for(&fake, &["Draw the page"], WorkerState::Idle).await;
+    let work = harness.start_work(TASK_WORKER, "T-1").await;
+    work.write(&[("page.html", "<p>page</p>\n")]);
+    harness
+        .call(
+            MAIN,
+            "back_to_todo",
+            json!({"task": "T-1", "user_words": WORDS}),
+        )
+        .await;
+    until_not_running(&harness, TASK_WORKER).await;
+
+    let refused = harness
+        .refused(
+            TASK_WORKER,
+            "create_proposal",
+            json!({
+                "task": "T-1",
+                "title": "Draw the page",
+                "intent": {
+                    "summary": "Adds the page.",
+                    "parts": [{"name": "Page", "does": "Adds page.html.", "files": ["page.html"]}],
+                },
+            }),
+        )
+        .await;
+    assert_eq!(refused["code"], codes::NOT_CLAIM_HOLDER, "{refused}");
+    assert_eq!(
+        refused["hint"],
+        "your task has no claim of yours: tell your lead or the main agent with send_message, then end your turn",
+        "{refused}"
+    );
+    assert_consistent(&harness.project).await;
+}
+
+#[tokio::test]
 async fn a_task_whose_report_waits_for_a_lead_check_is_not_sent_back() {
     let fake = FakeClaude::new("result");
     let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
