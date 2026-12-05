@@ -124,7 +124,10 @@ async fn queued_starts_of_two_areas_take_the_free_places_in_turn_and_tell_their_
         .await;
     assert_eq!(full["code"], codes::WORKER_LIMIT_REACHED);
     assert!(
-        full["hint"].as_str().unwrap().contains("queue: true"),
+        full["hint"]
+            .as_str()
+            .unwrap()
+            .contains("without queue: false"),
         "{full}"
     );
 
@@ -612,4 +615,116 @@ async fn priority_needs_a_start_that_queues_and_a_task_worker_cannot_set_it() {
     );
     let listed = harness.call(MAIN, "list_workers", json!({})).await;
     assert_eq!(listed["queue"], json!([]));
+}
+
+#[tokio::test]
+async fn a_refused_start_or_restart_names_the_call_that_queues() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    let ended = start(&harness, WEB_LEAD, "T-1").await;
+    harness
+        .call(MAIN, "stop_worker", json!({"name": ended}))
+        .await;
+    start(&harness, WEB_LEAD, "T-3").await;
+    start(&harness, API_LEAD, "T-5").await;
+
+    let refused = harness
+        .refused(WEB_LEAD, "start_worker", task_worker("T-2", false))
+        .await;
+    assert_eq!(refused["code"], codes::WORKER_LIMIT_REACHED, "{refused}");
+    assert_eq!(
+        refused["hint"],
+        "the task_worker limit is 2: wait until a task_worker stops, stop one with stop_worker, or ask the main agent or a human to raise it with set_worker_limits; or call start_worker again without queue: false, and fold runs it when a place frees"
+    );
+    let queued = harness
+        .call(
+            WEB_LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-2"]}),
+        )
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+
+    let restart = harness
+        .refused(WEB_LEAD, "restart_worker", json!({"name": ended}))
+        .await;
+    assert_eq!(restart["code"], codes::WORKER_LIMIT_REACHED, "{restart}");
+    assert!(
+        restart["hint"].as_str().unwrap().ends_with(
+            "; or call restart_worker again with queue: true, and fold runs it when a place frees"
+        ),
+        "{restart}"
+    );
+    let queued = restart_when_free(&harness, json!({"name": ended, "queue": true})).await;
+    assert_eq!(queued["queued"], true, "{queued}");
+}
+
+#[tokio::test]
+async fn a_lead_starts_under_limits_of_0() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    harness
+        .call(
+            MAIN,
+            "set_worker_limits",
+            json!({"task_worker": 0, "reviewer": 0, "max_per_area": 0}),
+        )
+        .await;
+    harness
+        .call(
+            MAIN,
+            "create_label",
+            json!({"name": "ops", "color": "sage"}),
+        )
+        .await;
+    harness
+        .call(MAIN, "define_area", json!({"name": "ops", "label": "ops"}))
+        .await;
+    for request in [
+        json!({"role": "area_lead", "area": "ops"}),
+        json!({"role": "review_lead"}),
+    ] {
+        let started = harness.call(MAIN, "start_worker", request).await;
+        assert!(started["worker"]["name"].is_string(), "{started}");
+    }
+}
+
+#[tokio::test]
+async fn an_area_limit_of_0_with_a_full_role_limit_refuses_and_queues_nothing() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+    harness
+        .call(MAIN, "set_worker_limits", json!({"max_per_area": 0}))
+        .await;
+    let plain = json!({"role": "task_worker", "tasks": ["T-2"]});
+
+    let refused = harness
+        .refused(WEB_LEAD, "start_worker", plain.clone())
+        .await;
+    assert_eq!(refused["code"], codes::WORKER_LIMIT_REACHED, "{refused}");
+    assert_eq!(
+        refused["details"],
+        json!({"role": "task_worker", "area": "web", "max_per_area": 0})
+    );
+    assert_eq!(
+        refused["hint"],
+        "ask the main agent or a human to raise max_per_area with set_worker_limits"
+    );
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    assert_eq!(listed["queue"], json!([]));
+
+    harness
+        .call(
+            MAIN,
+            "set_worker_limits",
+            json!({"clear_max_per_area": true}),
+        )
+        .await;
+    let queued = harness.call(WEB_LEAD, "start_worker", plain).await;
+    assert_eq!(queued["queued"], true, "{queued}");
 }

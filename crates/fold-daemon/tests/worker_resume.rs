@@ -711,10 +711,18 @@ async fn an_owed_resume_goes_before_a_leads_new_start() {
     assert_eq!(refused["details"]["proposal"], "P-1");
     let message = refused["message"].as_str().unwrap();
     assert!(message.contains("@web-worker"), "{message}");
-    let hint = refused["hint"].as_str().unwrap();
-    assert!(!hint.contains("wait_for_events"), "{hint}");
-    assert!(hint.contains("start_worker"), "{hint}");
-    assert_eq!(hint.matches("queue: true").count(), 1, "{hint}");
+    assert_eq!(
+        refused["hint"],
+        "fold resumes @web-worker first: call start_worker again without queue: false, and fold runs it when a place frees, then end the turn; or ask the main agent or a human to raise the task_worker limit with set_worker_limits"
+    );
+    let queued = harness
+        .call(
+            "web-lead",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-3"]}),
+        )
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
 
     harness
         .call("web-lead", "stop_worker", json!({"name": other}))
@@ -1543,4 +1551,122 @@ async fn a_reviewer_resume_the_limits_refuse_runs_once_a_reviewer_stops() {
     let runs = until_runs(&fake, REVIEWER, 2).await;
     assert!(runs[1].has("--resume"));
     assert!(runs[1].stdin[1].contains("P-1 v2"), "{}", runs[1].stdin[1]);
+}
+
+/// A limit of 0 with an owed resume names only the raise of the limit, and after the raise the same start queues behind the owed resume.
+#[tokio::test]
+async fn a_limit_of_0_with_an_owed_resume_names_only_the_raise_of_the_limit() {
+    let fake = FakeClaude::new("result");
+    let (harness, _work) =
+        proposed_by_a_task_worker(&fake, &[("page.html", "<p>page</p>\n")]).await;
+    harness
+        .call(MAIN, "set_worker_limits", json!({"task_worker": 0}))
+        .await;
+    harness
+        .call(
+            MAIN,
+            "create_task",
+            json!({"title": "Draw the menu", "labels": ["ui"]}),
+        )
+        .await;
+    request_changes(&harness, "P-1", "Split the page.").await;
+    let start = json!({"role": "task_worker", "tasks": ["T-2"]});
+
+    let refused = harness
+        .refused("web-lead", "start_worker", start.clone())
+        .await;
+    assert_eq!(refused["code"], codes::WORKER_LIMIT_REACHED, "{refused}");
+    assert_eq!(refused["details"]["max"], 0, "{refused}");
+    assert_eq!(
+        refused["hint"],
+        "ask the main agent or a human to raise the task_worker limit with set_worker_limits"
+    );
+
+    harness
+        .call(MAIN, "set_worker_limits", json!({"task_worker": 1}))
+        .await;
+    until_runs(&fake, TASK_WORKER, 2).await;
+    let queued = harness.call("web-lead", "start_worker", start).await;
+    assert_eq!(queued["queued"], true, "{queued}");
+}
+
+/// A reviewer start with `scopes` that the limit refuses, plain or for an owed resume, names the same start without `scopes`, which queues, and `set_review_scope`.
+#[tokio::test]
+async fn a_scoped_reviewer_start_over_the_limit_names_the_start_that_queues() {
+    let fake = FakeClaude::new("result");
+    let (mut harness, work) = reviewed_by_a_started_reviewer(&fake).await;
+    let config = std::path::Path::new(harness.root()).join(".fold/config.toml");
+    std::fs::write(&config, "[workers]\nreviewer = 1\n").unwrap();
+    harness
+        .call(
+            MAIN,
+            "create_task",
+            json!({"title": "Draw the menu", "labels": ["ui"]}),
+        )
+        .await;
+    let other = harness
+        .call(
+            "web-lead",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-2"]}),
+        )
+        .await;
+    let other = other["worker"]["name"].as_str().unwrap().to_owned();
+    until_state(&harness, &other, WorkerState::Idle).await;
+    harness.connect(&other).await;
+    let menu = harness.start_work(&other, "T-2").await;
+    menu.write(&[("menu.html", "<p>menu</p>\n")]);
+    harness.propose(&other, &menu, "Draw the menu").await;
+    harness
+        .call(
+            "review-lead",
+            "start_worker",
+            json!({"role": "reviewer", "proposals": ["P-2"]}),
+        )
+        .await;
+    until_state(&harness, "reviewer-2", WorkerState::Idle).await;
+    let reviewer = |proposal: &str| json!({"role": "reviewer", "proposals": [proposal]});
+    let scoped = |proposal: &str| json!({"role": "reviewer", "proposals": [proposal], "scopes": [{"proposal": proposal, "scope": "full", "reason": "new"}]});
+
+    let full = harness
+        .refused("review-lead", "start_worker", scoped("P-2"))
+        .await;
+    assert_eq!(full["code"], codes::WORKER_LIMIT_REACHED, "{full}");
+    assert!(
+        full["hint"].as_str().unwrap().ends_with(
+            "; or call start_worker again without scopes, and fold runs it when a place frees (choose the scope with set_review_scope)"
+        ),
+        "{full}"
+    );
+    let queued = harness
+        .call("review-lead", "start_worker", reviewer("P-2"))
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+
+    harness
+        .project
+        .clock()
+        .advance(Duration::from_secs(1))
+        .unwrap();
+    work.write(&[("page.html", "<h1>page</h1>\n")]);
+    post_next_version(&harness, &work).await;
+    let mut both = scoped("P-1");
+    both["queue"] = json!(false);
+    let owed = harness.refused("review-lead", "start_worker", both).await;
+    assert_eq!(owed["details"]["reason"], "owed_resume_waits", "{owed}");
+    assert_eq!(
+        owed["hint"],
+        "fold resumes @reviewer first: call start_worker again without queue: false and without scopes, and fold runs it when a place frees (choose the scope with set_review_scope), then end the turn; or ask the main agent or a human to raise the reviewer limit with set_worker_limits"
+    );
+    let queued = harness
+        .call("review-lead", "start_worker", reviewer("P-1"))
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+    harness
+        .call(
+            "review-lead",
+            "set_review_scope",
+            json!({"id": "P-1", "version": 2, "scope": "full", "reason": "the page is new"}),
+        )
+        .await;
 }

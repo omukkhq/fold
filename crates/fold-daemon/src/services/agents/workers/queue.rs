@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use fold_core::events::types;
+use fold_core::roles::OWED_RESUME_WAITS;
 use fold_core::start_queue::{QueuedStart, queue_order};
 use fold_core::tasks::dag::Dag;
 use fold_core::{
@@ -110,25 +111,68 @@ fn priority_refused(message: &str, hint: &str) -> AgentError {
         .into()
 }
 
-/// Adds to a refusal of the worker limits that `tool` can wait for a place with `queue: true`; a limit of 0 gets no such hint, and a hint that names `queue: true` already stays as it is.
-pub(super) fn with_queue_hint(error: AgentError, tool: &str) -> AgentError {
-    match error {
-        AgentError::Fold(fold)
-            if fold.code() == codes::WORKER_LIMIT_REACHED && !zero_limit(&fold) =>
-        {
-            let hint = match fold.hint() {
-                Some(hint) if hint.contains("queue: true") => return AgentError::Fold(fold),
-                Some(hint) => format!(
-                    "{hint}; or call {tool} again with queue: true, and fold runs it when a place frees"
-                ),
-                None => format!(
-                    "call {tool} again with queue: true, and fold runs it when a place frees"
-                ),
-            };
-            AgentError::Fold(fold.with_hint(hint))
-        }
-        other => other,
+/// The call that the worker limits refused, which decides the step its hint names.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum RefusedCall {
+    /// `start_worker`: `no_queue` for `queue: false`, `scoped` for review scopes. Each keeps the start out of the queue.
+    Start { no_queue: bool, scoped: bool },
+    /// `restart_worker` without `queue: true`.
+    Restart,
+}
+
+impl RefusedCall {
+    /// The call that waits for a place instead.
+    fn queued_step(self) -> String {
+        let (call, choose) = match self {
+            Self::Restart => ("restart_worker again with queue: true", ""),
+            Self::Start { no_queue, scoped } => {
+                let call = match (no_queue, scoped) {
+                    (true, true) => "start_worker again without queue: false and without scopes",
+                    (false, true) => "start_worker again without scopes",
+                    (_, false) => "start_worker again without queue: false",
+                };
+                let choose = if scoped {
+                    " (choose the scope with set_review_scope)"
+                } else {
+                    ""
+                };
+                (call, choose)
+            }
+        };
+        format!("call {call}, and fold runs it when a place frees{choose}")
     }
+}
+
+/// Gives a refusal of the worker limits the step that works for the refused `call`: the call that waits in the queue, or under a limit of 0, which no stop frees a place under, only the raise of the limit.
+pub(super) fn with_limit_hint(error: AgentError, call: RefusedCall) -> AgentError {
+    let AgentError::Fold(refusal) = error else {
+        return error;
+    };
+    if refusal.code() != codes::WORKER_LIMIT_REACHED {
+        return AgentError::Fold(refusal);
+    }
+    let detail = |key: &str| {
+        refusal
+            .details()
+            .and_then(|details| details.get(key))
+            .and_then(serde_json::Value::as_str)
+    };
+    let owed = detail("reason") == Some(OWED_RESUME_WAITS);
+    let zero = zero_limit(&refusal);
+    let hint = match (owed, detail("agent"), detail("role"), refusal.hint()) {
+        (true, _, Some(role), _) if zero => {
+            format!(
+                "ask the main agent or a human to raise the {role} limit with set_worker_limits"
+            )
+        }
+        (true, Some(agent), Some(role), _) => format!(
+            "fold resumes @{agent} first: {}, then end the turn; or ask the main agent or a human to raise the {role} limit with set_worker_limits",
+            call.queued_step()
+        ),
+        (false, _, _, Some(hint)) if !zero => format!("{hint}; or {}", call.queued_step()),
+        _ => return AgentError::Fold(refusal),
+    };
+    AgentError::Fold(refusal.with_hint(hint))
 }
 
 /// Why the waiting start `row` cannot run any more, read on `conn`: a task archived, deleted or Done, a task claimed by a running worker of another agent than `own` with a claim that is not stale, or a proposal that is no longer open. A claim of a worker that has ended, or a stale one, moves to the new worker, as the start itself moves it.
@@ -300,7 +344,7 @@ fn role_full(error: &AgentError) -> bool {
 }
 
 impl AgentService {
-    /// [`AgentService::start_worker`] that, with `queue`, puts a task worker's or a reviewer's start that the worker limits or a failed setup preflight of main refuse in the queue instead: see [`AgentService::queue_start`]. `queue` left out queues a task worker's or a reviewer's start without review scopes, except under a limit of 0, which no stop frees a place under; it does not queue the other starts. A refusal of the limits names `queue: true` in its hint. `queue` with review scopes is refused with `invalid_request`, since the queue does not keep scopes. `priority` puts the queued start before every other waiting start; it needs a start that queues, else `invalid_request`.
+    /// [`AgentService::start_worker`] that, with `queue`, puts a task worker's or a reviewer's start that the worker limits or a failed setup preflight of main refuse in the queue instead: see [`AgentService::queue_start`]. `queue` left out queues a task worker's or a reviewer's start without review scopes, except under a limit of 0, which no stop frees a place under; it does not queue the other starts. A refusal of the limits names in its hint the call that queues, or under a limit of 0 the raise of the limit. `queue` with review scopes is refused with `invalid_request`, since the queue does not keep scopes. `priority` puts the queued start before every other waiting start; it needs a start that queues, else `invalid_request`.
     pub async fn start_or_queue_worker(
         &self,
         actor: &Actor,
@@ -318,6 +362,10 @@ impl AgentService {
             ));
         }
         let chosen = queue.is_some();
+        let call = RefusedCall::Start {
+            no_queue: queue == Some(false),
+            scoped: !request.scopes.is_empty(),
+        };
         let queue = queue.unwrap_or(queues && request.scopes.is_empty());
         if priority && !queue {
             return Err(priority_refused(
@@ -339,18 +387,18 @@ impl AgentService {
             Err(AgentError::Fold(error))
                 if !chosen && error.code() == codes::WORKER_LIMIT_REACHED && zero_limit(&error) =>
             {
-                Err(AgentError::Fold(error))
+                Err(with_limit_hint(AgentError::Fold(error), call))
             }
             Err(error) if queue && (is_limit_refusal(&error) || is_preflight_refusal(&error)) => {
                 self.queue_start(actor, &request, None, priority)
                     .await
                     .map(StartOutcome::Queued)
             }
-            Err(error) => Err(with_queue_hint(error, "start_worker")),
+            Err(error) => Err(with_limit_hint(error, call)),
         }
     }
 
-    /// [`AgentService::restart_worker`] that, with `queue`, puts the restart of a stopped task worker or reviewer that the worker limits refuse in the queue instead, as a start named after the worker with its tasks or proposals. A refusal of the limits names `queue: true` in its hint. `priority` puts the queued restart before every other waiting start; without `queue` it is refused with `invalid_request`.
+    /// [`AgentService::restart_worker`] that, with `queue`, puts the restart of a stopped task worker or reviewer that the worker limits refuse in the queue instead, as a start named after the worker with its tasks or proposals. A refusal of the limits names `queue: true` in its hint, or under a limit of 0 the raise of the limit. `priority` puts the queued restart before every other waiting start; without `queue` it is refused with `invalid_request`.
     pub async fn restart_or_queue_worker(
         &self,
         actor: &Actor,
@@ -381,7 +429,7 @@ impl AgentService {
                     .await
                     .map(RestartOutcome::Queued)
             }
-            Err(error) => Err(with_queue_hint(error, "restart_worker")),
+            Err(error) => Err(with_limit_hint(error, RefusedCall::Restart)),
         }
     }
 
@@ -941,55 +989,101 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_limit_refusal_gets_the_queue_hint_and_others_stay() {
-        let refused: AgentError = FoldError::new(codes::WORKER_LIMIT_REACHED, "full")
+    fn hint_of(error: FoldError, call: RefusedCall) -> Option<String> {
+        let AgentError::Fold(hinted) = with_limit_hint(error.into(), call) else {
+            panic!("a fold error stays one");
+        };
+        hinted.hint().map(str::to_owned)
+    }
+
+    fn full(max: u64) -> FoldError {
+        FoldError::new(codes::WORKER_LIMIT_REACHED, "full")
+            .with_details([("role", json!("reviewer")), ("max", json!(max))])
             .with_hint("wait")
-            .into();
-        let AgentError::Fold(hinted) = with_queue_hint(refused, "start_worker") else {
-            panic!("a fold error stays one");
-        };
+    }
+
+    fn owed(max: u64) -> FoldError {
+        FoldError::new(codes::WORKER_LIMIT_REACHED, "owed")
+            .with_details([
+                ("reason", json!(OWED_RESUME_WAITS)),
+                ("role", json!("reviewer")),
+                ("agent", json!("reviewer-1")),
+                ("max", json!(max)),
+            ])
+            .with_hint("call start_worker again with queue: true")
+    }
+
+    #[test]
+    fn a_limit_refusal_names_the_call_that_queues_for_what_was_asked() {
+        for (no_queue, scoped, step) in [
+            (
+                true,
+                false,
+                "call start_worker again without queue: false, and fold runs it when a place frees",
+            ),
+            (
+                false,
+                true,
+                "call start_worker again without scopes, and fold runs it when a place frees (choose the scope with set_review_scope)",
+            ),
+            (
+                true,
+                true,
+                "call start_worker again without queue: false and without scopes, and fold runs it when a place frees (choose the scope with set_review_scope)",
+            ),
+        ] {
+            let call = RefusedCall::Start { no_queue, scoped };
+            assert_eq!(hint_of(full(1), call), Some(format!("wait; or {step}")));
+            assert_eq!(
+                hint_of(owed(1), call),
+                Some(format!(
+                    "fold resumes @reviewer-1 first: {step}, then end the turn; or ask the main agent or a human to raise the reviewer limit with set_worker_limits"
+                ))
+            );
+        }
         assert_eq!(
-            hinted.hint(),
+            hint_of(full(1), RefusedCall::Restart).as_deref(),
             Some(
-                "wait; or call start_worker again with queue: true, and fold runs it when a place frees"
+                "wait; or call restart_worker again with queue: true, and fold runs it when a place frees"
             )
         );
-        let bare: AgentError = FoldError::new(codes::WORKER_LIMIT_REACHED, "full").into();
-        let AgentError::Fold(bare) = with_queue_hint(bare, "restart_worker") else {
-            panic!("a fold error stays one");
-        };
-        assert!(
-            bare.hint()
-                .unwrap()
-                .starts_with("call restart_worker again with queue: true")
-        );
-        let owed: AgentError = FoldError::new(codes::WORKER_LIMIT_REACHED, "owed")
-            .with_hint(
-                "call start_worker again with queue: true, and fold runs it when a place frees",
-            )
-            .into();
-        let AgentError::Fold(owed) = with_queue_hint(owed, "start_worker") else {
-            panic!("a fold error stays one");
-        };
+    }
+
+    #[test]
+    fn a_limit_of_0_names_only_the_raise_of_the_limit() {
+        let calls = [
+            RefusedCall::Start {
+                no_queue: false,
+                scoped: true,
+            },
+            RefusedCall::Start {
+                no_queue: true,
+                scoped: false,
+            },
+            RefusedCall::Restart,
+        ];
+        for call in calls {
+            assert_eq!(hint_of(full(0), call).as_deref(), Some("wait"));
+            assert_eq!(
+                hint_of(owed(0), call).as_deref(),
+                Some(
+                    "ask the main agent or a human to raise the reviewer limit with set_worker_limits"
+                )
+            );
+        }
+        let area = FoldError::new(codes::WORKER_LIMIT_REACHED, "none")
+            .with_details([("max_per_area", json!(0))])
+            .with_hint("raise it");
         assert_eq!(
-            owed.hint().unwrap().matches("queue: true").count(),
-            1,
-            "a hint that names the queue gets no second mention"
+            hint_of(area, RefusedCall::Restart).as_deref(),
+            Some("raise it")
         );
-        let zero: AgentError = FoldError::new(codes::WORKER_LIMIT_REACHED, "none")
-            .with_details([("max", json!(0))])
-            .with_hint("raise it")
-            .into();
-        let AgentError::Fold(zero) = with_queue_hint(zero, "start_worker") else {
-            panic!("a fold error stays one");
-        };
-        assert_eq!(zero.hint(), Some("raise it"));
-        let other: AgentError = FoldError::new(codes::INVALID_REQUEST, "no").into();
-        let AgentError::Fold(other) = with_queue_hint(other, "start_worker") else {
-            panic!("a fold error stays one");
-        };
-        assert_eq!(other.hint(), None);
+    }
+
+    #[test]
+    fn another_refusal_keeps_its_hint() {
+        let other = FoldError::new(codes::INVALID_REQUEST, "no");
+        assert_eq!(hint_of(other, RefusedCall::Restart), None);
     }
 
     #[test]
