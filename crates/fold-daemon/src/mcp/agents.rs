@@ -128,9 +128,12 @@ pub struct StartWorkerInput {
     /// What the worker should know beyond its role and its tasks; fold adds it to the worker's first turn.
     #[serde(default)]
     pub instructions: Option<String>,
-    /// True lets a task worker's or a reviewer's start wait for a place when the worker limits are full, instead of failing: fold stores the start and gives queued with its position, starts it when a place frees and the resumes fold owes went first, and sends you a notice when it starts or drops because its tasks were claimed, Done or archived meanwhile. A task worker's start that the setup of main refuses (setup_preflight_failed or setup_preflight_pending) waits the same way, until the setup passes or a human lets starts continue. It cannot go with scopes.
+    /// Whether a task worker's or a reviewer's start waits for a place when the worker limits are full, instead of failing: fold stores the start and gives queued with its position, starts it when a place frees and the resumes fold owes went first, and sends you a notice when it starts or drops because its tasks were claimed, Done or archived meanwhile. A task worker's start that the setup of main refuses (setup_preflight_failed or setup_preflight_pending) waits the same way, until the setup passes or a human lets starts continue. Leave it out to queue a task worker's or a reviewer's start without scopes, except under a limit of 0, which refuses; pass false to be refused instead. True cannot go with scopes.
     #[serde(default)]
-    pub queue: bool,
+    pub queue: Option<bool>,
+    /// True puts this start at the head of the queue, before every other waiting start and after the resumes fold owes, for urgent work such as a fix of a red check on main. Only for a start that queues; with queue false or for a lead it is refused with invalid_request.
+    #[serde(default)]
+    pub priority: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -154,6 +157,9 @@ pub struct RestartWorkerInput {
     /// True lets the restart of a stopped task worker or reviewer wait for a place when the worker limits are full, instead of failing: fold stores it and gives queued with its position, restarts the worker when a place frees and the resumes fold owes went first, and sends you a notice when it restarts, or drops because the worker runs again or its tasks were claimed, Done or archived meanwhile.
     #[serde(default)]
     pub queue: bool,
+    /// True puts a queued restart at the head of the queue, before every other waiting start and after the resumes fold owes. It needs queue true, else invalid_request.
+    #[serde(default)]
+    pub priority: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -237,7 +243,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             START_WORKER,
-            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area, the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names; with queue true a task worker's or reviewer's start waits instead and gives queued with its position, and fold starts it when a place frees and tells you. fold runs the [setup] of main's fold-checks.toml before task workers start: while its result is not there yet, a task worker's start is refused at once with setup_preflight_pending, and while it failed, with setup_preflight_failed until a human runs the setup again with a pass or lets starts continue; with queue true the start waits for that instead. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, and says resumed with its session.",
+            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area, the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names. A task worker's or reviewer's start waits in the queue instead by default (pass queue false to be refused; a limit of 0 always refuses a start that leaves queue out) and gives queued with its position, and fold starts it when a place frees and tells you; priority true puts it at the head of the queue, after the resumes fold owes. fold runs the [setup] of main's fold-checks.toml before task workers start: while its result is not there yet, a task worker's start with queue false is refused at once with setup_preflight_pending, and while it failed, with setup_preflight_failed until a human runs the setup again with a pass or lets starts continue; a start that queues waits for that instead. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, and says resumed with its session.",
             schema_for_type::<StartWorkerInput>(),
         ),
         Tool::new(
@@ -272,7 +278,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             RESTART_WORKER,
-            "Start a worker again in a new Claude Code session, for example when its session is broken or fold says it stalled: the main agent for a worker of any role, when fold tells it that the worker stalled and otherwise only when the user asks, and a lead for a worker it started (an area lead's task workers, the review lead's reviewers); any other caller is refused with main_agent_required. fold stops a running worker first. The worker keeps its name, claims, tasks, proposals and workers; list_workers shows its newest old session ids in previous_sessions with previous_session_count, and the new session gets the role's first turn. Refused with project_paused while paused and over the worker limits, also when the free place goes first to a worker that fold resumes for owed work (worker_limit_reached with details.reason owed_resume_waits); with queue true the restart of a task worker or reviewer waits instead and gives queued with its position, and fold restarts it when a place frees and tells you.",
+            "Start a worker again in a new Claude Code session, for example when its session is broken or fold says it stalled: the main agent for a worker of any role, when fold tells it that the worker stalled and otherwise only when the user asks, and a lead for a worker it started (an area lead's task workers, the review lead's reviewers); any other caller is refused with main_agent_required. fold stops a running worker first. The worker keeps its name, claims, tasks, proposals and workers; list_workers shows its newest old session ids in previous_sessions with previous_session_count, and the new session gets the role's first turn. Refused with project_paused while paused and over the worker limits, also when the free place goes first to a worker that fold resumes for owed work (worker_limit_reached with details.reason owed_resume_waits); with queue true the restart of a task worker or reviewer waits instead and gives queued with its position, and fold restarts it when a place frees and tells you; priority true puts that queued restart at the head of the queue, after the resumes fold owes.",
             schema_for_type::<RestartWorkerInput>(),
         ),
         Tool::new(
@@ -411,7 +417,7 @@ pub async fn start_worker(server: &FoldServer, arguments: &JsonObject) -> Result
     let actor = server.actor().await?;
     let outcome = server
         .agents
-        .start_or_queue_worker(&actor, request, input.queue)
+        .start_or_queue_worker(&actor, request, input.queue, input.priority)
         .await
         .map_err(from_agent)?;
     Ok(match outcome {
@@ -428,6 +434,7 @@ fn queued_json(queued: &QueuedWorkerStart) -> Value {
         "role": queued.role.as_str(),
         "area": queued.area.as_ref().map(AreaName::as_str),
         "name": queued.name.as_ref().map(AgentName::as_str),
+        "priority": queued.priority,
         "hint": "fold runs it when a place frees, after the resumes it owes, and sends you a notice when it starts or drops; list_workers shows the queue",
     })
 }
@@ -441,6 +448,7 @@ fn queue_entry_json(entry: &QueueEntry) -> Value {
         "tasks": entry.tasks.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "proposals": entry.proposals.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "plan": entry.plan.map(|plan| plan.to_string()),
+        "priority": entry.priority,
         "queued_by": entry.queued_by,
         "queued_at": entry.queued_at,
     })
@@ -477,7 +485,13 @@ pub async fn restart_worker(
     let actor = server.actor().await?;
     let outcome = server
         .agents
-        .restart_or_queue_worker(&actor, &name, input.instructions.as_deref(), input.queue)
+        .restart_or_queue_worker(
+            &actor,
+            &name,
+            input.instructions.as_deref(),
+            input.queue,
+            input.priority,
+        )
         .await
         .map_err(from_agent)?;
     let worker = match outcome {

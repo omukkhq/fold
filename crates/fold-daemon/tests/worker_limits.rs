@@ -13,7 +13,7 @@ const AFTER: &str = "# the project\n[git]\nbranch = \"trunk\" # kept\n\n[workers
 
 /// The start of a task worker for `T-<number>`: each start claims its task, so each worker gets a task of its own.
 fn task_worker(number: u32) -> Value {
-    json!({"role": "task_worker", "tasks": [format!("T-{number}")]})
+    json!({"role": "task_worker", "tasks": [format!("T-{number}")], "queue": false})
 }
 
 /// Defines area `web` with eleven tasks, `T-1` to `T-11`, and starts its lead.

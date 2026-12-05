@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT q.id AS \"id!: i64\", q.role, q.area_id, a.name AS \"area?: String\", q.name,\n                  p.number AS \"plan_number?: i64\", q.model, q.instructions, q.queued_by, q.queued_at,\n                  q.ended_at, q.outcome, q.drop_reason, q.worker_process_id\n           FROM worker_start_queue q\n           LEFT JOIN areas a ON a.id = q.area_id\n           LEFT JOIN review_plans p ON p.id = q.review_plan_id\n           WHERE (?1 IS NULL AND q.ended_at IS NULL) OR q.id = ?1\n           ORDER BY q.queued_at, q.id",
+  "query": "SELECT q.id AS \"id!: i64\", q.role, q.area_id, a.name AS \"area?: String\", q.name,\n                  p.number AS \"plan_number?: i64\", q.model, q.instructions,\n                  q.priority AS \"priority!: bool\", q.queued_by, q.queued_at,\n                  q.ended_at, q.outcome, q.drop_reason, q.worker_process_id\n           FROM worker_start_queue q\n           LEFT JOIN areas a ON a.id = q.area_id\n           LEFT JOIN review_plans p ON p.id = q.review_plan_id\n           WHERE (?1 IS NULL AND q.ended_at IS NULL) OR q.id = ?1\n           ORDER BY q.queued_at, q.id",
   "describe": {
     "columns": [
       {
@@ -92,8 +92,19 @@
         }
       },
       {
-        "name": "queued_by",
+        "name": "priority!: bool",
         "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_start_queue",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "name": "queued_by",
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "queued_at",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "ended_at",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "outcome",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "drop_reason",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "worker_process_id",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -172,11 +183,12 @@
       true,
       false,
       false,
+      false,
       true,
       true,
       true,
       true
     ]
   },
-  "hash": "1553b08db2631ca4fc7b0579a4bf31898b9af49dda48cf0ce0565968aaf180ec"
+  "hash": "68363a1ee517904d8ad9f53e17fd52a21d8e55b1e3eb1f8c353a17bb03c8f54b"
 }

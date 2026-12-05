@@ -48,6 +48,7 @@ fn task_start<'a>(area_id: i64, tasks: &'a [TaskId], now: i64) -> NewQueuedStart
         review_plan: None,
         model: None,
         instructions: None,
+        priority: false,
         queued_by: "web-lead",
         now: at(now),
     }
@@ -113,9 +114,35 @@ async fn a_queued_start_keeps_what_the_starter_gave() {
     assert_eq!(row.review_plan, None);
     assert_eq!(row.model.as_deref(), Some("sonnet"));
     assert_eq!(row.instructions.as_deref(), Some("read the board rules"));
+    assert!(!row.priority);
     assert_eq!(row.queued_by, "web-lead");
     assert_eq!(row.queued_at, at(20));
     assert_eq!(row.end, None);
+}
+
+#[tokio::test]
+async fn a_priority_start_reads_back_and_a_row_without_it_reads_as_false() {
+    let (_dir, store) = seeded().await;
+    let one = [task(1)];
+    let urgent = queue(
+        &store,
+        NewQueuedStart {
+            priority: true,
+            ..task_start(11, &one, 20)
+        },
+    )
+    .await
+    .unwrap();
+    // A row written before the column existed names no priority.
+    exec(
+        &store,
+        "INSERT INTO worker_start_queue (id, role, queued_by, queued_at) VALUES (90, 'reviewer', 'review', 10)",
+    )
+    .await
+    .unwrap();
+    let rows = waiting(&store).await;
+    let priority: Vec<(i64, bool)> = rows.iter().map(|row| (row.id, row.priority)).collect();
+    assert_eq!(priority, [(90, false), (urgent, true)]);
 }
 
 #[tokio::test]
@@ -133,6 +160,7 @@ async fn a_reviewer_start_keeps_its_proposals_and_plan() {
             review_plan: Some(ReviewPlanId::from_number(1).unwrap()),
             model: None,
             instructions: None,
+            priority: false,
             queued_by: "review",
             now: at(30),
         },
@@ -348,6 +376,9 @@ async fn the_schema_holds_the_queue_rules() {
         // The fixed columns never change, and nothing is deleted.
         "UPDATE worker_start_queue SET instructions = 'other'",
         "UPDATE worker_start_queue SET queued_at = 99",
+        "UPDATE worker_start_queue SET priority = 1",
+        // Priority is 0 or 1.
+        "INSERT INTO worker_start_queue (role, priority, queued_by, queued_at) VALUES ('reviewer', 2, 'x', 0)",
         "DELETE FROM worker_start_queue",
         "INSERT INTO worker_start_queue_tasks (queued_start_id, position, task_id) VALUES (1, 1, 1)",
         "UPDATE worker_start_queue_tasks SET task_id = 2",

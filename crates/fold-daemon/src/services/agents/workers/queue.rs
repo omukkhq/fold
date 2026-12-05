@@ -22,13 +22,14 @@ use crate::services::events::{BusMessage, EventBuffer, EventBus};
 use crate::services::messages::tell_actor_in_tx;
 use crate::services::projects::load_config;
 
-/// Where a start waits in the queue: `position` 1 runs first.
+/// Where a start waits in the queue: `position` 1 runs first. `priority` starts go before every other waiting start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedWorkerStart {
     pub position: usize,
     pub role: Role,
     pub area: Option<AreaName>,
     pub name: Option<AgentName>,
+    pub priority: bool,
 }
 
 /// What `start_worker` gave when its caller lets it wait for a place.
@@ -55,6 +56,7 @@ pub struct QueueEntry {
     pub tasks: Vec<TaskId>,
     pub proposals: Vec<ProposalId>,
     pub plan: Option<ReviewPlanId>,
+    pub priority: bool,
     pub queued_by: String,
     pub queued_at: Timestamp,
 }
@@ -98,6 +100,14 @@ fn zero_limit(error: &FoldError) -> bool {
             .iter()
             .any(|key| details.get(*key).is_some_and(|max| max == 0))
     })
+}
+
+/// The refusal of a `priority` that the start cannot use.
+fn priority_refused(message: &str, hint: &str) -> AgentError {
+    FoldError::new(codes::INVALID_REQUEST, message)
+        .with_details([("field", json!("priority"))])
+        .with_hint(hint)
+        .into()
 }
 
 /// Adds to a refusal of the worker limits that `tool` can wait for a place with `queue: true`; a limit of 0 gets no such hint, and a hint that names `queue: true` already stays as it is.
@@ -176,7 +186,7 @@ fn work_text(tasks_of: &[TaskId], proposals: &[ProposalId]) -> String {
     }
 }
 
-/// The waiting start ids in the order fold runs them: [`queue_order`] over the waiting starts, each with its tasks (a reviewer's, the tasks of its proposals), on the dependency graph below those tasks and the time each area last ran a queued start.
+/// The waiting start ids in the order fold runs them: [`queue_order`] over the waiting starts, each with its priority and its tasks (a reviewer's, the tasks of its proposals), on the dependency graph below those tasks and the time each area last ran a queued start.
 pub(crate) async fn ordered(
     conn: &mut SqliteConnection,
 ) -> Result<Vec<QueuedStartRow>, StoreError> {
@@ -195,6 +205,7 @@ pub(crate) async fn ordered(
             key: row.id,
             area: row.area.clone(),
             tasks: tasks_of,
+            priority: row.priority,
             queued_at: row.queued_at,
         });
     }
@@ -287,13 +298,31 @@ fn role_full(error: &AgentError) -> bool {
 }
 
 impl AgentService {
-    /// [`AgentService::start_worker`] that, with `queue`, puts a task worker's or a reviewer's start that the worker limits or a failed setup preflight of main refuse in the queue instead: see [`AgentService::queue_start`]. A refusal of the limits names `queue: true` in its hint. `queue` with review scopes is refused with `invalid_request`, since the queue does not keep scopes.
+    /// [`AgentService::start_worker`] that, with `queue`, puts a task worker's or a reviewer's start that the worker limits or a failed setup preflight of main refuse in the queue instead: see [`AgentService::queue_start`]. `queue` left out queues a task worker's or a reviewer's start without review scopes, except under a limit of 0, which no stop frees a place under; it does not queue the other starts. A refusal of the limits names `queue: true` in its hint. `queue` with review scopes is refused with `invalid_request`, since the queue does not keep scopes. `priority` puts the queued start before every other waiting start; it needs a start that queues, else `invalid_request`.
     pub async fn start_or_queue_worker(
         &self,
         actor: &Actor,
         request: StartWorker,
-        queue: bool,
+        queue: Option<bool>,
+        priority: bool,
     ) -> Result<StartOutcome, AgentError> {
+        let queues = request
+            .role
+            .is_some_and(|role| matches!(role, Role::TaskWorker | Role::Reviewer));
+        if priority && !queues {
+            return Err(priority_refused(
+                "only a task worker's or a reviewer's start waits in the queue",
+                "leave priority out for this role",
+            ));
+        }
+        let chosen = queue.is_some();
+        let queue = queue.unwrap_or(queues && request.scopes.is_empty());
+        if priority && !queue {
+            return Err(priority_refused(
+                "priority puts a queued start first, and this start does not queue",
+                "leave queue out or pass queue: true with priority",
+            ));
+        }
         if queue && !request.scopes.is_empty() {
             return Err(FoldError::new(
                 codes::INVALID_REQUEST,
@@ -305,8 +334,13 @@ impl AgentService {
         }
         match self.start_worker(actor, request.clone()).await {
             Ok(started) => Ok(StartOutcome::Started(Box::new(started))),
+            Err(AgentError::Fold(error))
+                if !chosen && error.code() == codes::WORKER_LIMIT_REACHED && zero_limit(&error) =>
+            {
+                Err(AgentError::Fold(error))
+            }
             Err(error) if queue && (is_limit_refusal(&error) || is_preflight_refusal(&error)) => {
-                self.queue_start(actor, &request, None)
+                self.queue_start(actor, &request, None, priority)
                     .await
                     .map(StartOutcome::Queued)
             }
@@ -314,14 +348,21 @@ impl AgentService {
         }
     }
 
-    /// [`AgentService::restart_worker`] that, with `queue`, puts the restart of a stopped task worker or reviewer that the worker limits refuse in the queue instead, as a start named after the worker with its tasks or proposals. A refusal of the limits names `queue: true` in its hint.
+    /// [`AgentService::restart_worker`] that, with `queue`, puts the restart of a stopped task worker or reviewer that the worker limits refuse in the queue instead, as a start named after the worker with its tasks or proposals. A refusal of the limits names `queue: true` in its hint. `priority` puts the queued restart before every other waiting start; without `queue` it is refused with `invalid_request`.
     pub async fn restart_or_queue_worker(
         &self,
         actor: &Actor,
         agent: &AgentName,
         instructions: Option<&str>,
         queue: bool,
+        priority: bool,
     ) -> Result<RestartOutcome, AgentError> {
+        if priority && !queue {
+            return Err(priority_refused(
+                "priority puts a queued restart first, and this restart does not queue",
+                "pass queue: true with priority",
+            ));
+        }
         match self.restart_worker(actor, agent, instructions).await {
             Ok(row) => Ok(RestartOutcome::Restarted(Box::new(row))),
             Err(error) if queue && is_limit_refusal(&error) => {
@@ -334,7 +375,7 @@ impl AgentService {
                     instructions: instructions.map(str::to_owned),
                     ..StartWorker::default()
                 };
-                self.queue_start(actor, &request, Some(&row))
+                self.queue_start(actor, &request, Some(&row), priority)
                     .await
                     .map(RestartOutcome::Queued)
             }
@@ -342,12 +383,13 @@ impl AgentService {
         }
     }
 
-    /// Stores the start in the queue with `worker.start_queued` in one transaction, and gives its place in the order. A new start's name must be free (`worker_exists`). A start whose tasks or proposals already make it drop is refused with `invalid_request` and the drop reason. `restart` is the stopped worker of a queued restart.
+    /// Stores the start in the queue with `worker.start_queued` in one transaction, and gives its place in the order. A new start's name must be free (`worker_exists`). A start whose tasks or proposals already make it drop is refused with `invalid_request` and the drop reason. `restart` is the stopped worker of a queued restart; a `priority` start goes before every other waiting start.
     async fn queue_start(
         &self,
         actor: &Actor,
         request: &StartWorker,
         restart: Option<&WorkerProcessRow>,
+        priority: bool,
     ) -> Result<QueuedWorkerStart, AgentError> {
         let role = request.role.ok_or_else(|| {
             FoldError::new(codes::INVALID_REQUEST, "start_worker needs a role")
@@ -412,6 +454,7 @@ impl AgentService {
                         review_plan: request.plan,
                         model: request.model.as_deref(),
                         instructions: request.instructions.as_deref(),
+                        priority,
                         queued_by: by.as_str(),
                         now,
                     },
@@ -430,6 +473,7 @@ impl AgentService {
                     "proposals": ids(&request.proposals),
                     "plan": request.plan.map(|plan| plan.to_string()),
                     "restart": restart.is_some(),
+                    "priority": priority,
                     "position": position,
                 }))?;
                 buffer.append(tx, &event, now).await?;
@@ -438,6 +482,7 @@ impl AgentService {
                     role,
                     area: area.clone(),
                     name: request.name.clone(),
+                    priority,
                 })
             })
             .await?;
@@ -465,6 +510,7 @@ impl AgentService {
                 tasks: row.tasks,
                 proposals: row.proposals,
                 plan: row.review_plan,
+                priority: row.priority,
                 queued_by: row.queued_by,
                 queued_at: row.queued_at,
             })

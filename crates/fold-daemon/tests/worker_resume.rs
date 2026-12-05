@@ -702,7 +702,7 @@ async fn an_owed_resume_goes_before_a_leads_new_start() {
         .refused(
             "web-lead",
             "start_worker",
-            json!({"role": "task_worker", "tasks": ["T-3"]}),
+            json!({"role": "task_worker", "tasks": ["T-3"], "queue": false}),
         )
         .await;
     assert_eq!(refused["code"], codes::WORKER_LIMIT_REACHED, "{refused}");
@@ -726,13 +726,84 @@ async fn an_owed_resume_goes_before_a_leads_new_start() {
         .refused(
             "web-lead",
             "start_worker",
-            json!({"role": "task_worker", "tasks": ["T-3"]}),
+            json!({"role": "task_worker", "tasks": ["T-3"], "queue": false}),
         )
         .await;
     assert_eq!(full["code"], codes::WORKER_LIMIT_REACHED);
     assert!(
         full["details"].get("reason").is_none(),
         "the resumed worker holds the place: {full}"
+    );
+}
+
+/// With one task worker place, a lead's priority start while fold owes a resume waits in the queue, and the stop of the running worker resumes the owed worker, not the priority start.
+#[tokio::test]
+async fn an_owed_resume_goes_before_a_queued_priority_start() {
+    let fake = FakeClaude::new("result");
+    let (harness, _work) =
+        proposed_by_a_task_worker(&fake, &[("page.html", "<p>page</p>\n")]).await;
+    std::fs::write(
+        std::path::Path::new(harness.root()).join(".fold/config.toml"),
+        "[workers]\ntask_worker = 1\n",
+    )
+    .unwrap();
+    for title in ["Draw the menu", "Draw the footer"] {
+        harness
+            .call(
+                MAIN,
+                "create_task",
+                json!({"title": title, "labels": ["ui"]}),
+            )
+            .await;
+    }
+    let other = harness
+        .call(
+            "web-lead",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-2"]}),
+        )
+        .await;
+    let other = other["worker"]["name"].as_str().unwrap().to_owned();
+    until_state(&harness, &other, WorkerState::Idle).await;
+    harness
+        .project
+        .clock()
+        .advance(Duration::from_secs(1))
+        .unwrap();
+    request_changes(&harness, "P-1", "Split the page.").await;
+    assert_eq!(
+        worker(&harness, TASK_WORKER).await.state,
+        WorkerState::Stopped,
+        "the other task worker holds the only place"
+    );
+
+    let urgent = harness
+        .call(
+            "web-lead",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-3"], "priority": true}),
+        )
+        .await;
+    assert_eq!(urgent["queued"], true, "{urgent}");
+    assert_eq!(urgent["priority"], true, "{urgent}");
+
+    harness
+        .call("web-lead", "stop_worker", json!({"name": other}))
+        .await;
+    let runs = until_runs(&fake, TASK_WORKER, 2).await;
+    assert!(runs[1].has("--resume"), "the owed resume took the place");
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    let queue = listed["queue"].as_array().unwrap();
+    assert_eq!(queue.len(), 1, "{listed}");
+    assert_eq!(queue[0]["tasks"], json!(["T-3"]));
+    assert_eq!(queue[0]["priority"], true);
+    assert!(
+        !harness
+            .events()
+            .await
+            .iter()
+            .any(|event| event.kind == "worker.started" && event.data["queued"] == true),
+        "the priority start still waits"
     );
 }
 

@@ -467,3 +467,149 @@ async fn a_queued_start_takes_over_an_ended_workers_task_and_the_main_agent_queu
             .any(|event| event.kind == "worker.queued_start_dropped")
     );
 }
+
+#[tokio::test]
+async fn a_start_over_the_limit_queues_without_the_flag_and_priority_starts_run_first() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    let ended = start(&harness, WEB_LEAD, "T-4").await;
+    harness
+        .call(MAIN, "stop_worker", json!({"name": ended}))
+        .await;
+    let first_web = start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+
+    let plain = harness
+        .call(
+            WEB_LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-2"]}),
+        )
+        .await;
+    assert_eq!(plain["queued"], true, "{plain}");
+    assert_eq!(plain["position"], 1);
+    assert_eq!(plain["priority"], false);
+    let urgent = harness
+        .call(
+            WEB_LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-3"], "priority": true}),
+        )
+        .await;
+    assert_eq!(urgent["queued"], true, "{urgent}");
+    assert_eq!(urgent["position"], 1, "a priority start goes first");
+    assert_eq!(urgent["priority"], true);
+    let restart = harness
+        .call(
+            MAIN,
+            "restart_worker",
+            json!({"name": ended, "queue": true, "priority": true}),
+        )
+        .await;
+    assert_eq!(
+        restart["position"], 2,
+        "an older priority start goes first: {restart}"
+    );
+
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    let queue: Vec<(Value, Value)> = listed["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| (entry["tasks"][0].clone(), entry["priority"].clone()))
+        .collect();
+    assert_eq!(
+        queue,
+        [
+            (json!("T-3"), json!(true)),
+            (json!("T-4"), json!(true)),
+            (json!("T-2"), json!(false)),
+        ]
+    );
+    let queued: Vec<(Value, Value)> = harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.start_queued")
+        .map(|event| {
+            (
+                event.data["tasks"][0].clone(),
+                event.data["priority"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        queued,
+        [
+            (json!("T-2"), json!(false)),
+            (json!("T-3"), json!(true)),
+            (json!("T-4"), json!(true)),
+        ]
+    );
+
+    harness
+        .call(MAIN, "stop_worker", json!({"name": first_web}))
+        .await;
+    let started = until_queued_started(&harness, 1).await;
+    assert_eq!(started[0]["tasks"], json!(["T-3"]));
+}
+
+#[tokio::test]
+async fn priority_needs_a_start_that_queues_and_a_task_worker_cannot_set_it() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    let worker = start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+
+    for (agent, tool, arguments) in [
+        (
+            WEB_LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-2"], "queue": false, "priority": true}),
+        ),
+        (
+            MAIN,
+            "start_worker",
+            json!({"role": "review_lead", "priority": true}),
+        ),
+        (
+            MAIN,
+            "restart_worker",
+            json!({"name": worker, "priority": true}),
+        ),
+    ] {
+        let refused = harness.refused(agent, tool, arguments).await;
+        assert_eq!(refused["code"], codes::INVALID_REQUEST, "{refused}");
+        assert_eq!(refused["details"]["field"], "priority", "{refused}");
+    }
+
+    harness.connect(&worker).await;
+    let denied = harness
+        .refused(
+            &worker,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-2"], "priority": true}),
+        )
+        .await;
+    assert_eq!(denied["code"], codes::WORKER_START_DENIED, "{denied}");
+
+    harness
+        .call(MAIN, "set_worker_limits", json!({"task_worker": 0}))
+        .await;
+    let zero = harness
+        .refused(
+            WEB_LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-2"]}),
+        )
+        .await;
+    assert_eq!(
+        zero["code"],
+        codes::WORKER_LIMIT_REACHED,
+        "a limit of 0 refuses a start that leaves queue out: {zero}"
+    );
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    assert_eq!(listed["queue"], json!([]));
+}

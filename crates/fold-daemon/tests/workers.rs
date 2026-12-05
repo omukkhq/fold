@@ -721,7 +721,7 @@ async fn the_fifth_task_worker_and_the_fourth_reviewer_are_refused_and_a_lead_ne
         pages.push(created["id"].as_str().unwrap().to_owned());
     }
     let lead = start_lead(&mut harness, "web").await;
-    let task_worker = |task: &str| json!({"role": "task_worker", "tasks": [task]});
+    let task_worker = |task: &str| json!({"role": "task_worker", "tasks": [task], "queue": false});
     for task in &pages[..4] {
         harness.call(&lead, "start_worker", task_worker(task)).await;
     }
@@ -752,7 +752,8 @@ async fn the_fifth_task_worker_and_the_fourth_reviewer_are_refused_and_a_lead_ne
         .await;
     assert_eq!(review["worker"]["name"], "review-lead");
     harness.connect("review-lead").await;
-    let reviewer = |proposal: &str| json!({"role": "reviewer", "proposals": [proposal]});
+    let reviewer =
+        |proposal: &str| json!({"role": "reviewer", "proposals": [proposal], "queue": false});
     for proposal in &proposals {
         harness
             .call("review-lead", "start_worker", reviewer(proposal))

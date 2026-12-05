@@ -13,6 +13,8 @@ pub struct QueuedStart<K> {
     /// `None` for a start outside an area, such as a reviewer's; those starts share one turn of the rotation.
     pub area: Option<AreaName>,
     pub tasks: Vec<TaskId>,
+    /// The starter put the start at the head of the queue.
+    pub priority: bool,
     pub queued_at: Timestamp,
 }
 
@@ -21,11 +23,34 @@ type Rank<K> = (Reverse<usize>, Timestamp, K);
 
 /// The order in which fold runs the queued starts, first to run first.
 ///
+/// The priority starts run before every other start, oldest first, then the lower key; they take no turn of the area rotation. The other starts keep the order below.
+///
 /// The places rotate across areas: each round gives every area with a waiting start one place. The area that waited longest since a queued start of it last ran goes first in a round, an area that never ran one before all others, so one busy area cannot take every free place. `last_started` holds, for each area, when a queued start of it last ran.
 ///
 /// Inside an area, the start whose tasks unblock the most work runs first: the most transitive dependents of any of its tasks in `dag`. Then the oldest start, then the lower key, so the order is total and the same for the same inputs.
 pub fn queue_order<K: Copy + Ord>(
     starts: &[QueuedStart<K>],
+    dag: &Dag,
+    last_started: &BTreeMap<Option<AreaName>, Timestamp>,
+) -> Vec<K> {
+    let mut first: Vec<(Timestamp, K)> = starts
+        .iter()
+        .filter(|start| start.priority)
+        .map(|start| (start.queued_at, start.key))
+        .collect();
+    first.sort_unstable();
+    let mut order: Vec<K> = first.into_iter().map(|(_, key)| key).collect();
+    order.extend(rotation(
+        starts.iter().filter(|start| !start.priority),
+        dag,
+        last_started,
+    ));
+    order
+}
+
+/// The order of the starts without priority: see [`queue_order`].
+fn rotation<'a, K: Copy + Ord + 'a>(
+    starts: impl Iterator<Item = &'a QueuedStart<K>>,
     dag: &Dag,
     last_started: &BTreeMap<Option<AreaName>, Timestamp>,
 ) -> Vec<K> {
@@ -54,7 +79,7 @@ pub fn queue_order<K: Copy + Ord>(
         .map(|(_, ranks)| ranks.len())
         .max()
         .unwrap_or(0);
-    let mut order = Vec::with_capacity(starts.len());
+    let mut order = Vec::new();
     for round in 0..rounds {
         for (_, ranks) in &groups {
             if let Some(&(_, _, key)) = ranks.get(round) {
@@ -99,7 +124,20 @@ mod tests {
             key,
             area: area_name.and_then(area),
             tasks: tasks.iter().map(|&n| task(n)).collect(),
+            priority: false,
             queued_at: at(queued_at),
+        }
+    }
+
+    fn urgent(
+        key: u32,
+        area_name: Option<&str>,
+        tasks: &[u32],
+        queued_at: i64,
+    ) -> QueuedStart<u32> {
+        QueuedStart {
+            priority: true,
+            ..start(key, area_name, tasks, queued_at)
         }
     }
 
@@ -224,6 +262,42 @@ mod tests {
         })
     }
 
+    #[test]
+    fn priority_starts_run_first_oldest_first_and_take_no_turn_of_the_rotation() {
+        // T-4 needs T-1: the plain start of T-1 has the most dependents, and web has a priority start.
+        let dag = Dag::from_edges([(task(4), task(1))]);
+        let starts = [
+            start(1, Some("web"), &[1], 10),
+            start(2, Some("core"), &[2], 11),
+            urgent(3, Some("core"), &[3], 40),
+            urgent(4, None, &[], 30),
+            urgent(6, Some("web"), &[5], 30),
+        ];
+        assert_eq!(
+            queue_order(&starts, &dag, &BTreeMap::new()),
+            [4, 6, 3, 1, 2]
+        );
+    }
+
+    fn arb_mixed() -> impl Strategy<Value = Vec<QueuedStart<u32>>> {
+        (arb_starts(), prop::collection::vec(any::<bool>(), 16)).prop_map(|(starts, urgent)| {
+            starts
+                .into_iter()
+                .zip(urgent)
+                .map(|(start, priority)| QueuedStart { priority, ..start })
+                .collect()
+        })
+    }
+
+    fn arb_last() -> impl Strategy<Value = BTreeMap<Option<AreaName>, Timestamp>> {
+        let names = prop::sample::select(vec![None, Some("web"), Some("core"), Some("docs")]);
+        prop::collection::btree_map(
+            names.prop_map(|name| name.and_then(area)),
+            (0_i64..80).prop_map(at),
+            0..4,
+        )
+    }
+
     fn arb_dag() -> impl Strategy<Value = Dag> {
         // An edge from a higher to a lower number keeps the graph acyclic.
         prop::collection::vec((2_u32..12, 1_u32..11), 0..20).prop_map(|edges| {
@@ -276,6 +350,38 @@ mod tests {
                 order.iter().take(areas.len()).map(|key| &area_of[key]).collect();
             let distinct: HashSet<&Option<AreaName>> = first.iter().copied().collect();
             prop_assert_eq!(distinct.len(), first.len());
+        }
+
+        #[test]
+        fn priority_starts_come_before_every_other_start(starts in arb_mixed(), dag in arb_dag(), last in arb_last()) {
+            let order = queue_order(&starts, &dag, &last);
+            let urgent: BTreeSet<u32> = starts.iter().filter(|s| s.priority).map(|s| s.key).collect();
+            prop_assert_eq!(order.len(), starts.len());
+            prop_assert!(order.iter().take(urgent.len()).all(|key| urgent.contains(key)));
+        }
+
+        #[test]
+        fn priority_starts_run_oldest_first_then_the_lower_key(starts in arb_mixed(), dag in arb_dag(), last in arb_last()) {
+            let order = queue_order(&starts, &dag, &last);
+            let by_key: BTreeMap<u32, &QueuedStart<u32>> = starts.iter().map(|s| (s.key, s)).collect();
+            let ranks: Vec<(Timestamp, u32)> = order
+                .iter()
+                .map(|key| by_key[key])
+                .filter(|s| s.priority)
+                .map(|s| (s.queued_at, s.key))
+                .collect();
+            prop_assert!(ranks.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+
+        #[test]
+        fn the_other_starts_keep_their_order_without_the_priority_starts(starts in arb_mixed(), dag in arb_dag(), last in arb_last()) {
+            let plain: Vec<QueuedStart<u32>> = starts.iter().filter(|s| !s.priority).cloned().collect();
+            let urgent: BTreeSet<u32> = starts.iter().filter(|s| s.priority).map(|s| s.key).collect();
+            let rest: Vec<u32> = queue_order(&starts, &dag, &last)
+                .into_iter()
+                .filter(|key| !urgent.contains(key))
+                .collect();
+            prop_assert_eq!(rest, queue_order(&plain, &dag, &last));
         }
 
         #[test]

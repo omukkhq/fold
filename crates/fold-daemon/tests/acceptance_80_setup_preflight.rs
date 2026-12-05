@@ -175,7 +175,7 @@ async fn acceptance_80_a_failed_setup_refuses_task_worker_starts_until_it_passes
         .refused(
             AREA_LEAD,
             "start_worker",
-            json!({"role": "task_worker", "tasks": ["T-1"]}),
+            json!({"role": "task_worker", "tasks": ["T-1"], "queue": false}),
         )
         .await;
     assert_eq!(refused["code"], "setup_preflight_failed", "{refused}");
@@ -243,7 +243,7 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_runs() {
         .refused(
             AREA_LEAD,
             "start_worker",
-            json!({"role": "task_worker", "tasks": ["T-1"]}),
+            json!({"role": "task_worker", "tasks": ["T-1"], "queue": false}),
         )
         .await;
     assert_eq!(refused["code"], "setup_preflight_pending", "{refused}");
@@ -497,7 +497,7 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_waits_for_the
             .refused(
                 AREA_LEAD,
                 "start_worker",
-                json!({"role": "task_worker", "tasks": ["T-1"]}),
+                json!({"role": "task_worker", "tasks": ["T-1"], "queue": false}),
             )
             .await;
         assert_eq!(refused["code"], "setup_preflight_pending", "{refused}");

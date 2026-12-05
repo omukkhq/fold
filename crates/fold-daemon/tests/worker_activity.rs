@@ -418,7 +418,7 @@ async fn a_resume_the_limits_hold_waits_for_a_slot_and_is_never_a_stall() {
         .refused(
             "web-lead",
             "start_worker",
-            json!({"role": "task_worker", "tasks": ["T-3"]}),
+            json!({"role": "task_worker", "tasks": ["T-3"], "queue": false}),
         )
         .await;
     assert_eq!(refused["details"]["reason"], "owed_resume_waits");
@@ -521,7 +521,7 @@ async fn an_owed_resume_that_fold_does_not_serve_stalls_and_its_restart_frees_th
         .refused(
             "web-lead",
             "start_worker",
-            json!({"role": "task_worker", "tasks": ["T-3"]}),
+            json!({"role": "task_worker", "tasks": ["T-3"], "queue": false}),
         )
         .await;
     assert_eq!(refused["details"]["reason"], "owed_resume_waits");

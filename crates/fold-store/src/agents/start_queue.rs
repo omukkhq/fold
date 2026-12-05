@@ -59,7 +59,7 @@ pub enum QueueEnd {
     },
 }
 
-/// A start to put in the queue: what the starter gave `start_worker`. `area_id` is set exactly for a task worker.
+/// A start to put in the queue: what the starter gave `start_worker`. `area_id` is set exactly for a task worker; `priority` puts the start before every other waiting start.
 #[derive(Debug, Clone, Copy)]
 pub struct NewQueuedStart<'a> {
     pub role: Role,
@@ -70,6 +70,7 @@ pub struct NewQueuedStart<'a> {
     pub review_plan: Option<ReviewPlanId>,
     pub model: Option<&'a str>,
     pub instructions: Option<&'a str>,
+    pub priority: bool,
     pub queued_by: &'a str,
     pub now: Timestamp,
 }
@@ -87,6 +88,7 @@ pub struct QueuedStartRow {
     pub review_plan: Option<ReviewPlanId>,
     pub model: Option<String>,
     pub instructions: Option<String>,
+    pub priority: bool,
     pub queued_by: String,
     pub queued_at: Timestamp,
     pub end: Option<QueueEnd>,
@@ -120,14 +122,15 @@ pub async fn insert_queued_start(
     let role = new.role.as_str();
     let now = new.now.as_millis();
     let id = sqlx::query_scalar!(
-        r#"INSERT INTO worker_start_queue (role, area_id, name, review_plan_id, model, instructions, queued_by, queued_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id AS "id!: i64""#,
+        r#"INSERT INTO worker_start_queue (role, area_id, name, review_plan_id, model, instructions, priority, queued_by, queued_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id AS "id!: i64""#,
         role,
         new.area_id,
         new.name,
         review_plan_id,
         new.model,
         new.instructions,
+        new.priority,
         new.queued_by,
         now
     )
@@ -254,7 +257,8 @@ async fn read_starts(
 ) -> Result<Vec<QueuedStartRow>, StoreError> {
     let raw = sqlx::query!(
         r#"SELECT q.id AS "id!: i64", q.role, q.area_id, a.name AS "area?: String", q.name,
-                  p.number AS "plan_number?: i64", q.model, q.instructions, q.queued_by, q.queued_at,
+                  p.number AS "plan_number?: i64", q.model, q.instructions,
+                  q.priority AS "priority!: bool", q.queued_by, q.queued_at,
                   q.ended_at, q.outcome, q.drop_reason, q.worker_process_id
            FROM worker_start_queue q
            LEFT JOIN areas a ON a.id = q.area_id
@@ -341,6 +345,7 @@ async fn read_starts(
                 review_plan,
                 model: row.model,
                 instructions: row.instructions,
+                priority: row.priority,
                 queued_by: row.queued_by,
                 queued_at: time(row.queued_at, "worker_start_queue.queued_at")?,
                 end,

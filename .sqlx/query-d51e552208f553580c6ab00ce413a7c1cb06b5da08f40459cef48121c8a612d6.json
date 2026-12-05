@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "INSERT INTO worker_start_queue (role, area_id, name, review_plan_id, model, instructions, queued_by, queued_at)\n           VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id AS \"id!: i64\"",
+  "query": "INSERT INTO worker_start_queue (role, area_id, name, review_plan_id, model, instructions, priority, queued_by, queued_at)\n           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id AS \"id!: i64\"",
   "describe": {
     "columns": [
       {
@@ -16,11 +16,11 @@
       }
     ],
     "parameters": {
-      "Right": 8
+      "Right": 9
     },
     "nullable": [
       false
     ]
   },
-  "hash": "75255848763640e69d63b00bfdf3c96e083e312f51e859e7eee1e8549efb8651"
+  "hash": "d51e552208f553580c6ab00ce413a7c1cb06b5da08f40459cef48121c8a612d6"
 }

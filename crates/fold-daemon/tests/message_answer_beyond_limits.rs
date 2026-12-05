@@ -105,7 +105,7 @@ async fn the_answering_author_counts_so_the_limits_refuse_other_starts_until_it_
         .refused(
             LEAD,
             "start_worker",
-            json!({"role": "task_worker", "tasks": [footer]}),
+            json!({"role": "task_worker", "tasks": [footer], "queue": false}),
         )
         .await;
     assert_eq!(
