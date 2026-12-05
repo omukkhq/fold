@@ -1340,6 +1340,21 @@ mod tests {
     }
 
     #[test]
+    fn the_leads_leave_a_start_over_the_limits_in_the_queue() {
+        for role in Role::ALL {
+            assert!(!role.prompt().contains("`queue: true`"), "{role}");
+        }
+        assert!(!main_prompt().contains("`queue: true`"));
+        for lead in [Role::AreaLead.prompt(), Role::ReviewLead.prompt()] {
+            assert!(lead.contains("waits in the queue by default"));
+            assert!(lead.contains("Pass `priority: true` only for urgent work"));
+            assert!(lead.contains("A limit of 0 does not queue"));
+        }
+        let review = Role::ReviewLead.prompt();
+        assert!(review.contains("A start with `scopes` does not queue and takes no `priority`"));
+    }
+
+    #[test]
     fn the_review_lead_gives_every_review_to_a_reviewer() {
         let lead = Role::ReviewLead.prompt();
         assert!(lead.contains("`review_lead_delegates`"));
