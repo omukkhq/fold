@@ -228,7 +228,7 @@ pub struct PlannedChecklistItemInput {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 pub struct PlannedTaskInput {
-    /// A unique plan-local key: 1 to 32 ASCII letters, digits, - or _, distinct from a public task id.
+    /// A unique plan-local key: 1 to 32 ASCII letters, digits, - or _, never in the form of a task id such as `T-5`.
     pub key: String,
     /// The task title: one line, not empty.
     pub title: String,

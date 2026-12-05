@@ -26,6 +26,36 @@ async fn updated_events(h: &Harness) -> usize {
         .count()
 }
 
+#[test]
+fn every_key_input_names_the_whole_key_rule() {
+    const RULE: &str =
+        "1 to 32 ASCII letters, digits, - or _, never in the form of a task id such as `T-5`.";
+    let mut tools = fold_daemon::mcp::tasks::tools();
+    tools.extend(fold_daemon::mcp::tasks::requests::tools());
+    let openapi = serde_json::to_value(fold_daemon::http::openapi()).unwrap();
+    let mut descriptions = vec![(
+        "DraftCardView",
+        openapi["components"]["schemas"]["DraftCardView"]["properties"]["key"]["description"]
+            .clone(),
+    )];
+    for (name, input) in [
+        ("create_task_plan", "PlannedTaskInput"),
+        ("submit_request_draft", "CardInput"),
+        ("edit_request_draft", "CardInput"),
+    ] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let schema = Value::Object(tool.input_schema.as_ref().clone());
+        descriptions.push((
+            name,
+            schema["$defs"][input]["properties"]["key"]["description"].clone(),
+        ));
+    }
+    for (name, description) in descriptions {
+        let description = description.as_str().unwrap();
+        assert!(description.ends_with(RULE), "{name}: {description}");
+    }
+}
+
 #[tokio::test]
 async fn tasks_of_a_plan_that_name_each_other_get_ids() {
     let h = harness().await;

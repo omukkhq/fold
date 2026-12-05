@@ -214,7 +214,7 @@ pub struct RequestAttachmentView {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct DraftCardView {
-    /// Local to the draft; edges name cards by it.
+    /// Local to the draft; edges name cards by it: 1 to 32 ASCII letters, digits, - or _, never in the form of a task id such as `T-5`.
     #[schema(example = "c1")]
     pub key: String,
     pub title: String,

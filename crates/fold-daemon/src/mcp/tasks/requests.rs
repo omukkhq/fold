@@ -112,7 +112,7 @@ pub struct RequestIdInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct CardInput {
-    /// A key local to the draft, such as c1, that the edges use: letters, digits, `-` and `_`.
+    /// A key local to the draft, such as c1, that the edges use: 1 to 32 ASCII letters, digits, - or _, never in the form of a task id such as `T-5`.
     pub key: String,
     /// The task title: one line, at most 200 characters.
     pub title: String,

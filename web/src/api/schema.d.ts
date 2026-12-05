@@ -3616,7 +3616,7 @@ export interface components {
             /** @description Markdown in the task template. */
             description: string;
             /**
-             * @description Local to the draft; edges name cards by it.
+             * @description Local to the draft; edges name cards by it: 1 to 32 ASCII letters, digits, - or _, never in the form of a task id such as `T-5`.
              * @example c1
              */
             key: string;
