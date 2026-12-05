@@ -491,6 +491,35 @@ async fn a_reviewer_follows_the_scope_its_review_lead_chose_at_the_start() {
     assert_eq!(submitted, [Value::Null, json!("full")]);
 }
 
+#[tokio::test]
+async fn the_review_lead_of_a_closed_proposal_is_sent_to_its_state() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let review = connect(&fx, "review").await;
+    let reviewer = connect(&fx, "reviewer").await;
+    give_role(&fx.handle.store, "review", Role::ReviewLead, None).await;
+    give_role(&fx.handle.store, "reviewer", Role::Reviewer, None).await;
+    revised(&fx, &frontend, &reviewer, &["pub fn g() {}\n"]).await;
+    ok(
+        &frontend,
+        "close_proposal",
+        json!({"id": "P-1", "reason": "withdrawn"}),
+    )
+    .await;
+
+    let refused = err(
+        &review,
+        "set_review_scope",
+        json!({"id": "P-1", "version": 2, "scope": "full", "reason": "wide"}),
+    )
+    .await;
+    assert_eq!(refused["code"], codes::PROPOSAL_NOT_OPEN, "{refused}");
+    assert_eq!(
+        refused["hint"], "call get_proposal to see its state",
+        "{refused}"
+    );
+}
+
 /// The review lead chooses the scope of a version after the assignment, as for a reviewer's own fix version; the newest choice applies, and only the review lead or the main agent chooses.
 #[tokio::test]
 async fn the_review_lead_sets_the_scope_of_a_later_version_and_the_newest_choice_applies() {

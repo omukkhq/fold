@@ -262,6 +262,19 @@ async fn integrate_moves_main_and_completes_the_task_in_one_transaction() {
             .iter()
             .all(|event| event.created_at == events[0].created_at)
     );
+    // The task is Done and takes no new proposal, so its author is not told to open one.
+    let late = refusal(
+        fx.reviews
+            .update_proposal_covering(&by(&fx.frontend.worker), p(1), Some("x"))
+            .await,
+    );
+    assert_eq!(
+        (late.code(), late.hint()),
+        (
+            codes::PROPOSAL_NOT_OPEN,
+            Some("call get_proposal to see its state")
+        )
+    );
 }
 
 #[tokio::test]

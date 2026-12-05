@@ -40,6 +40,9 @@ use crate::services::workspaces::{
 /// The longest proposal title, in characters.
 const MAX_TITLE_CHARS: usize = 200;
 
+/// The next step of `proposal_not_open` that every caller can take.
+const SEE_STATE: &str = "call get_proposal to see its state";
+
 /// Whose move it is on an open proposal. It follows the status rule, so a proposal `WithReviewer` is a task in Review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Turn {
@@ -904,7 +907,7 @@ pub async fn retire_proposal(
 ) -> Result<TaskId, ReviewError> {
     let row = require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
     if !reviews::retire(tx, proposal, outcome.state(), outcome.close_reason(), now).await? {
-        return Err(not_open(&row));
+        return Err(not_open(&row, SEE_STATE));
     }
     if let Some(holder) = reviews::release_review_claim(tx, proposal, outcome.as_str(), now).await?
     {
@@ -959,13 +962,22 @@ fn open_checks(
     Ok((author, workspace))
 }
 
-/// The refusals of `update_proposal` about the proposal itself: it exists, it is open, and the actor is its author's worker.
+/// The refusals of `update_proposal` about the proposal itself: it exists, it is open, and the actor is its author's worker. Only the author of a closed proposal is told to open a new one: an integration completes the task, which then takes no proposal.
 fn update_checks(
     actor: &Actor,
     proposal: ProposalId,
     found: Option<ProposalRow>,
 ) -> Result<ProposalRow, ReviewError> {
-    let row = require_open(found, proposal)?;
+    let opens_anew = found.as_ref().is_some_and(|row| {
+        row.state == ProposalState::Closed
+            && policy::can_update_proposal(actor, &row.author).is_ok()
+    });
+    let next_step = if opens_anew {
+        "call create_proposal to open a new proposal for the task"
+    } else {
+        SEE_STATE
+    };
+    let row = require_open_or(found, proposal, next_step)?;
     if let Err(denied) = policy::can_update_proposal(actor, &row.author) {
         return Err(FoldError::from(denied)
             .with_details([
@@ -1127,11 +1139,20 @@ pub(super) fn require_open(
     row: Option<ProposalRow>,
     proposal: ProposalId,
 ) -> Result<ProposalRow, ReviewError> {
+    require_open_or(row, proposal, SEE_STATE)
+}
+
+/// [`require_open`] for a caller with a `next_step` of its own.
+pub(super) fn require_open_or(
+    row: Option<ProposalRow>,
+    proposal: ProposalId,
+    next_step: &str,
+) -> Result<ProposalRow, ReviewError> {
     let row = row.ok_or_else(|| proposal_not_found(proposal))?;
     if row.state == ProposalState::Open {
         Ok(row)
     } else {
-        Err(not_open(&row))
+        Err(not_open(&row, next_step))
     }
 }
 
@@ -1163,7 +1184,7 @@ pub(crate) fn proposal_missing(proposal: ProposalId) -> FoldError {
     .with_hint("call list_proposals to see the proposals")
 }
 
-fn not_open(row: &ProposalRow) -> ReviewError {
+fn not_open(row: &ProposalRow, next_step: &str) -> ReviewError {
     FoldError::new(
         codes::PROPOSAL_NOT_OPEN,
         format!("{} is {}", row.id, row.state.as_str()),
@@ -1172,7 +1193,7 @@ fn not_open(row: &ProposalRow) -> ReviewError {
         ("proposal", json!(row.id.to_string())),
         ("state", json!(row.state.as_str())),
     ])
-    .with_hint("call create_proposal to open a new proposal for the task")
+    .with_hint(next_step)
     .into()
 }
 

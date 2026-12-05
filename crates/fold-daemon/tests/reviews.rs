@@ -680,6 +680,19 @@ async fn reject_closes_the_proposal_with_the_reason() {
             .await,
     );
     assert_eq!(again.code(), codes::PROPOSAL_NOT_OPEN);
+    assert_eq!(again.hint(), Some("call get_proposal to see its state"));
+    let author = refusal(
+        fx.reviews
+            .update_proposal_covering(&fx.author(), p(1), Some("x"))
+            .await,
+    );
+    assert_eq!(
+        (author.code(), author.hint()),
+        (
+            codes::PROPOSAL_NOT_OPEN,
+            Some("call create_proposal to open a new proposal for the task")
+        )
+    );
 }
 
 #[tokio::test]

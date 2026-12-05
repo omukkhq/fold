@@ -747,6 +747,10 @@ async fn a_human_verdict_moves_the_turn() {
         (answer.status, answer.code()),
         (StatusCode::CONFLICT, "proposal_not_open")
     );
+    assert_eq!(
+        answer.body["error"]["details"]["hint"],
+        "call get_proposal to see its state"
+    );
 }
 
 #[tokio::test]

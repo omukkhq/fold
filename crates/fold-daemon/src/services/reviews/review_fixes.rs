@@ -26,7 +26,7 @@ use super::checks::{
 };
 use super::human_edits::{author_working, busy, current_version, workspace_checks};
 use super::pending_fixes::{fix_pending, tell_reviewer};
-use super::proposals::{ProposalDetail, mark_checks_change, require_open, usable_workspace};
+use super::proposals::{ProposalDetail, mark_checks_change, require_open_or, usable_workspace};
 use super::verdicts::require_version;
 use super::{ReviewError, ReviewService};
 use crate::services::agents::{actor_worker, worker_not_found};
@@ -687,14 +687,13 @@ pub(super) async fn fix_in_tx(
     }))
 }
 
-/// [`require_open`] with the next step of a reviewer, which opens no proposal.
+/// [`require_open_or`] with the next step of a reviewer, which opens no proposal.
 fn open_to_fix(row: Option<ProposalRow>, proposal: ProposalId) -> Result<ProposalRow, ReviewError> {
-    require_open(row, proposal).map_err(|error| match error {
-        ReviewError::Fold(refusal) if refusal.code() == codes::PROPOSAL_NOT_OPEN => refusal
-            .with_hint("the proposal takes no fix: call get_proposal to see its state, then end your turn; describe work it still misses with create_request")
-            .into(),
-        other => other,
-    })
+    require_open_or(
+        row,
+        proposal,
+        "the proposal takes no fix: call get_proposal to see its state, then end your turn; describe work it still misses with create_request",
+    )
 }
 
 fn fix_gate<'a>(
