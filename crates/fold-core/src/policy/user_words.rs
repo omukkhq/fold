@@ -82,6 +82,16 @@ pub(super) fn human_or_main_with_words(
     }
 }
 
+/// [`human_or_main_with_words`] for a gate that stores who relayed the user's words: `Some(words)` when the main agent passes, `None` when a human passes, because a human's own word needs no relay.
+pub(super) fn relayed_words<'w>(
+    starter: &Starter,
+    words: Option<&'w UserWords>,
+    refused: PolicyDenied,
+) -> Result<Option<&'w UserWords>, PolicyDenied> {
+    human_or_main_with_words(starter, words, refused)?;
+    Ok(words.filter(|_| *starter == Starter::MainAgent))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +180,34 @@ mod tests {
             let denied = human_or_main_with_words(&starter, Some(&words), refused()).unwrap_err();
             assert_eq!(denied, refused(), "{starter:?}");
         }
+    }
+
+    #[test]
+    fn only_the_main_agent_relays_the_words() {
+        let refused = || PolicyDenied {
+            code: codes::HUMAN_REQUIRED,
+            message: "refused",
+            hint: "ask",
+        };
+        let words = UserWords::parse("yes").unwrap();
+        assert_eq!(
+            relayed_words(&Starter::MainAgent, Some(&words), refused()),
+            Ok(Some(&words))
+        );
+        assert_eq!(
+            relayed_words(&Starter::Human, Some(&words), refused()),
+            Ok(None)
+        );
+        assert_eq!(relayed_words(&Starter::Human, None, refused()), Ok(None));
+        assert_eq!(
+            relayed_words(&Starter::MainAgent, None, refused())
+                .unwrap_err()
+                .code(),
+            codes::USER_WORDS_REQUIRED
+        );
+        assert_eq!(
+            relayed_words(&Starter::ShortLived, Some(&words), refused()),
+            Err(refused())
+        );
     }
 }

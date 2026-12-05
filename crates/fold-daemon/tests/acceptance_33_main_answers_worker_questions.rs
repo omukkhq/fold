@@ -128,7 +128,7 @@ async fn acceptance_33_the_main_agent_answers_two_waiting_ask_user_questions_for
             .call(
                 MAIN,
                 "mark_answered",
-                json!({"message": id, "answers": ["blue", "Large"]}),
+                json!({"message": id, "answers": ["blue", "Large"], "user_words": "blue, and large"}),
             )
             .await;
         assert_eq!(answered["answered"], id);

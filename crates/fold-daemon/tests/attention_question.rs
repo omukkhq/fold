@@ -1,3 +1,4 @@
+use fold_core::policy::UserWords;
 use fold_daemon::services::messages::SendMarks;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -260,7 +261,10 @@ impl Fixture {
     }
 
     async fn mark_answered(&self, by: &str, message: u32) -> Result<MessageId, MessageError> {
-        self.messages.mark_answered(&agent(by), m(message)).await
+        let words = UserWords::parse("the user answered it").unwrap();
+        self.messages
+            .mark_answered(&agent(by), m(message), Some(&words))
+            .await
     }
 
     async fn questions(&self) -> BTreeSet<TaskId> {

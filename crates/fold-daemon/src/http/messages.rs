@@ -21,6 +21,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(send_feedback))
         .routes(routes!(mark_asks_answered))
         .routes(routes!(answer_ask))
+        .routes(routes!(reopen_ask))
         .routes(routes!(mark_thread_read))
 }
 
@@ -562,9 +563,52 @@ pub async fn answer_ask(
     let reply = project
         .0
         .messages(&state.registry)
-        .answer(&human.actor(), ask, &request.answers)
+        .answer(&human.actor(), ask, &request.answers, None)
         .await?;
     Ok((StatusCode::CREATED, Json(reply.into())))
+}
+
+/// The ask a reopen made wait again.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReopenedAsk {
+    #[schema(example = "m-31")]
+    pub reopened: String,
+}
+
+/// A named human reopens an ask that was answered or marked answered in error, so it waits for a human again. Its earlier closures, answers and the human replies of its thread count no more, so the next answer is the one the asker gets. It appends `message.ask_reopened`, and fold tells the asking worker with a message in the same transaction. A worker's `AskUserQuestion` never reopens, because its worker took the answer as its tool's result.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/asks/{id}/reopen",
+    operation_id = "reopen_ask",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The ask, such as `m-31`"),
+    ),
+    responses(
+        (status = 200, description = "The ask waits again", body = ReopenedAsk),
+        (status = 400, description = "`invalid_request`: no worker's ask to a human (`details.reason` `not_an_ask`) or a worker's `AskUserQuestion` (`details.reason` `reply_only`); `invalid_id`: the id is malformed", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`: the request names no human", body = ErrorEnvelope),
+        (status = 404, description = "`message_not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`ask_still_open`: the ask still waits for an answer", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn reopen_ask(
+    human: Human,
+    State(state): State<AppState>,
+    project: Project,
+    Path((_slug, id)): Path<(String, String)>,
+) -> Result<Json<ReopenedAsk>, ApiError> {
+    let ask = id.parse::<MessageId>().map_err(FoldError::from)?;
+    let reopened = project
+        .0
+        .messages(&state.registry)
+        .reopen_ask(&human.actor(), ask)
+        .await?;
+    Ok(Json(ReopenedAsk {
+        reopened: reopened.to_string(),
+    }))
 }
 
 /// The messages a mark-read call acknowledged.

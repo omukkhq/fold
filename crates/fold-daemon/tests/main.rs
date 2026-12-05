@@ -197,6 +197,7 @@ mod main_change;
 mod main_role;
 mod mcp_activity;
 mod mcp_area_filters;
+mod mcp_ask_reopen;
 mod mcp_compact_reads;
 mod mcp_footer;
 mod mcp_handshake;

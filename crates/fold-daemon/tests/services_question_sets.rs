@@ -1,3 +1,4 @@
+use fold_core::policy::UserWords;
 use fold_daemon::services::messages::SendMarks;
 use std::sync::Arc;
 
@@ -51,6 +52,10 @@ fn question(text: &str, choices: &[&str]) -> SetQuestion {
 }
 
 #[cfg(test)]
+fn words() -> UserWords {
+    UserWords::parse("the user said yes").unwrap()
+}
+
 fn answers(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| (*text).to_owned()).collect()
 }
@@ -205,14 +210,14 @@ async fn one_reply_answers_every_question_of_a_set_and_goes_to_the_asker() {
     for wrong in [answers(&["Yes"]), answers(&["Yes", " "])] {
         let error = fixture
             .messages
-            .answer(&human("ana"), set.id, &wrong)
+            .answer(&human("ana"), set.id, &wrong, None)
             .await
             .unwrap_err();
         assert_eq!(code(error), Some(codes::INVALID_REQUEST));
     }
     let by_agent = fixture
         .messages
-        .answer(&agent("backend"), set.id, &answers(&["Yes", "x"]))
+        .answer(&agent("backend"), set.id, &answers(&["Yes", "x"]), None)
         .await
         .unwrap_err();
     assert_eq!(code(by_agent), Some(codes::MAIN_AGENT_REQUIRED));
@@ -223,6 +228,7 @@ async fn one_reply_answers_every_question_of_a_set_and_goes_to_the_asker() {
             &human("ana"),
             set.id,
             &answers(&["yes, it is reconnected", "Mock the calls"]),
+            None,
         )
         .await
         .unwrap();
@@ -248,7 +254,7 @@ async fn one_reply_answers_every_question_of_a_set_and_goes_to_the_asker() {
 
     let again = fixture
         .messages
-        .answer(&human("tanim"), set.id, &answers(&["Not yet", "x"]))
+        .answer(&human("tanim"), set.id, &answers(&["Not yet", "x"]), None)
         .await
         .unwrap_err();
     assert_eq!(code(again), Some(codes::ASK_NOT_OPEN));
@@ -270,14 +276,14 @@ async fn the_answer_to_one_set_leaves_the_other_set_of_its_thread_waiting() {
     assert_eq!(second.thread, first.thread);
     let reply = fixture
         .messages
-        .answer(&human("ana"), second.id, &answers(&["no"]))
+        .answer(&human("ana"), second.id, &answers(&["no"]), None)
         .await
         .unwrap();
     assert_eq!(reply.body, "No");
     assert_eq!(fixture.waiting().await, [first.id]);
     fixture
         .messages
-        .answer(&human("ana"), first.id, &answers(&["Yes"]))
+        .answer(&human("ana"), first.id, &answers(&["Yes"]), None)
         .await
         .unwrap();
     assert!(fixture.waiting().await.is_empty());
@@ -322,13 +328,13 @@ async fn a_question_with_choices_and_a_marked_ask_are_sets_of_one() {
 
     let reply = fixture
         .messages
-        .answer(&human("ana"), single.id, &answers(&[" blue "]))
+        .answer(&human("ana"), single.id, &answers(&[" blue "]), None)
         .await
         .unwrap();
     assert_eq!(reply.body, "Blue");
     let reply = fixture
         .messages
-        .answer(&human("tanim"), marked.id, &answers(&["Yes, today"]))
+        .answer(&human("tanim"), marked.id, &answers(&["Yes, today"]), None)
         .await
         .unwrap();
     assert_eq!(reply.body, "Yes, today");
@@ -342,7 +348,7 @@ async fn a_question_with_choices_and_a_marked_ask_are_sets_of_one() {
     assert!(report.questions.is_empty());
     let none = fixture
         .messages
-        .answer(&human("ana"), report.id, &answers(&["ok"]))
+        .answer(&human("ana"), report.id, &answers(&["ok"]), None)
         .await
         .unwrap_err();
     assert_eq!(code(none), Some(codes::ASK_NOT_OPEN));
@@ -413,7 +419,7 @@ async fn the_main_agent_lists_every_open_set_and_closes_each_it_answered() {
         assert_eq!(reply.recipients[0].name, Target::Worker(asker.clone()));
         fixture
             .messages
-            .mark_answered(&agent("main"), ask.id)
+            .mark_answered(&agent("main"), ask.id, Some(&words()))
             .await
             .unwrap();
     }
@@ -496,7 +502,7 @@ async fn a_free_reply_leaves_a_set_waiting_and_ends_an_ask_that_is_no_set() {
     );
     let reply = fixture
         .messages
-        .answer(&human("ana"), set.id, &answers(&["yes"]))
+        .answer(&human("ana"), set.id, &answers(&["yes"]), None)
         .await
         .unwrap();
     assert_eq!(reply.answers, ["Yes"]);
@@ -518,7 +524,12 @@ async fn the_main_agent_answers_an_ask_for_the_user_and_the_reply_names_it() {
         .await;
     let reply = fixture
         .messages
-        .answer(&agent("main"), set.id, &answers(&["yes", "Mock the calls"]))
+        .answer(
+            &agent("main"),
+            set.id,
+            &answers(&["yes", "Mock the calls"]),
+            Some(&words()),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -557,12 +568,17 @@ async fn the_main_agent_answers_an_ask_for_the_user_and_the_reply_names_it() {
         .unwrap();
     fixture
         .messages
-        .mark_answered(&agent("main"), marked.id)
+        .mark_answered(&agent("main"), marked.id, Some(&words()))
         .await
         .unwrap();
     let closed = fixture
         .messages
-        .answer(&agent("main"), marked.id, &answers(&["Yes"]))
+        .answer(
+            &agent("main"),
+            marked.id,
+            &answers(&["Yes"]),
+            Some(&words()),
+        )
         .await
         .unwrap_err();
     assert_eq!(code(closed), Some(codes::ASK_NOT_OPEN));

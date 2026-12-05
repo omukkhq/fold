@@ -364,6 +364,7 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "get_thread",
             "acknowledge_message",
             "mark_answered",
+            "reopen_ask",
             "list_open_asks"
         ]
     );

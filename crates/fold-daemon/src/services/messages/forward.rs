@@ -97,6 +97,7 @@ pub(crate) async fn forward_in_tx(
             no_reply: false,
             lines: None,
             answers: None,
+            relay: None,
             recipients,
             now,
         },
@@ -138,6 +139,7 @@ pub(crate) async fn tell_lead_in_tx(
             questions: None,
             lines: None,
             answers: None,
+            relay: None,
             asks_human: false,
             no_reply: false,
             recipients: vec![Recipient {
@@ -218,6 +220,7 @@ async fn tell_agent_in_tx(
             questions: None,
             lines: None,
             answers: None,
+            relay: None,
             asks_human: false,
             no_reply: false,
             recipients: vec![Recipient {
@@ -275,6 +278,7 @@ pub(crate) async fn tell_actor_in_tx(
             questions: None,
             lines: None,
             answers: None,
+            relay: None,
             asks_human: false,
             no_reply: false,
             recipients: vec![recipient],

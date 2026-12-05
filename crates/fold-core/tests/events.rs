@@ -166,8 +166,15 @@ fn all_equals_the_plans_event_types() {
         "task.reopened",
         "proposal.review_fix_pending",
         "proposal.review_fix_dropped",
+        "message.ask_reopened",
     ]);
     assert_eq!(declared, expected);
+}
+
+#[test]
+fn an_ask_reopen_is_stored_not_live() {
+    assert!(!types::MESSAGE_ASK_REOPENED.is_live());
+    assert!(!types::MESSAGE_ASK_CLOSED.is_live());
 }
 
 #[test]

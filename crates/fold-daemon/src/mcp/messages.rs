@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use fold_core::policy::UserWords;
 use fold_core::{
     Address, Choice, FoldError, MessageBody, MessageChoices, MessageId, ProposalId, QuestionSet,
     RequestId, SetQuestion, TaskId, Timestamp, codes,
@@ -26,6 +27,7 @@ pub const GET_THREAD: &str = "get_thread";
 pub const ACKNOWLEDGE_MESSAGE: &str = "acknowledge_message";
 pub const MARK_ANSWERED: &str = "mark_answered";
 pub const LIST_OPEN_ASKS: &str = "list_open_asks";
+pub const REOPEN_ASK: &str = "reopen_ask";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -103,6 +105,16 @@ pub struct MarkAnsweredInput {
     #[serde(default)]
     #[schemars(length(min = 1, max = 4))]
     pub answers: Option<Vec<String>>,
+    /// Main agent only: the user's own words that answer the ask, quoted as the user gave them in your session, such as "yes, the server runs again": 1 to 2000 characters. The main agent needs them for another agent's ask, with answers or without; fold stores them as relayed by you. The asking agent leaves them out.
+    #[serde(default)]
+    pub user_words: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ReopenAskInput {
+    /// Your own ask to a human that was answered or marked answered in error, such as m-31.
+    pub message: String,
 }
 
 /// One option of a question: a plain label, or a label with a one-line description that the human sees under it.
@@ -195,12 +207,17 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             MARK_ANSWERED,
-            "Record that the user answered an ask to a human outside its thread, such as in the main agent's session, so it stops waiting for a human. Only the asking agent or the main agent calls it. The main agent may pass the user's answers, one per question: fold sends them to the asker as one reply in the thread. A worker's AskUserQuestion (reply_only) ends only with answers.",
+            "Record that the user answered an ask to a human outside its thread, such as in the main agent's session, so it stops waiting for a human. Only the asking agent or the main agent calls it. The main agent passes the user's own words as user_words, and may pass the user's answers, one per question: fold sends them to the asker as one reply in the thread, and stores the words as relayed by the main agent. A worker's AskUserQuestion (reply_only) ends only with answers. Refusals: message_not_found, ask_not_open (details.reason reply_only: pass answers), ask_close_denied (another agent), main_agent_required (answers from another agent), user_words_required (the main agent without words, or words that show no text), invalid_request (words over 2000 characters, or answers that do not match the questions).",
             schema_for_type::<MarkAnsweredInput>(),
         ),
         Tool::new(
+            REOPEN_ASK,
+            "Reopen your own ask to a human that was answered or marked answered in error, so it waits for a human again: its earlier closures, answers and human replies count no more, and the next answer is the one you get. Refusals: message_not_found, ask_reopen_denied (an ask of another agent), ask_still_open (the ask still waits), invalid_request with details.reason not_an_ask (no ask from a worker to a human) or reply_only (an AskUserQuestion: send a new ask instead).",
+            schema_for_type::<ReopenAskInput>(),
+        ),
+        Tool::new(
             LIST_OPEN_ASKS,
-            "Main agent only: list every agent's open ask to the humans, oldest first, each with its id, agent, thread, links, first line and question count. When the user says something is done, find each ask this answers. For a reply_only ask, a worker's AskUserQuestion, call mark_answered with its id and the user's answers, one per question. For any other ask, reply to its agent in its thread with send_message reply_to, then call mark_answered with its id.",
+            "Main agent only: list every agent's open ask to the humans, oldest first, each with its id, agent, thread, links, first line and question count. When the user says something is done, find each ask this answers. For a reply_only ask, a worker's AskUserQuestion, call mark_answered with its id, the user's answers, one per question, and the user's words. For any other ask, reply to its agent in its thread with send_message reply_to, then call mark_answered with its id and the user's words.",
             schema_for_type::<ListOpenAsksInput>(),
         ),
     ]
@@ -474,21 +491,38 @@ pub async fn mark_answered(
 ) -> Result<Value, FoldError> {
     let input: MarkAnsweredInput = parse(arguments)?;
     let id = message_id(&input.message)?;
+    let words = input
+        .user_words
+        .as_deref()
+        .map(UserWords::parse)
+        .transpose()?;
     let actor = server.actor().await?;
     if let Some(answers) = input.answers {
         let reply = server
             .messages
-            .answer(&actor, id, &answers)
+            .answer(&actor, id, &answers, words.as_ref())
             .await
             .map_err(from_message)?;
         return Ok(json!({ "answered": id.to_string(), "reply": reply.id.to_string() }));
     }
     let closed = server
         .messages
-        .mark_answered(&actor, id)
+        .mark_answered(&actor, id, words.as_ref())
         .await
         .map_err(from_message)?;
     Ok(json!({ "answered": closed.to_string() }))
+}
+
+pub async fn reopen_ask(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
+    let input: ReopenAskInput = parse(arguments)?;
+    let id = message_id(&input.message)?;
+    let actor = server.actor().await?;
+    let reopened = server
+        .messages
+        .reopen_ask(&actor, id)
+        .await
+        .map_err(from_message)?;
+    Ok(json!({ "reopened": reopened.to_string() }))
 }
 
 pub async fn list_open_asks(

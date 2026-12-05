@@ -2,6 +2,7 @@ use fold_core::events::types;
 use fold_core::messages::first_line;
 use std::time::Duration;
 
+use fold_core::policy::UserWords;
 use fold_core::{
     Actor, AddressedAs, AgentName, FoldError, MessageBody, MessageId, NewEvent, ProposalId,
     Recipient, RequestId, Sender, SetQuestion, Target, TaskId, Timestamp, codes, policy,
@@ -78,11 +79,12 @@ impl MessageService {
             .collect())
     }
 
-    /// Records that the user answered the open ask `message` outside its thread, with `message.ask_closed` in the same transaction, so it stops waiting for a human. Only the asking agent or the main agent records it. A message that is no open ask is `ask_not_open`, and so is a worker's `AskUserQuestion` message (`details.reason` `reply_only`), which ends only with its answers because its worker waits for them.
+    /// Records that the user answered the open ask `message` outside its thread, with `message.ask_closed` in the same transaction, so it stops waiting for a human. Only the asking agent or the main agent records it; the main agent closes another agent's ask only with the user's quoted `words`, which the closure stores as relayed by it, else `user_words_required`. A message that is no open ask is `ask_not_open`, and so is a worker's `AskUserQuestion` message (`details.reason` `reply_only`), which ends only with its answers because its worker waits for them.
     pub async fn mark_answered(
         &self,
         actor: &Actor,
         message: MessageId,
+        words: Option<&UserWords>,
     ) -> Result<MessageId, MessageError> {
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
@@ -103,17 +105,18 @@ impl MessageService {
                             ("message", json!(message.to_string())),
                             ("reason", json!("reply_only")),
                         ])
-                        .with_hint("a worker's AskUserQuestion ends only with its answers: call mark_answered with message and answers, one per question in order, from the user's words")
+                        .with_hint("a worker's AskUserQuestion ends only with its answers: call mark_answered with message, answers, one per question in order, and the user's words as user_words")
                         .into());
                 }
                 let standing = agents::standing_of(tx.conn(), actor).await?;
-                policy::can_close_ask(actor, standing, &ask.sender).map_err(FoldError::from)?;
+                let relay = policy::can_close_ask(actor, standing, &ask.sender, words)
+                    .map_err(FoldError::from)?;
                 close(
                     tx,
                     &mut buffer,
                     actor,
                     &ask,
-                    AskClosure::AnsweredElsewhere,
+                    (AskClosure::AnsweredElsewhere, relay),
                     now,
                 )
                 .await
@@ -158,8 +161,17 @@ impl MessageService {
                     if ask.worker_question {
                         continue;
                     }
-                    policy::can_close_ask(actor, standing, &ask.sender).map_err(FoldError::from)?;
-                    close(tx, &mut buffer, actor, &ask, AskClosure::Dismissed, now).await?;
+                    let relay = policy::can_close_ask(actor, standing, &ask.sender, None)
+                        .map_err(FoldError::from)?;
+                    close(
+                        tx,
+                        &mut buffer,
+                        actor,
+                        &ask,
+                        (AskClosure::Dismissed, relay),
+                        now,
+                    )
+                    .await?;
                     closed.push(ask.id);
                 }
                 Ok::<_, MessageError>(closed)
@@ -168,6 +180,117 @@ impl MessageService {
         self.bus.publish(buffer);
         Ok(closed)
     }
+}
+
+impl MessageService {
+    /// Makes the answered or closed ask `message` wait for a human again: its earlier closures, answers and the human messages of its thread up to now count no more, so the ask can be answered again. The reopen row, `message.ask_reopened` and, when a human reopened it, fold's notice to the asking worker are written in one transaction. Only the asking agent or a human reopens (`ask_reopen_denied`). A message that is no worker's ask to a human is `invalid_request` with `details.reason` `not_an_ask`, a worker's `AskUserQuestion` one with `reply_only`, because its worker took the answer as its tool's result, and an ask that still waits is `ask_still_open`.
+    pub async fn reopen_ask(
+        &self,
+        actor: &Actor,
+        message: MessageId,
+    ) -> Result<MessageId, MessageError> {
+        let now = self.clock.now();
+        let mut buffer = EventBuffer::new();
+        self.store
+            .write(async |tx| {
+                let row = messages::get(tx.conn(), message)
+                    .await?
+                    .ok_or_else(|| message_not_found(message))?;
+                let asker = match &row.sender {
+                    Sender::Worker(worker) if asks_a_human(&row) => worker.clone(),
+                    _ => return Err(cannot_reopen(message, "not_an_ask").into()),
+                };
+                policy::can_reopen_ask(actor, &asker).map_err(FoldError::from)?;
+                if row.worker_question {
+                    return Err(cannot_reopen(message, "reply_only").into());
+                }
+                if !messages::open_asks(tx.conn(), AskScope::Message(message))
+                    .await?
+                    .is_empty()
+                {
+                    return Err(still_open(message).into());
+                }
+                let by = actor.event_actor();
+                messages::reopen_ask(tx, message, by.as_str(), now).await?;
+                let event = NewEvent::new(types::MESSAGE_ASK_REOPENED, by)?
+                    .message(message)
+                    .task(row.task)
+                    .data(json!({
+                        "message": message.to_string(),
+                        "thread": row.thread.to_string(),
+                    }))?;
+                buffer.append(tx, &event, now).await?;
+                let by_asker = matches!(actor, Actor::Agent(agent) if agent.agent == asker.agent());
+                if !by_asker {
+                    let body = MessageBody::parse(reopen_notice_text(actor, message))?;
+                    let recipients = vec![Recipient {
+                        target: Target::Worker(asker),
+                        addressed_as: AddressedAs::Agent,
+                    }];
+                    send_from_fold_in_tx(
+                        tx,
+                        &mut buffer,
+                        recipients,
+                        (row.task, row.proposal),
+                        &body,
+                        now,
+                    )
+                    .await?;
+                }
+                Ok::<_, MessageError>(())
+            })
+            .await?;
+        self.bus.publish(buffer);
+        Ok(message)
+    }
+}
+
+/// The message asks a human for an answer, by the rule of the `human_asks` view: it has questions and a human among its recipients.
+fn asks_a_human(row: &messages::MessageRow) -> bool {
+    !row_questions(row).is_empty()
+        && row.recipients.iter().any(|recipient| {
+            matches!(
+                recipient.addressed_as,
+                AddressedAs::Human | AddressedAs::Humans
+            )
+        })
+}
+
+/// The text of fold's notice to the asker of `ask`, which `actor` reopened.
+fn reopen_notice_text(actor: &Actor, ask: MessageId) -> String {
+    let by = actor.event_actor();
+    format!(
+        "{by} reopened your ask {ask}: it waits for a human answer again, and its earlier answers count no more. Call get_thread with {ask} to read it, and wait for the new answer before you act on it."
+    )
+}
+
+fn cannot_reopen(message: MessageId, reason: &str) -> FoldError {
+    let hint = match reason {
+        "reply_only" => {
+            "a worker's AskUserQuestion takes its answer once; send a new ask with send_message to ask again"
+        }
+        _ => {
+            "reopen_ask takes an ask that a worker sent to a human; call get_thread to find the ask"
+        }
+    };
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        format!("{message} is no ask that can reopen"),
+    )
+    .with_details([
+        ("message", json!(message.to_string())),
+        ("reason", json!(reason)),
+    ])
+    .with_hint(hint)
+}
+
+fn still_open(message: MessageId) -> FoldError {
+    FoldError::new(
+        codes::ASK_STILL_OPEN,
+        format!("{message} still waits for a human answer"),
+    )
+    .with_details([("message", json!(message.to_string()))])
+    .with_hint("only an answered or closed ask reopens; call get_thread to see the ask and wait for its answer")
 }
 
 /// How long a reviewer's ask to the humans waits for a human answer before fold tells the reviewer that it may ask the review lead.
@@ -248,16 +371,22 @@ fn notice_text(ask: &UnansweredAsk) -> String {
     )
 }
 
+/// Closes `ask` for `reason`; with the user's words of `relay`, the closure stores them as relayed by the main agent `actor`.
 async fn close(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     actor: &Actor,
     ask: &OpenAsk,
-    reason: AskClosure,
+    (reason, relay): (AskClosure, Option<&UserWords>),
     now: Timestamp,
 ) -> Result<(), MessageError> {
     let by = actor.event_actor();
-    messages::close_ask(tx, ask.id, reason, by.as_str(), now).await?;
+    match relay {
+        Some(words) => {
+            messages::close_relayed_ask(tx, ask.id, reason, by.as_str(), words, now).await?;
+        }
+        None => messages::close_ask(tx, ask.id, reason, by.as_str(), now).await?,
+    }
     let event = NewEvent::new(types::MESSAGE_ASK_CLOSED, by)?
         .message(ask.id)
         .task(ask.task)

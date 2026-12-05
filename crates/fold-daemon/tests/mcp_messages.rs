@@ -176,6 +176,7 @@ async fn the_message_tools_are_listed_with_described_inputs() {
         "acknowledge_message",
         "mark_answered",
         "list_open_asks",
+        "reopen_ask",
     ] {
         let tool = tools
             .iter()
@@ -681,7 +682,12 @@ async fn a_set_of_questions_is_one_ask_that_the_main_agent_lists_compactly() {
         json!({"to": ["frontend"], "reply_to": "m-1", "body": "Connected again; use mocks."}),
     )
     .await;
-    call(&main, "mark_answered", json!({"message": "m-1"})).await;
+    call(
+        &main,
+        "mark_answered",
+        json!({"message": "m-1", "user_words": "it is connected again"}),
+    )
+    .await;
     let left = call(&main, "list_open_asks", json!({})).await;
     assert_eq!(left["asks"].as_array().unwrap().len(), 1);
     assert_eq!(left["asks"][0]["id"], "m-2");

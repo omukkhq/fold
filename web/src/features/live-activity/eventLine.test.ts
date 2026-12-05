@@ -286,6 +286,10 @@ describe("eventLine", () => {
     expect(line("message.ask_closed", { reason: "answered_elsewhere" })).toBe(
       "recorded that an ask was answered elsewhere",
     );
+    expect(line("message.ask_reopened", { message: "m-31" })).toBe(
+      "reopened m-31",
+    );
+    expect(line("message.ask_reopened")).toBe("reopened an ask");
     expect(line("request.created", { request: "RQ-4" })).toBe("created RQ-4");
     expect(line("request.created")).toBe("created a request");
     expect(line("request.claimed", { request: "RQ-4" })).toBe("claimed RQ-4");

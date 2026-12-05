@@ -220,3 +220,5 @@ integration_running
 linked_human_refused
 user_words_required
 task_not_done
+ask_reopen_denied
+ask_still_open

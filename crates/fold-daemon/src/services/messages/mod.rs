@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use fold_core::events::types;
 use fold_core::messages::{AskParts, ask_questions, resolve};
+use fold_core::policy::UserWords;
 use fold_core::tasks::areas::feedback_to;
 use fold_core::{
     Actor, Address, AddressedAs, AgentActor, AgentName, Choice, Clock, EventError, FoldError,
@@ -295,12 +296,13 @@ impl MessageService {
             .await
     }
 
-    /// A human, or the main agent with the answers the user gave it, answers every question of the open ask `ask` in one reply: one answer per question in order, each a choice of its question or free text. The reply joins the ask's thread from the one who answers, goes to the asker, holds each question with its answer, and stores the answers, so the ask stops waiting while another ask of the thread still waits; a worker's `AskUserQuestion` gets them as its tool's answer. Another agent is `main_agent_required`; an ask that is not open is `ask_not_open`; answers that do not match the questions one to one are `invalid_request`.
+    /// A human, or the main agent with the answers the user gave it, answers every question of the open ask `ask` in one reply: one answer per question in order, each a choice of its question or free text. The reply joins the ask's thread from the one who answers, goes to the asker, holds each question with its answer, and stores the answers, so the ask stops waiting while another ask of the thread still waits; a worker's `AskUserQuestion` gets them as its tool's answer. The main agent answers only with the user's quoted `words`, which the answers store as relayed by it, else `user_words_required`; another agent is `main_agent_required`; an ask that is not open is `ask_not_open`; answers that do not match the questions one to one are `invalid_request`.
     pub async fn answer(
         &self,
         actor: &Actor,
         ask: MessageId,
         answers: &[String],
+        words: Option<&UserWords>,
     ) -> Result<MessageView, MessageError> {
         let mut conn = self
             .store
@@ -309,7 +311,9 @@ impl MessageService {
             .await
             .map_err(StoreError::from)?;
         let standing = agents::standing_of(&mut *conn, actor).await?;
-        policy::can_answer_ask(actor, standing).map_err(FoldError::from)?;
+        let relay = policy::can_answer_ask(actor, standing, words)
+            .map_err(FoldError::from)?
+            .cloned();
         let row = messages::get(&mut conn, ask)
             .await?
             .ok_or_else(|| message_not_found(ask))?;
@@ -328,6 +332,7 @@ impl MessageService {
         let to = fold_core::messages::reply_addresses(&row.sender, &recipients, &Sender::of(actor));
         let send = SendOptions {
             answers: Some(answers),
+            relay,
             ..SendOptions::default()
         };
         self.send_inner(
@@ -428,6 +433,7 @@ impl MessageService {
                     no_reply: send.no_reply,
                     lines: None,
                     answers: send.answers.as_deref().zip(parent.map(|parent| parent.id)),
+                    relay: send.relay.as_ref(),
                     recipients,
                     now,
                 };
@@ -505,6 +511,7 @@ impl MessageService {
                     no_reply: false,
                     lines: None,
                     answers: None,
+                    relay: None,
                     recipients,
                     now,
                 };
@@ -546,6 +553,8 @@ struct Draft<'a> {
     lines: Option<MessageLines>,
     /// The answers the message gives, one per question, to the open ask it replies to.
     answers: Option<(&'a [String], MessageId)>,
+    /// The user's words for `answers` when the main agent relays them.
+    relay: Option<&'a UserWords>,
     recipients: Vec<Recipient>,
     now: Timestamp,
 }
@@ -561,8 +570,10 @@ pub(super) struct SendOptions {
     pub questions: Option<QuestionSet>,
     /// The sender marks the message as needing no reply.
     pub no_reply: bool,
-    /// The message is a human's reply that answers each question of the open ask it replies to, in order.
+    /// The message is a reply that answers each question of the open ask it replies to, in order.
     pub answers: Option<Vec<String>>,
+    /// The user's words for `answers` when the main agent relays them.
+    pub relay: Option<UserWords>,
 }
 
 fn reaches_human(recipients: &[Recipient]) -> bool {
@@ -644,8 +655,13 @@ async fn write_message(
         },
     )
     .await?;
-    if let Some((answers, ask)) = draft.answers {
-        messages::insert_answers(tx, id, ask, answers).await?;
+    match (draft.answers, draft.relay) {
+        (Some((answers, ask)), Some(words)) => {
+            let by = draft.actor.event_actor();
+            messages::insert_relayed_answers(tx, id, ask, answers, by.as_str(), words).await?;
+        }
+        (Some((answers, ask)), None) => messages::insert_answers(tx, id, ask, answers).await?,
+        (None, _) => {}
     }
     for recipient in &draft.recipients {
         messages::insert_recipient(tx, id, recipient).await?;
@@ -801,6 +817,7 @@ async fn write_from_fold(
         no_reply,
         lines: None,
         answers: None,
+        relay: None,
         recipients,
         now,
     };
@@ -843,6 +860,7 @@ pub(crate) async fn ask_author_in_tx(
         no_reply: false,
         lines: question.lines,
         answers: None,
+        relay: None,
         recipients,
         now: question.now,
     };
@@ -890,6 +908,7 @@ pub(crate) async fn ask_humans_in_tx(
         no_reply: false,
         lines: None,
         answers: None,
+        relay: None,
         recipients,
         now: question.now,
     };

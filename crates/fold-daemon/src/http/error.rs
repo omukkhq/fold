@@ -182,6 +182,8 @@ fn status_of(code: &str) -> Option<StatusCode> {
         }
         codes::ASK_NOT_OPEN => Some(StatusCode::CONFLICT),
         codes::ASK_CLOSE_DENIED => Some(StatusCode::FORBIDDEN),
+        codes::ASK_REOPEN_DENIED => Some(StatusCode::FORBIDDEN),
+        codes::ASK_STILL_OPEN => Some(StatusCode::CONFLICT),
         codes::RECIPIENT_NOT_READER => Some(StatusCode::CONFLICT),
         codes::MAIN_SUPERVISED | codes::MAIN_INTERACTIVE | codes::MAIN_NOT_SUPERVISED => {
             Some(StatusCode::CONFLICT)

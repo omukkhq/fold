@@ -183,6 +183,8 @@ define_codes! {
     TRANSCRIPT_NOT_FOUND = "transcript_not_found",
     ASK_NOT_OPEN = "ask_not_open",
     ASK_CLOSE_DENIED = "ask_close_denied",
+    ASK_REOPEN_DENIED = "ask_reopen_denied",
+    ASK_STILL_OPEN = "ask_still_open",
     PROJECT_WORKERS_RUNNING = "project_workers_running",
     RECIPIENT_NOT_READER = "recipient_not_reader",
     REVIEW_LEAD_DELEGATES = "review_lead_delegates",

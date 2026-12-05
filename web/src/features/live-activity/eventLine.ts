@@ -865,6 +865,10 @@ const SPECS: Record<EventType, Spec> = {
         : `recorded that ${message} was answered elsewhere`;
     },
   },
+  "message.ask_reopened": {
+    icon: Undo2,
+    text: (e) => `reopened ${text(e.data.message) ?? "an ask"}`,
+  },
   "request.created": {
     icon: MessageSquare,
     text: (e) => `created ${requestOf(e)}`,

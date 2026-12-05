@@ -80,3 +80,5 @@ Every error has a stable `code`, a message and a hint that names the next tool. 
 | `task_not_done` | A reopen names a task that is not Done, and only a Done task reopens. Call `get_task` to read the status; an open task needs no reopen. |
 | `task_closed` | The call does not take the task because it, or a Done task whose checklist links it, is closed. Read `details.reason` when it is given and follow the hint; for more work, create a new task. With `done_parent` from `reopen_task`, the task is a linked checklist item of the Done task in `details.parent` and nothing changed: create a new task for the missing work. |
 | `not_claimed` | Nobody holds the task. From `takeover_claim`, call `claim_task`. From `back_to_todo`, nothing is left to send back: call `get_task` to read the status. |
+| `ask_reopen_denied` | Only the asking agent or a human reopens an ask. Call `send_message` to the asking agent, or ask a human to reopen the ask in fold's web interface. |
+| `ask_still_open` | The ask still waits for a human answer, and only an answered or closed ask reopens. Call `get_thread` to see the ask, and wait for its answer. |

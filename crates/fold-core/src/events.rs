@@ -195,6 +195,7 @@ define_event_types! {
     TASK_REOPENED = "task.reopened",
     PROPOSAL_REVIEW_FIX_PENDING = "proposal.review_fix_pending",
     PROPOSAL_REVIEW_FIX_DROPPED = "proposal.review_fix_dropped",
+    MESSAGE_ASK_REOPENED = "message.ask_reopened",
 }
 
 /// Types that record what the machinery does, not what the work needs: sessions, workers, claims, checkpoints, workspace upkeep and acknowledgements. They never concern an agent, even on one of its tasks.
