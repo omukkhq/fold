@@ -452,7 +452,7 @@ const INVALID_REQUEST_REASONS: [&str; 20] = [
     "shared_path",
 ];
 
-const NON_TOOL_NAMES: [&str; 99] = [
+const NON_TOOL_NAMES: [&str; 106] = [
     "human_approval",
     "not_required",
     "waits_for",
@@ -552,6 +552,13 @@ const NON_TOOL_NAMES: [&str; 99] = [
     "dir_cleaned",
     "done_parent",
     "permission_wait_minutes",
+    "fix_pending",
+    "unfinished_write",
+    "newer_work",
+    "new_version",
+    "review_fix_pending",
+    "review_fix_dropped",
+    "reviewer_fixed",
 ];
 
 /// The sections of the index before the shared ones.
@@ -1488,6 +1495,49 @@ fn every_on_demand_file_is_named_by_a_role_skill_and_every_named_file_is_written
             );
         }
     }
+}
+
+/// While the author's worker works, fold holds a review fix: the reviewer waits for fold's message, and the reference and the error list give the result, the two messages, the events and the refusal.
+#[test]
+fn the_templates_describe_a_pending_review_fix() {
+    use fold_core::events::types;
+    for rule in [
+        "the call answers `pending` true, or after the checks fold's message says that it holds the fix until the author's turn ends",
+        "Then do not send the fix again (fold refuses it with `worker_busy`, `details.reason` `fix_pending`), do not send it as `request_changes` and do not approve the current version, because the fix version does not exist yet; end your turn.",
+        "When fold's message says `fold applied your review fix`, review and approve the new version with `submit_review`; when it says `fold dropped your review fix`, read the current version and fix it again if it still needs the fix.",
+    ] {
+        for role in [Role::Reviewer, Role::Main] {
+            assert!(role_reading(role).contains(rule), "{role}: {rule}");
+        }
+    }
+    for text in [
+        "`{pending: true, proposal, version, checkout, reason: \"working\"}`",
+        "`details.reason` `fix_pending`",
+        "\"fold applied your review fix of vM of P-x as vN; review and approve it with submit_review.\"",
+        "\"fold dropped your review fix of vM of P-x: <why>; read the current version and fix it again if it still needs the fix.\"",
+        "\"the author sent a new version first\"",
+        "\"the fix was refused with\"",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
+    for event in [
+        types::PROPOSAL_REVIEW_FIX_PENDING,
+        types::PROPOSAL_REVIEW_FIX_DROPPED,
+        types::PROPOSAL_REVIEWER_FIXED,
+    ] {
+        assert!(
+            REFERENCE.contains(&format!("`{}`", event.as_str())),
+            "{}",
+            event.as_str()
+        );
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = errors
+        .lines()
+        .find(|line| line.starts_with("| `worker_busy` |"))
+        .expect("the worker_busy row");
+    assert!(row.contains("`fix_pending`, from `submit_review_fix`"));
+    assert!(row.contains("Do not send a fix again and do not approve; end your turn"));
 }
 
 #[test]
