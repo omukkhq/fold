@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fold_core::events::types;
@@ -42,7 +43,21 @@ impl Supervisor {
         &self,
         agent: &AgentName,
     ) -> Result<bool, AgentError> {
-        self.stop_when(agent, |_| true, false, None).await
+        Ok(self
+            .stop_when(agent, |_| true, false, ParkStep::Keep)
+            .await?
+            .stopped)
+    }
+
+    /// [`Supervisor::stop`] for a caller of `stop_worker` that names no park: it also ends the park of a parked worker, running or ended, with its waits, in the transaction that marks it `stopping`. The stop of a parked worker that has ended appends `worker.stopped` with `park_ended` as `actor` and starts no process; the stop of a parked worker that still stops gives `park_ended` to the `worker.stopped` of its exit. With `hold`, a supervised main is also held, for a human who wants it to stay stopped: the row is held in the transaction that marks it `stopping`, or at once when it has ended already, so no notice, message or catch-up starts it until a human starts it again.
+    pub(in crate::services::agents::workers) async fn stop_plain(
+        &self,
+        agent: &AgentName,
+        hold: bool,
+        actor: EventActor,
+    ) -> Result<Stop, AgentError> {
+        self.stop_when(agent, |_| true, hold, ParkStep::End(actor))
+            .await
     }
 
     /// [`Supervisor::stop`] that parks the worker for `park`: in the transaction that marks it `stopping`, or at once when it has ended already, the row records the agent that parked it and what it waits for, with `worker.parked`. The worker keeps its session and claims, and only the parking agent's message or a person's resumes it; another agent's message waits for that go. Returns whether it stopped a running worker.
@@ -51,7 +66,10 @@ impl Supervisor {
         agent: &AgentName,
         park: &Park,
     ) -> Result<bool, AgentError> {
-        self.stop_when(agent, |_| true, false, Some(park)).await
+        Ok(self
+            .stop_when(agent, |_| true, false, ParkStep::Park(park))
+            .await?
+            .stopped)
     }
 
     /// [`Supervisor::stop_and_park`] of a worker that `still` holds for, read in the transaction that marks it `stopping`, so a row that changed since the caller read it is left running.
@@ -61,68 +79,102 @@ impl Supervisor {
         park: &Park,
         still: impl Fn(&WorkerProcessRow) -> bool,
     ) -> Result<bool, AgentError> {
-        self.stop_when(agent, still, false, Some(park)).await
+        Ok(self
+            .stop_when(agent, still, false, ParkStep::Park(park))
+            .await?
+            .stopped)
     }
 
-    /// [`Supervisor::stop`] of the supervised main for a human, who wants it to stay stopped: the row is held in the transaction that marks it `stopping`, or at once when it has ended already, so no notice, message or catch-up starts it until a human starts it again. Returns whether it stopped a running worker.
-    pub(in crate::services::agents::workers) async fn stop_and_hold(
-        &self,
-        agent: &AgentName,
-    ) -> Result<bool, AgentError> {
-        self.stop_when(agent, |_| true, true, None).await
-    }
-
-    /// [`Supervisor::stop`] of a worker that `still` holds for, read in the transaction that marks it `stopping`; with `hold`, a supervised main is also held (see [`Supervisor::stop_and_hold`]); with `park`, the worker is parked (see [`Supervisor::stop_and_park`]). Returns whether it stopped the worker.
+    /// [`Supervisor::stop`] of a worker that `still` holds for, read in the transaction that marks it `stopping`; with `hold`, a supervised main is also held (see [`Supervisor::stop_plain`]); `park` parks the worker (see [`Supervisor::stop_and_park`]), ends its park (see [`Supervisor::stop_plain`]) or keeps it as it is.
     async fn stop_when(
         &self,
         agent: &AgentName,
         still: impl Fn(&WorkerProcessRow) -> bool,
         hold: bool,
-        park: Option<&Park>,
-    ) -> Result<bool, AgentError> {
+        park: ParkStep<'_>,
+    ) -> Result<Stop, AgentError> {
         let now = self.inner.clock.now();
         let mut buffer = EventBuffer::new();
-        let started = self
+        // Set before the commit, so the exit's `worker.stopped`, whose write comes after this one, says the park ended.
+        let mut flagged: Option<Arc<AtomicBool>> = None;
+        let written = self
             .inner
             .store
             .write(async |tx| {
                 let Some(row) = agents::find_worker_process(tx.conn(), agent).await? else {
-                    return Ok::<_, AgentError>(None);
+                    return Ok::<_, AgentError>((None, false));
                 };
                 let hold = hold && row.role == Role::Main;
                 if !row.state.is_running() {
                     if hold && row.state != WorkerState::Starting {
                         agents::hold_worker(tx, row.id, now).await?;
                     }
-                    if let Some(park) = park {
-                        park_row(tx, &mut buffer, &row, park, now).await?;
-                    }
-                    return Ok(None);
+                    let ended = match &park {
+                        ParkStep::Keep => false,
+                        ParkStep::Park(park) => {
+                            park_row(tx, &mut buffer, &row, park, now).await?;
+                            false
+                        }
+                        ParkStep::End(actor) => {
+                            let ended = agents::end_park(tx, row.id).await?;
+                            if ended {
+                                let event = NewEvent::new(types::WORKER_STOPPED, actor.clone())?
+                                    .data(stopped_data(&row, None, true))?;
+                                buffer.append(tx, &event, now).await?;
+                            }
+                            ended
+                        }
+                    };
+                    return Ok((None, ended));
                 }
                 if !still(&row) {
-                    return Ok(None);
+                    return Ok((None, false));
                 }
                 let working = row.state == WorkerState::Working;
                 agents::set_worker_state(tx, row.id, WorkerState::Stopping, now).await?;
                 if hold {
                     agents::hold_worker(tx, row.id, now).await?;
                 }
-                if let Some(park) = park {
-                    park_row(tx, &mut buffer, &row, park, now).await?;
+                let ended = match &park {
+                    ParkStep::Keep => false,
+                    ParkStep::Park(park) => {
+                        park_row(tx, &mut buffer, &row, park, now).await?;
+                        false
+                    }
+                    ParkStep::End(_) => agents::end_park(tx, row.id).await?,
+                };
+                if ended && let Some(run) = lock(&self.inner.running).get(agent) {
+                    run.park_ended.store(true, Ordering::SeqCst);
+                    flagged = Some(Arc::clone(&run.park_ended));
                 }
-                Ok(Some((row, working)))
+                Ok((Some((row, working)), ended))
             })
-            .await?;
+            .await;
+        let (started, park_ended) = match written {
+            Ok(written) => written,
+            Err(error) => {
+                if let Some(flag) = flagged {
+                    flag.store(false, Ordering::SeqCst);
+                }
+                return Err(error);
+            }
+        };
         self.inner.bus.publish(buffer);
         let Some((row, working)) = started else {
-            return Ok(false);
+            return Ok(Stop {
+                stopped: false,
+                park_ended,
+            });
         };
         let running = lock(&self.inner.running).get(agent).cloned();
         match running {
             Some(run) => self.terminate(&run, working).await,
-            None => self.stopped_without_process(&row).await?,
+            None => self.stopped_without_process(&row, park_ended).await?,
         }
-        Ok(true)
+        Ok(Stop {
+            stopped: true,
+            park_ended,
+        })
     }
 
     /// Stops `agent` in a task of its own, as a worker whose work is done, once its turn has settled (see [`Supervisor::until_turn_settled`]).
@@ -325,6 +377,7 @@ impl Supervisor {
     pub(super) async fn stopped_without_process(
         &self,
         row: &WorkerProcessRow,
+        park_ended: bool,
     ) -> Result<(), AgentError> {
         let now = self.inner.clock.now();
         let mut buffer = EventBuffer::new();
@@ -341,7 +394,9 @@ impl Supervisor {
                 }
                 agents::record_exit(tx, row.id, ProcessEnd::Stopped, None, now).await?;
                 agents::close_open_questions(tx, row.id, now).await?;
-                buffer.append(tx, &stopped_event(row, None)?, now).await?;
+                buffer
+                    .append(tx, &stopped_event(row, None, park_ended)?, now)
+                    .await?;
                 Ok::<_, AgentError>(())
             })
             .await?;
@@ -635,9 +690,12 @@ impl Supervisor {
                     && current.state == WorkerState::Idle
                     && current.idle_since == Some(since)
             };
-            match self.stop_when(&row.agent, still_idle, false, None).await {
-                Ok(true) => stopped.push(row.agent),
-                Ok(false) => {}
+            match self
+                .stop_when(&row.agent, still_idle, false, ParkStep::Keep)
+                .await
+            {
+                Ok(stop) if stop.stopped => stopped.push(row.agent),
+                Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(agent = %row.agent, code = code_of(&error), "could not stop an idle worker");
                 }
@@ -820,6 +878,25 @@ impl Drop for KillLeft<'_> {
     }
 }
 
+/// What a stop does with the worker's park.
+enum ParkStep<'a> {
+    /// Leaves the park as it is, such as fold's stop of a finished worker.
+    Keep,
+    /// Parks the worker.
+    Park(&'a Park),
+    /// Ends the park with its waits, as the given actor: the plain stop of `stop_worker`.
+    End(EventActor),
+}
+
+/// What [`Supervisor::stop_plain`] did.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::services::agents::workers) struct Stop {
+    /// It stopped a running worker.
+    pub stopped: bool,
+    /// It ended the worker's park.
+    pub park_ended: bool,
+}
+
 /// Who parks a worker and what the worker waits for: the parking agent's event actor and agent, its words, and the tasks and the ask whose end fold tells the parking agent of (see [`crate::services::agents::follow_park_waits`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Park {
@@ -902,11 +979,19 @@ async fn park_row(
     Ok(())
 }
 
+/// The `worker.stopped` of `row` as fold appends it; `park_ended` says that a plain stop ended the row's park.
 pub(super) fn stopped_event(
     row: &WorkerProcessRow,
     code: Option<i32>,
+    park_ended: bool,
 ) -> Result<NewEvent, fold_core::EventError> {
-    NewEvent::new(types::WORKER_STOPPED, EventActor::fold())?.data(json!({
+    NewEvent::new(types::WORKER_STOPPED, EventActor::fold())?
+        .data(stopped_data(row, code, park_ended))
+}
+
+/// The data of `worker.stopped`; `park_ended` is there, as true, only when the stop ended a park.
+fn stopped_data(row: &WorkerProcessRow, code: Option<i32>, park_ended: bool) -> serde_json::Value {
+    let mut data = json!({
         "agent": row.agent.as_str(),
         "role": row.role.as_str(),
         "area": row.area.as_ref().map(fold_core::AreaName::as_str),
@@ -915,5 +1000,9 @@ pub(super) fn stopped_event(
         "cost_micro_usd": row.cost_micro_usd,
         "cache_read_tokens": row.cache_read_tokens,
         "cache_write_tokens": row.cache_write_tokens,
-    }))
+    });
+    if park_ended {
+        data["park_ended"] = json!(true);
+    }
+    data
 }

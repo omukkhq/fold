@@ -159,7 +159,7 @@ impl Supervisor {
                         agents::record_exit(tx, current.id, ProcessEnd::Stopped, None, now).await?;
                         agents::close_open_questions(tx, current.id, now).await?;
                         buffer
-                            .append(tx, &stopped_event(&current, None)?, now)
+                            .append(tx, &stopped_event(&current, None, false)?, now)
                             .await?;
                         return Ok(None);
                     }

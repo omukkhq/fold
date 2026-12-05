@@ -60,8 +60,8 @@ pub use workers::{
     DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, Launcher, MAX_PARK_TASKS, MCP_RETRY_TURN,
     OWN_WORK_AGAIN, PAUSE_TURN, PauseState, ProjectAccount, QueueEntry, QueuedWorkerStart,
     RESTART_TURN, RestartOutcome, ResumeGroups, SentBackToTodo, StartOutcome, StartWorker,
-    StartedWorker, StopTimeouts, StreamFacts, Supervisor, WorkerLimitsChanged, WorkerStreams,
-    follow_park_waits, follow_queued_starts, new_session_id,
+    StartedWorker, StopTimeouts, StoppedWorker, StreamFacts, Supervisor, WorkerLimitsChanged,
+    WorkerStreams, follow_park_waits, follow_queued_starts, new_session_id,
 };
 #[cfg(feature = "dev-launcher")]
 pub use workers::{DEV_STUB_COMMAND, DEV_STUB_DIR};

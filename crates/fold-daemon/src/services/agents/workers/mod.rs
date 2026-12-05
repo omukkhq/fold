@@ -83,6 +83,14 @@ pub struct StartedWorker {
     pub unused_name: Option<AgentName>,
 }
 
+/// What `stop_worker` gave.
+#[derive(Debug, Clone)]
+pub struct StoppedWorker {
+    pub worker: WorkerProcessRow,
+    /// The stop ended the worker's park and its waits.
+    pub park_ended: bool,
+}
+
 /// The stable code of an agent error for a log line.
 pub(crate) fn code_of(error: &AgentError) -> &'static str {
     error.log_code()
@@ -839,26 +847,28 @@ impl AgentService {
         }
     }
 
-    /// Stops a running worker on request: see [`Supervisor`] for the steps. Whoever may start a worker of its role may stop it. A worker that is not running is returned as it is. When the call stopped a running worker, each running proposal-stage check run that the worker asked for or that runs in its own task workspace is then cancelled by `actor`, with the stop of the worker as its cause, as [`AgentService::cancel_check_runs`] does; a run of another agent's workspace or review checkout of the same task keeps running, and a worker that had ended already, such as one fold stopped once its proposal was sent, keeps its runs, because fold resumes it with their result. A human's stop of the supervised main holds it: fold starts it for no work of its own until a human starts it again.
+    /// Stops a running worker on request: see [`Supervisor`] for the steps. Whoever may start a worker of its role may stop it. A worker that is not running keeps its state. The stop ends the park of a parked worker, running or ended, with its waits, and says so in `park_ended` and in the `worker.stopped` data, so fold tells the parker nothing more and the worker's claims go stale after their lease; the stop of a parked worker that has ended starts no process and appends that `worker.stopped` as `actor`. When the call stopped a running worker, each running proposal-stage check run that the worker asked for or that runs in its own task workspace is then cancelled by `actor`, with the stop of the worker as its cause, as [`AgentService::cancel_check_runs`] does; a run of another agent's workspace or review checkout of the same task keeps running, and a worker that had ended already, such as one fold stopped once its proposal was sent, keeps its runs, because fold resumes it with their result. A human's stop of the supervised main holds it: fold starts it for no work of its own until a human starts it again.
     pub async fn stop_worker(
         &self,
         actor: &Actor,
         agent: &AgentName,
-    ) -> Result<WorkerProcessRow, AgentError> {
+    ) -> Result<StoppedWorker, AgentError> {
         let supervisor = self.supervisor()?.clone();
         let row = self.get_worker(agent).await?;
         let starter = self.starter(actor).await?;
         policy::can_stop_worker(&starter, row.role, row.area.as_ref()).map_err(FoldError::from)?;
-        let stopped = if row.role == Role::Main && matches!(actor, Actor::Human { .. }) {
-            supervisor.stop_and_hold(agent).await?
-        } else {
-            supervisor.stop(agent).await?
-        };
-        if stopped {
+        let hold = row.role == Role::Main && matches!(actor, Actor::Human { .. });
+        let stop = supervisor
+            .stop_plain(agent, hold, actor.event_actor())
+            .await?;
+        if stop.stopped {
             self.cancel_check_runs(actor, CancelTarget::Worker(agent.clone()))
                 .await;
         }
-        self.get_worker(agent).await
+        Ok(StoppedWorker {
+            worker: self.get_worker(agent).await?,
+            park_ended: stop.park_ended,
+        })
     }
 
     /// Stops the worker `agent` as [`AgentService::stop_worker`] does and parks it: it waits for the go of the agent that calls, which `wait_for` describes in a few words. While that agent runs, fold keeps the worker's claims from going stale, and every view shows the wait instead of a stall; the caller's message, or a person's, resumes it in its own session, and another agent's message waits for that go. A worker that has ended already is parked without a stop and keeps its check runs; a worker that the park stops has its running check runs cancelled as for a stop. Only an agent parks a worker; `wait_for` is refused with `invalid_request` when it is blank, holds a line break or is longer than [`WAIT_FOR_MAX`] characters.
@@ -896,7 +906,7 @@ impl AgentService {
                 {
                     return Err(invalid(
                         "wait_for must be a few words on one line, at most 200 characters",
-                        "pass what the worker waits for, such as wait_for: \"my go after the T-288 migration\", or leave wait_for out for a plain stop",
+                        "pass what the worker waits for, such as wait_for: \"my go after the T-288 migration\", or leave wait_for, wait_for_tasks and wait_for_ask out for a plain stop",
                     ));
                 }
                 text.to_owned()

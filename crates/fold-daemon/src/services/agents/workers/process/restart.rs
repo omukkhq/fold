@@ -112,7 +112,7 @@ impl Supervisor {
                 self.relaunch(row, turn, None, &OwnWork::default()).await?;
             }
             WorkerState::Starting => self.fail(row.id, &row.agent, "daemon_restart").await?,
-            WorkerState::Stopping => self.stopped_without_process(row).await?,
+            WorkerState::Stopping => self.stopped_without_process(row, false).await?,
             WorkerState::Failed if reaches_fold_again(row, fld) => {
                 let turn = self
                     .with_catch_up(row, Some(MCP_RETRY_TURN.to_owned()), kept)
@@ -251,7 +251,7 @@ impl Supervisor {
                         Err(error) => Err(error),
                     }
                 }
-                WorkerState::Stopping => self.stopped_without_process(&row).await,
+                WorkerState::Stopping => self.stopped_without_process(&row, false).await,
                 WorkerState::Failed if unreachable && reaches_fold_again(&row, fld) => {
                     let turn = self
                         .with_catch_up(&row, Some(MCP_RETRY_TURN.to_owned()), &kept)

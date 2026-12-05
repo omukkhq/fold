@@ -1,6 +1,6 @@
 use fold_core::{AgentName, MessageId, TaskId, Timestamp, WorkerState};
 use fold_store::agents::{
-    self, MetPark, clear_park_waits, met_park_waits, park_worker, restart_worker_process,
+    self, MetPark, clear_park_waits, end_park, met_park_waits, park_worker, restart_worker_process,
     set_worker_state,
 };
 use fold_store::{Store, StoreError};
@@ -251,6 +251,68 @@ async fn a_told_park_and_a_park_that_a_start_ended_are_never_met() {
         )
         .await,
         0
+    );
+}
+
+#[tokio::test]
+async fn ending_a_park_clears_it_with_its_waits_and_keeps_the_state() {
+    let (_dir, store) = seeded().await;
+    park(&store, &[1], Some(ask())).await;
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM worker_park_waits").await,
+        2
+    );
+    let ended = store.write(async |tx| end_park(tx, 2).await).await.unwrap();
+    assert!(ended);
+    assert_eq!(
+        count(
+            &store,
+            "SELECT COUNT(*) FROM worker_processes WHERE id = 2 AND state = 'stopped'
+                 AND parked_by IS NULL AND parked_for IS NULL AND parked_at IS NULL AND parked_on_waits = 0"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM worker_park_waits").await,
+        0
+    );
+    done(&store, 1).await;
+    exec(
+        &store,
+        "INSERT INTO message_ask_closures (message_id, round, reason, closed_by, created_at) VALUES (1, 0, 'dismissed', 'ana', 110)",
+    )
+    .await
+    .unwrap();
+    assert!(met(&store).await.is_empty(), "an ended park is never met");
+    assert!(
+        exec(
+            &store,
+            "UPDATE worker_processes SET parked_on_waits = 1 WHERE id = 2"
+        )
+        .await
+        .is_err(),
+        "the row is not parked, so it waits for nothing"
+    );
+    assert!(
+        exec(
+            &store,
+            "UPDATE worker_processes SET parked_for = 'my go' WHERE id = 2"
+        )
+        .await
+        .is_err(),
+        "a park is whole or absent"
+    );
+
+    let again = store.write(async |tx| end_park(tx, 2).await).await.unwrap();
+    assert!(!again, "a row that is not parked has no park to end");
+    assert_eq!(
+        count(
+            &store,
+            "SELECT COUNT(*) FROM worker_processes WHERE id = 2 AND state = 'stopped' AND stopped_at = 50"
+        )
+        .await,
+        1
     );
 }
 

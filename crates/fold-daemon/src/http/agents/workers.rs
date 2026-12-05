@@ -652,8 +652,8 @@ pub async fn stop_worker(
 ) -> Result<Json<WorkerEntry>, ApiError> {
     let name = fold(AgentName::parse(&name))?;
     let agents = project.0.agents();
-    let worker = agents.stop_worker(&human.actor(), &name).await?;
-    Ok(Json(entry(&agents, worker).await?))
+    let stopped = agents.stop_worker(&human.actor(), &name).await?;
+    Ok(Json(entry(&agents, stopped.worker).await?))
 }
 
 /// The answer for one worker, with its previous sessions and its transcript path.

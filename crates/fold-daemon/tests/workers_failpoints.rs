@@ -93,7 +93,7 @@ async fn a_stop_before_the_process_starts_leaves_no_process_running() {
         .stop_worker(&human, &lead)
         .await
         .unwrap();
-    assert_eq!(stopped.state, WorkerState::Stopped);
+    assert_eq!(stopped.worker.state, WorkerState::Stopped);
     fail::remove(BEFORE_SPAWN);
     let started = start.await.unwrap().unwrap();
     assert_eq!(started.worker.state, WorkerState::Stopped);

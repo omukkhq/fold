@@ -988,6 +988,19 @@ pub async fn clear_park_waits(tx: &mut WriteTx, id: i64) -> Result<(), StoreErro
     Ok(())
 }
 
+/// Ends the park of row `id` with its waits inside the caller's write transaction, for a plain stop of a parked worker; the row keeps its state. Returns whether the row was parked.
+pub async fn end_park(tx: &mut WriteTx, id: i64) -> Result<bool, StoreError> {
+    clear_park_waits(tx, id).await?;
+    let ended = sqlx::query!(
+        "UPDATE worker_processes SET parked_by = NULL, parked_for = NULL, parked_at = NULL
+         WHERE id = ? AND parked_at IS NOT NULL",
+        id
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(ended.rows_affected() == 1)
+}
+
 /// A parked row whose waits are all met (see [`met_park_waits`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetPark {

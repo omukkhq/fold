@@ -189,6 +189,8 @@ struct Running {
     open_turns: Arc<AtomicU64>,
     /// The account whose token the process started with, `None` for Claude Code's own login. A process whose account is no longer the project's continues in its own session with the project's account once it is idle.
     account: Option<AccountStamp>,
+    /// Set by a plain stop that ended the park of the stopping row, so the `worker.stopped` of the exit says so.
+    park_ended: Arc<AtomicBool>,
 }
 
 /// The worker processes of one project, in memory, with the task that stops a short-lived worker once its work is done. Every process is spawned with `kill_on_drop`, so none outlives the handle.
@@ -292,6 +294,8 @@ struct Process {
     stderr: stderr::StderrTail,
     /// Shared with [`Running::open_turns`].
     open_turns: Arc<AtomicU64>,
+    /// Shared with [`Running::park_ended`].
+    park_ended: Arc<AtomicBool>,
     /// The worker runs in its own start folder, apart from the project folder, so its tool calls place the project folder's changes (see [`ToolWindows`]); `false` for the supervised main, which works in the project folder.
     confined: bool,
 }

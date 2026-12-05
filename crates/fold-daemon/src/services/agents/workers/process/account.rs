@@ -248,7 +248,7 @@ impl Supervisor {
                     WorkerState::Stopping => {
                         agents::record_exit(tx, current.id, ProcessEnd::Stopped, None, now).await?;
                         buffer
-                            .append(tx, &stopped_event(&current, None)?, now)
+                            .append(tx, &stopped_event(&current, None, false)?, now)
                             .await?;
                         Ok(None)
                     }

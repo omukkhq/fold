@@ -481,7 +481,7 @@ impl Supervisor {
                 agents::close_open_questions(tx, id, now).await?;
                 let event = if row.state == WorkerState::Stopping {
                     agents::record_exit(tx, id, ProcessEnd::Stopped, code, now).await?;
-                    stopped_event(&row, code)?
+                    stopped_event(&row, code, process.park_ended.load(Ordering::SeqCst))?
                 } else {
                     if let Some(stderr) = &stderr {
                         agents::set_exit_error(tx, id, stderr, now).await?;

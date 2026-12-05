@@ -142,13 +142,13 @@ pub struct StartWorkerInput {
 pub struct StopWorkerInput {
     /// The worker's agent name, such as web-worker.
     pub name: String,
-    /// Park the worker instead of a plain stop, when it waits for your go: a few words on one line (at most 200 characters) on what it waits for, such as "my go after the T-288 migration". While you run, fold keeps its claims from going stale and every view shows it waiting for your go, never stalled; your send_message to it is the go, which resumes it in its own session. Leave it out for a plain stop.
+    /// Park the worker instead of a plain stop, when it waits for your go: a few words on one line (at most 200 characters) on what it waits for, such as "my go after the T-288 migration". While you run, fold keeps its claims from going stale and every view shows it waiting for your go, never stalled; your send_message to it is the go, which resumes it in its own session. The stop is plain only when wait_for, wait_for_tasks and wait_for_ask are all left out; a plain stop of a parked worker ends its park and its waits.
     #[serde(default)]
     pub wait_for: Option<String>,
-    /// Park the worker until each of these tasks is Done, such as ["T-12", "T-14"]: 1 to 100 task ids. fold then sends you one message that says so; your send_message to the worker is still the go. A task that is Done already counts at once, and an archived task counts as met. wait_for is optional with it.
+    /// Park the worker until each of these tasks is Done, such as ["T-12", "T-14"]: 1 to 100 task ids. fold then sends you one message that says so; your send_message to the worker is still the go. A task that is Done already counts at once, and an archived task counts as met. wait_for is optional with it. Leave it out, with wait_for and wait_for_ask, for a plain stop.
     #[serde(default)]
     pub wait_for_tasks: Option<Vec<String>>,
-    /// Park the worker until this open ask to the humans is answered or closed, such as "m-50". fold then sends you one message that says so; your send_message to the worker is still the go. With wait_for_tasks, the message comes when both are met. wait_for is optional with it.
+    /// Park the worker until this open ask to the humans is answered or closed, such as "m-50". fold then sends you one message that says so; your send_message to the worker is still the go. With wait_for_tasks, the message comes when both are met. wait_for is optional with it. Leave it out, with wait_for and wait_for_tasks, for a plain stop.
     #[serde(default)]
     pub wait_for_ask: Option<String>,
 }
@@ -255,7 +255,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             STOP_WORKER,
-            "Stop a worker that fold runs: its turn is interrupted and its process ends. It keeps its session and its claims, so fold can resume it later. When the worker waits for your go, such as a migration queue you run in order, pass wait_for to park it: fold keeps its claims from going stale while you run, shows it as waiting for your go, and your send_message to it resumes it in its session. Add wait_for_tasks or wait_for_ask, or pass them alone, and fold sends you one message when every named task is Done (or archived) and the ask is answered or closed: then resume the worker with send_message. A resume or a new park drops the waits. Refused with task_not_found, task_closed (archived, not Done), message_not_found or ask_not_open. These fields also park a worker that has stopped already.",
+            "Stop a worker that fold runs: its turn is interrupted and its process ends. It keeps its session and its claims, so fold can resume it later. When the worker waits for your go, such as a migration queue you run in order, pass wait_for to park it: fold keeps its claims from going stale while you run, shows it as waiting for your go, and your send_message to it resumes it in its session. Add wait_for_tasks or wait_for_ask, or pass them alone, and fold sends you one message when every named task is Done (or archived) and the ask is answered or closed: then resume the worker with send_message. A resume, a new park or a plain stop drops the waits, and a plain stop (no wait_for, wait_for_tasks or wait_for_ask) of a parked worker also ends its park: the result then has park_ended true. Refused with task_not_found, task_closed (archived, not Done), message_not_found or ask_not_open. These fields also park a worker that has stopped already.",
             schema_for_type::<StopWorkerInput>(),
         ),
         Tool::new(
@@ -541,21 +541,29 @@ pub async fn stop_worker(server: &FoldServer, arguments: &JsonObject) -> Result<
             })
         })
         .transpose()?;
-    let worker = if input.wait_for.is_none() && tasks.is_none() && ask.is_none() {
-        server.agents.stop_worker(&actor, &name).await
-    } else {
-        server
+    if input.wait_for.is_none() && tasks.is_none() && ask.is_none() {
+        let stopped = server
             .agents
-            .park_worker(
-                &actor,
-                &name,
-                input.wait_for.as_deref(),
-                tasks.as_deref(),
-                ask,
-            )
+            .stop_worker(&actor, &name)
             .await
+            .map_err(from_agent)?;
+        let mut result = json!({ "worker": worker_process_json(&stopped.worker) });
+        if stopped.park_ended {
+            result["park_ended"] = json!(true);
+        }
+        return Ok(result);
     }
-    .map_err(from_agent)?;
+    let worker = server
+        .agents
+        .park_worker(
+            &actor,
+            &name,
+            input.wait_for.as_deref(),
+            tasks.as_deref(),
+            ask,
+        )
+        .await
+        .map_err(from_agent)?;
     Ok(json!({ "worker": worker_process_json(&worker) }))
 }
 

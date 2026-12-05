@@ -1,11 +1,14 @@
 #![cfg(test)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
-use fold_core::{HumanName, TaskId, WorkerState};
+use fold_core::{Clock, HumanName, TaskId, WorkerState};
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
-use crate::common::acceptance::{HUMAN, Harness, SLUG, WAIT};
+use crate::common::acceptance::{HUMAN, Harness, SLUG, StoredEvent, WAIT};
 use crate::worker_resume::{MAIN, TASK_WORKER, task_worker_for, until_runs, until_state, worker};
 use crate::workers_support::FakeClaude;
 
@@ -282,4 +285,173 @@ async fn a_park_on_an_unknown_closed_or_empty_wait_is_refused_and_parks_nothing(
     }
     let row = worker(&harness, TASK_WORKER).await;
     assert!(row.park.is_none(), "a refused park leaves nothing");
+}
+
+/// The `worker.stopped` events of the task worker, oldest first.
+async fn stop_events(harness: &Harness) -> Vec<StoredEvent> {
+    harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.stopped" && event.data["agent"] == TASK_WORKER)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plain_stop_ends_a_park_on_a_task_and_its_wait() {
+    let fake = FakeClaude::new("result");
+    let harness = setup(&fake).await;
+    park(&harness, json!({"wait_for_tasks": ["T-2"]})).await;
+    let before = stop_events(&harness).await.len();
+    let stopped = harness
+        .call(LEAD, "stop_worker", json!({"name": TASK_WORKER}))
+        .await;
+    assert_eq!(stopped["park_ended"], true, "{stopped}");
+    assert!(stopped["worker"].get("parked").is_none(), "{stopped}");
+    let row = worker(&harness, TASK_WORKER).await;
+    assert_eq!(
+        row.state,
+        WorkerState::Stopped,
+        "the stop starts no process"
+    );
+    assert_eq!(until_runs(&fake, TASK_WORKER, 1).await.len(), 1);
+    assert!(row.park.is_none(), "the plain stop ends the park");
+    let stops = stop_events(&harness).await;
+    assert_eq!(stops.len(), before + 1, "one event says the park ended");
+    let event = stops.last().unwrap();
+    assert_eq!(event.actor, LEAD);
+    assert_eq!(event.data["park_ended"], true, "{}", event.data);
+    assert_eq!(event.data["exit_code"], Value::Null);
+
+    complete(&harness, "T-2").await;
+    assert_eq!(told_now(&harness).await, 0, "the waits are gone");
+    assert!(notices(&harness).await.is_empty());
+
+    let again = harness
+        .call(LEAD, "stop_worker", json!({"name": TASK_WORKER}))
+        .await;
+    assert!(again.get("park_ended").is_none(), "{again}");
+    assert_eq!(
+        stop_events(&harness).await.len(),
+        before + 1,
+        "the stop of a worker that is not parked appends nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plain_stop_ends_a_park_on_wait_for_only() {
+    let fake = FakeClaude::new("result");
+    let harness = setup(&fake).await;
+    park(&harness, json!({"wait_for": "my go"})).await;
+    let stopped = harness
+        .call(LEAD, "stop_worker", json!({"name": TASK_WORKER}))
+        .await;
+    assert_eq!(stopped["park_ended"], true, "{stopped}");
+    assert!(stopped["worker"].get("parked").is_none(), "{stopped}");
+    assert!(worker(&harness, TASK_WORKER).await.park.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plain_stop_of_a_parked_worker_that_still_stops_ends_its_park_at_the_exit() {
+    let fake = FakeClaude::new("result").stubborn();
+    let harness = setup(&fake).await;
+    let clock = harness.project.clock().clone();
+    let parked = AtomicBool::new(false);
+    let stopped = AtomicBool::new(false);
+    let (_, plain, ()) = tokio::join!(
+        async {
+            let result = harness
+                .call(
+                    LEAD,
+                    "stop_worker",
+                    json!({"name": TASK_WORKER, "wait_for_tasks": ["T-2"]}),
+                )
+                .await;
+            parked.store(true, Ordering::SeqCst);
+            result
+        },
+        async {
+            let row = until_state(&harness, TASK_WORKER, WorkerState::Stopping).await;
+            assert!(row.park.is_some(), "the park is in the stopping row");
+            let result = harness
+                .call(LEAD, "stop_worker", json!({"name": TASK_WORKER}))
+                .await;
+            stopped.store(true, Ordering::SeqCst);
+            result
+        },
+        async {
+            // The stubborn process exits only as the clock moves, so the plain stop finds the row stopping.
+            eventually(WAIT, async || {
+                let row = worker(&harness, TASK_WORKER).await;
+                if row.state == WorkerState::Stopping && row.park.is_none() {
+                    Ok(())
+                } else {
+                    Err(row.state)
+                }
+            })
+            .await;
+            eventually(WAIT, async || {
+                if parked.load(Ordering::SeqCst) && stopped.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    clock.advance(Duration::from_secs(6)).unwrap();
+                    Err(clock.now())
+                }
+            })
+            .await;
+        },
+    );
+    assert_eq!(plain["park_ended"], true, "{plain}");
+    let row = worker(&harness, TASK_WORKER).await;
+    assert_eq!(row.state, WorkerState::Stopped);
+    assert!(row.park.is_none());
+    let stops = stop_events(&harness).await;
+    let exit = stops.last().expect("the exit appends worker.stopped");
+    assert_eq!(
+        exit.actor, "fold",
+        "the exit's event, not a stop of an ended row"
+    );
+    assert_eq!(exit.data["park_ended"], true, "{}", exit.data);
+    assert!(
+        stops[..stops.len() - 1]
+            .iter()
+            .all(|event| event.data.get("park_ended").is_none()),
+        "only the exit after the plain stop says so"
+    );
+
+    complete(&harness, "T-2").await;
+    assert_eq!(told_now(&harness).await, 0);
+    assert!(notices(&harness).await.is_empty());
+}
+
+#[test]
+fn the_stop_worker_fields_name_the_plain_stop_rule() {
+    let tools = fold_daemon::mcp::agents::tools();
+    let stop = tools
+        .iter()
+        .find(|tool| tool.name == "stop_worker")
+        .unwrap();
+    let rule = "plain stop";
+    for field in ["wait_for", "wait_for_tasks", "wait_for_ask"] {
+        let text = stop.input_schema["properties"][field]["description"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains(rule), "{field}: {text}");
+        assert!(
+            !text.contains("Leave it out for a plain stop"),
+            "{field}: {text}"
+        );
+        for other in ["wait_for", "wait_for_tasks", "wait_for_ask"]
+            .into_iter()
+            .filter(|other| other != &field)
+        {
+            assert!(text.contains(other), "{field} names {other}: {text}");
+        }
+    }
+    let description = stop.description.as_deref().unwrap();
+    assert!(
+        description.contains("a plain stop (no wait_for, wait_for_tasks or wait_for_ask) of a parked worker also ends its park"),
+        "{description}"
+    );
+    assert!(description.contains("park_ended"), "{description}");
 }

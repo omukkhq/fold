@@ -253,6 +253,7 @@ impl Supervisor {
         let detached = Arc::new(AtomicBool::new(false));
         let reaped = Arc::new(AtomicBool::new(false));
         let open_turns = Arc::new(AtomicU64::new(0));
+        let park_ended = Arc::new(AtomicBool::new(false));
         let (session, sessions) = watch::channel(None);
         let process = Process {
             id: row.id,
@@ -264,6 +265,7 @@ impl Supervisor {
             session: Arc::new(session),
             stderr: StderrTail::read(stderr),
             open_turns: Arc::clone(&open_turns),
+            park_ended: Arc::clone(&park_ended),
             confined: start.is_some(),
         };
         let start = StartWatch {
@@ -279,6 +281,7 @@ impl Supervisor {
             reaped: Arc::clone(&reaped),
             open_turns,
             account: account.map(|(stamp, _)| stamp),
+            park_ended,
         };
         lock(&self.inner.running).insert(row.agent.clone(), run.clone());
         lock(&self.inner.dormant).remove(&row.agent);
