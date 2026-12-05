@@ -12,6 +12,7 @@ for arg in "$@"; do printf '%s\n' "$arg"; done > "$dir/$$.args"
 env > "$dir/$$.env"
 nice > "$dir/$$.nice"
 pwd > "$dir/$$.cwd"
+printf '%s\n' "$$" >> "$dir/started"
 if [ -n "$FOLD_FAKE_CLAUDE_TOUCH" ]; then : > "$FOLD_FAKE_CLAUDE_TOUCH"; fi
 if [ -n "$FOLD_FAKE_CLAUDE_STUBBORN" ]; then trap '' INT; fi
 if [ -n "$FOLD_FAKE_CLAUDE_WARN" ]; then printf '%s\n' "$FOLD_FAKE_CLAUDE_WARN" >&2; fi
@@ -327,19 +328,14 @@ impl FakeClaude {
             .exists()
     }
 
-    /// Every run so far, in pid order, as far as each has written its files.
+    /// Every run so far, in the order they started, as far as each has written its files. Each run appends its process id to the file `started`, because the ids give no order: after the highest one the system starts again at a low one.
     pub fn runs(&self) -> Vec<Run> {
         let dir = self.dir.path().join("runs");
-        let mut pids: Vec<u32> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|entry| {
-                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-                name.strip_suffix(".cwd")?.parse().ok()
-            })
-            .collect();
-        pids.sort_unstable();
-        pids.into_iter()
-            .map(|pid| {
+        let started = std::fs::read_to_string(dir.join("started")).unwrap_or_default();
+        started
+            .lines()
+            .map(|line| {
+                let pid: u32 = line.parse().unwrap();
                 let read = |ext: &str| {
                     std::fs::read_to_string(dir.join(format!("{pid}.{ext}"))).unwrap_or_default()
                 };
