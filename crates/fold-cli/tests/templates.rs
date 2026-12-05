@@ -2353,6 +2353,20 @@ fn the_templates_describe_the_check_dir_setup_refusal_and_the_unreadable_clean_r
     assert!(REFERENCE.contains("it also prints `unreadable`:"));
 }
 
+/// No reviewer takes an integration conflict of a task of `main`, so each file that says who fixes such a conflict gives the main agent's own steps.
+#[test]
+fn the_templates_give_the_main_agents_steps_for_a_conflict_of_a_task_of_main() {
+    let steps = "For a task of `main`, fold tells the main agent instead: it fixes its own proposal with `sync_workspace`, `record_changes` and `update_proposal`, or sends another author's proposal back with `submit_review` and `request_changes`.";
+    for text in [
+        role_skill(Role::TaskWorker),
+        skill_text(ON_DEMAND_FILES[0]),
+        skill_text(ON_DEMAND_FILES[3]),
+        skill_text(ON_DEMAND_FILES[6]),
+    ] {
+        assert!(text.contains(steps), "{steps}");
+    }
+}
+
 /// A queued batch integration answers before fold knows how it goes, so the reference gives the refused members and fold's messages, and the integration file says what the caller does with them.
 #[test]
 fn the_templates_describe_the_refused_members_of_a_batch_integration() {
