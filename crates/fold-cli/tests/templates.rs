@@ -1391,16 +1391,21 @@ fn the_templates_describe_the_notify_input_of_watch_tasks() {
     ));
 }
 
-/// fold writes a task id for each `#<key>` of its own plan or draft, so a planner who is not told replaces the keys by hand. A mention in the text of a heading is replaced too, so the limits name none.
+/// fold writes a task id for each `#<key>` of its own plan or draft, so a planner who is not told replaces the keys by hand. A mention in the text of a heading is replaced too, so the limits name none. A key in the form of a task id is refused, so the plan rule and the card rule state it in the same words.
 #[test]
 fn the_templates_say_that_fold_writes_task_ids_for_plan_and_card_keys() {
     let limits = "(not in inline or fenced code, a path or a URL), so no `update_task` follows";
+    let key_rule = "1 to 32 ASCII letters, digits, `-` or `_`, never in the form of a task id";
     let plan = format!(
         "Name another task of the same plan as `#<key>` in a description or checklist step: fold writes its task id at publish {limits}"
     );
     for role in [Role::Main, Role::AreaLead] {
         let skill = role_skill(role);
         assert_eq!(skill.matches(&plan).count(), 1, "{role}");
+        assert!(
+            skill.contains(&format!("a unique `key` of {key_rule};")),
+            "{role}"
+        );
         assert!(
             skill.contains(
                 "Write dependencies as edges (`needs` or `add_dependency`), never only as text."
@@ -1413,6 +1418,9 @@ fn the_templates_say_that_fold_writes_task_ids_for_plan_and_card_keys() {
         "Write dependencies as edges, never only as text in a description.".to_owned(),
         format!(
             "A card's description may name another card as `#<key>`: fold writes its task id at approval {limits}"
+        ),
+        format!(
+            "A card's `key` is {key_rule}, because the approval rewrites `#<key>` mentions into the new task ids."
         ),
     ] {
         assert!(drafting.contains(&rule), "{rule}");
