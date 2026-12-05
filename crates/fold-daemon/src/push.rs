@@ -1677,6 +1677,12 @@ async fn loaded(store: &Store, event: &Event) -> Result<(PushContext, Option<Str
         }
         return Ok((ctx, None));
     }
+    // Only the release of a review claim can leave work to a review lead.
+    if kind == types::CLAIM_RELEASED
+        && event.data.get("kind").and_then(serde_json::Value::as_str) != Some("review")
+    {
+        return Ok((ctx, None));
+    }
     if kind == fold_core::events::types::TASK_REPORTED {
         if let Some(task) = event.task {
             route(store, task, None, &mut ctx).await?;
@@ -1753,12 +1759,21 @@ async fn loaded(store: &Store, event: &Event) -> Result<(PushContext, Option<Str
             fold_core::events::types::PROPOSAL_OPENED,
             fold_core::events::types::PROPOSAL_VERSION_ADDED,
             fold_core::events::types::PROPOSAL_REVIEW_AGAIN_REQUESTED,
+            fold_core::events::types::CLAIM_RELEASED,
         ]
         .contains(&kind)
         {
             ctx.planned = reviews::plans::live_plan_of_proposal(store.read(), proposal)
                 .await?
                 .is_some();
+        }
+        // A released review claim leaves the proposal to the review lead only while its newest version has no verdict. The rule reads the main agents because a release by the main agent leaves nothing to a lead: it acts itself.
+        if kind == fold_core::events::types::CLAIM_RELEASED
+            && !ctx.retired
+            && row.latest_verdict.is_none()
+        {
+            ctx.unreviewed = vec![proposal];
+            ctx.main_agents = main_agents(store).await?;
         }
         let unclaimed_version =
             kind == fold_core::events::types::PROPOSAL_VERSION_ADDED && ctx.review_claim.is_none();

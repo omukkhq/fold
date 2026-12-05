@@ -55,11 +55,11 @@ pub struct PushContext {
     pub starter: Option<AgentName>,
     /// The event's proposal belongs to a task of the area Main, which no review agent reviews.
     pub main_task: bool,
-    /// For `worker.stopped` and `worker.failed` of a reviewer, the open proposals whose review claim it still holds, whose newest version has no verdict and for which fold owes it no resume; empty while the project is paused, because the resume of the pause runs the reviewer again.
+    /// For `worker.stopped` and `worker.failed` of a reviewer, the open proposals whose review claim it still holds, whose newest version has no verdict and for which fold owes it no resume; empty while the project is paused, because the resume of the pause runs the reviewer again. For `claim.released` of a review claim, the event's proposal when it is open and its newest version has no verdict.
     pub unreviewed: Vec<ProposalId>,
     /// For `worker.stopped` and `worker.failed` of a reviewer, the open review batches it holds that still have a member, which no reviewer sends now; empty while the project is paused, as `unreviewed` is.
     pub held_batches: Vec<ReviewBatchId>,
-    /// For `proposal.opened`, `proposal.version_added` and `proposal.review_again_requested`, the event's proposal waits in a review plan, whose own notices tell the review lead when to start its reviewer.
+    /// For `proposal.opened`, `proposal.version_added`, `proposal.review_again_requested` and `claim.released`, the event's proposal waits in a review plan, whose own notices tell the review lead when to start its reviewer.
     pub planned: bool,
     /// For `proposal.opened`, and for `proposal.version_added` without a review claim, of a proposal that waits in no review plan: the related open proposals that can be reviewed with it and the related tasks that a plan for it can wait for, strongest link first; empty once the proposal has a verdict.
     pub plan_candidates: Vec<PlanCandidate>,
@@ -138,6 +138,7 @@ pub fn is_pushed(event: &Event) -> bool {
         types::REQUEST_CLOSED,
         types::MESSAGE_ASK_CLOSED,
         types::TASK_COMPLETED,
+        types::CLAIM_RELEASED,
     ]
     .contains(&event.event_type)
 }
@@ -1167,7 +1168,7 @@ fn approved_text(request: RequestId, tasks: &[TaskId]) -> String {
     }
 }
 
-/// A proposal that needs a review reaches the review lead, which gives the review to a reviewer with `start_worker`, and the holder of its review claim, which checks out the version to review. A new version, or one a human sent for review again, reaches the review lead only while nobody holds the claim and the proposal waits in no review plan: fold resumes a holder that has ended for that version, and the plan's start gives the proposal to a reviewer. A review lead that holds the claim cannot check the version out, so it is told to release the claim and give the review to a reviewer. No review lead hears of a proposal of a task of Main or of its own proposal.
+/// A proposal that needs a review reaches the review lead, which gives the review to a reviewer with `start_worker`, and the holder of its review claim, which checks out the version to review. A new version, or one a human sent for review again, reaches the review lead only while nobody holds the claim and the proposal waits in no review plan: fold resumes a holder that has ended for that version, and the plan's start gives the proposal to a reviewer. A review lead that holds the claim cannot check the version out, so it is told to release the claim and give the review to a reviewer. A review claim released with no verdict on the current version of an open proposal that nobody claimed again and that waits in no plan reaches the review lead as an opened proposal does, unless the main agent released it. No review lead hears of a proposal of a task of Main or of its own proposal.
 fn review_rules(
     event: &Event,
     ctx: &PushContext,
@@ -1202,6 +1203,30 @@ fn review_rules(
         let version = event.data.get("version")?.as_u64()?;
         let text = format!("a human sent {proposal} version {version} for review again");
         (text, ctx.review_claim.is_none() && !ctx.planned)
+    } else if kind == types::CLAIM_RELEASED {
+        let review = event.data.get("kind").and_then(serde_json::Value::as_str) == Some("review");
+        let by_main = event
+            .actor
+            .agent()
+            .is_some_and(|agent| ctx.main_agents.iter().any(|main| main.as_str() == agent));
+        if !review
+            || by_main
+            || ctx.retired
+            || ctx.review_claim.is_some()
+            || ctx.planned
+            || !ctx.unreviewed.contains(&proposal)
+        {
+            return None;
+        }
+        let text = match event.task {
+            Some(task) => format!(
+                "{proposal} for {task} has no reviewer: its review claim was released with no verdict"
+            ),
+            None => {
+                format!("{proposal} has no reviewer: its review claim was released with no verdict")
+            }
+        };
+        (text, true)
     } else {
         return None;
     };
@@ -2727,6 +2752,112 @@ mod tests {
         let notices = notice_for(&event(types::PROPOSAL_OPENED, "frontend"), &ctx);
         let agents: Vec<&str> = notices.iter().map(|n| n.agent.as_str()).collect();
         assert_eq!(agents, ["lead", "docs"]);
+    }
+
+    /// A `claim.released` of the review claim of `P-3` by `actor`, with the context of an open proposal that nobody holds and whose newest version has no verdict.
+    fn released(actor: &str) -> (Event, PushContext) {
+        let event = with_data(
+            event(types::CLAIM_RELEASED, actor),
+            json!({"kind": "review", "proposal": "P-3", "worker": actor, "reason": "released"}),
+        );
+        let ctx = PushContext {
+            review_claim: None,
+            unreviewed: vec![ProposalId::from_number(3).unwrap()],
+            ..ctx()
+        };
+        (event, ctx)
+    }
+
+    const RELEASED: &str = "fold: P-3 for T-12 has no reviewer: its review claim was released with no verdict. Call start_worker.";
+
+    #[test]
+    fn a_review_claim_released_with_no_verdict_reaches_the_review_leads_but_the_authors_agent() {
+        let (event, ctx) = released("backend/reviewer");
+        assert!(is_pushed(&event));
+        assert_eq!(
+            sent(&notice_for(&event, &ctx)),
+            vec![
+                row("lead", RELEASED, "start_worker"),
+                row("review", RELEASED, "start_worker"),
+            ]
+        );
+        let untasked = Event {
+            task: None,
+            ..event
+        };
+        assert_eq!(
+            sent(&notice_for(&untasked, &ctx))[0].1,
+            "fold: P-3 has no reviewer: its review claim was released with no verdict. Call start_worker."
+        );
+    }
+
+    #[test]
+    fn a_review_leads_own_release_reaches_only_the_other_review_leads() {
+        let (event, ctx) = released("review/lead");
+        assert_eq!(
+            sent(&notice_for(&event, &ctx)),
+            vec![row("lead", RELEASED, "start_worker")]
+        );
+    }
+
+    #[test]
+    fn a_released_review_claim_that_leaves_nothing_to_the_review_lead_sends_nothing() {
+        let (event, open) = released("backend/reviewer");
+        let main: BTreeSet<AgentName> = [name("backend")].into_iter().collect();
+        for ctx in [
+            PushContext {
+                retired: true,
+                ..open.clone()
+            },
+            PushContext {
+                review_claim: Some(name("docs")),
+                ..open.clone()
+            },
+            PushContext {
+                unreviewed: Vec::new(),
+                ..open.clone()
+            },
+            PushContext {
+                planned: true,
+                ..open.clone()
+            },
+            PushContext {
+                main_task: true,
+                ..open.clone()
+            },
+            PushContext {
+                main_agents: main,
+                ..open.clone()
+            },
+        ] {
+            assert_eq!(sent(&notice_for(&event, &ctx)), Vec::new(), "{ctx:?}");
+        }
+    }
+
+    #[test]
+    fn a_released_implementation_claim_sends_nothing() {
+        let event = with_data(
+            Event {
+                proposal: None,
+                ..event(types::CLAIM_RELEASED, "backend/worker")
+            },
+            json!({"kind": "implementation", "worker": "backend/worker", "reason": "released"}),
+        );
+        let ctx = PushContext {
+            review_claim: None,
+            implementation_claim: None,
+            unreviewed: vec![ProposalId::from_number(3).unwrap()],
+            main_agents: [name("main")].into_iter().collect(),
+            area_leads: [name("web")].into_iter().collect(),
+            ..ctx()
+        };
+        assert!(is_pushed(&event));
+        assert_eq!(sent(&notice_for(&event, &ctx)), Vec::new());
+        let with_proposal = Event {
+            proposal: Some(ProposalId::from_number(3).unwrap()),
+            ..event
+        };
+        assert_eq!(sent(&notice_for(&with_proposal, &ctx)), Vec::new());
     }
 
     #[test]

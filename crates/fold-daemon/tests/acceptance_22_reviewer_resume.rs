@@ -433,3 +433,39 @@ async fn acceptance_22_a_reviewer_that_cannot_start_in_a_new_session_leaves_its_
     );
     assert_eq!(fake.runs_of(REVIEWER).len(), 2, "no new session");
 }
+
+/// Acceptance 22: a reviewer that releases its review claim with no verdict leaves the proposal to nobody, so the running review lead gets a turn that names it, as for an opened proposal.
+#[tokio::test]
+async fn acceptance_22_a_reviewer_that_releases_its_claim_with_no_verdict_leaves_the_proposal_to_the_review_lead()
+ {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.lead_area("backend").await;
+    harness.make_main(MAIN).await;
+    let task = harness
+        .create_task("backend", "Add the login endpoint")
+        .await;
+    let work = harness.start_work("backend", &task).await;
+    work.write(&[("login.txt", "POST /login\n")]);
+    harness
+        .propose("backend", &work, "Add the login endpoint")
+        .await;
+    start_the_reviewer(&mut harness).await;
+
+    let released = harness
+        .call(
+            REVIEWER,
+            "release_review",
+            json!({"id": "P-1", "reason": "out of my depth"}),
+        )
+        .await;
+    assert_eq!(released["released"], true, "{released}");
+
+    until_lead_hears(
+        &fake,
+        &format!(
+            "P-1 for {task} has no reviewer: its review claim was released with no verdict. Call start_worker."
+        ),
+    )
+    .await;
+}
