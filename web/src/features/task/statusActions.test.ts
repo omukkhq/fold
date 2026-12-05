@@ -1,101 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/errors";
-import type { TaskClaim, TaskEdge, TaskReport } from "@/api/tasks";
-import { taskView } from "@/test/payloads";
 import { BACK_TO_TODO, canReopen, canSendBack, REOPEN } from "./statusActions";
-
-const claim: TaskClaim = {
-  kind: "implementation",
-  holder: "web-worker",
-  claimed_at: 1_000,
-  renewed_at: 2_000,
-  stale: false,
-};
-
-const report: TaskReport = {
-  by: "design-worker",
-  note: "Drew the screens.",
-  at: 2_000,
-  resolution: null,
-  resolved_by: null,
-  resolved_at: null,
-  send_back_note: null,
-};
-
-const edge = (over: Partial<TaskEdge>): TaskEdge => ({
-  task: "T-9",
-  title: "Parent",
-  status: "done",
-  direction: "needed_by",
-  origin: "checklist",
-  ...over,
-});
 
 const refusal = (code: string, details: Record<string, unknown> = {}) =>
   new ApiError(code, "the message must not matter", details);
 
-describe("canSendBack", () => {
-  const claimed = taskView("T-2", {
-    status: "in_progress",
-    claims: [claim],
-  });
-
-  it("is true for claimed work, in review and with a stale lease too", () => {
-    expect(canSendBack(claimed)).toBe(true);
-    expect(canSendBack({ ...claimed, status: "review" })).toBe(true);
-    expect(
-      canSendBack({ ...claimed, claims: [{ ...claim, stale: true }] }),
-    ).toBe(true);
-  });
-
-  it("is false without a claim, for a Done and for an archived task", () => {
-    expect(canSendBack({ ...claimed, claims: [] })).toBe(false);
-    expect(canSendBack({ ...claimed, status: "done" })).toBe(false);
-    expect(canSendBack({ ...claimed, archived_at: 3_000 })).toBe(false);
-  });
-
-  it("is false while a report waits for a lead check, and true once it was sent back", () => {
-    const reported = {
-      ...claimed,
-      kind: "no_proposal" as const,
-      reports: [report],
-    };
-    expect(canSendBack(reported)).toBe(false);
-    expect(
-      canSendBack({
-        ...reported,
-        reports: [{ ...report, resolution: "sent_back" }],
-      }),
-    ).toBe(true);
-  });
-});
-
-describe("canReopen", () => {
-  const done = taskView("T-3", { kind: "human", status: "done" });
-
-  it("is true for a Done human task", () => {
-    expect(canReopen(done)).toBe(true);
-  });
-
-  it("is false for an open, an archived and an agent's task", () => {
-    expect(canReopen({ ...done, status: "todo" })).toBe(false);
-    expect(canReopen({ ...done, archived_at: 3_000 })).toBe(false);
-    expect(canReopen({ ...done, kind: "proposal" })).toBe(false);
-    expect(canReopen({ ...done, kind: "no_proposal" })).toBe(false);
-  });
-
-  it("is false only for a linked checklist item of a Done task", () => {
-    expect(canReopen({ ...done, dependencies: [edge({})] })).toBe(false);
-    expect(
-      canReopen({
-        ...done,
-        dependencies: [
-          edge({ status: "in_progress" }),
-          edge({ origin: "direct" }),
-          edge({ direction: "needs" }),
-        ],
-      }),
-    ).toBe(true);
+describe("canSendBack and canReopen", () => {
+  it("say what the task view says", () => {
+    expect(canSendBack({ can_send_back: true })).toBe(true);
+    expect(canSendBack({ can_send_back: false })).toBe(false);
+    expect(canReopen({ can_reopen: true })).toBe(true);
+    expect(canReopen({ can_reopen: false })).toBe(false);
   });
 });
 

@@ -2,38 +2,15 @@ import { ApiError, apiErrorCode, apiErrorReason } from "@/api/errors";
 import { backToTodo, reopenTask, type TaskDetail } from "@/api/tasks";
 import { failureText } from "@/format/failure";
 import { describeError } from "./errors";
-import { leadCheck } from "./leadCheck";
 
-/** Whether the daemon accepts Back to To-do: a worker holds the claim, the task is neither Done nor archived, and no report waits for a lead check. */
-export function canSendBack(
-  task: Pick<
-    TaskDetail,
-    "claims" | "status" | "archived_at" | "kind" | "reports"
-  >,
-): boolean {
-  return (
-    task.claims.length > 0 &&
-    task.status !== "done" &&
-    task.archived_at === null &&
-    leadCheck(task)?.state !== "waiting"
-  );
+/** The daemon decides who may send the task back; the web repeats no part of that rule. */
+export function canSendBack(task: Pick<TaskDetail, "can_send_back">): boolean {
+  return task.can_send_back;
 }
 
-/** Whether the daemon accepts Reopen: a Done human task that is not archived and is not a linked checklist item of a Done task. */
-export function canReopen(
-  task: Pick<TaskDetail, "kind" | "status" | "archived_at" | "dependencies">,
-): boolean {
-  return (
-    task.kind === "human" &&
-    task.status === "done" &&
-    task.archived_at === null &&
-    !task.dependencies.some(
-      (edge) =>
-        edge.direction === "needed_by" &&
-        edge.origin === "checklist" &&
-        edge.status === "done",
-    )
-  );
+/** The daemon decides who may reopen the task; the web repeats no part of that rule. */
+export function canReopen(task: Pick<TaskDetail, "can_reopen">): boolean {
+  return task.can_reopen;
 }
 
 /** One of the two writes that take a task's status back, with the words of its confirm dialog. */

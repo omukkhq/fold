@@ -37,6 +37,7 @@ const WAIT = { timeout: 4_000 };
 
 const claimed = taskView("T-2", {
   status: "in_progress",
+  can_send_back: true,
   claims: [
     {
       kind: "implementation",
@@ -47,7 +48,11 @@ const claimed = taskView("T-2", {
     },
   ],
 });
-const doneHuman = taskView("T-2", { kind: "human", status: "done" });
+const doneHuman = taskView("T-2", {
+  kind: "human",
+  status: "done",
+  can_reopen: true,
+});
 
 /** What the fake daemon answers for the task read. */
 let current: TaskDetail;
@@ -170,9 +175,9 @@ describe("Back to To-do", () => {
     await confirmClosed(BACK);
   });
 
-  it("shows no button for a task nobody holds", async () => {
-    await mount(taskView("T-2"));
-    await screen.findByRole("region", { name: "Links" });
+  it("shows no button while the task view says it cannot be sent back", async () => {
+    await mount({ ...claimed, can_send_back: false });
+    expect(screen.getByRole("region", { name: "Responsible" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Back to To-do" })).toBeNull();
   });
 });
@@ -180,7 +185,12 @@ describe("Back to To-do", () => {
 describe("Reopen", () => {
   it("sits in the Human task panel, asks first, stays pending and shows the task read again", async () => {
     daemon.on(`POST ${T}/reopen`, () => {
-      current = { ...doneHuman, status: "todo", can_mark_done: true };
+      current = {
+        ...doneHuman,
+        status: "todo",
+        can_mark_done: true,
+        can_reopen: false,
+      };
       return ok(current);
     });
     await mount(doneHuman);
@@ -221,9 +231,9 @@ describe("Reopen", () => {
     expect(within(again).queryByRole("alert")).toBeNull();
   });
 
-  it("shows no button on an agent's Done task", async () => {
-    await mount(taskView("T-2", { status: "done" }));
-    await screen.findByRole("region", { name: "Links" });
+  it("shows no button while the task view says it cannot be reopened", async () => {
+    await mount({ ...doneHuman, can_reopen: false });
+    expect(screen.getByRole("region", { name: "Human task" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
   });
 });
