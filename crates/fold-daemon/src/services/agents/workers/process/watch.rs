@@ -609,15 +609,16 @@ pub(super) async fn watch_done(
         {
             tokio::spawn(supervisor.clone().resume_sent_back(task));
         }
-        // A version that waits for a reviewer that has ended resumes that reviewer, which still holds the review claim; a reviewer's own fix version that fold applied after its turn ended is one.
+        // A version that waits for a reviewer that has ended resumes that reviewer, which still holds the review claim; a reviewer's own fix version that fold applied after its turn ended is one, and so is a human's edit.
         if (event.event_type == types::PROPOSAL_VERSION_ADDED
+            || event.event_type == types::PROPOSAL_HUMAN_EDITED
             || event.event_type == types::PROPOSAL_REVIEW_AGAIN_REQUESTED
             || event.event_type == types::PROPOSAL_REVIEWER_FIXED)
             && let Some(proposal) = event.proposal
         {
             tokio::spawn(supervisor.clone().resume_owed_reviewers(Some(proposal)));
         }
-        // fold's message of a fix it dropped for a refusal starts no worker, so the reviewer that waits stopped hears of it here; a drop for a new version resumes the reviewer through its owed review above.
+        // fold's message of a fix it dropped for a refusal starts no worker, so the reviewer that waits stopped hears of it here; a drop for a new version, of the author or of a human's edit, resumes the reviewer through its owed review above.
         if event.event_type == types::PROPOSAL_REVIEW_FIX_DROPPED
             && let (Some(proposal), Some(checkout)) = (event.proposal, event.workspace)
             && let Some(version) = event

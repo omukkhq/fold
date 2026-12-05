@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use axum::http::{Method, StatusCode};
 use fold_core::reviews::ProposalIntent;
 use fold_core::roles::Role;
 use fold_core::{Actor, AgentName, FoldError, ProposalId, WorkerState, codes};
@@ -13,7 +14,7 @@ use fold_store::workspaces;
 use fold_store::{StoreError, agents};
 use serde_json::{Value, json};
 
-use crate::common::acceptance::{HUMAN, Harness, StoredEvent, WAIT, Work};
+use crate::common::acceptance::{HUMAN, Harness, SLUG, StoredEvent, WAIT, Work};
 use crate::common::intents::{covering_with, whole_change};
 use crate::common::roles::{give_review_claim, give_role};
 use crate::proposal_tools_support::{Fixture, t};
@@ -489,13 +490,7 @@ async fn a_self_parked_reviewer_with_a_pending_fix(
         .await;
     until_state(&harness, REVIEWER, WorkerState::Idle).await;
     harness.connect(REVIEWER).await;
-    fold_daemon::services::projects::ensure_human(
-        harness.project.registry(),
-        harness.project.clock(),
-        &fold_core::HumanName::parse(HUMAN).unwrap(),
-    )
-    .await
-    .unwrap();
+    know_the_human(&harness).await;
     harness
         .send_with(
             REVIEWER,
@@ -513,6 +508,17 @@ async fn a_self_parked_reviewer_with_a_pending_fix(
     assert_eq!(parked.park.as_ref().expect("parked").by.as_str(), REVIEWER);
     pend_the_reviewers_fix(&harness).await;
     (harness, work, parked)
+}
+
+/// `HUMAN` becomes a known human, as their first use of the web interface makes them.
+async fn know_the_human(harness: &Harness) {
+    fold_daemon::services::projects::ensure_human(
+        harness.project.registry(),
+        harness.project.clock(),
+        &fold_core::HumanName::parse(HUMAN).unwrap(),
+    )
+    .await
+    .unwrap();
 }
 
 /// The author's row goes idle and a message gives the running author a turn, whose end applies or drops the waiting fix.
@@ -640,6 +646,74 @@ async fn a_fix_dropped_for_a_new_version_resumes_a_reviewer_that_parked_itself()
         ),
         1,
         "{told:?}"
+    );
+}
+
+/// The human `HUMAN` reviews `T-1` and edits `page.html` of `P-1` v1 over HTTP while the reviewer's fix of v1 waits. The author's row goes idle without a turn end, so the fix still waits when the edit, v2, drops it.
+async fn edit_as_the_human(harness: &Harness) {
+    know_the_human(harness).await;
+    harness
+        .call(
+            MAIN,
+            "require_human_review",
+            json!({"task": "T-1", "reviewer": HUMAN, "reason": "the page is public"}),
+        )
+        .await;
+    set_author_row(harness, WorkerState::Idle).await;
+    let (code, made) = harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/proposals/P-1/edits"),
+            Some(&json!({"version": 1, "path": "page.html", "content": "<h1>page by a human</h1>\n"})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(code, StatusCode::CREATED, "{made}");
+    assert_eq!(made["version"], 2);
+    let dropped = until_event(harness, "proposal.review_fix_dropped").await;
+    assert_eq!(dropped.data["reason"], "new_version");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fix_dropped_for_a_human_edit_resumes_the_stopped_reviewer() {
+    let fake = FakeClaude::new("result");
+    let (harness, _work, stopped) = a_stopped_reviewer_with_a_pending_fix(&fake).await;
+    assert_eq!(fake.runs_of(REVIEWER).len(), 1);
+    edit_as_the_human(&harness).await;
+    let turn = the_resumed_reviewer(&fake, &stopped).await;
+    assert!(turn.contains("P-1 v2"), "{turn}");
+    let told = harness.fold_messages(REVIEWER).await;
+    assert_eq!(with_text(&told, DROPPED), 1, "{told:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fix_dropped_for_a_human_edit_leaves_a_reviewer_its_lead_parked_until_the_go() {
+    let fake = FakeClaude::new("result");
+    let (mut harness, _work, stopped) = a_stopped_reviewer_with_a_pending_fix(&fake).await;
+    let parked = harness
+        .call(
+            "review-lead",
+            "stop_worker",
+            json!({"name": REVIEWER, "wait_for": "my go after the human's answer"}),
+        )
+        .await;
+    assert_eq!(parked["worker"]["parked"]["by"], "review-lead", "{parked}");
+    edit_as_the_human(&harness).await;
+    // A daemon start serves every owed resume before it returns.
+    harness.restart().await;
+    harness.connect("review-lead").await;
+    let row = worker(&harness, REVIEWER).await;
+    assert_eq!(row.state, WorkerState::Stopped, "no new turn while parked");
+    assert!(row.park.is_some(), "the park stays");
+    assert_eq!(fake.runs_of(REVIEWER).len(), 1, "the edit resumes nobody");
+
+    harness
+        .send("review-lead", &[REVIEWER], "Go: the human answered")
+        .await;
+    let turn = the_resumed_reviewer(&fake, &stopped).await;
+    assert!(
+        turn.contains("P-1 v2"),
+        "the go names the edit version: {turn}"
     );
 }
 
