@@ -15,8 +15,8 @@ use super::service;
 use crate::daemon::AppState;
 pub use crate::live::CheckPurpose;
 use crate::services::reviews::checks::{
-    CancelTarget, CheckRunView, CleanedCheckDir, FLAKY_DAYS_DEFAULT, LogLines, LogQuery,
-    RunningOutput, VersionRun,
+    CancelCause, CancelTarget, CheckRunView, CleanedCheckDir, FLAKY_DAYS_DEFAULT, LogLines,
+    LogQuery, RunningOutput, VersionRun,
 };
 use fold_store::reviews::checks::FlakyCheck as FlakyCheckRow;
 
@@ -106,7 +106,7 @@ pub enum CheckRunReason {
     Killed,
     /// A command waited longer than `[runs] build_slot_wait` for a slot of the machine's build gate; no later command of the run started, and the code was not at fault.
     NoBuildSlot,
-    /// A worker, a lead, the main agent or a human cancelled the run; `checks.finished` names who.
+    /// A worker, a lead, the main agent or a human cancelled the run, on purpose or by a stop of its worker or a pause of the project; `cancelled_by` names who and `cancel_cause` the stop or the pause.
     Cancelled,
 }
 
@@ -212,12 +212,48 @@ pub struct CheckRun {
     /// The public name of the actor that cancelled the run, such as `human:ana` or `daemon-lead`, for a run that ended with reason `cancelled`; null otherwise.
     #[schema(example = "human:ana")]
     pub cancelled_by: Option<String>,
+    /// Why fold cancelled the run when `cancelled_by` did not cancel the run itself: the stop of a worker or the pause of the project. Null for a run that `cancelled_by` cancelled on purpose and for a run that was not cancelled.
+    pub cancel_cause: Option<CheckRunCancelCause>,
     /// The command that runs now with the end of its output so far, for a running run whose command runs. Absent otherwise. The live `checks.output` event tells when its output grew.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub running: Option<RunningCheck>,
     /// The lines of one command's log that the `check`, `from`, `to` and `pattern` parameters select. Absent without `check`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_lines: Option<CheckLogLines>,
+}
+
+/// Why fold cancelled a run, next to the actor in `cancelled_by`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CheckRunCancelCause {
+    pub kind: CheckRunCancelKind,
+    /// The worker whose stop cancelled the run, for `worker_stop`; null for `project_pause`.
+    #[schema(required = true, example = "core-worker-42")]
+    pub worker: Option<String>,
+}
+
+/// What cancelled a run for the actor in `cancelled_by`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckRunCancelKind {
+    /// `cancelled_by` stopped or parked the worker, or sent its task back, and the run lost its reader.
+    WorkerStop,
+    /// `cancelled_by` paused the project.
+    ProjectPause,
+}
+
+impl From<CancelCause> for CheckRunCancelCause {
+    fn from(cause: CancelCause) -> Self {
+        match cause {
+            CancelCause::WorkerStop(agent) => Self {
+                kind: CheckRunCancelKind::WorkerStop,
+                worker: Some(agent.to_string()),
+            },
+            CancelCause::ProjectPause => Self {
+                kind: CheckRunCancelKind::ProjectPause,
+                worker: None,
+            },
+        }
+    }
 }
 
 /// The command that runs now in a running run.
@@ -316,6 +352,7 @@ impl From<CheckRunView> for CheckRun {
                 .waiting_for_build_slot
                 .map(|since| since.as_millis()),
             cancelled_by: view.cancelled_by,
+            cancel_cause: view.cancel_cause.map(CheckRunCancelCause::from),
             running: view.running.map(RunningCheck::from),
             log_lines: None,
             results: view

@@ -38,7 +38,7 @@ pub mod memory;
 mod runner;
 mod setup;
 
-pub use cancel::CancelTarget;
+pub use cancel::{CancelCause, CancelTarget};
 pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS, UnreadablePath};
 pub(crate) use integration::{
     CHECK_DIR_SETUP, Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
@@ -88,6 +88,8 @@ pub struct CheckRunView {
     pub waiting_for_build_slot: Option<Timestamp>,
     /// The public name of the actor that cancelled the run, from its `checks.finished` event; `None` unless the run ended as `cancelled`.
     pub cancelled_by: Option<String>,
+    /// Why fold cancelled the run when `cancelled_by` did not cancel the run itself, from the same event: the stop of a worker or the pause of the project.
+    pub cancel_cause: Option<CancelCause>,
     /// The command that runs now and the end of its output so far; `None` unless the run is running and one of its commands runs.
     pub running: Option<RunningOutput>,
 }
@@ -619,13 +621,19 @@ impl ReviewService {
         &self,
         run: &CheckRunRow,
         by: &EventActor,
+        cause: Option<&CancelCause>,
     ) -> Result<(), ReviewError> {
-        let extra = json!({ "by": by.as_str() });
+        let mut extra = json!({ "by": by.as_str() });
+        if let (Some(extra), Some(cause)) = (extra.as_object_mut(), cause)
+            && let Some(keys) = cause.event_data().as_object()
+        {
+            extra.extend(keys.clone());
+        }
         self.end_cut_run(
             run,
             RunReason::Cancelled,
             &extra,
-            &cancelled_message(run, by),
+            &cancelled_message(run, by, cause),
         )
         .await
     }
@@ -636,7 +644,9 @@ impl ReviewService {
         run: &CheckRunRow,
         request: CancelRequest,
     ) -> Result<(), ReviewError> {
-        let ended = self.end_cancelled_run(run, &request.by).await;
+        let ended = self
+            .end_cancelled_run(run, &request.by, request.cause.as_ref())
+            .await;
         let _ = request.ended.send(());
         ended
     }
@@ -862,7 +872,7 @@ async fn view_of(
 ) -> Result<CheckRunView, ReviewError> {
     let results = checks::list_results(&mut *conn, run.id, logs).await?;
     let flaky = checks::flaky_positions(&mut *conn, run.id).await?;
-    let cancelled_by = cancelled_by(&mut *conn, &run).await?;
+    let (cancelled_by, cancel_cause) = cancelled_by(&mut *conn, &run).await?;
     let running = (run.state == RunState::Running)
         .then(|| runner.running_output(run.id))
         .flatten();
@@ -876,16 +886,17 @@ async fn view_of(
         results,
         flaky,
         cancelled_by,
+        cancel_cause,
     })
 }
 
-/// The `by` of the `checks.finished` event of `run` when it ended as `cancelled`, read in pages of the task's `checks.finished` events, as the cancel stores no column for it.
+/// The `by` and the [`CancelCause`] of the `checks.finished` event of `run` when it ended as `cancelled`, read in pages of the task's `checks.finished` events, as the cancel stores no column for them.
 async fn cancelled_by(
     conn: &mut SqliteConnection,
     run: &CheckRunRow,
-) -> Result<Option<String>, ReviewError> {
+) -> Result<(Option<String>, Option<CancelCause>), ReviewError> {
     if run.reason != Some(RunReason::Cancelled) {
-        return Ok(None);
+        return Ok((None, None));
     }
     let filter = EventFilter {
         types: vec![types::CHECKS_FINISHED],
@@ -900,15 +911,16 @@ async fn cancelled_by(
             .iter()
             .find(|event| event.data.get("run").and_then(serde_json::Value::as_str) == Some(&id));
         if let Some(event) = finished {
-            return Ok(event
+            let by = event
                 .data
                 .get("by")
                 .and_then(serde_json::Value::as_str)
-                .map(str::to_owned));
+                .map(str::to_owned);
+            return Ok((by, CancelCause::from_event_data(&event.data)));
         }
         match page.last() {
             Some(last) if page.len() == events::MAX_PAGE => after = last.seq,
-            _ => return Ok(None),
+            _ => return Ok((None, None)),
         }
     }
 }
@@ -1307,12 +1319,12 @@ fn no_slot_names(results: &[CommandResult]) -> Vec<&str> {
 }
 
 /// The result message of a run that `by` cancelled before its commands ended.
-fn cancelled_message(run: &CheckRunRow, by: &EventActor) -> String {
+fn cancelled_message(run: &CheckRunRow, by: &EventActor, cause: Option<&CancelCause>) -> String {
+    let who = cause.map_or_else(|| by.as_str().to_owned(), |cause| cause.describe(by));
     let mut text = format!(
-        "The checks of {} ({}) were cancelled by {}: fold stopped the running command and started no later check.",
+        "The checks of {} ({}) were cancelled by {who}: fold stopped the running command and started no later check.",
         run.subject(),
         run.id,
-        by.as_str()
     );
     if let Some(gate) = gate_sentence(run) {
         text.push(' ');
@@ -1624,9 +1636,9 @@ mod tests {
     #[test]
     fn a_cancel_message_names_who_cancelled_and_how_to_ask_again() {
         let by = EventActor::human(&fold_core::HumanName::parse("ana").unwrap());
-        let text = cancelled_message(&run(), &by);
+        let text = cancelled_message(&run(), &by, None);
         assert!(
-            text.starts_with("The checks of T-12 (cr-4) were cancelled by human:ana"),
+            text.starts_with("The checks of T-12 (cr-4) were cancelled by human:ana:"),
             "{text}"
         );
         assert!(
@@ -1637,7 +1649,46 @@ mod tests {
             purpose: Purpose::CreateProposal,
             ..run()
         };
-        assert!(cancelled_message(&gated, &by).contains("call create_proposal again"));
+        assert!(cancelled_message(&gated, &by, None).contains("call create_proposal again"));
+    }
+
+    #[test]
+    fn a_cancel_message_names_the_stop_or_the_pause_that_caused_it() {
+        let lead = EventActor::parse("core-lead").unwrap();
+        let stop = CancelCause::WorkerStop(fold_core::AgentName::parse("core-worker-42").unwrap());
+        let text = cancelled_message(&run(), &lead, Some(&stop));
+        assert!(
+            text.starts_with(
+                "The checks of T-12 (cr-4) were cancelled by the stop of core-worker-42 by core-lead:"
+            ),
+            "{text}"
+        );
+        let text = cancelled_message(&run(), &lead, Some(&CancelCause::ProjectPause));
+        assert!(
+            text.starts_with(
+                "The checks of T-12 (cr-4) were cancelled by the pause of the project by core-lead:"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cancel_cause_reads_back_from_its_event_data() {
+        let stop = CancelCause::WorkerStop(fold_core::AgentName::parse("core-worker-42").unwrap());
+        for cause in [stop, CancelCause::ProjectPause] {
+            assert_eq!(
+                CancelCause::from_event_data(&cause.event_data()),
+                Some(cause)
+            );
+        }
+        for data in [
+            serde_json::json!({ "by": "core-lead" }),
+            serde_json::json!({ "cause": "worker_stop" }),
+            serde_json::json!({ "cause": "worker_stop", "stopped_worker": "not a name" }),
+            serde_json::json!({ "cause": "unknown" }),
+        ] {
+            assert_eq!(CancelCause::from_event_data(&data), None, "{data}");
+        }
     }
 
     #[test]

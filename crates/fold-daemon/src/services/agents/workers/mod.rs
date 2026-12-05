@@ -839,7 +839,7 @@ impl AgentService {
         }
     }
 
-    /// Stops a running worker on request: see [`Supervisor`] for the steps. Whoever may start a worker of its role may stop it. A worker that is not running is returned as it is. When the call stopped a running worker, each running proposal-stage check run of the worker or of its claimed tasks is then cancelled by `actor`, as [`AgentService::cancel_check_runs`] does; a worker that had ended already, such as one fold stopped once its proposal was sent, keeps its runs, because fold resumes it with their result. A human's stop of the supervised main holds it: fold starts it for no work of its own until a human starts it again.
+    /// Stops a running worker on request: see [`Supervisor`] for the steps. Whoever may start a worker of its role may stop it. A worker that is not running is returned as it is. When the call stopped a running worker, each running proposal-stage check run that the worker asked for or that runs in its own task workspace is then cancelled by `actor`, with the stop of the worker as its cause, as [`AgentService::cancel_check_runs`] does; a run of another agent's workspace or review checkout of the same task keeps running, and a worker that had ended already, such as one fold stopped once its proposal was sent, keeps its runs, because fold resumes it with their result. A human's stop of the supervised main holds it: fold starts it for no work of its own until a human starts it again.
     pub async fn stop_worker(
         &self,
         actor: &Actor,

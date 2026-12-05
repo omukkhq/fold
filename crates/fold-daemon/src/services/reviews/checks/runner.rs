@@ -244,10 +244,11 @@ pub struct CheckRunner {
 
 type Cancels = Arc<Mutex<HashMap<CheckRunId, tokio::sync::oneshot::Sender<CancelRequest>>>>;
 
-/// A cancel of one run: who cancelled it, and the sender the run answers on once it has ended.
+/// A cancel of one run: who cancelled it, why when it was not a cancel of the run itself, and the sender the run answers on once it has ended.
 #[derive(Debug)]
 pub(crate) struct CancelRequest {
     pub by: fold_core::EventActor,
+    pub cause: Option<super::CancelCause>,
     pub ended: tokio::sync::oneshot::Sender<()>,
 }
 
@@ -2290,6 +2291,7 @@ mod tests {
         let run = CheckRunId::from_number(3).unwrap();
         let request = |ended| CancelRequest {
             by: fold_core::EventActor::fold(),
+            cause: None,
             ended,
         };
         let (ended, _) = tokio::sync::oneshot::channel();

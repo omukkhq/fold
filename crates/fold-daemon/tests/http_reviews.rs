@@ -8,6 +8,7 @@ use axum::http::{Method, Request, StatusCode};
 use fold_core::roles::Role;
 use fold_daemon::http::host::CLIENT_HEADER;
 use fold_daemon::http::{openapi, socket_router};
+use fold_daemon::services::reviews::checks::CancelTarget;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1183,7 +1184,7 @@ async fn ended_run(fx: &Fixture, run: fold_core::CheckRunId) -> Value {
 }
 
 #[tokio::test]
-async fn a_check_run_names_who_cancelled_it_and_only_a_cancelled_run_does() {
+async fn a_check_run_names_who_cancelled_it_and_why_and_only_a_cancelled_run_does() {
     let fx = Fixture::new().await;
     let author = fx.agent("frontend").await;
     fx.workspaces()
@@ -1195,6 +1196,7 @@ async fn a_check_run_names_who_cancelled_it_and_only_a_cancelled_run_does() {
     let passed = ended_run(&fx, passed).await;
     assert_eq!(passed["state"], "passed", "{passed}");
     assert!(passed["cancelled_by"].is_null(), "{passed}");
+    assert!(passed["cancel_cause"].is_null(), "{passed}");
 
     let failed = start_run(&fx, &author, "false", "pub fn b() {}\n").await;
     let failed = ended_run(&fx, failed).await;
@@ -1218,6 +1220,7 @@ async fn a_check_run_names_who_cancelled_it_and_only_a_cancelled_run_does() {
     let by_agent = ended_run(&fx, by_agent).await;
     assert_eq!(by_agent["reason"], "cancelled", "{by_agent}");
     assert_eq!(by_agent["cancelled_by"], "frontend", "{by_agent}");
+    assert!(by_agent["cancel_cause"].is_null(), "{by_agent}");
 
     let by_human = start_run(&fx, &author, "sleep 600", "pub fn d() {}\n").await;
     let cancel = send(
@@ -1232,6 +1235,29 @@ async fn a_check_run_names_who_cancelled_it_and_only_a_cancelled_run_does() {
     let by_human = ended_run(&fx, by_human).await;
     assert_eq!(by_human["reason"], "cancelled", "{by_human}");
     assert_eq!(by_human["cancelled_by"], "human:tanim", "{by_human}");
+    assert!(by_human["cancel_cause"].is_null(), "{by_human}");
+
+    for (target, cause) in [
+        (
+            CancelTarget::Worker(fold_core::AgentName::parse("frontend").unwrap()),
+            json!({"kind": "worker_stop", "worker": "frontend"}),
+        ),
+        (
+            CancelTarget::Pause,
+            json!({"kind": "project_pause", "worker": null}),
+        ),
+    ] {
+        let run = start_run(&fx, &author, "sleep 600", "pub fn e() {}\n").await;
+        let ended = fx
+            .reviews()
+            .cancel_check_runs(&author, target)
+            .await
+            .unwrap();
+        assert_eq!(ended, vec![run]);
+        let view = ended_run(&fx, run).await;
+        assert_eq!(view["cancelled_by"], "frontend", "{view}");
+        assert_eq!(view["cancel_cause"], cause, "{view}");
+    }
 }
 
 #[tokio::test]

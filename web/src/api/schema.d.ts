@@ -2935,6 +2935,7 @@ export interface components {
              * @example rb-2
              */
             batch: string | null;
+            cancel_cause?: components["schemas"]["CheckRunCancelCause"] | null;
             /**
              * @description The public name of the actor that cancelled the run, such as `human:ana` or `daemon-lead`, for a run that ended with reason `cancelled`; null otherwise.
              * @example human:ana
@@ -2975,6 +2976,20 @@ export interface components {
              */
             waiting_for_memory_since?: number | null;
         };
+        /** @description Why fold cancelled a run, next to the actor in `cancelled_by`. */
+        CheckRunCancelCause: {
+            kind: components["schemas"]["CheckRunCancelKind"];
+            /**
+             * @description The worker whose stop cancelled the run, for `worker_stop`; null for `project_pause`.
+             * @example core-worker-42
+             */
+            worker: string | null;
+        };
+        /**
+         * @description What cancelled a run for the actor in `cancelled_by`.
+         * @enum {string}
+         */
+        CheckRunCancelKind: "worker_stop" | "project_pause";
         /**
          * @description Why a run failed or stopped.
          * @enum {string}
