@@ -452,8 +452,9 @@ const INVALID_REQUEST_REASONS: [&str; 20] = [
     "shared_path",
 ];
 
-const NON_TOOL_NAMES: [&str; 106] = [
+const NON_TOOL_NAMES: [&str; 107] = [
     "human_approval",
+    "human_approval_kept",
     "not_required",
     "waits_for",
     "next_offset",
@@ -1323,6 +1324,16 @@ fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
         .chain([("REFERENCE.md", REFERENCE), ("AGENTS.md", AGENTS_SECTION)])
     {
         assert!(!text.contains("human_approved"), "{name}");
+        // Two kinds of new version keep an approval.
+        for claim in ["one exception", "only exception"] {
+            assert!(!text.contains(claim), "{name} says `{claim}`");
+        }
+    }
+    for rule in [
+        "A human edit keeps the agent approvals",
+        "A conflict-only version keeps a human's approval, never an agent's, so you still approve it",
+    ] {
+        assert!(role_skill(Role::Reviewer).contains(rule), "{rule}");
     }
     for approval in [
         HumanApproval::NotRequired,
@@ -1336,6 +1347,8 @@ fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
         "give `human_approval`",
         "`met`; `unmet`, with the refusal's `code`; `checked_at_integration`, for `merge`; or `not_required`",
         "With the mark, `human_review` is `met` or `unmet`",
+        "`human_approval_kept` `conflict only`",
+        "`human_review` `met` and `approval` `unmet` with `not_approved`",
     ] {
         assert!(REFERENCE.contains(rule), "{rule}");
     }
