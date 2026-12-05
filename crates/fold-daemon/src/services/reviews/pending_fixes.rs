@@ -1,7 +1,7 @@
 use fold_core::events::types;
 use fold_core::{
-    Actor, AddressedAs, AgentActor, AgentName, EventActor, FoldError, MessageBody, NewEvent,
-    ProposalId, Recipient, Target, TaskId, Timestamp, WorkerName, WorkspaceId, codes,
+    AddressedAs, AgentName, EventActor, FoldError, MessageBody, NewEvent, ProposalId, Recipient,
+    Target, TaskId, Timestamp, WorkerName, WorkspaceId, codes,
 };
 use fold_store::reviews::pending_fixes::{self, PendingFixRow};
 use fold_store::reviews::{self};
@@ -15,6 +15,7 @@ use super::human_edits::{author_working, current_version};
 use super::proposals::{require_open, usable_workspace};
 use super::review_fixes::{FixInput, FixWrite, fix_in_tx};
 use super::{ReviewError, ReviewService};
+use crate::services::agents::worker_actor;
 use crate::services::events::{BusMessage, EventBuffer};
 use crate::services::messages::send_from_fold_in_tx;
 
@@ -145,7 +146,7 @@ impl ReviewService {
         let conflict_only = self
             .conflict_only_version(pending.proposal, &current, pending.base, fixed.tree)
             .await?;
-        let actor = reviewer_actor(&pending.worker);
+        let actor = worker_actor(&pending.worker);
         let input = FixInput {
             actor: &actor,
             proposal: pending.proposal,
@@ -338,13 +339,4 @@ pub(super) fn fix_pending(proposal: ProposalId, version: u32) -> ReviewError {
     ])
     .with_hint("do not send a fix again and do not approve: end your turn and act on fold's message. When fold applied the fix, review and approve the new version with submit_review; when fold dropped it, read the current version and fix it again if it still needs the fix")
     .into()
-}
-
-/// The reviewer as the actor of its stored fix; its rights are read again from the database.
-fn reviewer_actor(worker: &WorkerName) -> Actor {
-    Actor::Agent(AgentActor {
-        agent: worker.agent(),
-        worker: worker.clone(),
-        tags: Vec::new(),
-    })
 }

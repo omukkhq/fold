@@ -10,9 +10,9 @@ use fold_core::reviews::checks::{RunReason, RunState, Stage};
 use fold_core::reviews::{Approver, ReviewFact, Verdict, latest_verdict};
 use fold_core::revision::{Revision, StoredRevision};
 use fold_core::{
-    Actor, AddressedAs, AgentActor, ChangesetId, CheckRunId, EventActor, EventError, FoldError,
-    HumanName, IdKind, IntegrationId, MessageBody, NewEvent, ProposalId, Recipient, ReviewBatchId,
-    RevisionId, Target, TaskId, Timestamp, WorkerName, WorkspaceId, codes, policy,
+    Actor, AddressedAs, ChangesetId, CheckRunId, EventActor, EventError, FoldError, HumanName,
+    IdKind, IntegrationId, MessageBody, NewEvent, ProposalId, Recipient, ReviewBatchId, RevisionId,
+    Target, TaskId, Timestamp, WorkerName, WorkspaceId, codes, policy,
 };
 use fold_store::reviews::checks;
 use fold_store::reviews::{
@@ -42,6 +42,7 @@ use super::verdicts::update_refusal;
 use super::views::integration_conflicted;
 use super::{ReviewError, ReviewService};
 use crate::live::QueuedDirect;
+use crate::services::agents::worker_actor;
 use crate::services::events::EventBuffer;
 #[cfg(feature = "failpoints")]
 use crate::services::fired;
@@ -1321,11 +1322,7 @@ pub(crate) fn queued_actor(label: &str) -> Option<Actor> {
         return HumanName::parse(name).ok().map(Actor::human);
     }
     let worker = WorkerName::parse(actor.as_str()).ok()?;
-    Some(Actor::Agent(AgentActor {
-        agent: worker.agent(),
-        worker,
-        tags: Vec::new(),
-    }))
+    Some(worker_actor(&worker))
 }
 
 /// The refusal of an approval or an integration of a version whose integration checks failed: only a new version from its author can be approved and integrated.

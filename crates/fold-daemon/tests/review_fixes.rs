@@ -688,11 +688,29 @@ async fn the_edit_hook_admits_only_the_claim_holders_own_checkout_of_one_proposa
         .unwrap();
     let unclaimed = post(socket.clone(), &ask("review", ".fold/ws/review-p-1")).await;
     assert!(!allowed(&unclaimed));
+    let reason = unclaimed.1["reason"].as_str().unwrap();
     assert!(
-        unclaimed.1["reason"]
-            .as_str()
-            .unwrap()
-            .contains("claim_review")
+        reason.contains("your agent holds no review claim of this proposal"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("tell the review lead with send_message, then end your turn"),
+        "{reason}"
+    );
+    assert!(!reason.contains("claim_review"), "{reason}");
+
+    // The main agent claims the review again itself, so its step names claim_review.
+    let main = fx.agent("boss").await;
+    crate::common::roles::give_main_tag(&fx.handle.store, "boss").await;
+    reviews.claim_review(&main, p(1)).await.unwrap();
+    let main_checkout = reviews.create_review_checkout(&main, p(1)).await.unwrap();
+    reviews.release_review(&main, p(1), None).await.unwrap();
+    let released = post(socket.clone(), &ask("boss", &main_checkout.workspace.path)).await;
+    assert!(!allowed(&released));
+    let reason = released.1["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("call claim_review, then create_review_checkout"),
+        "{reason}"
     );
 
     fx.workspaces()

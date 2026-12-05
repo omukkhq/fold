@@ -9,7 +9,7 @@ use fold_store::agents::{self, WorkerRow};
 use fold_store::reviews::{self, ProposalRow, ReviewClaimRow};
 use serde_json::json;
 
-use super::batches::{batch_in_tx, check_members};
+use super::batches::{BatchMaker, batch_in_tx, check_members};
 use super::proposals::{proposal_not_found, require_open};
 use super::scopes::{check_choices, choose_scope_in_tx};
 use super::{ReviewError, ReviewService};
@@ -169,8 +169,9 @@ pub(crate) async fn assign_reviews_in_tx(
         take_review_claim(tx, buffer, row, worker, lease_minutes, now).await?;
         None
     } else {
-        check_members(proposals)?;
-        Some(batch_in_tx(tx, buffer, worker, rows.clone(), lease_minutes, now).await?)
+        let maker = BatchMaker::Starter;
+        check_members(proposals, maker)?;
+        Some(batch_in_tx(tx, buffer, worker, rows.clone(), maker, lease_minutes, now).await?)
     };
     for choice in assignment.scopes {
         if let Some(row) = rows.iter().find(|row| row.id == choice.proposal) {

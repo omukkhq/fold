@@ -658,6 +658,15 @@ fn main_actor(agent: &AgentName) -> EventActor {
     EventActor::worker(&WorkerName::main(agent))
 }
 
+/// The agent of `worker` as the actor of a command or a decision fold makes for that worker outside its own call. It carries no tags: every rule reads the agent's rights again from the database.
+pub(crate) fn worker_actor(worker: &WorkerName) -> Actor {
+    Actor::Agent(AgentActor {
+        agent: worker.agent(),
+        worker: worker.clone(),
+        tags: Vec::new(),
+    })
+}
+
 pub(crate) fn worker_not_found() -> FoldError {
     FoldError::new(codes::WORKER_NOT_FOUND, "the worker does not exist")
         .with_hint("call register_agent")

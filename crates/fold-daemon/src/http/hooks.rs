@@ -289,7 +289,7 @@ pub async fn edit(
         .await?;
     Ok(Json(EditDecision {
         allowed: refusal.is_none(),
-        reason: refusal.map(str::to_owned),
+        reason: refusal,
     }))
 }
 

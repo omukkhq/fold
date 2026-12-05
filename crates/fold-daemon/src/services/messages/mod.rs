@@ -6,10 +6,9 @@ use fold_core::messages::{AskParts, ask_questions, resolve};
 use fold_core::policy::UserWords;
 use fold_core::tasks::areas::feedback_to;
 use fold_core::{
-    Actor, Address, AddressedAs, AgentActor, AgentName, Choice, Clock, EventError, FoldError,
-    HumanName, IdKind, MessageBody, MessageChoices, MessageId, NewEvent, ProposalId, QuestionSet,
-    Recipient, RequestId, Sender, SetQuestion, Target, TaskId, Timestamp, WorkerName, codes,
-    policy,
+    Actor, Address, AddressedAs, AgentName, Choice, Clock, EventError, FoldError, HumanName,
+    IdKind, MessageBody, MessageChoices, MessageId, NewEvent, ProposalId, QuestionSet, Recipient,
+    RequestId, Sender, SetQuestion, Target, TaskId, Timestamp, WorkerName, codes, policy,
 };
 use fold_store::messages::{
     self, AskScope, MessageHead, MessageLines, MessageRow, NewMessage, RecipientRow,
@@ -19,7 +18,7 @@ use serde_json::json;
 use thiserror::Error;
 
 use crate::push::PushTargets;
-use crate::services::agents::{actor_worker, worker_not_found};
+use crate::services::agents::{actor_worker, worker_actor, worker_not_found};
 use crate::services::events::{EventBuffer, EventBus};
 #[cfg(feature = "failpoints")]
 use crate::services::fired;
@@ -892,11 +891,7 @@ pub(crate) async fn ask_humans_in_tx(
     let sender = Sender::Worker(question.worker.clone());
     let directory = messages::directory(tx.conn(), question.humans).await?;
     let recipients = resolve(&[Address::Humans], &directory, &sender).map_err(FoldError::from)?;
-    let actor = Actor::Agent(AgentActor {
-        agent: question.worker.agent(),
-        worker: question.worker.clone(),
-        tags: Vec::new(),
-    });
+    let actor = worker_actor(question.worker);
     let draft = Draft {
         actor: &actor,
         sender: &sender,

@@ -5,7 +5,7 @@ use fold_core::merge::{Conflict, ConflictReport, ReportTrees};
 use fold_core::reviews::{Approver, Verdict};
 use fold_core::{
     Actor, AgentName, CheckRunId, Event, HumanName, IdKind, IntegrationId, NewEvent, ProposalId,
-    RevisionId, Role, TaskId,
+    RevisionId, Role, TaskId, WorkerName,
 };
 use fold_store::reviews::{self, IntegrationSubject, NewIntegration};
 use fold_store::{
@@ -287,6 +287,13 @@ fn fix_steps(report: &ConflictReport) -> String {
     )
 }
 
+/// How the author fixes a conflict in its own task workspace; `send` is the step that records and sends the fix.
+fn author_fix_steps(task: TaskId, send: &str) -> String {
+    format!(
+        "Call sync_workspace for the task workspace of {task}: it merges the current main into it, with conflict markers in each conflicted text file and main's side of each other conflict beside it as <path>.fold-main. Resolve each conflicted path, remove each .fold-main file, run the checks, {send}."
+    )
+}
+
 /// What a reviewer fixes on the current main: a conflict, or the integration checks a lane member failed on its merge with main after the lane moved.
 pub(crate) enum Handoff<'a> {
     Conflict(&'a ConflictReport),
@@ -382,6 +389,30 @@ impl<'a> Handoff<'a> {
         }
     }
 
+    /// How the author of a task of the area main fixes the handoff in its own task workspace, since nobody holds the review claim of such a proposal. The new version starts without an approval that integration counts: a human approval that a conflict-only version keeps answers only the human review gate, and the main agent approves its own proposal only with the user's word for an unmarked task.
+    fn author_steps(&self, task: TaskId) -> String {
+        let (proposal, _) = self.version();
+        let send = format!(
+            "call record_changes, then send the result with update_proposal for {proposal}"
+        );
+        let fix = match self {
+            Handoff::Conflict(_) => author_fix_steps(task, &send),
+            Handoff::Refresh { report, .. } if report.files.is_empty() => format!(
+                "Call sync_workspace for the task workspace of {task}: it merges the current main into it. Do the lane's refresh there, {send}."
+            ),
+            Handoff::Refresh { .. } => format!(
+                "{} Do the lane's refresh in the same version.",
+                author_fix_steps(task, &send)
+            ),
+            Handoff::LaneChecks { .. } => format!(
+                "Call sync_workspace for the task workspace of {task}: it merges the current main into it. Fix the failure there, run the checks, {send}."
+            ),
+        };
+        format!(
+            "{fix} fold integrates the new version only after an approval of that version: a human approves it, or you approve it with submit_review only when the user said so for {task} and {task} has no human review mark."
+        )
+    }
+
     fn noun(&self) -> &'static str {
         match self {
             Handoff::Conflict(_) => "conflict",
@@ -425,12 +456,24 @@ pub(crate) async fn handoff_notice_in_tx(
         .await?
         .iter()
         .any(|label| label.name.is_main());
+    let (proposal, _) = handoff.version();
     let text = if main_task {
-        main_notice(handoff, task, why, lane)
+        let author = reviews::get_proposal(tx.conn(), proposal)
+            .await?
+            .ok_or(StoreError::Corrupt("proposals.number"))?
+            .author;
+        let own = agents::standing(tx.conn(), &author.agent())
+            .await?
+            .is_main_agent();
+        let author = if own {
+            MainAuthor::You
+        } else {
+            MainAuthor::Other(&author)
+        };
+        main_notice(handoff, task, why, lane, author)
     } else {
         review_lead_notice(handoff, task, why, lane)
     };
-    let (proposal, _) = handoff.version();
     tell_review_decider_in_tx(tx, buffer, task, proposal, text, main_task, now).await?;
     Ok(())
 }
@@ -449,23 +492,41 @@ fn no_reviewer_reason(proposal: ProposalId, version: u32, why: &NoReviewer) -> S
     }
 }
 
-/// The notice to the main agent for a task of the area main, whose reviews only it or a human decides, so no reviewer is started for it.
+/// Who built the proposal of a task of the area main, as the main agent that gets the notice sees it.
+enum MainAuthor<'a> {
+    /// The main agent itself, which fixes its own proposal in its task workspace.
+    You,
+    /// Another worker, such as the task worker of a task that came into main with its proposal open.
+    Other(&'a WorkerName),
+}
+
+/// The notice to the main agent for a task of the area main, whose reviews only it or a human decides, so no reviewer is started for it and nobody holds its review claim. The main agent fixes its own proposal as the author, with `sync_workspace` and `update_proposal`; another author's proposal it sends back with `request_changes`, which goes to that author.
 fn main_notice(
     handoff: &Handoff<'_>,
     task: TaskId,
     why: &NoReviewer,
     lane: Option<&str>,
+    author: MainAuthor<'_>,
 ) -> String {
     let (proposal, version) = handoff.version();
     let noun = handoff.noun();
-    format!(
-        "{proposal} v{version} for {task} {}.{} {}. {task} is a task of main, so you or a human fix the {noun}: claim the review of {proposal} with claim_review, or ask the humans. The task stays in Review and its author gets no {noun} notice.\n{}\nThe steps: {}",
+    let head = format!(
+        "{proposal} v{version} for {task} {}.{} {}. {task} is a task of main, so no reviewer takes the {noun}.",
         handoff.what(),
         lane_note(lane),
         no_reviewer_reason(proposal, version, why),
-        handoff.facts(),
-        handoff.steps()
-    )
+    );
+    match author {
+        MainAuthor::You => format!(
+            "{head} You built {proposal}, so you fix the {noun} as its author; when it needs a person's decision, ask the humans. The task stays in Review.\n{}\nYour steps: {}",
+            handoff.facts(),
+            handoff.author_steps(task)
+        ),
+        MainAuthor::Other(author) => format!(
+            "{head} {author} built {proposal}, so the author fixes it: call submit_review for {proposal} with the verdict request_changes and a note of the {noun}, and fold sends it to the author. When the {noun} needs a person's decision, ask the humans. The task stays in Review.\n{}",
+            handoff.facts()
+        ),
+    }
 }
 
 /// The notice to the review lead for a handoff that no reviewer agent takes on its own.
@@ -543,8 +604,17 @@ mod tests {
         let lead = review_lead_notice(&handoff, task, &why, Some("migrations"));
         assert!(lead.contains("Lane migrations moved"));
         assert!(lead.contains("so the failure waits for a reviewer"));
-        let main = main_notice(&handoff, task, &why, None);
-        assert!(main.contains("you or a human fix the failure"));
+        let main = main_notice(&handoff, task, &why, None, MainAuthor::You);
+        for wanted in [
+            "so no reviewer takes the failure",
+            "you fix the failure as its author",
+            "get_check_run with cr-11",
+            "Call sync_workspace for the task workspace of T-7",
+            "update_proposal for P-2",
+            "fold integrates the new version only after an approval of that version: a human approves it, or you approve it with submit_review only when the user said so for T-7 and T-7 has no human review mark",
+        ] {
+            assert!(main.contains(wanted), "{wanted}: {main}");
+        }
         assert!(!main.contains("Lane "));
         let conflict = reviewer_turn(&Handoff::Conflict(&report(&["a.rs"])), task, Some("m"));
         assert!(conflict.contains("was not integrated. Lane m moved"));
@@ -661,17 +731,92 @@ mod tests {
     fn a_conflict_of_a_main_task_asks_the_main_agent_and_starts_no_reviewer() {
         let task = TaskId::from_number(7).unwrap();
         let why = NoReviewer::Agent(AgentName::parse("main").unwrap());
-        let notice = main_notice(&Handoff::Conflict(&report(&["a.rs"])), task, &why, None);
+        let report = report(&["a.rs"]);
+        let own = main_notice(
+            &Handoff::Conflict(&report),
+            task,
+            &why,
+            None,
+            MainAuthor::You,
+        );
         for wanted in [
             "P-2 v3 for T-7 conflicts with main at r4",
             "@main approved v3 and is not a reviewer",
-            "T-7 is a task of main, so you or a human fix the conflict",
-            "claim_review",
-            "create_review_checkout for P-2",
+            "T-7 is a task of main, so no reviewer takes the conflict",
+            "You built P-2, so you fix the conflict as its author",
+            "Conflicting paths (1): a.rs.",
+            "Call sync_workspace for the task workspace of T-7",
+            "remove each .fold-main file",
+            "update_proposal for P-2",
+            "fold integrates the new version only after an approval of that version: a human approves it, or you approve it with submit_review only when the user said so for T-7 and T-7 has no human review mark",
         ] {
-            assert!(notice.contains(wanted), "{wanted}: {notice}");
+            assert!(own.contains(wanted), "{wanted}: {own}");
         }
-        assert!(!notice.contains("start_worker"), "{notice}");
+        let author = WorkerName::parse("backend-worker-3").unwrap();
+        let other = main_notice(
+            &Handoff::Conflict(&report),
+            task,
+            &why,
+            None,
+            MainAuthor::Other(&author),
+        );
+        for wanted in [
+            "backend-worker-3 built P-2, so the author fixes it",
+            "submit_review for P-2 with the verdict request_changes",
+            "Conflicting paths (1): a.rs.",
+        ] {
+            assert!(other.contains(wanted), "{wanted}: {other}");
+        }
+        for notice in [&own, &other] {
+            for refused in [
+                "claim_review",
+                "create_review_checkout",
+                "submit_review_fix",
+                "start_worker",
+            ] {
+                assert!(!notice.contains(refused), "{refused}: {notice}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_main_author_redoes_a_lane_refresh_in_its_task_workspace() {
+        let task = TaskId::from_number(7).unwrap();
+        let why = NoReviewer::ClaimGone;
+        let clean = report(&[]);
+        let refresh = main_notice(
+            &Handoff::of_conflict(&clean, Some("redo it")),
+            task,
+            &why,
+            Some("m"),
+            MainAuthor::You,
+        );
+        for wanted in [
+            "needs its lane's refresh on main at r4",
+            "Lane m moved",
+            "The lane asks for a refresh: redo it",
+            "Do the lane's refresh there",
+            "update_proposal for P-2",
+            "fold integrates the new version only after an approval of that version: a human approves it, or you approve it with submit_review only when the user said so for T-7 and T-7 has no human review mark",
+        ] {
+            assert!(refresh.contains(wanted), "{wanted}: {refresh}");
+        }
+        let conflicting = report(&["a.rs"]);
+        let both = main_notice(
+            &Handoff::of_conflict(&conflicting, Some("redo it")),
+            task,
+            &why,
+            Some("m"),
+            MainAuthor::You,
+        );
+        assert!(both.contains("remove each .fold-main file"), "{both}");
+        assert!(
+            both.contains("Do the lane's refresh in the same version."),
+            "{both}"
+        );
+        for notice in [&refresh, &both] {
+            assert!(!notice.contains("create_review_checkout"), "{notice}");
+        }
     }
 
     #[test]

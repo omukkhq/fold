@@ -701,3 +701,98 @@ async fn needs_you_lists_a_conflict_only_version_of_main_that_keeps_the_human_ap
         std::slice::from_ref(&second_proposal)
     );
 }
+
+/// No reviewer holds the review claim of a proposal of a task of main, so its conflict reaches the main agent with a step that works: the main agent fixes its own proposal as the author, and sends a proposal another worker built back with `request_changes`.
+#[tokio::test]
+async fn the_conflict_notice_of_a_task_of_main_names_a_step_the_main_agent_can_take() {
+    let h = harness().await;
+    let screen = create_main_task(&h, "Name the login screen").await;
+    let endpoint = create_main_task(&h, "Name the login endpoint").await;
+    let page = h.create_task_for(MAIN, LEAD, "Name the login page").await;
+    let first = h.start_work(MAIN, &screen).await;
+    let own = h.start_work(MAIN, &endpoint).await;
+    let other = h.start_work(LEAD, &page).await;
+    first.write(&[("README.md", "# demo: the login screen\n")]);
+    own.write(&[("README.md", "# demo: the login endpoint\n")]);
+    other.write(&[("README.md", "# demo: the login page\n")]);
+    let first_proposal = h.propose(MAIN, &first, "Name the login screen").await;
+    let own_proposal = h.propose(MAIN, &own, "Name the login endpoint").await;
+    let other_proposal = h.propose(LEAD, &other, "Name the login page").await;
+    h.call(MAIN, "update_task", json!({"id": page, "labels": ["main"]}))
+        .await;
+    for proposal in [&first_proposal, &own_proposal, &other_proposal] {
+        let (status, reviewed) = human_approve(&h, proposal).await;
+        assert_eq!(status, StatusCode::CREATED, "{reviewed}");
+    }
+    for proposal in [&first_proposal, &own_proposal, &other_proposal] {
+        h.http(
+            Method::POST,
+            &path(&format!("/proposals/{proposal}/integrate")),
+            Some(&json!({"expected_version": 1})),
+            HUMAN,
+        )
+        .await;
+    }
+
+    let notices = h.fold_messages(MAIN).await;
+    let notice_of = |proposal: &str| {
+        notices
+            .iter()
+            .find(|body| body.starts_with(&format!("{proposal} v1 for ")))
+            .unwrap_or_else(|| panic!("no notice of {proposal}: {notices:?}"))
+            .clone()
+    };
+    let own_notice = notice_of(&own_proposal);
+    for wanted in [
+        format!("{endpoint} is a task of main, so no reviewer takes the conflict"),
+        format!("You built {own_proposal}, so you fix the conflict as its author"),
+        format!("Call sync_workspace for the task workspace of {endpoint}"),
+        format!("update_proposal for {own_proposal}"),
+        format!(
+            "fold integrates the new version only after an approval of that version: a human approves it, or you approve it with submit_review only when the user said so for {endpoint}"
+        ),
+    ] {
+        assert!(own_notice.contains(&wanted), "{wanted}: {own_notice}");
+    }
+    let other_notice = notice_of(&other_proposal);
+    for wanted in [
+        format!("{page} is a task of main, so no reviewer takes the conflict"),
+        format!("{LEAD} built {other_proposal}, so the author fixes it"),
+        format!("submit_review for {other_proposal} with the verdict request_changes"),
+    ] {
+        assert!(other_notice.contains(&wanted), "{wanted}: {other_notice}");
+    }
+    for notice in [&own_notice, &other_notice] {
+        for refused in ["claim_review", "create_review_checkout", "start_worker"] {
+            assert!(!notice.contains(refused), "{refused}: {notice}");
+        }
+    }
+
+    let synced = h
+        .call(MAIN, "sync_workspace", json!({"ws": own.workspace}))
+        .await;
+    assert_eq!(synced["conflicted"], json!(["README.md"]), "{synced}");
+    own.write(&[("README.md", "# demo: the login screen and endpoint\n")]);
+    h.call(
+        MAIN,
+        "record_changes",
+        json!({"ws": own.workspace, "message": "Keep both names"}),
+    )
+    .await;
+    let updated = h
+        .call(
+            MAIN,
+            "update_proposal",
+            json!({"id": own_proposal, "intent": "Make the change the task asks for."}),
+        )
+        .await;
+    assert_eq!(updated["version"], "v2", "{updated}");
+    let sent_back = h
+        .call(
+            MAIN,
+            "submit_review",
+            json!({"id": other_proposal, "version": 1, "verdict": "request_changes", "body": "README.md conflicts with main."}),
+        )
+        .await;
+    assert_eq!(sent_back["verdict"], "request_changes", "{sent_back}");
+}
