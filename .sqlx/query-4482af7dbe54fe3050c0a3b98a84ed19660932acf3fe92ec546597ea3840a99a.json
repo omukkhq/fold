@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO proposal_versions (proposal_id, version, base_revision_id, tree_hash,\n                                        head_changeset_id, evidence, created_by, created_at,\n                                        fixed_in_checkout_id, intent_summary, conflict_only)\n         SELECT p.id, ?2, r.id, ?4, c.id, ?6, ?7, ?8,\n                (SELECT w.id FROM workspaces w WHERE w.number = ?9), ?10, ?11\n         FROM proposals p, revisions r, changesets c\n         WHERE p.number = ?1 AND r.number = ?3 AND c.number = ?5\n           AND (?9 IS NULL OR EXISTS (SELECT 1 FROM workspaces w WHERE w.number = ?9))\n         RETURNING id AS \"id!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposal_versions",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4482af7dbe54fe3050c0a3b98a84ed19660932acf3fe92ec546597ea3840a99a"
+}

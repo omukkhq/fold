@@ -905,6 +905,58 @@ mod tests {
                 );
                 prop_assert!(!conflict_only(old, old, &conflict, &changed));
             }
+
+            /// A store reads only the versions from the newest one that is not conflict-only onward, because the rule starts again at such a version.
+            #[test]
+            fn the_suffix_from_the_newest_version_that_is_not_conflict_only_decides(
+                versions in proptest::collection::vec(
+                    (
+                        prop::bool::ANY,
+                        proptest::collection::vec(
+                            (
+                                prop::sample::select(vec![
+                                    Verdict::Approve,
+                                    Verdict::RequestChanges,
+                                    Verdict::Comment,
+                                ]),
+                                prop::bool::ANY,
+                            ),
+                            0..3,
+                        ),
+                    ),
+                    0..6,
+                ),
+                marked in prop::bool::weighted(0.8),
+            ) {
+                let reviews: Vec<Vec<ReviewFact>> = versions
+                    .iter()
+                    .map(|(_, verdicts)| {
+                        verdicts
+                            .iter()
+                            .zip(1_u64..)
+                            .map(|((verdict, human), seq)| match human {
+                                true => by_human(*verdict, "ana", seq),
+                                false => by_decider(*verdict, seq),
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let all: Vec<VersionReviews<'_>> = versions
+                    .iter()
+                    .zip(&reviews)
+                    .map(|((conflict_only, _), reviews)| version(reviews, *conflict_only))
+                    .collect();
+                let start = all
+                    .iter()
+                    .rposition(|version| !version.conflict_only)
+                    .unwrap_or(0);
+                let any = mark(None);
+                let mark = marked.then_some(&any);
+                prop_assert_eq!(
+                    kept_human_approval(mark, &all[start..]),
+                    kept_human_approval(mark, &all)
+                );
+            }
         }
     }
 

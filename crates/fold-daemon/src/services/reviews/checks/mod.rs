@@ -19,6 +19,7 @@ use fold_store::{SqliteConnection, Store, StoreError, WriteTx, counters, events,
 use serde_json::json;
 use tracing::Instrument as _;
 
+use super::human_edits::current_version;
 use super::proposals::{
     Proposed, VersionInput, add_version_in_tx, no_task_workspace, open_in_tx, same_workspace,
     usable_workspace,
@@ -722,6 +723,23 @@ impl ReviewService {
             actor,
             snapped,
         } = gated;
+        let conflict_only = match (run.purpose, run.proposal) {
+            (Purpose::UpdateProposal, Some(proposal)) => {
+                let mut conn = self
+                    .store
+                    .read()
+                    .acquire()
+                    .await
+                    .map_err(StoreError::from)?;
+                let current = current_version(&mut conn, proposal).await?;
+                drop(conn);
+                Some(
+                    self.conflict_only_version(proposal, &current, snapped.base, snapshot.tree)
+                        .await?,
+                )
+            }
+            _ => None,
+        };
         let input = VersionInput {
             actor,
             snapped,
@@ -729,6 +747,7 @@ impl ReviewService {
             evidence: run.evidence.as_deref(),
             intent: run.intent.as_ref(),
             checks_changed: job.checks_changed,
+            conflict_only,
             now: snapshot.taken_at,
         };
         let now = input.now;

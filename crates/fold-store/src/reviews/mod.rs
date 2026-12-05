@@ -31,8 +31,9 @@ pub use claims::{
 };
 pub use human_edits::{keep_approvals, request_review_again};
 pub use integrations::{
-    IntegrationFacts, IntegrationSubject, NewIntegration, conflict_report, insert_conflicted,
-    insert_refused, insert_succeeded, integration_facts, mark_checks_failed, mark_conflicted,
+    IntegrationFacts, IntegrationSubject, NewIntegration, conflict_report, human_approval_kept,
+    insert_conflicted, insert_refused, insert_succeeded, integration_facts, mark_checks_failed,
+    mark_conflicted,
 };
 pub use scopes::{ScopeChoiceRow, insert_review_scope, insert_scope_choice, latest_scope_choice};
 pub use summaries::{
@@ -151,6 +152,8 @@ pub struct NewVersion<'a> {
     pub created_by: &'a str,
     /// The review checkout a reviewer's fix came from; it must be a review checkout of the same proposal.
     pub fixed_in_checkout: Option<WorkspaceId>,
+    /// The version only resolves the integration conflict fold recorded for the version before it, as `fold_core::reviews::conflict_only` decides when the version is made.
+    pub conflict_only: bool,
 }
 
 /// Inserts an open proposal and its version 1 in the caller's write. A second open proposal for the task fails on `proposals.task_id`, so the partial unique index decides a race. A task, base revision or changeset that does not exist is refused.
@@ -221,9 +224,9 @@ async fn insert_version(
     let inserted = sqlx::query_scalar!(
         r#"INSERT INTO proposal_versions (proposal_id, version, base_revision_id, tree_hash,
                                         head_changeset_id, evidence, created_by, created_at,
-                                        fixed_in_checkout_id, intent_summary)
+                                        fixed_in_checkout_id, intent_summary, conflict_only)
          SELECT p.id, ?2, r.id, ?4, c.id, ?6, ?7, ?8,
-                (SELECT w.id FROM workspaces w WHERE w.number = ?9), ?10
+                (SELECT w.id FROM workspaces w WHERE w.number = ?9), ?10, ?11
          FROM proposals p, revisions r, changesets c
          WHERE p.number = ?1 AND r.number = ?3 AND c.number = ?5
            AND (?9 IS NULL OR EXISTS (SELECT 1 FROM workspaces w WHERE w.number = ?9))
@@ -237,7 +240,8 @@ async fn insert_version(
         new.created_by,
         now,
         checkout,
-        summary
+        summary,
+        new.conflict_only
     )
     .fetch_optional(tx.conn())
     .await?;

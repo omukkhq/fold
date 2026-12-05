@@ -5387,6 +5387,8 @@ export interface components {
             current_version: number;
             /** @description Where the task's human review mark stands on the current version: `not_required` without a mark, so an approved proposal with `waiting` is an agent's approval that waits for a human. */
             human_approval: components["schemas"]["HumanApprovalState"];
+            /** @description `human_approval` is `approved` only because a human approval of an earlier version is kept on a conflict-only version, one that only resolves an integration conflict onto a newer main: no human approved the current version itself. */
+            human_approval_kept: boolean;
             human_review: components["schemas"]["HumanReviewMark"] | null;
             /** @example P-3 */
             id: string;

@@ -615,3 +615,69 @@ async fn the_main_agent_that_clears_its_own_mark_gets_no_notice() {
         "only a human's clear tells the main agent"
     );
 }
+
+/// No agent approves a proposal of a marked task of Main, so a conflict-only version that keeps the human approval of `v1` for the human review gate still needs a human to approve it, and Needs you lists it for the human.
+#[tokio::test]
+async fn needs_you_lists_a_conflict_only_version_of_main_that_keeps_the_human_approval() {
+    let h = harness().await;
+    let screen = create_main_task(&h, "Name the login screen").await;
+    let endpoint = create_main_task(&h, "Name the login endpoint").await;
+    let first = h.start_work(MAIN, &screen).await;
+    let second = h.start_work(MAIN, &endpoint).await;
+    first.write(&[("README.md", "# demo: the login screen\n")]);
+    second.write(&[("README.md", "# demo: the login endpoint\n")]);
+    let first_proposal = h.propose(MAIN, &first, "Name the login screen").await;
+    let second_proposal = h.propose(MAIN, &second, "Name the login endpoint").await;
+    for proposal in [&first_proposal, &second_proposal] {
+        let (status, reviewed) = human_approve(&h, proposal).await;
+        assert_eq!(status, StatusCode::CREATED, "{reviewed}");
+    }
+    let integrate = async |proposal: &str| {
+        h.http(
+            Method::POST,
+            &path(&format!("/proposals/{proposal}/integrate")),
+            Some(&json!({"expected_version": 1})),
+            HUMAN,
+        )
+        .await
+    };
+    let (status, integrated) = integrate(&first_proposal).await;
+    assert_eq!(status, StatusCode::OK, "{integrated}");
+    let (status, conflicted) = integrate(&second_proposal).await;
+    assert_ne!(status, StatusCode::OK, "{conflicted}");
+
+    let synced = h
+        .call(MAIN, "sync_workspace", json!({"ws": second.workspace}))
+        .await;
+    assert_eq!(synced["conflicted"], json!(["README.md"]), "{synced}");
+    second.write(&[("README.md", "# demo: the login screen and endpoint\n")]);
+    h.call(
+        MAIN,
+        "record_changes",
+        json!({"ws": second.workspace, "message": "Keep both names"}),
+    )
+    .await;
+    let updated = h
+        .call(
+            MAIN,
+            "update_proposal",
+            json!({"id": second_proposal, "intent": "Make the change the task asks for."}),
+        )
+        .await;
+    assert_eq!(updated["version"], "v2", "{updated}");
+    let view = h
+        .call(MAIN, "get_proposal", json!({"id": second_proposal}))
+        .await;
+    assert_eq!(view["human_approval_kept"], "conflict only", "{view}");
+
+    let waiting = fold_daemon::services::reviews::awaiting_human_review(&h.handle.store)
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .map(|item| item.proposal.to_string())
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&second_proposal)
+    );
+}

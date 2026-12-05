@@ -307,6 +307,7 @@ pub(super) fn decide(
         expected_version,
         reviews: &facts.reviews,
         human_review: facts.human_review.as_ref(),
+        human_approval_kept: facts.human_approval_kept,
         main_task: facts.main_task,
         prerequisites: &facts.prerequisites,
     })

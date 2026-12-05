@@ -291,6 +291,8 @@ pub struct ProposalSummary {
     pub latest_verdict: Option<ReviewVerdict>,
     /// Where the task's human review mark stands on the current version: `not_required` without a mark, so an approved proposal with `waiting` is an agent's approval that waits for a human.
     pub human_approval: HumanApprovalState,
+    /// `human_approval` is `approved` only because a human approval of an earlier version is kept on a conflict-only version, one that only resolves an integration conflict onto a newer main: no human approved the current version itself.
+    pub human_approval_kept: bool,
     /// A request to integrate the current version waits in the integration queue; it ends when fold integrates, refuses or sends the proposal back.
     pub integration_queued: bool,
     /// The worker that holds the review claim.
@@ -325,6 +327,7 @@ impl From<service::ProposalSummary> for ProposalSummary {
             turn: summary.turn.map(ProposalTurn::from),
             latest_verdict: summary.latest_verdict.map(ReviewVerdict::from),
             human_approval: summary.human_approval.into(),
+            human_approval_kept: summary.human_approval_kept,
             integration_queued: summary.integration_queued,
             review_claim: summary.review_claim.map(|worker| worker.to_string()),
             human_review: summary.human_review.map(HumanReviewMark::from),

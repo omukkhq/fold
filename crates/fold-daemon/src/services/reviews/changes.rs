@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use fold_core::object::ObjectHash;
-use fold_core::reviews::last_verdict_version;
-use fold_core::{FoldError, ProposalId, TaskId, codes};
+use fold_core::reviews::{conflict_only, last_verdict_version};
+use fold_core::{FoldError, ProposalId, RevisionId, TaskId, codes};
 use fold_store::StoreError;
 use fold_store::reviews::{self, VersionRow};
 use fold_store::workspaces as revisions;
@@ -44,6 +44,22 @@ pub struct SinceChange {
     pub base_moved: bool,
     /// Where the earlier version's change conflicts with what main gained between the two bases, in path order: the files where the worker merged main by hand. Each shows its change from the earlier version's file.
     pub base_conflicts: Vec<String>,
+}
+
+/// What [`ReviewService::conflict_only_version`] decided, with the inputs it decided for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ConflictOnly {
+    from: u32,
+    base: RevisionId,
+    tree: ObjectHash,
+    value: bool,
+}
+
+impl ConflictOnly {
+    /// The flag of a new version made after version `from` on `base` with `tree`: the decided value when it was decided for those inputs, else false, because a version that differs from the one decided on was never checked.
+    pub(super) fn holds(&self, from: u32, base: RevisionId, tree: ObjectHash) -> bool {
+        self.value && self.from == from && self.base == base && self.tree == tree
+    }
 }
 
 /// The two sides a change compares, and how each side is named to callers.
@@ -131,6 +147,51 @@ impl ReviewService {
                 base_conflicts: conflicts.iter().map(ToString::to_string).collect(),
             },
         })
+    }
+
+    /// Whether a new version on `base` with `tree`, made after `from`, only resolves the integration conflict fold recorded for `from`, as [`conflict_only`] decides: the change since `from` is `from` carried onto `base` with the three-way merge against `tree`, with each renamed file under both paths and the paths where the carry conflicts. A version on the same base, or after a version without a recorded conflict, runs no merge. The answer is for exactly these inputs, so the write that makes the version checks them again with [`ConflictOnly::holds`]. A read: it writes nothing.
+    pub(super) async fn conflict_only_version(
+        &self,
+        proposal: ProposalId,
+        from: &VersionRow,
+        base: RevisionId,
+        tree: ObjectHash,
+    ) -> Result<ConflictOnly, ReviewError> {
+        let decided = |value| ConflictOnly {
+            from: from.version,
+            base,
+            tree,
+            value,
+        };
+        if base <= from.base {
+            return Ok(decided(false));
+        }
+        let read = self.store.read();
+        let Some(report) = reviews::conflict_report(read, proposal, from.version).await? else {
+            return Ok(decided(false));
+        };
+        let carry = Carry {
+            base: revisions::get_by_number(read, from.base).await?.tree_hash,
+            tree: from.tree,
+            onto: revisions::get_by_number(read, base).await?.tree_hash,
+        };
+        let carried = self.workspaces.compare_carried(carry, tree).await?;
+        let changed: Vec<String> = carried
+            .files
+            .iter()
+            .flat_map(|file| std::iter::once(&file.path).chain(file.old_path.as_ref()))
+            .chain(&carried.conflicts)
+            .map(ToString::to_string)
+            .collect();
+        let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
+        let conflict_files: Vec<&str> =
+            report.files.iter().map(|file| file.path.as_str()).collect();
+        Ok(decided(conflict_only(
+            from.base,
+            base,
+            &conflict_files,
+            &changed,
+        )))
     }
 
     /// The hunks of one file of [`ReviewService::proposal_changes`]. On a change since an earlier version the new side's line numbers are the version's own, so a `new` line comment taken from them lands on the version.
@@ -292,4 +353,38 @@ fn since_not_earlier(proposal: ProposalId, since: u32, version: u32) -> ReviewEr
     ])
     .with_hint("pass an earlier version as since, such as the last_reviewed version of get_proposal, or leave it out for the full change")
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decided(value: bool) -> ConflictOnly {
+        ConflictOnly {
+            from: 1,
+            base: RevisionId::from_number(5).unwrap(),
+            tree: ObjectHash::from_bytes([1; 32]),
+            value,
+        }
+    }
+
+    #[test]
+    fn a_decision_holds_only_for_the_inputs_it_was_made_for() {
+        let base = RevisionId::from_number(5).unwrap();
+        let tree = ObjectHash::from_bytes([1; 32]);
+        assert!(decided(true).holds(1, base, tree));
+        assert!(!decided(false).holds(1, base, tree));
+        assert!(
+            !decided(true).holds(2, base, tree),
+            "another source version"
+        );
+        assert!(
+            !decided(true).holds(1, RevisionId::from_number(6).unwrap(), tree),
+            "another base"
+        );
+        assert!(
+            !decided(true).holds(1, base, ObjectHash::from_bytes([2; 32])),
+            "another tree"
+        );
+    }
 }

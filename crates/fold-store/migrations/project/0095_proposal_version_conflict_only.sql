@@ -1,0 +1,2 @@
+-- A version that only resolves the integration conflict fold recorded for the version before it, onto a newer main, keeps a human approval of that version for the human review gate. The daemon decides it once, when it makes the version, so the integration write reads it without a three-way merge. A version made before this column reads 0.
+ALTER TABLE proposal_versions ADD COLUMN conflict_only INTEGER NOT NULL DEFAULT 0 CONSTRAINT proposal_versions_conflict_only_flag CHECK (conflict_only IN (0, 1));

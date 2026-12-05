@@ -206,6 +206,7 @@ fn version(changeset: u32, created_by: &str) -> NewVersion<'_> {
         intent: Some(&REPORT),
         created_by,
         fixed_in_checkout: None,
+        conflict_only: false,
     }
 }
 

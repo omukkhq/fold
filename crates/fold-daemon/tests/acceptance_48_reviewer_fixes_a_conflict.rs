@@ -59,7 +59,7 @@ pub async fn two_conflicting_proposals(fake: &FakeClaude) -> (Harness, Work) {
 }
 
 /// The review lead starts a reviewer for `proposal`, which checks it out and approves `v1`; fold then stops it with the review claim.
-async fn approved_by_a_reviewer(harness: &mut Harness, proposal: &str, reviewer: &str) {
+pub async fn approved_by_a_reviewer(harness: &mut Harness, proposal: &str, reviewer: &str) {
     let started = harness
         .call(
             LEAD,

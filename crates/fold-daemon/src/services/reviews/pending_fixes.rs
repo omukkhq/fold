@@ -11,7 +11,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::checks::{FixJob, is_refusal};
-use super::human_edits::author_working;
+use super::human_edits::{author_working, current_version};
 use super::proposals::{require_open, usable_workspace};
 use super::review_fixes::{FixInput, FixWrite, fix_in_tx};
 use super::{ReviewError, ReviewService};
@@ -134,6 +134,17 @@ impl ReviewService {
         let Some((workspace, fixed)) = prepared else {
             return Ok(());
         };
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let current = current_version(&mut conn, pending.proposal).await?;
+        drop(conn);
+        let conflict_only = self
+            .conflict_only_version(pending.proposal, &current, pending.base, fixed.tree)
+            .await?;
         let actor = reviewer_actor(&pending.worker);
         let input = FixInput {
             actor: &actor,
@@ -150,6 +161,7 @@ impl ReviewService {
             },
             checks_changed: pending.checks_changed,
             applying: true,
+            conflict_only,
         };
         let clock = &*self.clock;
         let mut buffer = EventBuffer::new();

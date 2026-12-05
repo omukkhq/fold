@@ -22,6 +22,7 @@ use fold_vcs::restore::differs_from_latest;
 use serde_json::json;
 
 use super::batches::close_batch_of;
+use super::changes::ConflictOnly;
 use super::checks::{GateDecision, Waiting};
 use super::human_review::{
     awaiting_human_review_in, clear_since_last_proposal, tell_main_mark_cleared, waiting_for,
@@ -81,11 +82,11 @@ pub enum HumanApproval {
 }
 
 impl HumanApproval {
-    /// `facts` are the reviews of the current version.
-    pub fn of(mark: Option<&HumanReviewMark>, facts: &[ReviewFact]) -> Self {
+    /// `facts` are the reviews of the current version; `kept` is the human approval of an earlier version that stands on it because every version since only resolves an integration conflict.
+    pub fn of(mark: Option<&HumanReviewMark>, facts: &[ReviewFact], kept: bool) -> Self {
         match mark {
             None => HumanApproval::NotRequired,
-            Some(mark) if human_approval_standing(Some(mark), facts, None) => {
+            Some(mark) if kept || human_approval_standing(Some(mark), facts, None) => {
                 HumanApproval::Approved
             }
             Some(_) => HumanApproval::Waiting,
@@ -123,6 +124,8 @@ pub struct ProposalSummary {
     pub latest_verdict: Option<Verdict>,
     /// Where the human review mark stands on the current version, as the integration gate reads it for an agent. It tells an agent's approval that still waits for a human from a full one.
     pub human_approval: HumanApproval,
+    /// `human_approval` is `Approved` only because a human approval of an earlier version is kept on a conflict-only version: no human approved the current version itself.
+    pub human_approval_kept: bool,
     pub close_reason: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -130,13 +133,17 @@ pub struct ProposalSummary {
 }
 
 impl ProposalSummary {
-    /// `facts` are the reviews of the current version; a row without a human review mark needs none.
-    fn new(row: ProposalRow, facts: &[ReviewFact]) -> Self {
-        let human_approval = HumanApproval::of(row.human_review.as_ref(), facts);
+    /// `facts` are the reviews of the current version and `kept` the kept human approval of [`HumanApproval::of`]; a row without a human review mark needs neither.
+    fn new(row: ProposalRow, facts: &[ReviewFact], kept: bool) -> Self {
+        let mark = row.human_review.as_ref();
+        let human_approval = HumanApproval::of(mark, facts, kept);
+        let human_approval_kept = human_approval == HumanApproval::Approved
+            && !human_approval_standing(mark, facts, None);
         Self {
             turn: Turn::of(&row),
             latest_verdict: row.latest_verdict,
             human_approval,
+            human_approval_kept,
             id: row.id,
             task: row.task,
             title: row.title,
@@ -306,6 +313,8 @@ pub(super) struct VersionInput<'a> {
     pub intent: Option<&'a ProposalIntent>,
     /// The version adds, changes or removes the checks file, so it needs a human.
     pub checks_changed: bool,
+    /// Whether a new version only resolves the integration conflict of the version before it, decided before the write; `None` for a first version.
+    pub conflict_only: Option<ConflictOnly>,
     /// The snapshot's time, for the checkpoint, the changeset and the events.
     pub now: Timestamp,
 }
@@ -365,6 +374,7 @@ impl ReviewService {
             evidence: evidence.as_deref(),
             intent: Some(&intent),
             checks_changed,
+            conflict_only: None,
             now: recorded.taken_at,
         };
         let clock = &*self.clock;
@@ -441,6 +451,9 @@ impl ReviewService {
                     .await;
             }
         };
+        let conflict_only = self
+            .conflict_only_version(proposal, &current, workspace.base, recorded.tree)
+            .await?;
         let input = VersionInput {
             actor,
             snapped: &workspace,
@@ -448,6 +461,7 @@ impl ReviewService {
             evidence: evidence.as_deref(),
             intent: Some(&intent),
             checks_changed,
+            conflict_only: Some(conflict_only),
             now: recorded.taken_at,
         };
         let clock = &*self.clock;
@@ -555,11 +569,14 @@ impl ReviewService {
         }
         let mut proposals = Vec::with_capacity(rows.len());
         for row in rows {
-            let facts = match row.human_review {
-                Some(_) => reviews::review_facts(&mut *tx, row.id, row.current_version).await?,
-                None => Vec::new(),
+            let (facts, kept) = match &row.human_review {
+                Some(mark) => (
+                    reviews::review_facts(&mut *tx, row.id, row.current_version).await?,
+                    reviews::human_approval_kept(&mut tx, row.id, Some(mark)).await?,
+                ),
+                None => (Vec::new(), false),
             };
-            proposals.push(ProposalSummary::new(row, &facts));
+            proposals.push(ProposalSummary::new(row, &facts, kept));
         }
         let waiting_for_human = match human {
             Some(human) => waiting_for(&awaiting_human_review_in(&mut tx).await?, human),
@@ -635,6 +652,7 @@ pub(super) async fn open_in_tx(
         intent: input.intent,
         created_by: worker.name.as_str(),
         fixed_in_checkout: None,
+        conflict_only: false,
     };
     match reviews::open_proposal(tx, &new, &first, version_at).await {
         Ok(()) => {}
@@ -724,6 +742,9 @@ pub(super) async fn add_version_in_tx(
         intent: intent.as_ref(),
         created_by: author.as_str(),
         fixed_in_checkout: None,
+        conflict_only: input
+            .conflict_only
+            .is_some_and(|decided| decided.holds(current.version, live.base, recorded.tree)),
     };
     reviews::add_version(tx, proposal, version, &new, version_at).await?;
     super::pending_fixes::drop_in_tx(
@@ -855,11 +876,14 @@ pub(super) async fn proposal_detail(
         .await?
         .ok_or(StoreError::Corrupt("proposals.task_id"))?
         .status;
-    let facts = match row.human_review {
-        Some(_) => reviews::review_facts(&mut *conn, row.id, row.current_version).await?,
-        None => Vec::new(),
+    let (facts, kept) = match &row.human_review {
+        Some(mark) => (
+            reviews::review_facts(&mut *conn, row.id, row.current_version).await?,
+            reviews::human_approval_kept(&mut *conn, row.id, Some(mark)).await?,
+        ),
+        None => (Vec::new(), false),
     };
-    let summary = ProposalSummary::new(row, &facts);
+    let summary = ProposalSummary::new(row, &facts, kept);
     Ok(ProposalDetail {
         summary,
         versions,

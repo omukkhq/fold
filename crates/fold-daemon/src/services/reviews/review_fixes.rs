@@ -19,6 +19,7 @@ use fold_store::workspaces::{self, CheckpointReason, WorkspaceRow};
 use fold_store::{StoreError, WriteTx};
 use serde_json::json;
 
+use super::changes::ConflictOnly;
 use super::checks::{
     CancelWatch, FixJob, GateDecision, GateJob, NewProposalRun, Ran, SlotTicket, Verdict, Waiting,
     end_run_in_tx, insert_proposal_run, is_refusal, run_gated_commands_for, tell_requester,
@@ -167,6 +168,9 @@ impl ReviewService {
                     .await;
             }
         };
+        let conflict_only = self
+            .conflict_only_version(proposal, &current, base, fixed.tree)
+            .await?;
         let input = FixInput {
             actor,
             proposal,
@@ -178,6 +182,7 @@ impl ReviewService {
             fix,
             checks_changed,
             applying: false,
+            conflict_only,
         };
         let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
@@ -355,7 +360,7 @@ impl ReviewService {
                     .snapshot_review_fix(live.id, &checkout, run.base, current.tree)
                     .await
                 {
-                    Ok(snapshot) => Some((live, snapshot)),
+                    Ok(snapshot) => Some((live, snapshot, current)),
                     Err(error) => {
                         tracing::debug!(run = %run.id, code = error.log_code(), "the review checkout could not be recorded after its checks");
                         None
@@ -364,7 +369,7 @@ impl ReviewService {
             }
             None => None,
         };
-        let Some((live, snapshot)) = snapshot else {
+        let Some((live, snapshot, current)) = snapshot else {
             verdict = Verdict::failed(RunReason::WorkspaceChanged);
             return self.end_proposal_run(&run, &results, verdict, None).await;
         };
@@ -378,6 +383,9 @@ impl ReviewService {
             return self.end_proposal_run(&run, &results, verdict, None).await;
         }
         let evidence = run.evidence.clone().unwrap_or_default();
+        let conflict_only = self
+            .conflict_only_version(proposal, &current, run.base, snapshot.tree)
+            .await?;
         let input = FixInput {
             actor: &actor,
             proposal,
@@ -389,6 +397,7 @@ impl ReviewService {
             fix,
             checks_changed: job.checks_changed,
             applying: false,
+            conflict_only,
         };
         let now = snapshot.taken_at;
         let clock = &*self.clock;
@@ -489,6 +498,8 @@ pub(super) struct FixInput<'a> {
     pub(super) checks_changed: bool,
     /// The fix is the proposal's stored pending fix, which fold applies now.
     pub(super) applying: bool,
+    /// Whether the fix only resolves the integration conflict of the fixed version, decided before the write.
+    pub(super) conflict_only: ConflictOnly,
 }
 
 /// What [`fix_in_tx`] wrote.
@@ -637,6 +648,9 @@ pub(super) async fn fix_in_tx(
         intent: input.intent.or(current.intent.as_ref()),
         created_by: worker.name.as_str(),
         fixed_in_checkout: Some(checkout_id),
+        conflict_only: input
+            .conflict_only
+            .holds(current.version, input.base, fixed.tree),
     };
     reviews::add_version(tx, proposal, next, &new, version_at).await?;
     if !workspaces::move_review_checkout(tx, checkout_id, proposal, next).await? {

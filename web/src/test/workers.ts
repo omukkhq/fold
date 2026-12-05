@@ -193,6 +193,7 @@ export function proposalSummary(
     checks_failed: false,
     human_review: null,
     human_approval: "not_required",
+    human_approval_kept: false,
     close_reason: null,
     closed_at: null,
     created_at: 1_760_000_000_000,
