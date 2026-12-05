@@ -12,7 +12,7 @@ use crate::ids::{ProposalId, RequestId, RevisionId, TaskId};
 use crate::reviews::Side;
 use crate::tasks::claims::is_stale;
 use crate::tasks::dag::{Dag, EdgeRefusal};
-use crate::tasks::plan_keys::valid_key;
+use crate::tasks::plan_keys::{key_rule, valid_key};
 use crate::tasks::{LabelName, TaskKind, define_names};
 use crate::text::{LineFault, one_line};
 use crate::time::Timestamp;
@@ -454,8 +454,12 @@ impl From<DraftRefusal> for FoldError {
         let mut message = format!("the draft is invalid: {}", reason.replace('_', " "));
         let mut hint = "fix the draft and send it again";
         if matches!(refusal, DraftRefusal::InvalidKey(_)) {
-            message.push_str(", a key is 1 to 32 letters, digits, - or _ and is not in the form of a task id such as T-12");
-            hint = "give the card a key such as c1: 1 to 32 letters, digits, - or _, and not in the form of a task id such as T-12; then send the draft again";
+            message.push_str(concat!(", a key is ", key_rule!()));
+            hint = concat!(
+                "give the card a key such as c1: ",
+                key_rule!(),
+                "; then send the draft again"
+            );
         }
         let detail = match &refusal {
             DraftRefusal::Cycle(path) => {

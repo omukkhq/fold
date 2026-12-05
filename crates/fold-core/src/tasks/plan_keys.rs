@@ -10,6 +10,15 @@ fn is_key_byte(byte: u8) -> bool {
 /// The longest plan key or draft card key, in bytes.
 const MAX_KEY_LEN: usize = 32;
 
+/// The rule of [`valid_key`] as every refusal of a key words it. It is a macro, so `concat!` can build the constant hints from it.
+macro_rules! key_rule {
+    () => {
+        "1 to 32 letters, digits, - or _, and not in the form of a task id such as T-12"
+    };
+}
+
+pub(crate) use key_rule;
+
 /// Whether `key` may name a task of a plan or a card of a draft: 1 to [`MAX_KEY_LEN`] key characters that are not a task id, so a mention `#<key>` never reads as one of an existing task.
 pub(crate) fn valid_key(key: &str) -> bool {
     !key.is_empty()
@@ -219,6 +228,7 @@ mod tests {
 
     #[test]
     fn a_key_holds_1_to_32_key_characters() {
+        assert!(key_rule!().starts_with(&format!("1 to {MAX_KEY_LEN} ")));
         assert!(valid_key(&"k".repeat(32)));
         assert!(valid_key("a_B-9"));
         for key in ["", "c 1", "é", "a.b", "#d1", &"k".repeat(33)] {
