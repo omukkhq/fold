@@ -1745,7 +1745,8 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 20] = [
+const REFERENCE_NAMES: [&str; 21] = [
+    "start_queued",
     "checked_at_integration",
     "session_days",
     "check_runs",
@@ -2290,6 +2291,33 @@ fn the_templates_describe_the_check_dir_setup_refusal_and_the_unreadable_clean_r
     )));
     assert!(REFERENCE.contains(&format!("at most {CLEANED_LIST_LIMIT} `{{path, target}}`")));
     assert!(REFERENCE.contains("it also prints `unreadable`:"));
+}
+
+/// A task worker's or a reviewer's start queues by default, so no template sends a lead back to `start_worker` with `queue: true`, and each place that tells a starter about the queue names `priority`.
+#[test]
+fn the_templates_describe_the_default_start_queue_and_priority() {
+    use fold_core::events::types;
+
+    for (path, text) in SKILL_FILES.into_iter().zip(SKILL_TEXTS) {
+        for sentence in text.split(['.', '\n']) {
+            assert!(
+                !(sentence.contains("`start_worker` again") && sentence.contains("`queue: true`")),
+                "{path}: {sentence}"
+            );
+        }
+    }
+    for text in [
+        role_skill(Role::AreaLead),
+        role_skill(Role::ReviewLead),
+        ON_DEMAND_TEXTS[0],
+        REFERENCE,
+    ] {
+        assert!(text.contains("`priority"));
+    }
+    assert!(ON_DEMAND_TEXTS[0].contains("queues by default"));
+    assert!(REFERENCE.contains("`start_worker(..., queue?, priority?)`"));
+    assert!(REFERENCE.contains("`restart_worker(name, instructions?, queue?, priority?)`"));
+    assert!(REFERENCE.contains(&format!("`{}`", types::WORKER_START_QUEUED.as_str())));
 }
 
 /// fold denies a permission question that nobody answers in time: the reference gives the wait, its event and its answerer, every role skill says what a denied worker does, and each lead skill says what its lead does.
