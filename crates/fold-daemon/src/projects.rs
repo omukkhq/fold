@@ -532,7 +532,7 @@ impl ProjectHandle {
         self.checks = CheckRunner::new(permits)
             .with_project(&self.slug)
             .with_output(self.paths.root(), self.bus.clone())
-            .with_preflight(self.checks.preflight());
+            .with_preflight_of(&self.checks);
         self
     }
 }

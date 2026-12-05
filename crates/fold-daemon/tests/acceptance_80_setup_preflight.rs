@@ -133,7 +133,7 @@ async fn events_of(harness: &Harness, kind: &str) -> Vec<Value> {
         .collect()
 }
 
-/// A human's POST of `action` on the setup preflight. A run again waits first until the preflight that ended has let go of its lock, which happens just after its event commits.
+/// A human's POST of `action` on the setup preflight. A run again waits first until the preflight that ended has let go of its mark of a running setup, which happens just after its event commits.
 async fn post(harness: &Harness, action: &str) -> (StatusCode, Value) {
     if action == "runs" {
         harness.handle.checks.wait_idle().await;
@@ -590,5 +590,240 @@ async fn acceptance_80_a_queued_start_that_meets_a_check_of_the_stored_result_ru
         }
     })
     .await;
+    scenario.teardown();
+}
+
+/// A human's POST of a run again, at once.
+async fn run_again(harness: &Harness) -> (StatusCode, Value) {
+    harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/setup-preflight/runs"),
+            None,
+            HUMAN,
+        )
+        .await
+}
+
+/// A start of a task worker for `task` that answers at once instead of queueing.
+fn start_now(task: &str) -> Value {
+    json!({"role": "task_worker", "tasks": [task], "queue": false})
+}
+
+/// The main agent changes `path` on main to `text` by a direct change, which runs the check of main's setup preflight.
+async fn change_main(harness: &Harness, path: &str, text: &str) {
+    let recorded = harness
+        .record_on_main(MAIN, &[(path, text)], "Change main")
+        .await;
+    let submitted = harness
+        .call(
+            MAIN,
+            "submit_main_change",
+            json!({"changeset": recorded["changeset"], "message": "Change main"}),
+        )
+        .await;
+    assert_eq!(submitted["result"], "succeeded", "{submitted}");
+}
+
+/// Waits until `count` `setup.preflight_finished` events are stored and gives them.
+async fn finished(harness: &Harness, count: usize) -> Vec<Value> {
+    eventually(SETUP_WAIT, async || {
+        let finished = events_of(harness, "setup.preflight_finished").await;
+        if finished.len() == count {
+            Ok(finished)
+        } else {
+            Err(finished)
+        }
+    })
+    .await
+}
+
+/// Waits until `path` exists.
+async fn until_exists(path: &Path) {
+    eventually(SETUP_WAIT, async || {
+        if path.exists() {
+            Ok(())
+        } else {
+            Err(path.display().to_string())
+        }
+    })
+    .await;
+}
+
+/// Acceptance 80, no `[setup]`: while the check of main holds the preflight lock after a change of main, a task worker start goes through, since no setup runs and none is due.
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_80_a_held_check_of_main_without_setup_refuses_no_start() {
+    let scenario = fail::FailScenario::setup();
+    let fake = FakeClaude::new("result");
+    let harness = project(&fake, &[]).await;
+    harness.handle.checks.wait_idle().await;
+
+    let (checking, end_check) = hold("setup_preflight_before_unlock");
+    change_main(&harness, "notes.md", "notes\n").await;
+    arrival(checking).await;
+    let started = harness
+        .call(AREA_LEAD, "start_worker", start_now("T-1"))
+        .await;
+    assert_eq!(started["worker"]["name"], "web-worker", "{started}");
+    end_check.send(()).unwrap();
+    drop(end_check);
+    assert!(
+        events_of(&harness, "setup.preflight_finished")
+            .await
+            .is_empty()
+    );
+    scenario.teardown();
+}
+
+/// Acceptance 80, a stored result: while the check of main holds the preflight lock after a change of main that keeps the checks file, a task worker start goes through and a run again is taken. The run again waits for the lock and refuses a second one meanwhile; while its setup runs, a start answers `setup_preflight_pending` and a run again `setup_preflight_running`; once its result is stored, a start goes through.
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_80_a_held_check_of_a_stored_result_refuses_no_start_and_no_run_again() {
+    let scenario = fail::FailScenario::setup();
+    let gate = tempfile::tempdir().unwrap();
+    let hold_file = gate.path().join("hold");
+    let busy = gate.path().join("busy");
+    let checks = format!(
+        "[setup]\nrun = \"touch '{}'; {}\"\n",
+        busy.display(),
+        waits_while(&hold_file)
+    );
+    let fake = FakeClaude::new("result");
+    let harness = project(&fake, &[("fold-checks.toml", &checks)]).await;
+    finished(&harness, 1).await;
+    harness.handle.checks.wait_idle().await;
+    std::fs::remove_file(&busy).unwrap();
+
+    let (checking, end_check) = hold("setup_preflight_before_unlock");
+    change_main(&harness, "notes.md", "notes\n").await;
+    arrival(checking).await;
+    let started = harness
+        .call(AREA_LEAD, "start_worker", start_now("T-1"))
+        .await;
+    assert!(started["worker"]["name"].is_string(), "{started}");
+    std::fs::write(&hold_file, "").unwrap();
+    let (status, body) = run_again(&harness).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let (status, body) = run_again(&harness).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "setup_preflight_running");
+    end_check.send(()).unwrap();
+    drop(end_check);
+
+    until_exists(&busy).await;
+    let refused = harness
+        .refused(AREA_LEAD, "start_worker", start_now("T-2"))
+        .await;
+    assert_eq!(refused["code"], "setup_preflight_pending", "{refused}");
+    let (status, body) = run_again(&harness).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "setup_preflight_running");
+
+    std::fs::remove_file(&hold_file).unwrap();
+    finished(&harness, 2).await;
+    harness.handle.checks.wait_idle().await;
+    let started = harness
+        .call(AREA_LEAD, "start_worker", start_now("T-2"))
+        .await;
+    assert!(started["worker"]["name"].is_string(), "{started}");
+    scenario.teardown();
+}
+
+/// Acceptance 80, a failure and then no `[setup]`: after main's checks file loses its `[setup]` following a stored failure, a task worker start answers `setup_preflight_pending` while the check of main holds the lock and has stored nothing, and goes through once `no_setup` is stored.
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_80_a_start_after_a_failure_waits_until_no_setup_is_stored() {
+    let scenario = fail::FailScenario::setup();
+    let fake = FakeClaude::new("result");
+    let harness = project(&fake, &[("fold-checks.toml", NEEDS_READY)]).await;
+    failed_item(&harness).await;
+    harness.handle.checks.wait_idle().await;
+
+    let (locked, go_on) = hold("setup_preflight_locked");
+    change_main(&harness, "fold-checks.toml", "# no setup\n").await;
+    arrival(locked).await;
+    let refused = harness
+        .refused(AREA_LEAD, "start_worker", start_now("T-1"))
+        .await;
+    assert_eq!(refused["code"], "setup_preflight_pending", "{refused}");
+    go_on.send(()).unwrap();
+    drop(go_on);
+
+    let stored = finished(&harness, 2).await;
+    assert_eq!(
+        stored[1],
+        json!({"revision": "r2", "result": "no_setup", "exit_code": null})
+    );
+    harness.handle.checks.wait_idle().await;
+    let started = harness
+        .call(AREA_LEAD, "start_worker", start_now("T-1"))
+        .await;
+    assert!(started["worker"]["name"].is_string(), "{started}");
+    scenario.teardown();
+}
+
+/// Acceptance 80, the gap before the mark: a change of main's `[setup]` leaves no stored result, and the check of main holds the preflight lock before it marks a running setup. A queued start that meets the lock in that gap waits, and runs only after the new result is stored.
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_80_a_queued_start_in_the_gap_before_the_mark_runs_after_the_result() {
+    let scenario = fail::FailScenario::setup();
+    let fake = FakeClaude::new("result");
+    let harness = project(&fake, &[("fold-checks.toml", "[setup]\nrun = \"true\"\n")]).await;
+    finished(&harness, 1).await;
+    harness.handle.checks.wait_idle().await;
+
+    let (locked, go_on) = hold("setup_preflight_locked");
+    change_main(
+        &harness,
+        "fold-checks.toml",
+        "[setup]\nrun = \"true; true\"\n",
+    )
+    .await;
+    arrival(locked).await;
+    let (met, met_go_on) = hold("queued_start_met_the_preflight");
+    let queued = harness
+        .call(
+            AREA_LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"], "queue": true}),
+        )
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+    arrival(met).await;
+    met_go_on.send(()).unwrap();
+    drop(met_go_on);
+    let task = harness.call(MAIN, "get_task", json!({"id": "T-1"})).await;
+    assert!(task["claim"].is_null(), "{task}");
+    assert_eq!(
+        events_of(&harness, "setup.preflight_finished").await.len(),
+        1
+    );
+    go_on.send(()).unwrap();
+    drop(go_on);
+
+    eventually(SETUP_WAIT, async || {
+        let task = harness.call(MAIN, "get_task", json!({"id": "T-1"})).await;
+        if task["claim"]["holder"].is_string() {
+            Ok(())
+        } else {
+            Err(task)
+        }
+    })
+    .await;
+    let events = harness.events().await;
+    let stored = events
+        .iter()
+        .rposition(|event| event.kind == "setup.preflight_finished")
+        .unwrap();
+    let claimed = events
+        .iter()
+        .position(|event| event.kind == "claim.acquired" && event.task.as_deref() == Some("T-1"))
+        .unwrap();
+    assert_eq!(events[stored].data["revision"], "r2");
+    assert!(
+        stored < claimed,
+        "the start ran before the result was stored"
+    );
     scenario.teardown();
 }

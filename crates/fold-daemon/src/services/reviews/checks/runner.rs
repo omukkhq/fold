@@ -234,8 +234,10 @@ pub struct CheckRunner {
     setups: Arc<Mutex<HashMap<WorkspaceId, tokio::sync::watch::Receiver<bool>>>>,
     /// The project's places for runs under `[runs] max_parallel_runs`.
     slots: Arc<RunSlots>,
-    /// Held while the setup preflight of main runs, so one runs at a time.
+    /// Held while the setup preflight of main checks for a stored result and runs, so one runs at a time.
     preflight: Arc<tokio::sync::Mutex<()>>,
+    /// The mark of a setup preflight that runs its setup or waits to run it.
+    setup_runs: super::setup::SetupRuns,
     /// The commands of the running runs and the output of the one that runs, by run.
     outputs: Outputs,
     /// Where the log files and the `checks.output` events of the project's runs go; `None` keeps neither, as in a runner without a project.
@@ -544,6 +546,7 @@ impl CheckRunner {
             setups: Arc::default(),
             slots: Arc::default(),
             preflight: Arc::default(),
+            setup_runs: super::setup::SetupRuns::default(),
             outputs: Arc::default(),
             sink: None,
         }
@@ -554,10 +557,16 @@ impl CheckRunner {
         Arc::clone(&self.preflight)
     }
 
-    /// The runner with `lock` as the lock of the setup preflight of main, so the project's runners share one.
+    /// The mark of a setup preflight of main that runs its setup or waits to run it.
+    pub(crate) fn setup_runs(&self) -> &super::setup::SetupRuns {
+        &self.setup_runs
+    }
+
+    /// The runner with the lock and the mark of the setup preflight of `other`, so the project's runners share one.
     #[must_use]
-    pub(crate) fn with_preflight(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
-        self.preflight = lock;
+    pub(crate) fn with_preflight_of(mut self, other: &Self) -> Self {
+        self.preflight = other.preflight();
+        self.setup_runs = other.setup_runs.clone();
         self
     }
 

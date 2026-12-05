@@ -11,6 +11,8 @@ use fold_store::reviews::preflight::{
 };
 use fold_store::workspaces::{self, WorkspaceRow};
 use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::super::{ReviewError, ReviewService};
 use super::runner::{CommandSpec, run_commands_for};
@@ -215,13 +217,46 @@ pub(crate) fn setup_preflight_pending() -> FoldError {
     .with_hint("call start_worker again with queue: true, then end your turn: fold runs a queued start once the setup passes or a human lets starts continue")
 }
 
-/// The refusal of a run again while a preflight runs.
+/// The refusal of a run again while a preflight runs its setup or waits to run it.
 fn preflight_running() -> FoldError {
     FoldError::new(
         codes::SETUP_PREFLIGHT_RUNNING,
         "the setup preflight of main runs now",
     )
     .with_hint("wait for setup.preflight_finished, then read Needs you again")
+}
+
+/// The count of setup preflights of main that run their setup or wait for the preflight lock to run it. A task worker start and a run again read it instead of the lock, since a check of main that finds the result stored holds the lock and runs nothing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SetupRuns(Arc<AtomicUsize>);
+
+impl SetupRuns {
+    fn runs(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
+
+    /// Marks a setup that runs until the guard drops.
+    fn mark(&self) -> SetupRunning {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        SetupRunning(Arc::clone(&self.0))
+    }
+
+    /// Marks a setup that runs, unless another one runs or waits to run.
+    fn mark_alone(&self) -> Option<SetupRunning> {
+        self.0
+            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| SetupRunning(Arc::clone(&self.0)))
+    }
+}
+
+/// One mark of [`SetupRuns`], taken back when it drops.
+struct SetupRunning(Arc<AtomicUsize>);
+
+impl Drop for SetupRunning {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// What main's checks file asks of a preflight, read from its tree.
@@ -239,7 +274,9 @@ impl ReviewService {
     async fn ensure_setup_preflight(&self) -> Result<(), ReviewError> {
         let lock = self.checks.preflight();
         let running = lock.lock().await;
-        let ended = self.preflight_main(false).await;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("setup_preflight_locked");
+        let ended = self.preflight_main(None).await;
         #[cfg(feature = "failpoints")]
         fail::fail_point!("setup_preflight_before_unlock");
         // The queue service reads only the lock, so a queued start that the event wakes must find it free.
@@ -250,9 +287,9 @@ impl ReviewService {
         Ok(())
     }
 
-    /// Whether a task worker start waits for the setup preflight: one runs now, or main's checks file has no stored result and either has a `[setup]` or follows a failure that still refuses starts. A due preflight that does not run yet starts in the background, so the caller answers at once.
+    /// Whether a task worker start waits for the setup preflight: a preflight runs its setup or waits to run it, or main's checks file has no stored result and either has a `[setup]` or follows a failure that still refuses starts. The stored result decides while a preflight holds its lock without running a setup, such as a check of main that finds the result stored. A due preflight that does not run yet starts in the background, so the caller answers at once.
     pub(crate) async fn setup_preflight_due(&self) -> Result<bool, ReviewError> {
-        if self.checks.preflight().try_lock().is_err() {
+        if self.checks.setup_runs().runs() {
             return Ok(true);
         }
         let main = self.main_setup().await?;
@@ -308,7 +345,7 @@ impl ReviewService {
         });
     }
 
-    /// A human's run again of the preflight on main's current checks file, whatever result is stored, in the background; gives main's revision whose file runs, and a `setup.preflight_finished` reports its end. Refused while a preflight runs, and when main's file has no `[setup]`.
+    /// A human's run again of the preflight on main's current checks file, whatever result is stored, in the background; gives main's revision whose file runs, and a `setup.preflight_finished` reports its end. It waits in the background for a preflight that holds the lock without running a setup. Refused while a preflight runs its setup or waits to run it, and when main's file has no `[setup]`.
     pub async fn run_setup_preflight_again(
         &self,
         actor: &Actor,
@@ -326,13 +363,15 @@ impl ReviewService {
         }
         let running = self
             .checks
-            .preflight()
-            .try_lock_owned()
-            .map_err(|_| preflight_running())?;
+            .setup_runs()
+            .mark_alone()
+            .ok_or_else(preflight_running)?;
+        let lock = self.checks.preflight();
         let service = self.clone();
         self.checks.spawn(async move {
-            let ended = service.preflight_main(true).await;
-            drop(running);
+            let held = lock.lock().await;
+            let ended = service.preflight_main(Some(running)).await;
+            drop(held);
             match ended {
                 Ok(Some(buffer)) => service.bus.publish(buffer),
                 Ok(None) => {}
@@ -394,11 +433,14 @@ impl ReviewService {
         })
     }
 
-    /// The preflight itself, under the preflight lock the caller holds; `again` runs it whatever result is stored. Gives the committed `setup.preflight_finished` for the caller to publish after it lets go of the lock, or `None` when nothing was stored. A fault of fold, such as a check directory that cannot take main's tree, stores no result, so the next call runs it again.
-    async fn preflight_main(&self, again: bool) -> Result<Option<EventBuffer>, ReviewError> {
+    /// The preflight itself, under the preflight lock the caller holds; a run again passes its mark in `again` and runs whatever result is stored. A preflight that runs a setup or stores `no_setup` holds a mark until the result is stored or it fails; one that finds the result stored, or nothing to store, takes none. Gives the committed `setup.preflight_finished` for the caller to publish after it lets go of the lock, or `None` when nothing was stored. A fault of fold, such as a check directory that cannot take main's tree, stores no result, so the next call runs it again.
+    async fn preflight_main(
+        &self,
+        again: Option<SetupRunning>,
+    ) -> Result<Option<EventBuffer>, ReviewError> {
         let main = self.main_setup().await?;
         let latest = preflight::latest_preflight(self.store.read()).await?;
-        if !again
+        if again.is_none()
             && latest
                 .as_ref()
                 .is_some_and(|row| row.checks_file == main.checks_file)
@@ -408,6 +450,7 @@ impl ReviewService {
         let started_at = self.clock.now();
         let Some(run) = main.setup.clone() else {
             if latest.as_ref().is_some_and(PreflightRow::refuses_starts) {
+                let _running = again.unwrap_or_else(|| self.checks.setup_runs().mark());
                 return self
                     .store_preflight(&main, PreflightResult::NoSetup, None, "", started_at)
                     .await
@@ -415,6 +458,7 @@ impl ReviewService {
             }
             return Ok(None);
         };
+        let _running = again.unwrap_or_else(|| self.checks.setup_runs().mark());
         let lock = self.checks.check_dir();
         let held = lock.lock().await;
         let permit = self.checks.permits().acquire().await;
