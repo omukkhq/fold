@@ -1085,8 +1085,12 @@ describe("invalidation rules", () => {
     expect(hit(keys.task(slug, "T-1"))).toBe(false);
   });
 
-  it("refreshes the linked task, whose question attention an ask opens and its closure ends", () => {
-    for (const type of ["message.sent", "message.ask_closed"]) {
+  it("refreshes the linked task, whose question attention an ask opens, its closure ends and its reopen restores", () => {
+    for (const type of [
+      "message.sent",
+      "message.ask_closed",
+      "message.ask_reopened",
+    ]) {
       invalidated = [];
       applyEvent(client, slug, ev(type, { task: "T-3" }));
       expect(hit(keys.task(slug, "T-3")), type).toBe(true);
@@ -1481,6 +1485,7 @@ describe("invalidation rules", () => {
     "integration.unqueued",
     "message.sent",
     "message.ask_closed",
+    "message.ask_reopened",
     "task.human_review_set",
     "task.completed",
   ])(

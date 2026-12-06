@@ -6,6 +6,7 @@ import {
   listThreads,
   markAnswered,
   markThreadRead,
+  reopenAsk,
   sendMessage,
 } from "./messages";
 
@@ -110,6 +111,30 @@ describe("markAnswered", () => {
     });
     await expect(markAnswered("demo", { task: "T-9" })).rejects.toSatisfy(
       (e: unknown) => isApiError(e, "task_not_found"),
+    );
+  });
+});
+
+describe("reopenAsk", () => {
+  it("posts to the ask and answers with the reopened id", async () => {
+    const calls = stubFetch({
+      "POST /api/v1/projects/demo/asks/m-4/reopen": {
+        body: { reopened: "m-4" },
+      },
+    });
+    await expect(reopenAsk("demo", "m-4")).resolves.toBe("m-4");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("rejects with ask_still_open while the ask waits", async () => {
+    stubFetch({
+      "POST /api/v1/projects/demo/asks/m-4/reopen": errorReply(
+        409,
+        "ask_still_open",
+      ),
+    });
+    await expect(reopenAsk("demo", "m-4")).rejects.toSatisfy((e: unknown) =>
+      isApiError(e, "ask_still_open"),
     );
   });
 });
