@@ -199,8 +199,8 @@ fn make_private_dir(private: &Path) -> io::Result<rustix::fd::OwnedFd> {
     open_private_dir(private)
 }
 
-/// The setgid bit, which a new folder inherits from a setgid parent such as the `.fold/` of a group-shared project.
-const SETGID: u32 = 0o2000;
+/// The setgid bit, which a new folder inherits from a setgid parent such as the `.fold/` of a group-shared project. `RawMode` is the platform's `mode_t`: `u32` on Linux, `u16` on macOS.
+const SETGID: rustix::fs::RawMode = 0o2000;
 
 /// Opens the private folder and checks it as [`make_private_dir`] describes. A folder that differs from mode `0700` only by an inherited setgid bit is accepted: the bit is cleared on the open folder, so the socket bound in it gets the daemon's own group until [`publish`] gives it the project's group. The mode's group bits are also the mask of an inherited access ACL, so a folder that passes gives no ACL entry access.
 fn open_private_dir(private: &Path) -> io::Result<rustix::fd::OwnedFd> {
@@ -225,7 +225,7 @@ fn open_private_dir(private: &Path) -> io::Result<rustix::fd::OwnedFd> {
     Ok(dir)
 }
 
-fn is_own_dir(stat: &rustix::fs::Stat, mode: u32) -> bool {
+fn is_own_dir(stat: &rustix::fs::Stat, mode: rustix::fs::RawMode) -> bool {
     rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Directory
         && stat.st_uid == rustix::process::getuid().as_raw()
         && mode == 0o700
