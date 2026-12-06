@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
+import { useState } from "react";
 import { Button, IconButton } from "@/components/button/Button";
-import { controlClasses } from "@/components/form/Field";
+import { Field, controlClasses } from "@/components/form/Field";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import { MentionTextarea } from "@/mentions/MentionTextarea";
@@ -11,6 +12,7 @@ import {
   moveCard,
   removeCard,
   removeEdge,
+  renameCard,
   updateCard,
   type DraftForm,
 } from "./draft";
@@ -32,6 +34,49 @@ const SELECT = cn(
   focusRing,
   "w-auto py-5 text-13 tabular-nums",
 );
+
+/** The key of one card. A key the rule refuses stays in the field with its refusal under it and leaves the draft as it was; leaving the field puts the card's own key back. */
+function KeyField({
+  form,
+  index,
+  locked,
+  onChange,
+}: {
+  form: DraftForm;
+  index: number;
+  locked: boolean;
+  onChange: (form: DraftForm) => void;
+}) {
+  const [typed, setTyped] = useState<{ text: string; error: string } | null>(
+    null,
+  );
+  const key = form.cards[index]?.key ?? "";
+  return (
+    <Field label="Key" error={typed?.error}>
+      {(control) => (
+        <input
+          {...control}
+          value={typed?.text ?? key}
+          readOnly={locked}
+          onChange={(event) => {
+            const text = event.target.value;
+            const result = renameCard(form, index, text);
+            if (result.form) {
+              setTyped(null);
+              onChange(result.form);
+            } else {
+              setTyped({ text, error: result.error });
+            }
+          }}
+          onBlur={() => {
+            setTyped(null);
+          }}
+          className={cn(controlClasses, focusRing, "text-13 tabular-nums")}
+        />
+      )}
+    </Field>
+  );
+}
 
 export function DraftEditor({
   slug,
@@ -55,13 +100,18 @@ export function DraftEditor({
         <ol className="flex flex-col gap-10">
           {form.cards.map((card, index) => (
             <li
-              key={card.key}
+              key={index}
               className="flex flex-col gap-8 rounded-m bg-surface px-14 py-12"
             >
+              <div className="w-1/4">
+                <KeyField
+                  form={form}
+                  index={index}
+                  locked={locked}
+                  onChange={onChange}
+                />
+              </div>
               <div className="flex items-center gap-10">
-                <span className="rounded-s bg-fill px-7 py-2 text-13 font-semibold text-text-2 tabular-nums">
-                  {card.key}
-                </span>
                 <input
                   aria-label={`Title of ${card.key}`}
                   value={card.title}

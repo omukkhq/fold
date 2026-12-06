@@ -1002,6 +1002,37 @@ describe("Request detail", () => {
     expect(sent.note).toBe("added totals");
   });
 
+  it("renames a card key in the editor, with the edges following and a refusal under the field", async () => {
+    renderAt("/p/demo/requests/RQ-4");
+    const panel = await screen.findByRole("complementary", {
+      name: "Request actions",
+    });
+    await userEvent.click(within(panel).getByRole("button", { name: "Edit" }));
+    const keys = screen.getAllByLabelText<HTMLInputElement>("Key");
+    expect(keys.map((k) => k.value)).toEqual(["c1", "c2", "c3"]);
+    const second = keys[1];
+    if (!second) throw new Error("no second key field");
+    await userEvent.clear(second);
+    expect(
+      await screen.findByText(/Card 2 has a key fold does not accept/),
+    ).toBeTruthy();
+    expect(second.getAttribute("aria-invalid")).toBe("true");
+    await userEvent.type(second, "c1");
+    expect(await screen.findByText("Two cards use the key c1.")).toBeTruthy();
+    await userEvent.clear(second);
+    await userEvent.type(second, "c9");
+    expect(screen.queryByText(/Two cards use the key/)).toBeNull();
+    expect(screen.getByLabelText("Title of c9")).toBeTruthy();
+    expect(
+      screen.getByLabelText<HTMLSelectElement>("Edge 1 dependent").value,
+    ).toBe("c9");
+    await userEvent.clear(second);
+    await userEvent.tab();
+    expect(screen.getAllByLabelText<HTMLInputElement>("Key")[1]?.value).toBe(
+      "c9",
+    );
+  });
+
   it("closes the request with a reason", async () => {
     renderAt("/p/demo/requests/RQ-4");
     const panel = await screen.findByRole("complementary", {
