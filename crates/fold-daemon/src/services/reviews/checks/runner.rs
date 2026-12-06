@@ -1351,6 +1351,7 @@ fn killed_note(signal: i32) -> String {
 }
 
 /// The `oom_score_adj` of a check command's shell, which every process it starts inherits: the kernel's OOM killer ends a check before the daemon or a worker, whose score stays near 0.
+#[cfg(target_os = "linux")]
 pub const CHECK_OOM_SCORE_ADJ: &str = "800";
 
 /// The signal that ended the command: any signal that ended its shell, or a SIGKILL or SIGTERM that ended the process the shell waited for last, which the shell reports as exit 137 or 143. fold signals a command only after a timeout or at a cancel, whose status this never reads, so this one came from the kernel's OOM killer or another process.
