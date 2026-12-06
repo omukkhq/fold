@@ -1365,7 +1365,8 @@ fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
 #[test]
 fn the_templates_give_the_main_change_address_and_the_replaces_key() {
     let address = "`<address>/p/<slug>/diff?to=main-change`";
-    let skill = role_skill(Role::Main);
+    let reading = role_reading(Role::Main);
+    let skill = reading.as_str();
     for rule in [
         address,
         "in `replaces` any earlier one: tell the user what `C-n` replaces",
@@ -1495,13 +1496,38 @@ fn the_templates_say_that_fold_writes_task_ids_for_plan_and_card_keys() {
     }
 }
 
-/// A session loads its role skill whole on every start, so each one stays short: the rarer procedures are in the on-demand files.
+/// A rare procedure sits in an on-demand file: it leaves the role skill, and each role that needs it reads it once through the file its skill names.
 #[test]
-fn each_role_skill_stays_within_its_size() {
-    for role in Role::ALL {
-        let limit = if role == Role::Main { 40_000 } else { 30_000 };
-        let size = role_skill(role).len();
-        assert!(size <= limit, "{role}: {size} bytes, limit {limit}");
+fn each_rare_procedure_is_in_its_on_demand_file_and_read_once_by_its_roles() {
+    for (path, heading, roles) in [
+        (ON_DEMAND_FILES[9], "## Direct change\n", &[Role::Main][..]),
+        (
+            ON_DEMAND_FILES[10],
+            "## Draft plans\n",
+            &[Role::Main, Role::AreaLead][..],
+        ),
+        (
+            ON_DEMAND_FILES[11],
+            "## The main session\n",
+            &[Role::Main][..],
+        ),
+        (
+            ON_DEMAND_FILES[6],
+            "## Fixing an integration conflict\n",
+            &[Role::Main, Role::Reviewer][..],
+        ),
+    ] {
+        assert!(skill_text(path).contains(heading), "{path}");
+        for role in Role::ALL {
+            assert!(!role_skill(role).contains(heading), "{role}: {heading}");
+        }
+        for role in roles {
+            assert_eq!(
+                role_reading(*role).matches(heading).count(),
+                1,
+                "{role}: {heading}"
+            );
+        }
     }
 }
 

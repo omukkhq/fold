@@ -33,4 +33,5 @@ These files are next to the `fold` skill, in `.claude/skills/fold/`. Read a file
 - `DRAFTING.md`: drafting requests. Read it before you call `claim_request`, and follow it for `submit_request_draft` and `release_request`.
 - `WORKERS.md`: the worker agents. Read it before you act on a queued or refused `start_worker`, before you park, restart or resume a worker in a way this skill does not show, and before you act on a stalled worker or a stale claim.
 - `KINDS.md`: the task kinds `no_proposal` and `human`. Read it before you plan, complete or send back such a task.
+- `DRAFT_PLANS.md`: draft plans of more than 100 tasks. Read it before you plan more than 100 tasks, and before you call `get_task_plan`, `publish_task_plan` or `discard_task_plan`.
 - `SHARED.md`: the shared rules in full. Read it before you ask a human or acknowledge a message, and when a request, a subagent or a recovery needs more than the shared rules below say.
