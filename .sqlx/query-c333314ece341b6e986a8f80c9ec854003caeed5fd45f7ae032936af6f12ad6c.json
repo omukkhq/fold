@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.number AS \"task?: i64\", t.status = 'done' AS \"done?: bool\", m.number AS \"message?: i64\"\n               FROM worker_park_waits x\n               LEFT JOIN tasks t ON t.id = x.task_id\n               LEFT JOIN messages m ON m.id = x.message_id\n               WHERE x.worker_process_id = ?1\n               ORDER BY t.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "task?: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "done?: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "message?: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "c333314ece341b6e986a8f80c9ec854003caeed5fd45f7ae032936af6f12ad6c"
+}

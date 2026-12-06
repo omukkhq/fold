@@ -183,6 +183,8 @@ define_codes! {
     TRANSCRIPT_NOT_FOUND = "transcript_not_found",
     ASK_NOT_OPEN = "ask_not_open",
     ASK_CLOSE_DENIED = "ask_close_denied",
+    ASK_REOPEN_DENIED = "ask_reopen_denied",
+    ASK_STILL_OPEN = "ask_still_open",
     PROJECT_WORKERS_RUNNING = "project_workers_running",
     RECIPIENT_NOT_READER = "recipient_not_reader",
     REVIEW_LEAD_DELEGATES = "review_lead_delegates",
@@ -222,6 +224,20 @@ define_codes! {
     DAEMON_RESTARTING = "daemon_restarting",
     MAIN_SESSION_TAKEN_OVER = "main_session_taken_over",
     INVALID_PERMISSION_RULE = "invalid_permission_rule",
+    GIT_KEY_REFUSED = "git_key_refused",
+    GIT_HOST_KEY_UNKNOWN = "git_host_key_unknown",
+    GIT_REPOSITORY_NOT_FOUND = "git_repository_not_found",
+    GIT_NETWORK_UNREACHABLE = "git_network_unreachable",
+    PROJECT_NOT_SHARED = "project_not_shared",
+    SHARED_COMMAND_REFUSED = "shared_command_refused",
+    PROJECT_OWNED_BY_OTHER_USER = "project_owned_by_other_user",
+    SETUP_PREFLIGHT_FAILED = "setup_preflight_failed",
+    SETUP_PREFLIGHT_RUNNING = "setup_preflight_running",
+    SETUP_PREFLIGHT_PENDING = "setup_preflight_pending",
+    INTEGRATION_RUNNING = "integration_running",
+    LINKED_HUMAN_REFUSED = "linked_human_refused",
+    USER_WORDS_REQUIRED = "user_words_required",
+    TASK_NOT_DONE = "task_not_done",
 }
 
 /// The error every transport reports. The message and details name ids, never content.
@@ -262,6 +278,15 @@ impl FoldError {
                 .map(|(name, value)| (name.to_owned(), value))
                 .collect(),
         ));
+        self
+    }
+
+    /// Adds one named field and keeps the details already set.
+    #[must_use]
+    pub fn with_detail(mut self, name: &'static str, value: serde_json::Value) -> Self {
+        self.details
+            .get_or_insert_with(Default::default)
+            .insert(name.to_owned(), value);
         self
     }
 
@@ -310,5 +335,12 @@ mod tests {
         let bare = FoldError::new(codes::DEPENDENCY_CYCLE, "cycle");
         assert_eq!(bare.hint(), None);
         assert_eq!(bare.details(), None);
+        let added = bare.with_detail("key", serde_json::json!("a"));
+        assert_eq!(added.details().unwrap()["key"], "a");
+        let kept = error.with_detail("key", serde_json::json!("b"));
+        assert_eq!(
+            kept.details().cloned().map(serde_json::Value::Object),
+            Some(serde_json::json!({"task": "T-1", "key": "b"}))
+        );
     }
 }

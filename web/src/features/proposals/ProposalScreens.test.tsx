@@ -75,6 +75,8 @@ const diffReads = vi.hoisted(() => ({
   refs: [] as string[],
   /** The schema file is a change of line 20 of a 30-line file, not a new file, so unchanged lines lie around its hunk. */
   modified: false,
+  /** The change holds a second file, listed after the schema file, so the screen does not open it. */
+  second: false,
 }));
 vi.mock("@/api/proposals", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/proposals")>();
@@ -113,8 +115,9 @@ vi.mock("@/api/proposals", async (importOriginal) => {
       range: ChangeRange,
     ): Promise<Comparison> => {
       diffReads.refs.push(`${from(range)}..v${String(range.version)}`);
+      const other = comparedFile("src/other.ts", "modified");
       return Promise.resolve(
-        comparison([shown()], {
+        comparison(diffReads.second ? [shown(), other] : [shown()], {
           source: "recorded",
           from: state("changeset", from(range)),
           to: state("changeset", `v${String(range.version)}`),
@@ -195,6 +198,7 @@ function seed(): void {
   held = null;
   diffReads.refs = [];
   diffReads.modified = false;
+  diffReads.second = false;
   revisions = [revision(8, "P-5"), revision(7, "P-2"), revision(1)];
   proposals = new Map();
   comments = new Map();
@@ -456,7 +460,7 @@ function routes(): void {
           turn:
             body.verdict === "request_changes" ? "with_author" : p.summary.turn,
           latest_verdict: body.verdict,
-          human_approved: body.verdict === "approve",
+          human_approval: body.verdict === "approve" ? "approved" : "waiting",
         },
         reviews: [
           ...p.reviews,
@@ -1000,7 +1004,7 @@ describe("Proposal detail", () => {
     expect(screen.queryByRole("form", { name: /Comment on line/ })).toBeNull();
     const link = screen.getByRole("link", { name: "Open v2" });
     expect(link.getAttribute("href")).toBe(
-      `/p/demo/proposals/P-4?path=${encodeURIComponent(SCHEMA)}`,
+      `/p/demo/proposals/P-4?tab=changes&version=2&path=${encodeURIComponent(SCHEMA)}`,
     );
     fireEvent.click(await lineCell(container, "new:5"), { shiftKey: true });
     expect(screen.getByText(/This is v1\./)).toBeTruthy();
@@ -1691,7 +1695,7 @@ describe("Proposal detail", () => {
     await user.click(within(bar).getByRole("button", { name: "Integrate" }));
     expect(
       await within(bar).findByText(
-        "v3 is now the current version. Read it, then try once more.",
+        "v3 is now the current version, so fold did not take this. Read v3, then try once more.",
       ),
     ).toBeTruthy();
     expect(
@@ -1787,6 +1791,21 @@ describe("Proposal detail", () => {
     expect(
       within(panel).getByText("Does not merge onto r8: 5 files conflict"),
     ).toBeTruthy();
+  });
+
+  it("shows a gate that does not apply as not required, never as unmet", async () => {
+    put(
+      proposalDetail(proposalSummary("P-8", { title: "Unmarked" }), {
+        gates: humanGates({ human_review: { status: "not_required" } }),
+      }),
+    );
+    renderAt("/p/demo/proposals/P-8");
+    const panel = await integration();
+    expect(
+      within(panel).getByRole("img", { name: "not required" }),
+    ).toBeTruthy();
+    expect(within(panel).queryByRole("img", { name: "not met" })).toBeNull();
+    expect(within(panel).getByText("No human review asked for")).toBeTruthy();
   });
 
   it("shows each gate's state as the daemon reports it", async () => {
@@ -2095,17 +2114,38 @@ describe("Proposal tabs", () => {
     });
     expect(within(tree).getByText("1 of 1 viewed")).toBeTruthy();
     expect(row.getAttribute("data-viewed")).toBe("true");
-    expect(window.localStorage.getItem("fold.viewed.demo.P-4.base..v2")).toBe(
-      JSON.stringify([SCHEMA]),
+    expect(window.localStorage.getItem("fold.viewed.demo.P-4")).toBe(
+      JSON.stringify({ [SCHEMA]: [2] }),
     );
     await user.click(screen.getByRole("checkbox", { name: "Viewed" }));
     expect(within(tree).getByText("0 of 1 viewed")).toBeTruthy();
     expect(row.getAttribute("data-viewed")).toBeNull();
-    expect(window.localStorage.getItem("fold.viewed.demo.P-4.base..v2")).toBe(
-      "[]",
-    );
+    expect(window.localStorage.getItem("fold.viewed.demo.P-4")).toBe("{}");
     await user.click(row);
     expect(within(tree).getByText("1 of 1 viewed")).toBeTruthy();
+  });
+
+  it("says in the file tree that a file changed since the version it was viewed on, until the reader opens it", async () => {
+    window.localStorage.clear();
+    window.localStorage.setItem(
+      "fold.viewed.demo.P-4",
+      JSON.stringify({ "src/other.ts": [1] }),
+    );
+    diffReads.second = true;
+    const user = userEvent.setup();
+    renderAt("/p/demo/proposals/P-4?tab=changes");
+    const tree = await screen.findByRole("navigation", {
+      name: "Changed files",
+    });
+    const row = await within(tree).findByRole("button", {
+      name: /other\.ts.*changed since v1/,
+    });
+    expect(diffReads.refs).toContain("v1..v2");
+    expect(row.getAttribute("data-viewed")).toBeNull();
+    expect(within(tree).getByText("1 of 2 viewed")).toBeTruthy();
+    await user.click(row);
+    expect(await within(tree).findByText("2 of 2 viewed")).toBeTruthy();
+    expect(within(tree).queryByText(/changed since/)).toBeNull();
   });
 
   it("says when the conversation left out older message threads", async () => {
@@ -2388,6 +2428,134 @@ describe("Human edit", () => {
         ["Reports table", "Adds a check note to the table.", [SCHEMA]],
       ]),
     });
+  });
+
+  /** The author sends v3 while the screen shows v2. */
+  function authorSendsV3(queryClient: QueryClient) {
+    update("P-4", (p) => ({
+      ...p,
+      summary: { ...p.summary, current_version: 3 },
+      versions: [...p.versions, proposalVersion(3)],
+    }));
+    deliver(queryClient, "proposal.version_added", {
+      proposal: "P-4",
+      data: { version: 3 },
+    });
+  }
+
+  it("keeps the shown version when a new version arrives, and says so with a link to it", async () => {
+    editRoutes();
+    const { queryClient } = renderAt("/p/demo/proposals/P-4?tab=changes");
+    const version = await screen.findByRole("button", { name: /^Version: v2/ });
+    expect(screen.queryByText("A newer version is here:")).toBeNull();
+    authorSendsV3(queryClient);
+    const note = await screen.findByText(/A newer version is here:/);
+    expect(note.closest("[role=status]")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "v3" }).getAttribute("href")).toBe(
+      "/p/demo/proposals/P-4?tab=changes&version=3",
+    );
+    expect(version.textContent).toMatch(/^v2/);
+    expect(screen.queryByRole("button", { name: `Edit ${SCHEMA}` })).toBeNull();
+  });
+
+  it("shows no note when the address names the version", async () => {
+    editRoutes();
+    const { queryClient } = renderAt(
+      "/p/demo/proposals/P-4?tab=changes&version=2",
+    );
+    await screen.findByRole("button", { name: /^Version: v2/ });
+    authorSendsV3(queryClient);
+    await screen.findByRole("button", { name: /^Version: v2/ });
+    await waitFor(() => {
+      expect(screen.queryByText("A newer version is here:")).toBeNull();
+    });
+  });
+
+  it("keeps the text of a comment when a new version arrives, and holds Add to review until the current version is open", async () => {
+    editRoutes();
+    const user = userEvent.setup();
+    const { queryClient, container } = renderAt(
+      "/p/demo/proposals/P-4?tab=changes",
+    );
+    await user.click(await lineCell(container, "new:4"));
+    await choose(user, "Review comment");
+    const form = await screen.findByRole("form", {
+      name: "Comment on line 4 · new side · tanim",
+    });
+    await user.type(within(form).getByLabelText("Comment"), "Check this");
+    authorSendsV3(queryClient);
+    expect(
+      await within(form).findByText(/Comments go on the current version, v3\./),
+    ).toBeTruthy();
+    expect(
+      within(form).getByLabelText<HTMLTextAreaElement>("Comment").value,
+    ).toBe("Check this");
+    expect(
+      within(form).getByRole("button", { name: "Add to review" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      within(form).getByRole("link", { name: "Open v3" }).getAttribute("href"),
+    ).toBe(
+      `/p/demo/proposals/P-4?tab=changes&version=3&path=${encodeURIComponent(SCHEMA)}`,
+    );
+  });
+
+  it("starts a comment box on other lines empty, and gives the typed text back only on the lines it was typed on", async () => {
+    const user = userEvent.setup();
+    const { container } = renderAt("/p/demo/proposals/P-4?tab=changes");
+    await user.click(await lineCell(container, "new:4"));
+    await choose(user, "Review comment");
+    const first = await screen.findByRole("form", {
+      name: "Comment on line 4 · new side · tanim",
+    });
+    await user.type(within(first).getByLabelText("Comment"), "On line 4");
+    await user.click(await lineCell(container, "new:2"));
+    await choose(user, "Review comment");
+    const other = await screen.findByRole("form", {
+      name: "Comment on line 2 · new side · tanim",
+    });
+    expect(
+      within(other).getByLabelText<HTMLTextAreaElement>("Comment").value,
+    ).toBe("");
+    await user.click(await lineCell(container, "new:4"));
+    await choose(user, "Review comment");
+    const again = await screen.findByRole("form", {
+      name: "Comment on line 4 · new side · tanim",
+    });
+    expect(
+      within(again).getByLabelText<HTMLTextAreaElement>("Comment").value,
+    ).toBe("On line 4");
+  });
+
+  it("keeps an open edit when a new version arrives, and holds Save until the current version is open", async () => {
+    editRoutes();
+    const user = userEvent.setup();
+    const { queryClient } = renderAt("/p/demo/proposals/P-4?tab=changes");
+    await user.click(
+      await screen.findByRole("button", { name: `Edit ${SCHEMA}` }),
+    );
+    const editor = await screen.findByRole("region", {
+      name: `Edit ${SCHEMA}`,
+    });
+    const box = await within(editor).findByLabelText(`Content of ${SCHEMA}`);
+    fireEvent.change(box, { target: { value: "-- typed\n" } });
+    authorSendsV3(queryClient);
+    expect(
+      await within(editor).findByText(
+        /An edit goes on the current version, v3\./,
+      ),
+    ).toBeTruthy();
+    expect((box as HTMLTextAreaElement).value).toBe("-- typed\n");
+    expect(
+      within(editor).getByRole("button", { name: "Save as v3" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      within(editor)
+        .getByRole("link", { name: "Open v3" })
+        .getAttribute("href"),
+    ).toBe(
+      `/p/demo/proposals/P-4?tab=changes&version=3&path=${encodeURIComponent(SCHEMA)}`,
+    );
   });
 
   it("sends a human edit for review again: pending, then the kept approval no longer shows", async () => {
@@ -2724,6 +2892,185 @@ describe("Checks", () => {
     expect(
       within(bar).getByRole("button", { name: "Request changes" }),
     ).toHaveProperty("disabled", false);
+  });
+
+  it("shows the output of a running check as the stream reports it", async () => {
+    update("P-4", (p) => ({
+      ...p,
+      checks: [
+        checkRun("cr-9", {
+          state: "running",
+          finished_at: null,
+          results: [],
+        }),
+      ],
+    }));
+    let output = "";
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", () =>
+      ok(
+        checkRun("cr-9", {
+          state: "running",
+          finished_at: null,
+          results: [passed],
+          running: {
+            name: "e2e",
+            position: 1,
+            setup: false,
+            log: output,
+            log_bytes: output.length,
+          },
+        }),
+      ),
+    );
+    const { queryClient } = renderAt("/p/demo/proposals/P-4?tab=checks");
+    const checks = await screen.findByRole("navigation", {
+      name: "Check runs",
+    });
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    expect(
+      await within(log).findByRole("region", { name: "No output yet" }),
+    ).toBeTruthy();
+    expect(
+      within(checks).getByRole("link", { name: /e2e/ }).dataset.outcome,
+    ).toBe("running");
+    output = "compiling\n";
+    act(() => {
+      applyEvent(queryClient, "demo", {
+        kind: "checks_output",
+        run: "cr-9",
+        position: 1,
+        name: "e2e",
+        setup: false,
+        log_bytes: output.length,
+        running: true,
+      });
+    });
+    expect(await within(log).findByText("compiling")).toBeTruthy();
+    expect(within(log).getByText(/running · 10 B of output/)).toBeTruthy();
+    expect(within(log).queryByRole("tab")).toBeNull();
+  });
+
+  /** A failed run whose one command keeps `assertion failed` as the end of its log. */
+  function failedRun(
+    lines: (query: URLSearchParams) => Record<string, unknown> | null,
+  ) {
+    const failed = {
+      ...passed,
+      name: "e2e",
+      outcome: "failed" as const,
+      exit_code: 1,
+      log: "assertion failed\n",
+      truncated: true,
+    };
+    const run = checkRun("cr-9", { state: "failed", results: [failed] });
+    update("P-4", (p) => ({ ...p, checks: [run] }));
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", (call) => {
+      const query = new URLSearchParams(call.path.split("?")[1]);
+      if (!query.has("check")) return ok(run);
+      const read = lines(query);
+      return read === null
+        ? refuse(500, "internal")
+        : ok({
+            ...run,
+            log_lines: {
+              name: "e2e",
+              position: 0,
+              setup: false,
+              matches: null,
+              more: false,
+              total_lines: 2,
+              whole: true,
+              ...read,
+            },
+          });
+    });
+  }
+
+  const readsOfLines = () =>
+    daemon.calls.map((c) => c.path).filter((path) => path.includes("check="));
+
+  it("shows the end of a failed log first, then its start page by page", async () => {
+    failedRun((query) => ({
+      lines:
+        query.get("from") === "1"
+          ? [{ number: 1, text: "first line" }]
+          : [{ number: 2, text: "second line" }],
+    }));
+    const user = userEvent.setup();
+    renderAt("/p/demo/proposals/P-4?tab=checks");
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    expect(await within(log).findByText("assertion failed")).toBeTruthy();
+    expect(
+      within(log).getByText("This is only the end of a long log."),
+    ).toBeTruthy();
+    expect(readsOfLines()).toEqual([]);
+    await user.click(within(log).getByRole("tab", { name: "Start" }));
+    expect(await within(log).findByText("first line")).toBeTruthy();
+    expect(within(log).getByText("Lines 1–1 of 2")).toBeTruthy();
+    expect(within(log).queryByRole("button", { name: "Copy log" })).toBeNull();
+    await user.click(within(log).getByRole("button", { name: "Show more" }));
+    expect(await within(log).findByText("second line")).toBeTruthy();
+    expect(within(log).getByText("Lines 1–2 of 2")).toBeTruthy();
+    expect(within(log).queryByRole("button", { name: "Show more" })).toBeNull();
+    expect(readsOfLines()).toEqual([
+      "/api/v1/projects/demo/check-runs/cr-9?check=e2e&from=1",
+      "/api/v1/projects/demo/check-runs/cr-9?check=e2e&from=2",
+    ]);
+  });
+
+  it("reads a line range and searches a failed log, and refuses wrong input before it asks", async () => {
+    failedRun((query) =>
+      query.has("pattern")
+        ? { lines: [], matches: 0 }
+        : { lines: [{ number: 7, text: "seventh line" }], total_lines: 9 },
+    );
+    const user = userEvent.setup();
+    renderAt("/p/demo/proposals/P-4?tab=checks");
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    await user.click(await within(log).findByRole("tab", { name: "Lines" }));
+    await user.type(within(log).getByLabelText("First line"), "7");
+    await user.type(within(log).getByLabelText("Last line"), "3");
+    await user.click(within(log).getByRole("button", { name: "Show lines" }));
+    expect(
+      within(log).getByText("The last line comes before the first line."),
+    ).toBeTruthy();
+    expect(readsOfLines()).toEqual([]);
+    await user.clear(within(log).getByLabelText("Last line"));
+    await user.type(within(log).getByLabelText("Last line"), "7");
+    await user.click(within(log).getByRole("button", { name: "Show lines" }));
+    expect(await within(log).findByText("seventh line")).toBeTruthy();
+    await user.click(within(log).getByRole("tab", { name: "Search" }));
+    await user.click(within(log).getByRole("button", { name: "Search" }));
+    expect(within(log).getByText("Give a text to search for.")).toBeTruthy();
+    await user.type(within(log).getByLabelText("Text to find"), "boom{Enter}");
+    expect(
+      await within(log).findByRole("region", { name: "No match" }),
+    ).toBeTruthy();
+    expect(readsOfLines()).toEqual([
+      "/api/v1/projects/demo/check-runs/cr-9?check=e2e&from=7&to=7",
+      "/api/v1/projects/demo/check-runs/cr-9?check=e2e&from=1&pattern=boom",
+    ]);
+  });
+
+  it("says when the whole log could not be read, and reads it again on request", async () => {
+    let broken = true;
+    failedRun(() =>
+      broken
+        ? null
+        : { lines: [{ number: 1, text: "first line" }], whole: false },
+    );
+    const user = userEvent.setup();
+    renderAt("/p/demo/proposals/P-4?tab=checks");
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    await user.click(await within(log).findByRole("tab", { name: "Start" }));
+    const alert = await within(log).findByRole("alert");
+    expect(within(alert).getByText("code: internal")).toBeTruthy();
+    broken = false;
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(log).findByText("first line")).toBeTruthy();
+    expect(
+      within(log).getByText(/These lines come from the stored end of the log/),
+    ).toBeTruthy();
   });
 
   it("says when fold ran no check on the version", async () => {

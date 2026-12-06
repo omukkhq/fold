@@ -7,18 +7,25 @@ use crate::tasks::{LabelName, define_names};
 
 mod answers;
 mod handoff;
+mod message_start;
 mod owed;
 mod profile;
 mod update;
 
-pub use answers::{PermissionBehavior, ask_answer_turn, permission_answer_turn};
+pub use answers::{
+    PermissionAnswer, PermissionBehavior, ask_answer_turn, permission_answer_turn,
+    permission_wait_over,
+};
 pub use handoff::{
     DEFAULT_HANDOFF_LARGE_PERCENT, DEFAULT_HANDOFF_LARGE_WINDOW, DEFAULT_HANDOFF_SMALL_PERCENT,
     HANDOFF_REQUEST, HANDOFF_TURNS, HandoffAt, MAIN_HANDOFF_NOTE, MAX_HANDOFF_CHARS, RefreshFacts,
     SUMMARY_ITEMS, SummaryProposal, SummaryTask, UPGRADE_HANDOFF_REQUEST, check_handoff,
     default_handoff_percent, handoff_due, handoff_overdue, handoff_reask_due, refresh_turn,
 };
-pub use owed::{OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead, waits_for_place};
+pub use message_start::{BoundTask, MessageStart, MessageStartFacts, message_start};
+pub use owed::{
+    OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead, owed_resume_hint, waits_for_place,
+};
 pub use profile::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, FieldChange, MAX_AREA_INSTRUCTIONS_CHARS,
     MAX_DENY_RULE_CHARS, area_prompt, check_deny_rules, merged_deny_rules,
@@ -334,7 +341,12 @@ impl WorkerLimitsChange {
     }
 }
 
-/// Refuses one more running worker of `role` when its role or its area is full. `running` counts the running workers of `role`, and `in_area` is the worker's area with the running workers of `role` in it, `None` for a worker without an area. A lead is never refused.
+/// Whether a limit of 0 applies to a start: `max`, the limit of its role, or the area limit for a start with an area. No stop frees a place under it.
+fn zero_limit_applies(limits: WorkerLimits, max: u64, in_area: Option<(&AreaName, u64)>) -> bool {
+    max == 0 || (in_area.is_some() && limits.max_per_area == Some(0))
+}
+
+/// Refuses one more running worker of `role` when its role or its area is full. `running` counts the running workers of `role`, and `in_area` is the worker's area with the running workers of `role` in it, `None` for a worker without an area. A lead is never refused. When both are full the refusal names the role limit, except that a limit of 0 comes before a limit that is only full, because no stop frees a place under it.
 pub fn check_limits(
     limits: WorkerLimits,
     role: Role,
@@ -344,7 +356,8 @@ pub fn check_limits(
     let Some(max) = limits.of(role) else {
         return Ok(());
     };
-    if running >= max {
+    let area = in_area.zip(limits.max_per_area);
+    if running >= max && (max == 0 || !zero_limit_applies(limits, max, in_area)) {
         // A limit of 0 frees no place when a worker stops, so only raising it helps.
         let (message, hint) = if max == 0 {
             (
@@ -368,7 +381,7 @@ pub fn check_limits(
             ])
             .with_hint(hint));
     }
-    if let Some(((area, count), max)) = in_area.zip(limits.max_per_area)
+    if let Some(((area, count), max)) = area
         && count >= max
     {
         let (message, hint) = if max == 0 {
@@ -789,6 +802,24 @@ mod tests {
     }
 
     #[test]
+    fn the_main_prompt_puts_more_than_100_tasks_into_a_draft_plan() {
+        let prompt = main_prompt();
+        assert!(!prompt.contains("dependency groups"));
+        assert!(prompt.contains("Before creating any work, show"));
+        let item = prompt
+            .lines()
+            .find(|line| line.contains("For more than 100 tasks"))
+            .expect("the main prompt says how to publish more than 100 tasks");
+        let at = |text: &str| item.find(text).unwrap_or_else(|| panic!("no {text:?}"));
+        assert!(at("a draft plan, which is no work yet,") < at("before you show the plan"));
+        assert!(at("before you show the plan") < at("`create_task_plan` with `draft`"));
+        assert!(at("`create_task_plan` with `draft`") < at("up to 100 tasks"));
+        assert!(at("up to 100 tasks") < at("`publish_task_plan` with dry_run true"));
+        assert!(at("`publish_task_plan` with dry_run true") < at("after the OK"));
+        assert!(at("after the OK") < at("`summary` and the user's words as `approval`"));
+    }
+
+    #[test]
     fn the_main_prompt_asks_and_waits_for_an_ok_before_it_creates_anything() {
         let prompt = main_prompt();
         assert!(prompt.starts_with("# Main agent\n"));
@@ -799,6 +830,10 @@ mod tests {
         assert!(prompt.contains("only when the user said so for that task"));
         assert!(prompt.contains("Wait for the user's explicit OK to that diff"));
         assert!(prompt.contains("call `submit_main_change`"));
+        assert!(prompt.contains("`<address>/p/<slug>/diff?to=main-change`"));
+        assert!(!prompt.contains("from=<base>"));
+        assert!(prompt.contains("in `replaces`, the one it replaces"));
+        assert!(prompt.contains("`fld web` signs the user in to; `fld status` names it"));
         assert!(prompt.contains("Delegate whenever a task fits"));
         assert!(prompt.contains("Never use a back door"));
         assert!(prompt.contains("map the code first"));
@@ -817,9 +852,160 @@ mod tests {
                 .replace(include_str!("roles/practices.md"), "")
                 .split_whitespace()
                 .count()
-                < 1820,
+                < 2310,
             "the prompt stays in context every turn"
         );
+    }
+
+    #[test]
+    fn every_agent_asks_only_what_no_rule_settles_and_builds_no_pick_meanwhile() {
+        let shared = shared_prompt();
+        for wanted in [
+            "each choice with its effect, your pick and why, what you build meanwhile and what waits for the answer; code terms and paths come last",
+            "While a product decision's ask is open, never build your own pick.",
+            "Before an ask, a request, a request draft or a published task, and when code, description and request disagree, search the spec, the threads of the task or proposal and the decisions of related tasks with `list_decisions(query, area)`.",
+            "Ask the humans exactly what none of these settles and no open ask covers, say in the ask why the closest rule does not apply, and never pick the older value.",
+            "\"If there are industry standards and leads can deduce that, they do it. Otherwise they ask me.\" Name the standard in the intent's `decisions`.",
+        ] {
+            assert!(shared.contains(wanted), "{wanted}");
+        }
+        for role in Role::ALL {
+            assert!(
+                role.prompt().contains("`list_decisions(query, area)`"),
+                "{role}"
+            );
+        }
+        assert!(main_prompt().contains("`list_decisions(query, area)`"));
+        assert!(!shared.contains("what happens if nobody answers"));
+        for role in [Role::TaskWorker, Role::Reviewer] {
+            assert!(
+                role.prompt().contains(
+                    "Before `create_request` for a failed check outside your change, read `list_flaky_checks` and `list_requests`."
+                ),
+                "{role}"
+            );
+        }
+        assert!(Role::Reviewer.prompt().contains(
+            "If no human answers within 30 minutes, also send the question to the review lead with `send_message`, which answers only with a human's recorded decision"
+        ));
+        let lead = Role::ReviewLead.prompt();
+        for wanted in [
+            "Never ask the humans for a reviewer, and never tell a reviewer to report a product question to you.",
+            "answer only when a recorded decision of a human settles the point, quoting it with its source",
+            "otherwise tell the reviewer to keep waiting for the humans",
+        ] {
+            assert!(lead.contains(wanted), "{wanted}");
+        }
+        assert!(!lead.contains("when a reviewer reports that the work needs a product decision"));
+    }
+
+    #[test]
+    fn request_makers_close_a_duplicate_request_and_read_flaky_checks_after_create_request() {
+        for role in [Role::TaskWorker, Role::Reviewer, Role::AreaLead] {
+            let prompt = role.prompt();
+            assert!(
+                prompt.contains(
+                    "After `create_request`, read `similar` and `flaky` when its result has them: when an item in `similar` names the same work, close your new request with `close_request` and the reason that it duplicates that item, and send what is new with `send_message` on that task or request; when `flaky` names the check, read `list_flaky_checks` before you act on the failure."
+                ),
+                "{role}"
+            );
+            assert_eq!(
+                prompt.matches("read `similar` and `flaky`").count(),
+                1,
+                "{role}"
+            );
+        }
+        assert!(!shared_prompt().contains("`similar`"));
+        assert!(!main_prompt().contains("`similar`"));
+    }
+
+    #[test]
+    fn workers_read_with_tools_run_one_shell_command_and_keep_the_intent_limits() {
+        use crate::reviews::{
+            MAX_ENTRY_CHARS, MAX_PART_CHARS, MAX_REASON_CHARS, MAX_SUMMARY_CHARS,
+        };
+        for role in [
+            Role::TaskWorker,
+            Role::AreaLead,
+            Role::Reviewer,
+            Role::ReviewLead,
+        ] {
+            let prompt = role.prompt();
+            for wanted in [
+                "Read and search project files with the Read, Grep and Glob tools by absolute path in your workspace; a session without Grep or Glob runs one `grep` or `find` as below.",
+                "as `cd '<absolute path of your workspace>' && <one command>`; never chain more commands with `&&`, `;` or `|`.",
+                "opens a file for every word of an unquoted redirect target",
+            ] {
+                assert!(prompt.contains(wanted), "{role}: {wanted}");
+            }
+            assert!(!prompt.contains("&& <command>`"), "{role}");
+        }
+        let limits = format!(
+            "The summary has at most {MAX_SUMMARY_CHARS} characters, each part's `does` {MAX_PART_CHARS}, and each entry of contracts, decisions and not_changed is one line of at most {MAX_ENTRY_CHARS}."
+        );
+        for role in [Role::TaskWorker, Role::Reviewer] {
+            assert!(role.prompt().contains(&limits), "{role}");
+        }
+        assert!(Role::Reviewer.prompt().contains(&format!(
+            "its reason (one line of at most {MAX_REASON_CHARS} characters)"
+        )));
+        assert!(Role::TaskWorker.prompt().contains(
+            "update that document in the same proposal; never ask the main agent for a docs change your task can carry."
+        ));
+        let lead = Role::AreaLead.prompt();
+        for wanted in [
+            "put that update into the task that carries the decision, so its worker changes the document in the same proposal",
+            "Before `start_worker`, check that each route, field, type or command a task uses from another area is on main or comes from a prerequisite of the task. If not, call `add_dependency` and tell that area's lead",
+        ] {
+            assert!(lead.contains(wanted), "{wanted}");
+        }
+    }
+
+    #[test]
+    fn the_main_prompt_acts_only_on_the_users_own_words() {
+        let main = main_prompt();
+        for wanted in [
+            "Answer or `mark_answered` an ask only with the user's own words for it from this conversation, quoted; a complaint, silence, \"unless you object\" or an earlier general remark is no delegation.",
+            "an answer decides only its label and the user's words",
+            "Never classify a question for the user or widen the user's words into a project rule, area profile or AGENTS.md text; show the exact text first.",
+            "When a fold message or digest starts your turn, act on it.",
+            "never retell a message, a human's board answer or a decision the board shows",
+            "run one gap pass",
+            "never an \"ask the humans before you start\" line",
+            "Every code task of a new project needs the `main` task that adds `fold-checks.toml`.",
+            "Submit the plan's direct change to specs (section 9), then start each missing lead",
+            "run each step your own account can run (build, install, restart, read)",
+            "check each path with `realpath`",
+            "Steps the user must do later go into a human task by default.",
+            "add a `[[serial]]` lane for its migrations folder before migration tasks run",
+            "Use `watch_tasks` only for the few tasks the user waits for now, never for a whole plan.",
+            "Clear a human review mark only when the user names the tasks in this conversation; never on your own inference or because a lead asks.",
+            "or a human cleared its mark; when fold tells you of that clear, approve.",
+            "Name another task of the same plan as `#<key>`.",
+        ] {
+            assert!(main.contains(wanted), "{wanted}");
+        }
+        assert!(
+            !main
+                .to_lowercase()
+                .contains("never clear the human review mark")
+        );
+        assert!(
+            include_str!("roles/main_supervised.md")
+                .contains("read a human's message in a fold thread, quoted with `#m-<id>`")
+        );
+    }
+
+    #[test]
+    fn main_and_area_leads_read_waits_for_when_a_task_does_not_move() {
+        let waits = "read its `get_task` `waits_for` first and act when `next` names you.";
+        assert!(main_prompt().contains(waits));
+        assert!(Role::AreaLead.prompt().contains(waits));
+    }
+
+    #[test]
+    fn the_shared_rules_leave_the_version_argument_forms_to_the_tool_schemas() {
+        assert!(!shared_prompt().contains("version arguments take"));
     }
 
     #[test]
@@ -931,11 +1117,16 @@ mod tests {
             );
             assert!(!prompt.contains("bring it to the main agent"), "{role}");
         }
-        for role in [Role::AreaLead, Role::ReviewLead] {
+        for role in Role::ALL {
+            let prompt = role.prompt();
+            assert!(!prompt.contains("short line"), "{role}");
+            assert!(!prompt.contains("with the thread id"), "{role}");
             assert!(
-                role.prompt().contains(
-                    "When you ask, send the main agent one short line with the thread id, without the question"
-                ),
+                prompt.contains("Message the main agent only to ask for an action or a decision that is the main agent's to make"),
+                "{role}"
+            );
+            assert!(
+                prompt.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where a rule names the main agent for an area without a lead."),
                 "{role}"
             );
         }
@@ -986,7 +1177,7 @@ mod tests {
         assert!(main.contains(
             "When the user answers a lead's ask here, reply to the asker in its thread, then call `mark_answered`"
         ));
-        assert!(main.contains("the leads' short lines name"));
+        assert!(main.contains("tell the user only how many `get_needs_you` lists"));
         assert!(!main.contains("Bring human questions"));
         for role in [
             Role::AreaLead,
@@ -1094,6 +1285,16 @@ mod tests {
             assert!(prompt.contains("never resolve it yourself"));
             assert!(prompt.contains("Never edit a batch checkout."));
             assert!(prompt.contains("still waits for the human after your approval"));
+            assert!(prompt.contains(
+                "do not send the fix again (fold refuses it with `worker_busy`, `details.reason` `fix_pending`) and do not approve the current version; end your turn."
+            ));
+            assert!(prompt.contains(
+                "When fold's message says `fold applied your review fix`, review and approve the new version with `submit_review`; when it says `fold dropped your review fix`, read the current version and fix it again if it still needs the fix."
+            ));
+            assert!(prompt.contains("a pending fix waits for fold's message first, as above"));
+            assert!(prompt.contains(
+                "Once the fix is a new version, `submit_batch_review` leaves that member out"
+            ));
             assert!(prompt.contains("stale_version"));
             assert!(prompt.contains("left_out"));
             assert!(prompt.contains("`suggested_scope`"));
@@ -1147,6 +1348,21 @@ mod tests {
     }
 
     #[test]
+    fn the_leads_leave_a_start_over_the_limits_in_the_queue() {
+        for role in Role::ALL {
+            assert!(!role.prompt().contains("`queue: true`"), "{role}");
+        }
+        assert!(!main_prompt().contains("`queue: true`"));
+        for lead in [Role::AreaLead.prompt(), Role::ReviewLead.prompt()] {
+            assert!(lead.contains("waits in the queue by default"));
+            assert!(lead.contains("Pass `priority: true` only for urgent work"));
+            assert!(lead.contains("A limit of 0 does not queue"));
+        }
+        let review = Role::ReviewLead.prompt();
+        assert!(review.contains("A start with `scopes` does not queue and takes no `priority`"));
+    }
+
+    #[test]
     fn the_review_lead_gives_every_review_to_a_reviewer() {
         let lead = Role::ReviewLead.prompt();
         assert!(lead.contains("`review_lead_delegates`"));
@@ -1190,7 +1406,7 @@ mod tests {
             "the same request (`RQ-n`), have the same parent task or a dependency between them",
             "code and its tests, or the backend and the screen of one change",
             "shared files are one sign, not the test",
-            "Before a review start that is not a plan's, read the task graph with `get_task_graph` and decide; never start such a reviewer without that read",
+            "Before a review start that is not a plan's, read `needs` and `needed_by` of each proposal with `get_proposal` and the running reviewers with `list_workers(role: \"reviewer\")`, and the full graph with `get_task_graph` only when those do not settle the grouping; never start such a reviewer without that read",
             "in its notice and in `related_tasks` (an open one with its `proposal`) and `plan_hint` of `get_proposal`",
             "call `create_review_plan` at once, before any reviewer starts",
             "a proposal reviewed alone can integrate minutes before its related proposal opens",
@@ -1329,6 +1545,34 @@ mod tests {
         );
         assert!(area_full.hint().unwrap().contains("limit of area web is 2"));
         assert!(area_full.hint().unwrap().contains("set_worker_limits"));
+    }
+
+    #[test]
+    fn a_limit_of_zero_is_reported_before_a_full_limit() {
+        let web = area("web");
+        let refused = |task_worker, max_per_area, running, in_area: Option<u64>| {
+            let limits = WorkerLimits {
+                task_worker,
+                reviewer: 3,
+                max_per_area: Some(max_per_area),
+            };
+            let in_area = in_area.map(|count| (&web, count));
+            check_limits(limits, Role::TaskWorker, running, in_area).unwrap_err()
+        };
+        let details = |error: &FoldError| serde_json::json!(error.details());
+        let role = |max: u64| serde_json::json!({ "role": "task_worker", "max": max });
+        let per_area = |max: u64| serde_json::json!({ "role": "task_worker", "area": "web", "max_per_area": max });
+
+        let area_zero = refused(2, 0, 2, Some(0));
+        assert_eq!(details(&area_zero), per_area(0));
+        assert_eq!(
+            area_zero.hint(),
+            Some("ask the main agent or a human to raise max_per_area with set_worker_limits")
+        );
+        assert_eq!(details(&refused(0, 2, 0, Some(2))), role(0));
+        assert_eq!(details(&refused(0, 0, 0, Some(0))), role(0));
+        assert_eq!(details(&refused(2, 2, 2, Some(2))), role(2));
+        assert_eq!(details(&refused(2, 0, 2, None)), role(2));
     }
 
     #[test]

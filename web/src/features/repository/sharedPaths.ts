@@ -2,7 +2,7 @@ import { apiErrorCode } from "@/api/errors";
 import { commonText } from "@/format/failure";
 import type { SharedState } from "../../api/repository";
 
-/** The note under the tree about the ignored files workers read through links, and those they cannot see; null until the read arrives or when there is nothing to say. Names and counts only; the screen sets each path in the path face. */
+/** The note of the shared paths panel about the ignored files workers read through links, and those they cannot see; null until the read arrives or when there is nothing to say. Names and counts only; the screen sets each path in the path face. */
 export interface SharedNote {
   /** The shared paths, after `Shared read-only with workers:`; null when none is shared. */
   shared: string[] | null;

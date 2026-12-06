@@ -1,5 +1,5 @@
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, BufRead, Write};
+use std::path::{Component, Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use fold_cli::daemon_client::{ClientError, DaemonClient, Response};
@@ -10,12 +10,15 @@ use fold_core::{FoldError, GitConfig, ProjectConfig, ProjectPaths, codes};
 use fold_daemon::services::projects::{ProjectError, public_location, slug_for_dir_on_host};
 use fold_vcs::atomic::EditLock;
 use fold_vcs::git::Git;
-use fold_vcs::git_remote::{default_branch, prepare_mirror, project_repository, remove_remote};
+use fold_vcs::git_remote::{prepare_mirror, project_repository, remove_remote};
 use hyper::Method;
+use serde_json::{Value, json};
 use thiserror::Error;
 use toml_edit::{DocumentMut, Item, Table, value};
 
+use super::confirm::Consent;
 use crate::serve::{self, Dirs};
+use crate::shared_project::{self, SharedError};
 use crate::{init, output};
 
 /// The branch a remote without a default branch is synced on.
@@ -44,10 +47,19 @@ enum RemoteCommand {
 struct AddArgs {
     /// The remote's name, such as origin
     name: String,
-    /// The URL or path of the remote Git repository; your own Git credentials and configuration apply
+    /// The URL or path of the remote Git repository; push and pull run Git as the user the daemon runs as, so that user's SSH key, known_hosts file and Git configuration apply
     url: String,
-    /// The remote branch that fold main syncs with; defaults to the branch the remote's HEAD names, or the branch `main` when the remote has none, as a new empty repository does
+    /// The remote branch that fold main syncs with; defaults to the branch the remote's HEAD names, or the branch `main` when the remote has none, as a new empty repository does, or when --no-check skips the test
     branch: Option<String>,
+    /// Add the remote without the test that the daemon's user can read it
+    #[arg(long)]
+    no_check: bool,
+    /// Add an address that looks wrong without the question, such as an SSH address without `:` or a path inside the project folder
+    #[arg(long)]
+    yes: bool,
+    /// Unix socket of the daemon; overrides daemon.toml (default $XDG_RUNTIME_DIR/fold/fold.sock)
+    #[arg(long)]
+    socket: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -71,6 +83,20 @@ pub struct PushArgs {
 /// `fld pull` takes the same arguments as `fld push`.
 pub type PullArgs = PushArgs;
 
+impl RemoteArgs {
+    /// The folder `--project` names.
+    pub(crate) fn project(&self) -> Option<&Path> {
+        self.project.as_deref()
+    }
+}
+
+impl PushArgs {
+    /// The folder `--project` names.
+    pub(crate) fn project(&self) -> Option<&Path> {
+        self.project.as_deref()
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum RemoteError {
     #[error(transparent)]
@@ -83,6 +109,8 @@ pub enum RemoteError {
     Init(#[from] init::InitError),
     #[error(transparent)]
     Client(#[from] ClientError),
+    #[error(transparent)]
+    Shared(#[from] SharedError),
     #[error("{message}{}", hint.as_ref().map(|hint| format!(" ({hint})")).unwrap_or_default())]
     Refused {
         code: String,
@@ -107,6 +135,7 @@ impl RemoteError {
             Self::Project(error) => error.code(),
             Self::Serve(error) => error.code(),
             Self::Init(error) => error.code(),
+            Self::Shared(error) => error.code(),
             Self::Refused { code, .. } => Some(code),
             Self::Client(_) | Self::Answer | Self::Cwd(_) | Self::Runtime(_) | Self::Write(_) => {
                 None
@@ -119,6 +148,7 @@ impl RemoteError {
         match self {
             Self::Fold(error) | Self::Project(ProjectError::Fold(error)) => error.hint(),
             Self::Init(error) => error.hint(),
+            Self::Shared(error) => error.hint(),
             _ => None,
         }
     }
@@ -127,7 +157,23 @@ impl RemoteError {
 pub fn run_remote(args: &RemoteArgs, out: &mut impl Write) -> Result<(), RemoteError> {
     let paths = project_paths(args.project.as_deref())?;
     match &args.command {
-        Some(RemoteCommand::Add(add_args)) => add(&paths, add_args, &Git::default(), out),
+        Some(RemoteCommand::Add(add_args)) => add(
+            &paths,
+            add_args,
+            &Git::default(),
+            |url| {
+                request_project_with(
+                    add_args.socket.as_deref(),
+                    Some(paths.root()),
+                    Method::POST,
+                    "remotes/check",
+                    Some(&json!({ "url": url })),
+                )
+            },
+            Consent::of(add_args.yes),
+            &mut io::BufReader::new(io::stdin()),
+            out,
+        ),
         Some(RemoteCommand::Remove(remove_args)) => remove(&paths, &remove_args.name, out),
         Some(RemoteCommand::List) | None => list(&paths, out),
     }
@@ -151,16 +197,22 @@ pub(crate) fn project_paths(project: Option<&Path>) -> Result<ProjectPaths, Fold
     Ok(paths)
 }
 
-/// Writes a new `[remotes.<name>]` into `.fold/config.toml`, keeping every other line and comment, after the project's Git repository points its remote `<name>` at the URL. Without a branch, the branch the remote's `HEAD` names is used; a remote without one, such as a new empty repository or a local path that a push creates, gets [`DEFAULT_BRANCH`]. A name the config holds already is refused before the config or the repository changes. It changes no database row, so it needs no daemon.
+/// Writes a new `[remotes.<name>]` into `.fold/config.toml`, keeping every other line and comment, after the project's Git repository points its remote `<name>` at the URL. An address that [`suspect_address`] finds wrong is added only after a yes from `consent`, which reads `input`. Unless `--no-check` is given, `check` asks the daemon to read the remote as the user it runs as, whose credentials push and pull use, and a remote it cannot read is refused with the daemon's Git error; a local path that does not exist is not checked, because the first push creates it. Without a branch, the branch the remote's `HEAD` names is used; a remote without one, such as a new empty repository, an unchecked one or a local path that a push creates, gets [`DEFAULT_BRANCH`]. A name the config holds already is refused before the config or the repository changes. It changes no database row.
 fn add(
     paths: &ProjectPaths,
     args: &AddArgs,
     git: &Git,
+    check: impl FnOnce(&str) -> Result<Response, RemoteError>,
+    consent: Consent,
+    input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<(), RemoteError> {
     check_remote_name(&args.name)?;
     check_remote(&args.url)?;
-    // Checked again under the lock below; this first check spares the remote's default branch lookup.
+    if let Some(branch) = &args.branch {
+        check_branch(branch)?;
+    }
+    // Checked again under the lock below; this first check spares the remote's test.
     refuse_existing(&read_config(&paths.config())?, &args.name)?;
     let url = absolute_if_local(&args.url)?;
     if std::fs::symlink_metadata(paths.git_dir())
@@ -168,22 +220,31 @@ fn add(
     {
         return Err(git_sync_off().into());
     }
-    let mirror = project_repository(paths)?;
-    let branch = match &args.branch {
-        Some(branch) => {
-            check_branch(branch)?;
-            branch.clone()
+    let warnings = suspect_address(&args.url, &url, paths.root());
+    if !warnings.is_empty() {
+        if !consent.yes && !consent.interactive {
+            return Err(suspect_refusal(&warnings).into());
         }
-        None => {
-            let local = Path::new(&url);
-            let head = if local.is_absolute() && !local.exists() {
-                None
-            } else {
-                default_branch(git, &mirror, &url)?
-            };
-            head.unwrap_or_else(|| DEFAULT_BRANCH.to_owned())
+        for warning in &warnings {
+            output::line(out, &format!("warning: {warning}"))?;
         }
+        if !consent.ask("Add the remote as it is?", "fld remote add", input, out)? {
+            output::line(out, "no remote was added")?;
+            return Ok(());
+        }
+    }
+    let path = Path::new(&url);
+    let reached = if args.no_check || (path.is_absolute() && !path.exists()) {
+        None
+    } else {
+        Some(reached(&check(&url)?)?)
     };
+    let branch = args
+        .branch
+        .clone()
+        .or_else(|| reached.as_ref().and_then(|reached| reached.branch.clone()))
+        .unwrap_or_else(|| DEFAULT_BRANCH.to_owned());
+    let mirror = project_repository(paths)?;
     let _lock = lock_config(&paths.config())?;
     let text = read_config(&paths.config())?;
     let edited = with_remote(&text, &args.name, &url, &branch)?;
@@ -193,7 +254,126 @@ fn add(
     for line in added_lines(&args.name, &local, &branch) {
         output::line(out, &line)?;
     }
+    if let Some(reached) = reached {
+        output::line(out, &reached_line(reached.user.as_deref()))?;
+    }
     Ok(())
+}
+
+/// Why the address `given`, which `fld remote add` resolved to `url`, is likely not the remote the person means: an SSH address without the `:` after the host, which Git reads as a local path, and a local path inside the project folder `root`, where a push would write a Git repository into the project's own files.
+fn suspect_address(given: &str, url: &str, root: &Path) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let host = given.split('/').next().unwrap_or_default();
+    if !is_git_url(given) && host.contains('@') {
+        let written = match given.split_once('/') {
+            Some((host, path)) => format!("{host}:{path}"),
+            None => format!("{given}:<path>"),
+        };
+        warnings.push(format!(
+            "`{}` looks like an SSH address without the `:` after the host, so Git reads it as the local path {}; an SSH address is written as `{}`",
+            output::escape_control(given),
+            output::escape_control(url),
+            output::escape_control(&written)
+        ));
+    }
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    // A path that does not exist yet keeps its `..`, so it is resolved by its words here.
+    let mut path = PathBuf::new();
+    for part in Path::new(url).components() {
+        match part {
+            Component::ParentDir => {
+                path.pop();
+            }
+            Component::CurDir => {}
+            part => path.push(part),
+        }
+    }
+    if !is_git_url(url) && (path.starts_with(root) || path.starts_with(&canonical_root)) {
+        warnings.push(format!(
+            "{} is inside the project folder, so a push writes a Git repository into the project's own files",
+            output::escape_control(url)
+        ));
+    }
+    warnings
+}
+
+/// The refusal of a suspect address that no terminal can confirm and no `--yes` accepts.
+fn suspect_refusal(warnings: &[String]) -> FoldError {
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        format!(
+            "{}; fld remote add asks before it adds such an address, and no terminal can answer",
+            warnings.join("; ")
+        ),
+    )
+    .with_hint("give the address in the form the message names; to add it as it is, run `fld remote add` in a terminal and answer the question, or pass --yes")
+    .with_details([("reason", json!("needs_confirmation"))])
+}
+
+/// What the daemon's test of a remote found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reached {
+    /// The branch the remote's `HEAD` names, `None` when it has none.
+    pub(crate) branch: Option<String>,
+    /// The account the daemon runs as, `None` when the daemon's environment does not name it.
+    pub(crate) user: Option<String>,
+}
+
+/// The remote the daemon's answer to `remotes/check` reached, or the error it carries. A Git failure keeps the daemon's code and hint and adds the way to add the remote without the test.
+fn reached(response: &Response) -> Result<Reached, RemoteError> {
+    refusal(response).map_err(|error| match error {
+        RemoteError::Refused {
+            code,
+            message,
+            hint,
+        } if is_git_failure(&code) => {
+            let skip = "`fld remote add --no-check` adds the remote without this test";
+            RemoteError::Refused {
+                code,
+                message,
+                hint: Some(hint.map_or_else(|| skip.to_owned(), |hint| format!("{hint}; {skip}"))),
+            }
+        }
+        error => error,
+    })?;
+    remote_check_answer(&response.body).ok_or(RemoteError::Answer)
+}
+
+/// The fields of a successful answer of `remotes/check`; `None` when the body is not one.
+pub(crate) fn remote_check_answer(body: &Value) -> Option<Reached> {
+    let text = |key: &str| match &body[key] {
+        Value::Null => Some(None),
+        Value::String(text) => Some(Some(text.clone())),
+        _ => None,
+    };
+    (body["ok"] == Value::Bool(true)).then_some(())?;
+    Some(Reached {
+        branch: text("branch")?,
+        user: text("user")?,
+    })
+}
+
+/// Whether `code` is one of the codes of a Git command that failed on the remote.
+pub(crate) fn is_git_failure(code: &str) -> bool {
+    [
+        codes::GIT_KEY_REFUSED,
+        codes::GIT_HOST_KEY_UNKNOWN,
+        codes::GIT_REPOSITORY_NOT_FOUND,
+        codes::GIT_NETWORK_UNREACHABLE,
+        codes::GIT_FAILED,
+    ]
+    .contains(&code)
+}
+
+/// The line that names whose credentials reached the remote.
+fn reached_line(user: Option<&str>) -> String {
+    match user {
+        Some(user) => format!(
+            "the remote answers to {}, the user the daemon runs as, whose Git credentials push and pull use",
+            output::escape_control(user)
+        ),
+        None => "the remote answers to the user the daemon runs as, whose Git credentials push and pull use".to_owned(),
+    }
 }
 
 /// What `fld remote add` prints: the chain from fold main to the new remote's branch, and one more line that names the rename when the remote branch has another name than the local branch.
@@ -323,12 +503,9 @@ fn read_config(path: &Path) -> Result<String, FoldError> {
     }
 }
 
-/// A local path is made absolute from the working directory, whether or not it exists yet, because Git would resolve a relative one from the project's repository. A remote is a URL, as Git reads it, when it holds `://` or a `:` before its first `/` (`host:path` and `<transport>::<address>`); it stays as given.
+/// A local path is made absolute from the working directory, whether or not it exists yet, because Git would resolve a relative one from the project's repository. A URL, as [`is_git_url`] finds it (`host:path` and `<transport>::<address>` too), stays as given.
 fn absolute_if_local(url: &str) -> Result<String, FoldError> {
-    let colon = url.find(':');
-    let is_url = url.contains("://")
-        || colon.is_some_and(|colon| url.find('/').is_none_or(|slash| colon < slash));
-    if is_url {
+    if is_git_url(url) {
         return Ok(url.to_owned());
     }
     let path = Path::new(url);
@@ -343,6 +520,13 @@ fn absolute_if_local(url: &str) -> Result<String, FoldError> {
         )
         .with_hint("pass the remote as an absolute path or a URL")
     })
+}
+
+/// Whether Git reads `url` as a URL rather than a local path: it holds `://` or a `:` before its first `/`.
+fn is_git_url(url: &str) -> bool {
+    let colon = url.find(':');
+    url.contains("://")
+        || colon.is_some_and(|colon| url.find('/').is_none_or(|slash| colon < slash))
 }
 
 fn parse_config(text: &str) -> Result<DocumentMut, FoldError> {
@@ -511,7 +695,7 @@ pub(crate) fn request_project(
     request_project_with(socket, project, method, action, None)
 }
 
-/// [`request_project`] with a JSON body.
+/// [`request_project`] with a JSON body. In a project that another user owns, the request goes to the project's own socket, which that user's daemon serves, and never starts a daemon.
 pub(crate) fn request_project_with(
     socket: Option<&Path>,
     project: Option<&Path>,
@@ -523,6 +707,10 @@ pub(crate) fn request_project_with(
     let host = init::host_paths(&dirs)?;
     let start = project.map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let dir = std::fs::canonicalize(&start).map_err(RemoteError::Cwd)?;
+    if let Some(shared) = shared_project::locate(&dir)? {
+        let runtime = serve::current_thread_runtime().map_err(RemoteError::Runtime)?;
+        return Ok(runtime.block_on(shared.request_project(method, action, body))?);
+    }
     let config = serve::client_config(socket, &dirs)?;
     let client = DaemonClient::new(config, crate::fold_name::current());
     let runtime = serve::current_thread_runtime().map_err(RemoteError::Runtime)?;
@@ -675,6 +863,23 @@ mod tests {
             panic!("expected add");
         };
         assert_eq!(add.branch.as_deref(), Some("trunk"));
+        assert!(!add.no_check && !add.yes && add.socket.is_none());
+        let parsed = Remote::try_parse_from([
+            "fld",
+            "add",
+            "origin",
+            "/r.git",
+            "--no-check",
+            "--yes",
+            "--socket",
+            "/run/fold.sock",
+        ])
+        .unwrap();
+        let Some(RemoteCommand::Add(add)) = parsed.args.command else {
+            panic!("expected add");
+        };
+        assert!(add.no_check && add.yes);
+        assert_eq!(add.socket.as_deref(), Some(Path::new("/run/fold.sock")));
         let parsed = Remote::try_parse_from(["fld", "remove", "origin"]).unwrap();
         assert!(
             matches!(parsed.args.command, Some(RemoteCommand::Remove(ref remove)) if remove.name == "origin")
@@ -831,13 +1036,9 @@ mod tests {
             codes::INVALID_CONFIG
         );
         let (_plain_dir, plain_paths) = project_with_config("");
-        let plain = AddArgs {
-            name: "backup".to_owned(),
-            url: "/c.git".to_owned(),
-            branch: None,
-        };
+        let plain = args("backup", "/c.git", None);
         let RemoteError::Fold(off) =
-            add(&plain_paths, &plain, &Git::default(), &mut Vec::new()).unwrap_err()
+            add_unchecked(&plain_paths, &plain, NO_TERMINAL, "", &mut Vec::new()).unwrap_err()
         else {
             panic!("a fold error");
         };
@@ -846,15 +1047,16 @@ mod tests {
         let (dir, paths) = project_with_config(twice);
         git(dir.path(), &["init", "--quiet"]);
         let mut out = Vec::new();
-        let args = AddArgs {
-            name: "backup".to_owned(),
-            url: "/c.git".to_owned(),
-            branch: Some("main".to_owned()),
-        };
         assert_eq!(
-            add(&paths, &args, &Git::default(), &mut out)
-                .unwrap_err()
-                .code(),
+            add_unchecked(
+                &paths,
+                &args("backup", "/c.git", Some("main")),
+                NO_TERMINAL,
+                "",
+                &mut out
+            )
+            .unwrap_err()
+            .code(),
             Some(codes::INVALID_CONFIG)
         );
         assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), twice);
@@ -1090,11 +1292,10 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    #[test]
-    fn add_list_and_remove_change_the_config_and_the_mirror_of_a_project() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let host = fold_core::HostPaths::new(dir.path().join("data").to_str(), None).unwrap();
-        let root = dir.path().join("app");
+    /// A new project with Git sync on in `dir/app`.
+    fn new_project(dir: &Path) -> (PathBuf, ProjectPaths) {
+        let host = fold_core::HostPaths::new(dir.join("data").to_str(), None).unwrap();
+        let root = dir.join("app");
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1111,46 +1312,105 @@ mod tests {
             ))
             .unwrap();
         let paths = project_paths(Some(&root)).unwrap();
-        // A repository whose HEAD names `trunk` gives the default branch.
-        let source = dir.path().join("source");
-        std::fs::create_dir(&source).unwrap();
-        git(&source, &["init", "--quiet", "--initial-branch=trunk"]);
-        std::fs::write(source.join("a.txt"), "a").unwrap();
-        git(&source, &["add", "a.txt"]);
-        git(&source, &["commit", "--quiet", "-m", "a"]);
-        let args = |name: &str, url: &str, branch: Option<&str>| AddArgs {
+        (root, paths)
+    }
+
+    fn args(name: &str, url: &str, branch: Option<&str>) -> AddArgs {
+        AddArgs {
             name: name.to_owned(),
             url: url.to_owned(),
             branch: branch.map(str::to_owned),
-        };
-        let gitbin = Git::default();
+            no_check: false,
+            yes: false,
+            socket: None,
+        }
+    }
+
+    const NO_TERMINAL: Consent = Consent {
+        yes: false,
+        interactive: false,
+    };
+
+    /// [`add`] without a terminal, where the daemon answers the test of the remote with `answer`.
+    fn add_answered(
+        paths: &ProjectPaths,
+        args: &AddArgs,
+        answer: &serde_json::Value,
+        out: &mut Vec<u8>,
+    ) -> Result<(), RemoteError> {
+        add(
+            paths,
+            args,
+            &Git::default(),
+            |_| Ok(reply(200, answer.clone())),
+            NO_TERMINAL,
+            &mut io::empty(),
+            out,
+        )
+    }
+
+    /// [`add`] that fails the test when it asks the daemon.
+    fn add_unchecked(
+        paths: &ProjectPaths,
+        args: &AddArgs,
+        consent: Consent,
+        typed: &str,
+        out: &mut Vec<u8>,
+    ) -> Result<(), RemoteError> {
+        add(
+            paths,
+            args,
+            &Git::default(),
+            |url| panic!("the remote {url} was tested"),
+            consent,
+            &mut typed.as_bytes(),
+            out,
+        )
+    }
+
+    #[test]
+    fn add_list_and_remove_change_the_config_and_the_mirror_of_a_project() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (root, paths) = new_project(dir.path());
+        let source = dir.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        // The daemon reads the remote and finds its HEAD on `trunk`.
+        let trunk = json!({"ok": true, "branch": "trunk", "user": "ana"});
         let mut out = Vec::new();
         list(&paths, &mut out).unwrap();
         assert_eq!(text(out), "no remotes: run fld remote add <name> <url>\n");
         let mut out = Vec::new();
+        let mut tested = None;
         add(
             &paths,
             &args("origin", source.to_str().unwrap(), None),
-            &gitbin,
+            &Git::default(),
+            |url| {
+                tested = Some(url.to_owned());
+                Ok(reply(200, trunk.clone()))
+            },
+            NO_TERMINAL,
+            &mut io::empty(),
             &mut out,
         )
         .unwrap();
+        let canonical = source.canonicalize().unwrap();
+        assert_eq!(tested.as_deref(), canonical.to_str());
         assert_eq!(
             text(out),
-            "remote origin added: fold main → local branch `main` → origin/`trunk`\nthe remote branch `trunk` has another name than the local branch `main`; `fld git branch trunk` gives the local branch the same name\n"
+            "remote origin added: fold main → local branch `main` → origin/`trunk`\nthe remote branch `trunk` has another name than the local branch `main`; `fld git branch trunk` gives the local branch the same name\nthe remote answers to ana, the user the daemon runs as, whose Git credentials push and pull use\n"
         );
         let mut out = Vec::new();
         list(&paths, &mut out).unwrap();
-        let canonical = source.canonicalize().unwrap();
         assert_eq!(
             text(out),
             format!("origin\ttrunk\t{} (the only remote)\n", canonical.display())
         );
         let url = "https://user:token@example.com/a.git";
-        add(
+        add_answered(
             &paths,
             &args("backup", url, Some("main")),
-            &gitbin,
+            &trunk,
             &mut Vec::new(),
         )
         .unwrap();
@@ -1164,40 +1424,44 @@ mod tests {
         assert!(!listed.contains("token") && !listed.contains("only"));
         assert!(root.join(".git/HEAD").is_file());
 
-        // A missing local path or an empty repository has no default branch, so main is synced on `main`.
-        for (name, missing) in [
-            ("absent", dir.path().join("absent")),
-            ("empty", {
-                let empty = dir.path().join("empty.git");
-                std::fs::create_dir(&empty).unwrap();
-                git(
-                    &empty,
-                    &["init", "--quiet", "--bare", "--initial-branch=trunk"],
-                );
-                empty
-            }),
-        ] {
-            let mut out = Vec::new();
-            add(
-                &paths,
-                &args(name, missing.to_str().unwrap(), None),
-                &gitbin,
-                &mut out,
-            )
-            .unwrap();
-            assert_eq!(
-                text(out),
-                format!("remote {name} added: fold main → local branch `main` → {name}/`main`\n")
-            );
-            remove(&paths, name, &mut Vec::new()).unwrap();
-        }
+        // A missing local path is not tested, because a push creates it; an empty repository has no default branch. Both are synced on `main`.
+        let absent = dir.path().join("absent");
+        let mut out = Vec::new();
+        add_unchecked(
+            &paths,
+            &args("absent", absent.to_str().unwrap(), None),
+            NO_TERMINAL,
+            "",
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            text(out),
+            "remote absent added: fold main → local branch `main` → absent/`main`\n"
+        );
+        remove(&paths, "absent", &mut Vec::new()).unwrap();
+        let empty = dir.path().join("empty.git");
+        std::fs::create_dir(&empty).unwrap();
+        let mut out = Vec::new();
+        add_answered(
+            &paths,
+            &args("empty", empty.to_str().unwrap(), None),
+            &json!({"ok": true, "branch": null, "user": null}),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            text(out),
+            "remote empty added: fold main → local branch `main` → empty/`main`\nthe remote answers to the user the daemon runs as, whose Git credentials push and pull use\n"
+        );
+        remove(&paths, "empty", &mut Vec::new()).unwrap();
         // A second add of a name changes neither the config nor the repository.
         let config_before = std::fs::read_to_string(paths.config()).unwrap();
         let git_before = std::fs::read_to_string(root.join(".git/config")).unwrap();
-        let error = add(
+        let error = add_answered(
             &paths,
             &args("backup", "/elsewhere.git", Some("release")),
-            &gitbin,
+            &trunk,
             &mut Vec::new(),
         )
         .unwrap_err();
@@ -1219,10 +1483,10 @@ mod tests {
             ("o", "-x", "main"),
             ("o", "/r", "a b"),
         ] {
-            let error = add(
+            let error = add_answered(
                 &paths,
                 &args(name, url, Some(branch)),
-                &gitbin,
+                &trunk,
                 &mut Vec::new(),
             )
             .unwrap_err();
@@ -1247,10 +1511,10 @@ mod tests {
         );
 
         std::fs::write(paths.config(), "remotes = 1\n").unwrap();
-        let error = add(
+        let error = add_answered(
             &paths,
             &args("o", "/r", Some("main")),
-            &gitbin,
+            &trunk,
             &mut Vec::new(),
         )
         .unwrap_err();
@@ -1260,10 +1524,10 @@ mod tests {
             Some(codes::INVALID_CONFIG)
         );
         std::fs::remove_file(paths.config()).unwrap();
-        add(
+        add_answered(
             &paths,
             &args("o", "/r", Some("main")),
-            &gitbin,
+            &trunk,
             &mut Vec::new(),
         )
         .unwrap();
@@ -1282,14 +1546,260 @@ mod tests {
         let fold_dir = root.join(".fold");
         let mode = |bits| std::fs::Permissions::from_mode(bits);
         std::fs::set_permissions(&fold_dir, mode(0o555)).unwrap();
-        let error = add(
+        let error = add_answered(
             &paths,
             &args("s", "/s", Some("main")),
-            &gitbin,
+            &trunk,
             &mut Vec::new(),
         )
         .unwrap_err();
         std::fs::set_permissions(&fold_dir, mode(0o755)).unwrap();
         assert_eq!(error.code(), Some(codes::WORKSPACE_IO));
+    }
+
+    #[test]
+    fn a_remote_the_daemon_cannot_read_is_refused_unless_the_test_is_skipped() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (root, paths) = new_project(dir.path());
+        let remote = dir.path().join("not-a-repository");
+        std::fs::create_dir(&remote).unwrap();
+        let config_before = std::fs::read_to_string(paths.config()).unwrap();
+        let git_before = std::fs::read_to_string(root.join(".git/config")).unwrap();
+        let unreadable = json!({"error": {
+            "code": "git_repository_not_found",
+            "message": "git ls-remote failed: the remote repository was not found or needs access",
+            "details": {"hint": "check the URL of the remote", "command": "ls-remote"},
+        }});
+        // An answer that is not the test's answer is refused as unreadable.
+        let error = add_answered(
+            &paths,
+            &args("origin", remote.to_str().unwrap(), None),
+            &json!(null),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, RemoteError::Answer), "{error:?}");
+        let error = add(
+            &paths,
+            &args("origin", remote.to_str().unwrap(), None),
+            &Git::default(),
+            |_| Ok(reply(502, unreadable.clone())),
+            NO_TERMINAL,
+            &mut io::empty(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), Some(codes::GIT_REPOSITORY_NOT_FOUND));
+        assert_eq!(
+            error.to_string(),
+            "git ls-remote failed: the remote repository was not found or needs access (check the URL of the remote; `fld remote add --no-check` adds the remote without this test)"
+        );
+        assert_eq!(
+            std::fs::read_to_string(paths.config()).unwrap(),
+            config_before
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(".git/config")).unwrap(),
+            git_before
+        );
+
+        // --no-check adds it without a test, on `main` when no branch is given.
+        let mut skipped = args("origin", remote.to_str().unwrap(), None);
+        skipped.no_check = true;
+        let mut out = Vec::new();
+        add_unchecked(&paths, &skipped, NO_TERMINAL, "", &mut out).unwrap();
+        assert_eq!(
+            text(out),
+            "remote origin added: fold main → local branch `main` → origin/`main`\n"
+        );
+    }
+
+    #[test]
+    fn the_answer_of_the_remote_test_keeps_the_daemon_code_and_names_no_check_only_for_git() {
+        let answer = reached(&reply(
+            200,
+            json!({"ok": true, "branch": "dev", "user": "ana"}),
+        ));
+        assert_eq!(
+            answer.unwrap(),
+            Reached {
+                branch: Some("dev".to_owned()),
+                user: Some("ana".to_owned()),
+            }
+        );
+        for body in [
+            json!({"ok": false, "branch": null, "user": null}),
+            json!({"ok": true, "branch": 1, "user": null}),
+            json!({"ok": true, "branch": null, "user": []}),
+            json!(null),
+        ] {
+            assert!(
+                matches!(reached(&reply(200, body.clone())), Err(RemoteError::Answer)),
+                "{body}"
+            );
+        }
+        let refused = |code: &str, hint: Option<&str>| {
+            let mut details = json!({});
+            if let Some(hint) = hint {
+                details["hint"] = json!(hint);
+            }
+            reached(&reply(
+                502,
+                json!({"error": {"code": code, "message": "failed", "details": details}}),
+            ))
+            .unwrap_err()
+        };
+        let error = refused("git_failed", None);
+        assert_eq!(error.code(), Some("git_failed"));
+        assert_eq!(
+            error.to_string(),
+            "failed (`fld remote add --no-check` adds the remote without this test)"
+        );
+        for code in [
+            "git_key_refused",
+            "git_host_key_unknown",
+            "git_network_unreachable",
+        ] {
+            assert!(
+                refused(code, Some("h")).to_string().ends_with(
+                    "(h; `fld remote add --no-check` adds the remote without this test)"
+                )
+            );
+        }
+        let error = refused("remote_not_set", Some("run fld remote list"));
+        assert_eq!(error.to_string(), "failed (run fld remote list)");
+    }
+
+    #[test]
+    fn an_ssh_address_without_a_colon_or_a_path_in_the_project_is_a_warning() {
+        let root = Path::new("/srv/app");
+        assert!(
+            suspect_address("git@github.com:org/a.git", "git@github.com:org/a.git", root)
+                .is_empty()
+        );
+        assert!(
+            suspect_address(
+                "https://x@example.com/a.git",
+                "https://x@example.com/a.git",
+                root
+            )
+            .is_empty()
+        );
+        assert!(suspect_address("../a.git", "/srv/a.git", root).is_empty());
+        assert!(suspect_address("../a.git", "/srv/app/../a.git", root).is_empty());
+        assert!(suspect_address("sub/../../a.git", "/srv/app/sub/../../a.git", root).is_empty());
+        assert_eq!(
+            suspect_address("./a/../b.git", "/srv/app/./a/../b.git", root).len(),
+            1
+        );
+        assert!(suspect_address("/srv/application.git", "/srv/application.git", root).is_empty());
+        assert_eq!(
+            suspect_address(
+                "git@github.com/org/a.git",
+                "/home/ana/git@github.com/org/a.git",
+                root
+            ),
+            [
+                "`git@github.com/org/a.git` looks like an SSH address without the `:` after the host, so Git reads it as the local path /home/ana/git@github.com/org/a.git; an SSH address is written as `git@github.com:org/a.git`"
+            ]
+        );
+        let warnings = suspect_address("git@host", "/srv/app/git@host", root);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].ends_with("written as `git@host:<path>`"),
+            "{warnings:?}"
+        );
+        assert_eq!(
+            warnings[1],
+            "/srv/app/git@host is inside the project folder, so a push writes a Git repository into the project's own files"
+        );
+        assert_eq!(suspect_address("x", "/srv/app", root).len(), 1);
+    }
+
+    #[test]
+    fn a_suspect_address_is_added_only_after_a_yes_and_refused_without_a_terminal() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (root, paths) = new_project(dir.path());
+        let inside = root.join("backup.git");
+        let url = inside.to_str().unwrap();
+        let config_before = std::fs::read_to_string(paths.config()).unwrap();
+        let unchanged = || std::fs::read_to_string(paths.config()).unwrap() == config_before;
+
+        let mut out = Vec::new();
+        let error = add_unchecked(
+            &paths,
+            &args("origin", url, None),
+            NO_TERMINAL,
+            "y\n",
+            &mut out,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), Some(codes::INVALID_REQUEST));
+        assert_eq!(
+            error.hint(),
+            Some(
+                "give the address in the form the message names; to add it as it is, run `fld remote add` in a terminal and answer the question, or pass --yes"
+            )
+        );
+        let RemoteError::Fold(fold) = &error else {
+            panic!("expected a local refusal, got {error:?}");
+        };
+        assert_eq!(fold.details().unwrap()["reason"], "needs_confirmation");
+        assert!(
+            fold.message().contains("is inside the project folder"),
+            "{fold:?}"
+        );
+        assert!(out.is_empty());
+        assert!(unchanged());
+
+        let terminal = Consent {
+            yes: false,
+            interactive: true,
+        };
+        let mut out = Vec::new();
+        add_unchecked(
+            &paths,
+            &args("origin", url, None),
+            terminal,
+            "n\n",
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            text(out),
+            format!(
+                "warning: {url} is inside the project folder, so a push writes a Git repository into the project's own files\nAdd the remote as it is? [y/N] no remote was added\n"
+            )
+        );
+        assert!(unchanged());
+
+        let mut out = Vec::new();
+        add_unchecked(
+            &paths,
+            &args("origin", url, None),
+            terminal,
+            "y\n",
+            &mut out,
+        )
+        .unwrap();
+        assert!(text(out).ends_with(
+            "[y/N] remote origin added: fold main → local branch `main` → origin/`main`\n"
+        ));
+        // --yes adds it without a terminal and without the question.
+        let yes = Consent {
+            yes: true,
+            interactive: false,
+        };
+        let mut out = Vec::new();
+        add_unchecked(&paths, &args("backup", url, None), yes, "", &mut out).unwrap();
+        let printed = text(out);
+        assert!(printed.starts_with("warning: "), "{printed}");
+        assert!(!printed.contains("[y/N]"), "{printed}");
+        let config =
+            ProjectConfig::from_toml(&std::fs::read_to_string(paths.config()).unwrap()).unwrap();
+        assert_eq!(
+            config.remotes.keys().collect::<Vec<_>>(),
+            ["backup", "origin"]
+        );
     }
 }

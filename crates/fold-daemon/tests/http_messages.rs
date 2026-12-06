@@ -1,3 +1,4 @@
+use fold_daemon::services::messages::SendMarks;
 use std::sync::Arc;
 
 use axum::Router;
@@ -157,7 +158,7 @@ impl Fixture {
             .iter()
             .any(|entry| *entry == "humans" || entry.starts_with("human:"));
         self.messages
-            .send_marked(
+            .send_with_marks(
                 &agent(from),
                 SendMessage {
                     to: Address::parse_all(to).unwrap(),
@@ -167,8 +168,10 @@ impl Fixture {
                     reply_to: reply_to.map(|id| id.parse().unwrap()),
                 },
                 None,
-                None,
-                asks,
+                SendMarks {
+                    asks_human: asks,
+                    ..SendMarks::default()
+                },
             )
             .await
             .unwrap();
@@ -285,6 +288,7 @@ async fn the_list_filters_by_agent_task_proposal_and_awaiting_human() {
         [
             "answers",
             "answers_ask",
+            "ask",
             "asks_human",
             "body",
             "choices",
@@ -842,7 +846,7 @@ async fn a_human_answers_every_question_of_a_set_in_one_reply_and_marks_one_ask_
     for _ in 0..2 {
         fixture
             .messages
-            .send_set(
+            .send_with_marks(
                 &agent("design"),
                 SendMessage {
                     to: Address::parse_all(&["humans"]).unwrap(),
@@ -852,7 +856,10 @@ async fn a_human_answers_every_question_of_a_set_in_one_reply_and_marks_one_ask_
                     reply_to: None,
                 },
                 None,
-                questions.clone(),
+                SendMarks {
+                    questions: Some(questions.clone()),
+                    ..SendMarks::default()
+                },
             )
             .await
             .unwrap();

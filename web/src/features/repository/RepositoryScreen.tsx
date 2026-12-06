@@ -1,68 +1,40 @@
+import * as RadixTabs from "@radix-ui/react-tabs";
 import { useQuery } from "@tanstack/react-query";
-import { FolderClock, FolderLock, Link2, SearchX } from "lucide-react";
-import { useState } from "react";
+import { SearchX } from "lucide-react";
+import { useId, useState } from "react";
 import { useNow } from "@/live/useNow";
-import { olderNotListed } from "@/api/pages";
 import {
-  repositoryQuery,
   revisionQuery,
   revisionsQuery,
-  sharedQuery,
   treeQuery,
 } from "@/api/repositoryQueries";
+import { NewerNote } from "@/components/note/NewerNote";
+import { TAB_BY_STATE, TAB_LIST } from "@/components/overlay/tabStyles";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { Skeleton } from "@/components/states/Skeleton";
+import { cn } from "@/lib/cn";
+import { pinKey, pinnedKey, type Pin } from "@/lib/pin";
+import { focusRing } from "@/lib/focus";
 import { CompareBar } from "./CompareBar";
-import { FileView } from "./FileView";
-import { FolderActions } from "./FolderActions";
-import { folderWaits, mainCopyText } from "./describe";
-import { isMissingRevision, pickRevision } from "./revision";
-import { folderAt, parentDirs, parentOf } from "./search";
-import { CommitId } from "@/components/mono/CommitId";
-import { Mono } from "@/components/mono/Mono";
-import { codeParts } from "@/format/codeText";
-import { sharedFailure, sharedNote } from "./sharedPaths";
-import { GitStatus } from "../git/GitStatus";
-import { RevisionList } from "./RevisionList";
-import { StashPanel } from "./StashPanel";
-import { TreeView } from "./TreeView";
-
-/** Paths in the path face, comma-separated, with the count of those left out. */
-function PathWords({
-  paths,
-  more = 0,
-}: {
-  paths: readonly string[];
-  more?: number;
-}) {
-  return (
-    <>
-      {paths.map((path, index) => (
-        <span key={path}>
-          {index > 0 ? ", " : null}
-          <Mono>{path}</Mono>
-        </span>
-      ))}
-      {more > 0 ? ` and ${String(more)} more` : null}
-    </>
-  );
-}
-
-/** A sentence whose paths, marked between backticks, show in the path face. */
-function PathMarked({ text }: { text: string }) {
-  return (
-    <>
-      {codeParts(text).map((part, index) =>
-        typeof part === "string" ? (
-          part
-        ) : (
-          <Mono key={String(index)}>{part.code}</Mono>
-        ),
-      )}
-    </>
-  );
-}
+import { FilesView } from "./FilesView";
+import { HeaderPanels } from "./HeaderPanels";
+import type { HistoryFilter, HistoryStep } from "./history";
+import { RepositoryHistory } from "./RepositoryHistory";
+import { RevisionPicker } from "./RevisionPicker";
+import {
+  isMissingRevision,
+  newerRevision,
+  pickRevision,
+  revisionHref,
+} from "./revision";
+import {
+  folderAt,
+  isRepositoryView,
+  parentDirs,
+  parentOf,
+  type RepositoryView,
+} from "./search";
 
 interface RepositoryScreenProps {
   slug: string;
@@ -72,8 +44,20 @@ interface RepositoryScreenProps {
   path?: string;
   /** The line of `path` to open the file at. */
   line?: number;
+  /** The view under the header. */
+  view: RepositoryView;
+  /** Called with the file the human opens; the route puts it in the address, which brings it back as `path`. */
+  onOpenPath: (path: string) => void;
   /** Called with the revision the human picks; the route puts it in the address, which brings it back as `revision`. */
   onSelectRevision: (id: string) => void;
+  /** Called with the tab the human picks; the route puts it in the address, which brings it back as `view`. */
+  onSelectView: (view: RepositoryView) => void;
+  /** The History list's filters, held by the route so that a revision pick, which mounts the screen again, keeps them. */
+  historyFilter: HistoryFilter;
+  onHistoryFilter: (filter: HistoryFilter) => void;
+  /** The Newer or Older press of the History view, held by the route for the same reason. */
+  historyStep: HistoryStep | null;
+  onHistoryStep: (step: HistoryStep | null) => void;
 }
 
 export function RepositoryScreen({
@@ -81,20 +65,39 @@ export function RepositoryScreen({
   revision,
   path,
   line,
+  view,
+  onOpenPath,
   onSelectRevision,
+  onSelectView,
+  historyFilter,
+  onHistoryFilter,
+  historyStep,
+  onHistoryStep,
 }: RepositoryScreenProps) {
+  const compareFromId = useId();
   const revisions = useQuery(revisionsQuery(slug));
-  const repository = useQuery(repositoryQuery(slug));
-  const shared = useQuery(sharedQuery(slug));
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(path === undefined ? [] : parentDirs(path)),
   );
   const [openPath, setOpenPath] = useState<string | null>(path ?? null);
+  const [seenPath, setSeenPath] = useState(path);
+  if (seenPath !== path) {
+    // Adjusting state while rendering: the address moved to another file, by a pick here or by a link or Back, so the file and its folders follow it.
+    setSeenPath(path);
+    setOpenPath(path ?? null);
+    if (path !== undefined) {
+      setExpanded(new Set([...expanded, ...parentDirs(path)]));
+    }
+  }
   // The clock is read once per mount: the row times are a snapshot, not a ticking display.
   const now = useNow(true, 30_000);
 
   const listed = revisions.data?.items;
-  const pick = listed ? pickRevision(listed, revision) : null;
+  // An address with no revision opens the newest one once; the screen then keeps that revision while main moves on, until the person picks another.
+  const [pin, setPin] = useState<Pin | null>(null);
+  const pick = listed
+    ? pickRevision(listed, revision, pinnedKey(pin, slug))
+    : null;
   // A revision older than the listing reaches is read on its own.
   const unlisted = useQuery({
     ...revisionQuery(slug, pick?.kind === "unlisted" ? pick.id : ""),
@@ -102,7 +105,7 @@ export function RepositoryScreen({
   });
   const shownRevision =
     pick?.kind === "unlisted"
-      ? unlisted.data?.id
+      ? unlisted.data?.revision.id
       : pick?.kind === "listed"
         ? pick.id
         : listed?.[0]?.id;
@@ -174,12 +177,11 @@ export function RepositoryScreen({
   }
   const selected =
     pick?.kind === "unlisted" ? pick.id : (shownRevision ?? newest.id);
-  const selectedCommit = (
-    unlisted.data ?? history.find((r) => r.id === selected)
-  )?.commit;
-  const onlyFirst = history.length === 1;
-  const mainCopy = mainCopyText(repository.data);
-  const sharing = sharedNote(shared.data);
+  const shown =
+    unlisted.data?.revision ?? history.find((r) => r.id === selected);
+  const pinned = pinKey(pin, slug, revision === undefined ? selected : null);
+  if (pinned !== pin) setPin(pinned);
+  const newer = newerRevision(revision, selected, newest.id);
 
   function toggle(path: string) {
     const next = new Set(expanded);
@@ -190,133 +192,111 @@ export function RepositoryScreen({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-22 px-16 pt-20 pb-24 md:px-24 lg:flex-row lg:items-start">
-      <section
-        aria-label="History"
-        className="flex flex-col gap-14 lg:w-history lg:shrink-0"
-      >
-        <div className="flex flex-col gap-4">
+    <RadixTabs.Root
+      value={view}
+      onValueChange={(value) => {
+        if (isRepositoryView(value)) onSelectView(value);
+      }}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <header className="flex shrink-0 flex-col gap-10 px-16 pt-16 md:px-24">
+        <div className="flex flex-wrap items-center gap-x-16 gap-y-8">
           <h1 className="text-24 leading-tight font-semibold text-text">
             Repository
           </h1>
-          <p className="max-w-measure text-15 text-text-2">
-            Accepted history only. Each revision is one integration.
-          </p>
-        </div>
-        <RevisionList
-          revisions={history}
-          selected={selected}
-          now={now}
-          onSelect={onSelectRevision}
-        />
-        {more ? (
-          <p className="max-w-measure text-14 text-text-2">
-            {olderNotListed(history.length, "revisions")}
-          </p>
-        ) : null}
-        {onlyFirst ? (
-          <p className="max-w-measure text-14 text-text-2">
-            Only r1 exists, so there is nothing to compare yet.
-          </p>
-        ) : null}
-      </section>
-      <section
-        aria-label="Tree"
-        className="flex min-w-0 flex-1 flex-col gap-14"
-      >
-        <div className="flex min-h-40 flex-wrap items-center justify-between gap-12">
-          <span className="flex items-center gap-10">
-            <span className="font-title text-18 leading-tight font-semibold text-text tabular-nums">
-              {selected}
-            </span>
-            <CommitId commit={selectedCommit} />
+          <RevisionPicker
+            revisions={history}
+            shown={shown}
+            selected={selected}
+            now={now}
+            onSelect={onSelectRevision}
+          />
+          <span className="flex flex-1 flex-wrap items-center justify-end gap-8">
+            {history.length === 1 ? null : (
+              <CompareBar
+                key={selected}
+                slug={slug}
+                revisions={history}
+                selected={selected}
+                fromId={compareFromId}
+              />
+            )}
+            <HeaderPanels slug={slug} now={now} />
           </span>
-          {onlyFirst ? null : (
-            <CompareBar
-              key={selected}
-              slug={slug}
-              revisions={history}
-              selected={selected}
-            />
-          )}
         </div>
-        <TreeView
+        <RadixTabs.List aria-label="Repository" className={TAB_LIST}>
+          <RadixTabs.Trigger
+            value="files"
+            className={cn(TAB_BY_STATE, focusRing)}
+          >
+            Files
+          </RadixTabs.Trigger>
+          <RadixTabs.Trigger
+            value="history"
+            className={cn(TAB_BY_STATE, focusRing)}
+          >
+            History
+          </RadixTabs.Trigger>
+        </RadixTabs.List>
+        {newer === null ? null : (
+          <NewerNote
+            label="A newer revision is in main:"
+            id={newer}
+            href={revisionHref(slug, newer, view)}
+          />
+        )}
+      </header>
+      <RadixTabs.Content
+        value="files"
+        className="flex min-h-0 flex-1 flex-col outline-none"
+      >
+        <FilesView
           slug={slug}
           revision={selected}
           expanded={expanded}
-          openPath={openPath}
+          openPath={deciding ? null : openPath}
+          line={openPath === path ? line : undefined}
           onToggle={toggle}
-          onOpenFile={setOpenPath}
+          onOpenFile={(file) => {
+            setOpenPath(file);
+            setExpanded(new Set([...expanded, ...parentDirs(file)]));
+            onOpenPath(file);
+          }}
         />
-        {openPath === null || deciding ? null : (
-          <FileView
-            key={`${selected}:${openPath}`}
-            slug={slug}
-            revision={selected}
-            path={openPath}
-            line={openPath === path ? line : undefined}
-          />
-        )}
-        {mainCopy === null ? null : (
-          <div className="flex items-start gap-10 rounded-m bg-sunken px-14 py-10 text-14 text-text">
-            {folderWaits(repository.data) ? (
-              <FolderClock
-                aria-hidden
-                size={16}
-                className="mt-3 shrink-0 text-text-2"
-              />
-            ) : (
-              <FolderLock
-                aria-hidden
-                size={16}
-                className="mt-3 shrink-0 text-text-2"
-              />
-            )}
-            <div className="flex flex-col gap-8">
-              <p className="max-w-measure">{mainCopy}</p>
-              <FolderActions slug={slug} />
-            </div>
-          </div>
-        )}
-        {shared.isError ? (
-          <ErrorBanner
-            className="rounded-m px-14"
-            title="The shared paths could not load."
-            message={<PathMarked text={sharedFailure(shared.error)} />}
-            onRetry={() => void shared.refetch()}
-          />
-        ) : null}
-        {sharing === null ? null : (
-          <div className="flex items-start gap-10 rounded-m bg-sunken px-14 py-10 text-14 text-text">
-            <Link2
-              aria-hidden
-              size={16}
-              className="mt-3 shrink-0 text-text-2"
-            />
-            <div className="flex min-w-0 max-w-measure flex-col gap-4 wrap-anywhere">
-              {sharing.shared === null ? null : (
-                <p>
-                  Shared read-only with workers:{" "}
-                  <PathWords paths={sharing.shared} />.
-                </p>
-              )}
-              {sharing.unseen === null ? null : (
-                <p>
-                  {sharing.unseen.lead}{" "}
-                  <PathWords
-                    paths={sharing.unseen.paths}
-                    more={sharing.unseen.more}
-                  />
-                  . Run <Mono>{sharing.hint}</Mono> in the project folder to
-                  share one with them, read-only.
-                </p>
-              )}
-            </div>
-          </div>
-        )}
-        <GitStatus slug={slug} variant="panel" />
-        <StashPanel slug={slug} now={now} />
-      </section>
-    </div>
+      </RadixTabs.Content>
+      <RadixTabs.Content
+        value="history"
+        className="flex min-h-0 flex-1 flex-col outline-none"
+      >
+        <RepositoryHistory
+          slug={slug}
+          revisions={history}
+          more={more}
+          selected={selected}
+          addressed={revision !== undefined}
+          now={now}
+          filter={historyFilter}
+          onFilter={onHistoryFilter}
+          step={historyStep}
+          onStep={onHistoryStep}
+          onSelect={onSelectRevision}
+          onBrowse={() => {
+            onSelectView("files");
+          }}
+          onOpenFile={(file) => {
+            setOpenPath(file);
+            setExpanded(new Set([...expanded, ...parentDirs(file)]));
+            onSelectView("files");
+          }}
+          onCompare={
+            history.length === 1
+              ? undefined
+              : () => {
+                  document.getElementById(compareFromId)?.focus();
+                }
+          }
+        />
+      </RadixTabs.Content>
+    </RadixTabs.Root>
   );
 }

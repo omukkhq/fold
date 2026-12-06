@@ -1,0 +1,3 @@
+## Fixing an integration conflict
+
+When the integration of a version you approved conflicts with main, fold gives the conflict to you with `integration.conflicted` naming you in `data.fixer`. Call `create_review_checkout(id)`: it holds the version merged onto the current main, with conflict markers. Resolve each conflict, remove the markers and the `.fold-main` files, run the narrow tests, send the result with `submit_review_fix` as in step 5 of the Reviewing section, which refuses a leftover marker with `unresolved_conflicts`, then approve the fix version; a pending fix waits for fold's message first, as in step 5 of the Reviewing section.

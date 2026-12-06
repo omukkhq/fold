@@ -1,3 +1,4 @@
+use fold_daemon::services::messages::SendMarks;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -404,7 +405,14 @@ async fn unread_count_counts_the_agents_unacknowledged_messages() {
         .acknowledge(&agent("frontend"), shared, false)
         .await
         .unwrap();
-    assert_eq!(fixture.messages.unread_count(frontend).await.unwrap(), 1);
+    assert_eq!(
+        fixture
+            .messages
+            .unread_count(frontend, &AgentName::parse("frontend").unwrap())
+            .await
+            .unwrap(),
+        1
+    );
     let review = fixture.agent_id("review").await;
     assert_eq!(unread_count(store, review).await.unwrap(), 1);
 }
@@ -649,15 +657,17 @@ async fn threads_list_newest_activity_first_with_filters_and_pages() {
     let fixture = Fixture::new().await;
     let first = fixture
         .messages
-        .send_marked(
+        .send_with_marks(
             &agent("frontend"),
             SendMessage {
                 task: Some(t(1)),
                 ..message(&["humans"], "q")
             },
             None,
-            None,
-            true,
+            SendMarks {
+                asks_human: true,
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap()
@@ -678,7 +688,7 @@ async fn threads_list_newest_activity_first_with_filters_and_pages() {
         .id;
     let page = fixture
         .messages
-        .threads(&ThreadQuery::default())
+        .threads(&ThreadQuery::default(), None)
         .await
         .unwrap();
     assert_eq!(
@@ -714,7 +724,7 @@ async fn threads_list_newest_activity_first_with_filters_and_pages() {
     let ids = async |query: ThreadQuery| {
         fixture
             .messages
-            .threads(&query)
+            .threads(&query, None)
             .await
             .unwrap()
             .items
@@ -739,15 +749,18 @@ async fn threads_list_newest_activity_first_with_filters_and_pages() {
         limit: Some(1),
         ..ThreadQuery::default()
     };
-    let page = fixture.messages.threads(&one).await.unwrap();
+    let page = fixture.messages.threads(&one, None).await.unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.next, Some(reply));
     let rest = fixture
         .messages
-        .threads(&ThreadQuery {
-            before: page.next.map(|id| id.to_string()),
-            ..ThreadQuery::default()
-        })
+        .threads(
+            &ThreadQuery {
+                before: page.next.map(|id| id.to_string()),
+                ..ThreadQuery::default()
+            },
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -776,15 +789,15 @@ async fn threads_list_newest_activity_first_with_filters_and_pages() {
             codes::INVALID_ID,
         ),
     ] {
-        let error = refusal(fixture.messages.threads(&bad).await.unwrap_err());
+        let error = refusal(fixture.messages.threads(&bad, None).await.unwrap_err());
         assert_eq!(error.code(), code);
         if code == codes::INVALID_REQUEST {
             assert!(error.hint().is_some(), "{error:?}");
         }
     }
-    let view = fixture.messages.thread_view(reply).await.unwrap();
+    let view = fixture.messages.thread_view(reply, None).await.unwrap();
     assert_eq!(view.id, first);
-    let error = refusal(fixture.messages.thread_view(m(99)).await.unwrap_err());
+    let error = refusal(fixture.messages.thread_view(m(99), None).await.unwrap_err());
     assert_eq!(error.code(), codes::MESSAGE_NOT_FOUND);
 }
 

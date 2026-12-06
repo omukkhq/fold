@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use fold_core::policy::UserWords;
 use fold_core::{
     Address, Choice, FoldError, MessageBody, MessageChoices, MessageId, ProposalId, QuestionSet,
     RequestId, SetQuestion, TaskId, Timestamp, codes,
@@ -16,7 +17,9 @@ use super::error::{from_agent, from_message};
 use super::parse;
 use super::{FoldServer, FooterCounts, FooterPart, FooterSource, footer};
 use crate::services::agents::{AgentService, SessionContext};
-use crate::services::messages::{InboxItem, MessageService, MessageView, OpenAskView, SendMessage};
+use crate::services::messages::{
+    InboxItem, MessageService, MessageView, OpenAskView, SendMarks, SendMessage,
+};
 
 pub const SEND_MESSAGE: &str = "send_message";
 pub const GET_INBOX: &str = "get_inbox";
@@ -24,11 +27,12 @@ pub const GET_THREAD: &str = "get_thread";
 pub const ACKNOWLEDGE_MESSAGE: &str = "acknowledge_message";
 pub const MARK_ANSWERED: &str = "mark_answered";
 pub const LIST_OPEN_ASKS: &str = "list_open_asks";
+pub const REOPEN_ASK: &str = "reopen_ask";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct SendMessageInput {
-    /// The recipients: an agent, tag:<tag>, all, human:<name> or humans.
+    /// The recipients: an agent, the name of an area for its lead, tag:<tag>, all, human:<name> or humans.
     pub to: Vec<String>,
     /// The message text. It is stored as plain text and never logged. In message text `#` names a fold item (#T-12) and `@` names a file (@web/src/board.ts); the daemon parses nothing.
     pub body: String,
@@ -54,6 +58,9 @@ pub struct SendMessageInput {
     #[serde(default)]
     #[schemars(length(min = 1, max = 4))]
     pub questions: Option<Vec<QuestionInput>>,
+    /// Mark the message as needing no reply. To the main agent, it then starts no turn and ends no wait_for_events of its own: it waits in the main agent's digest of notices that need no action, with its id, sender and first line, and stays unread until get_inbox or get_thread. Other recipients get it as any message. Not with asks_human, choices or questions.
+    #[serde(default)]
+    pub no_reply: bool,
 }
 
 /// One question of a set.
@@ -98,6 +105,16 @@ pub struct MarkAnsweredInput {
     #[serde(default)]
     #[schemars(length(min = 1, max = 4))]
     pub answers: Option<Vec<String>>,
+    /// Main agent only: the user's own words that answer the ask, quoted as the user gave them in your session, such as "yes, the server runs again": 1 to 2000 characters. The main agent needs them for another agent's ask, with answers or without; fold stores them as relayed by you. The asking agent leaves them out.
+    #[serde(default)]
+    pub user_words: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ReopenAskInput {
+    /// Your own ask to a human that was answered or marked answered in error, such as m-31.
+    pub message: String,
 }
 
 /// One option of a question: a plain label, or a label with a one-line description that the human sees under it.
@@ -146,10 +163,10 @@ pub struct GetInboxInput {}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetThreadInput {
-    /// The id of the thread's first message, such as m-31. Any message of the thread also names it. Give thread or request, not both.
-    #[serde(default)]
+    /// The id of the thread's first message, such as m-31. Any message of the thread also names it. With request too, it must be a message of that request's clarification thread.
+    #[serde(default, alias = "id")]
     pub thread: Option<String>,
-    /// A request, such as RQ-4, to read its clarification thread; it has no messages before anyone wrote about it.
+    /// A request, such as RQ-4, to read its clarification thread; it has no messages before anyone wrote about it. Give thread, request or both when they name the same thread.
     #[serde(default)]
     pub request: Option<String>,
 }
@@ -158,6 +175,7 @@ pub struct GetThreadInput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct AcknowledgeMessageInput {
     /// The messages you handled, such as ["m-31", "m-32"]; give at least one. Each must be a message to you.
+    #[serde(alias = "id", deserialize_with = "super::args::one_or_many")]
     #[schemars(length(min = 1))]
     pub ids: Vec<String>,
     /// Also acknowledge every earlier unacknowledged message of yours, for each id.
@@ -179,7 +197,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_THREAD,
-            "Read every message of a thread, or of a request's clarification thread, in id order. Your messages in it count as read and leave your inbox.",
+            "Read every message of a thread, or of a request's clarification thread, in id order: give thread, request, or both when the thread is that request's, else invalid_request with details.reason thread_request_mismatch. Your messages in it count as read and leave your inbox.",
             schema_for_type::<GetThreadInput>(),
         ),
         Tool::new(
@@ -189,12 +207,17 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             MARK_ANSWERED,
-            "Record that the user answered an ask to a human outside its thread, such as in the main agent's session, so it stops waiting for a human. Only the asking agent or the main agent calls it. The main agent may pass the user's answers, one per question: fold sends them to the asker as one reply in the thread. A worker's AskUserQuestion (reply_only) ends only with answers.",
+            "Record that the user answered an ask to a human outside its thread, such as in the main agent's session, so it stops waiting for a human. Only the asking agent or the main agent calls it. The main agent passes the user's own words as user_words, and may pass the user's answers, one per question: fold sends them to the asker as one reply in the thread, and stores the words as relayed by the main agent. A worker's AskUserQuestion (reply_only) ends only with answers. Refusals: message_not_found, ask_not_open (details.reason reply_only: pass answers), ask_close_denied (another agent), main_agent_required (answers from another agent), user_words_required (the main agent without words, or words that show no text), invalid_request (words over 2000 characters, or answers that do not match the questions).",
             schema_for_type::<MarkAnsweredInput>(),
         ),
         Tool::new(
+            REOPEN_ASK,
+            "Reopen your own ask to a human that was answered or marked answered in error, so it waits for a human again: its earlier closures, answers and human replies count no more, and the next answer is the one you get. Refusals: message_not_found, ask_reopen_denied (an ask of another agent), ask_still_open (the ask still waits), invalid_request with details.reason not_an_ask (no ask from a worker to a human) or reply_only (an AskUserQuestion: send a new ask instead).",
+            schema_for_type::<ReopenAskInput>(),
+        ),
+        Tool::new(
             LIST_OPEN_ASKS,
-            "Main agent only: list every agent's open ask to the humans, oldest first, each with its id, agent, thread, links, first line and question count. When the user says something is done, find each ask this answers. For a reply_only ask, a worker's AskUserQuestion, call mark_answered with its id and the user's answers, one per question. For any other ask, reply to its agent in its thread with send_message reply_to, then call mark_answered with its id.",
+            "Main agent only: list every agent's open ask to the humans, oldest first, each with its id, agent, thread, links, first line and question count. When the user says something is done, find each ask this answers. For a reply_only ask, a worker's AskUserQuestion, call mark_answered with its id, the user's answers, one per question, and the user's words. For any other ask, reply to its agent in its thread with send_message reply_to, then call mark_answered with its id and the user's words.",
             schema_for_type::<ListOpenAsksInput>(),
         ),
     ]
@@ -380,26 +403,25 @@ pub async fn send_message(server: &FoldServer, arguments: &JsonObject) -> Result
         })
         .transpose()?;
     let actor = server.actor().await?;
-    let sent = match (choices, questions) {
-        (Some(_), Some(_)) => {
-            return Err(FoldError::new(
-                codes::INVALID_REQUEST,
-                "give questions or choices, not both",
-            )
-            .with_details([("reason", json!("questions"))])
-            .with_hint("put a single question's options in questions[0].choices"));
-        }
-        (None, Some(questions)) => server
-            .messages
-            .send_set(&actor, message, request, questions)
-            .await
-            .map_err(from_message)?,
-        (choices, None) => server
-            .messages
-            .send_marked(&actor, message, request, choices, input.asks_human)
-            .await
-            .map_err(from_message)?,
+    if choices.is_some() && questions.is_some() {
+        return Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            "give questions or choices, not both",
+        )
+        .with_details([("reason", json!("questions"))])
+        .with_hint("put a single question's options in questions[0].choices"));
+    }
+    let marks = SendMarks {
+        choices,
+        questions,
+        asks_human: input.asks_human,
+        no_reply: input.no_reply,
     };
+    let sent = server
+        .messages
+        .send_with_marks(&actor, message, request, marks)
+        .await
+        .map_err(from_message)?;
     Ok(json!({
         "id": sent.id.to_string(),
         "thread": sent.thread.to_string(),
@@ -421,26 +443,13 @@ pub async fn get_inbox(server: &FoldServer, arguments: &JsonObject) -> Result<Va
 pub async fn get_thread(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let input: GetThreadInput = parse(arguments)?;
     let actor = server.actor().await?;
-    let messages = match (input.thread.as_deref(), input.request.as_deref()) {
-        (Some(thread), None) => server
-            .messages
-            .read_thread(&actor, message_id(thread)?)
-            .await
-            .map_err(from_message)?,
-        (None, Some(request)) => server
-            .messages
-            .read_request_thread(&actor, request.parse()?)
-            .await
-            .map_err(from_message)?,
-        _ => {
-            return Err(
-                FoldError::new(codes::INVALID_REQUEST, "give thread or request, not both")
-                    .with_hint(
-                        "call get_thread with a thread such as m-31 or a request such as RQ-4",
-                    ),
-            );
-        }
-    };
+    let thread = input.thread.as_deref().map(message_id).transpose()?;
+    let request = input.request.as_deref().map(str::parse).transpose()?;
+    let messages = server
+        .messages
+        .read_named_thread(&actor, thread, request)
+        .await
+        .map_err(from_message)?;
     Ok(json!({ "messages": messages.iter().map(thread_json).collect::<Vec<_>>() }))
 }
 
@@ -482,21 +491,38 @@ pub async fn mark_answered(
 ) -> Result<Value, FoldError> {
     let input: MarkAnsweredInput = parse(arguments)?;
     let id = message_id(&input.message)?;
+    let words = input
+        .user_words
+        .as_deref()
+        .map(UserWords::parse)
+        .transpose()?;
     let actor = server.actor().await?;
     if let Some(answers) = input.answers {
         let reply = server
             .messages
-            .answer(&actor, id, &answers)
+            .answer(&actor, id, &answers, words.as_ref())
             .await
             .map_err(from_message)?;
         return Ok(json!({ "answered": id.to_string(), "reply": reply.id.to_string() }));
     }
     let closed = server
         .messages
-        .mark_answered(&actor, id)
+        .mark_answered(&actor, id, words.as_ref())
         .await
         .map_err(from_message)?;
     Ok(json!({ "answered": closed.to_string() }))
+}
+
+pub async fn reopen_ask(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
+    let input: ReopenAskInput = parse(arguments)?;
+    let id = message_id(&input.message)?;
+    let actor = server.actor().await?;
+    let reopened = server
+        .messages
+        .reopen_ask(&actor, id)
+        .await
+        .map_err(from_message)?;
+    Ok(json!({ "reopened": reopened.to_string() }))
 }
 
 pub async fn list_open_asks(
@@ -577,7 +603,7 @@ impl FooterSource for UnreadFooter {
                     return 0;
                 }
             };
-            match self.messages.unread_count(agent.id).await {
+            match self.messages.unread_count(agent.id, &agent.name).await {
                 Ok(count) => count,
                 Err(error) => {
                     tracing::warn!(

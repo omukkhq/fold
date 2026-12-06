@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO messages\n             (number, thread_id, reply_to, sender_kind, sender_worker_id, sender_human,\n              task_id, proposal_id, request_id, body, created_at, asks_human, no_reply)\n         VALUES (?1, ?2, ?3, ?4,\n                 (SELECT w.id FROM workers w JOIN agents a ON a.id = w.agent_id\n                  WHERE a.name = ?11 AND w.name = ?5), ?6,\n                 (SELECT id FROM tasks WHERE number = ?7),\n                 (SELECT id FROM proposals WHERE number = ?8),\n                 (SELECT id FROM requests WHERE number = ?12), ?9, ?10, ?13, ?14)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 14
+    },
+    "nullable": []
+  },
+  "hash": "135d431d2cf69dd8b18a5057d3fede151ba374017d73aa6973f969dc30556efe"
+}

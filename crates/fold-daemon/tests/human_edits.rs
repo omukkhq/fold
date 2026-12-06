@@ -16,6 +16,7 @@ use fold_core::{
 use fold_daemon::services::agents::AgentService;
 use fold_daemon::services::events::EventBus;
 use fold_daemon::services::projects::ensure_human;
+use fold_daemon::services::reviews::HumanApproval;
 use fold_daemon::services::reviews::{ReviewError, ReviewService};
 use fold_daemon::services::tasks::{CreateTask, TaskError, TaskService};
 use fold_daemon::services::workspaces::{WorkspaceError, WorkspaceService};
@@ -395,7 +396,7 @@ async fn a_human_edit_is_a_new_version_that_keeps_the_approvals() {
     // The kept agent approval lets the marked human approve the edit.
     fx.review(&human("tanim"), Verdict::Approve).await;
     let summary = fx.reviews.get_proposal(p(1), None).await.unwrap().summary;
-    assert!(summary.human_approved);
+    assert_eq!(summary.human_approval, HumanApproval::Approved);
 }
 
 #[tokio::test]
@@ -405,14 +406,14 @@ async fn a_human_edit_keeps_no_human_approval_so_it_never_integrates_on_one() {
     fx.review(&agent("review"), Verdict::Approve).await;
     fx.review(&human("tanim"), Verdict::Approve).await;
     let read = fx.reviews.get_proposal(p(1), None).await.unwrap();
-    assert!(read.summary.human_approved);
+    assert_eq!(read.summary.human_approval, HumanApproval::Approved);
 
     let edit = fx
         .edit(&human("tanim"), 1, "src/lib.rs", EDITED)
         .await
         .unwrap();
     assert_eq!(edit.kept_approvals, 1, "only the agent's approval is kept");
-    assert!(!edit.detail.summary.human_approved);
+    assert_eq!(edit.detail.summary.human_approval, HumanApproval::Waiting);
     let view = fx
         .reviews
         .view_proposal(&human("tanim"), p(1), None)
@@ -593,6 +594,10 @@ async fn a_human_edit_waits_while_the_task_worker_may_change_the_workspace() {
         assert_eq!(busy.code(), codes::WORKER_BUSY, "{state:?}");
         assert_eq!(busy.details().unwrap()["reason"], json!("working"));
         assert_eq!(busy.details().unwrap()["worker"], json!("frontend"));
+        assert_eq!(
+            busy.hint(),
+            Some("try again when the task worker is idle, or comment and request changes")
+        );
     }
     fx.set_frontend_state(WorkerState::Idle).await;
 
@@ -609,6 +614,12 @@ async fn a_human_edit_waits_while_the_task_worker_may_change_the_workspace() {
     assert_eq!(
         unfinished.details().unwrap()["reason"],
         json!("unfinished_write")
+    );
+    assert_eq!(
+        unfinished.hint(),
+        Some(
+            "comment and request changes, or wait until the author syncs the workspace, then review the current version"
+        )
     );
     fx.set_sync_mark(workspace, None).await;
 
@@ -648,6 +659,12 @@ async fn a_human_edit_waits_while_the_task_worker_may_change_the_workspace() {
     let newer = refusal(fx.edit(&human("tanim"), 3, "src/lib.rs", "y\n").await);
     assert_eq!(newer.code(), codes::WORKER_BUSY);
     assert_eq!(newer.details().unwrap()["reason"], json!("newer_work"));
+    assert_eq!(
+        newer.hint(),
+        Some(
+            "comment and request changes, or wait until the author sends the work as a new version, then review that version"
+        )
+    );
 }
 
 #[tokio::test]

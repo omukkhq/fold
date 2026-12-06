@@ -6,8 +6,8 @@ use fold_cli::daemon_client::Response;
 use hyper::Method;
 use serde_json::{Value, json};
 
-use super::remote::{RemoteError, find_project, refusal, request_project, request_project_with};
-use super::untrack::project_path;
+use super::remote::{RemoteError, refusal, request_project, request_project_with};
+use super::untrack::{project_path, root_and_cwd};
 use crate::output::{self, Item};
 
 #[derive(Args, Debug)]
@@ -135,10 +135,7 @@ fn change(
     paths: &[PathBuf],
     action: &str,
 ) -> Result<Response, RemoteError> {
-    let cwd = std::env::current_dir().map_err(RemoteError::Cwd)?;
-    let start = project.cloned().unwrap_or_else(|| cwd.clone());
-    let root = std::fs::canonicalize(find_project(&start)).map_err(RemoteError::Cwd)?;
-    let cwd = std::fs::canonicalize(&cwd).map_err(RemoteError::Cwd)?;
+    let (root, cwd) = root_and_cwd(project.map(PathBuf::as_path))?;
     let paths = paths
         .iter()
         .map(|path| project_path(&root, &cwd, path))

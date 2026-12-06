@@ -87,6 +87,7 @@ impl Supervisor {
         if !newer {
             lock(&self.inner.replays).remove(&process.agent);
             self.forget_answering(&process.agent);
+            lock(&self.inner.kept_waiting).remove(&process.agent);
         }
         self.forget(&process);
         self.forget_waiters(process.generation);
@@ -117,13 +118,17 @@ impl Supervisor {
             permission,
         } = effect_of(&message);
         if let Some(went) = resume::session_signal(&message, process.resumed) {
-            process.session.send_if_modified(|seen| {
+            let first = process.session.send_if_modified(|seen| {
                 let first = seen.is_none();
                 if first {
                     *seen = Some(went);
                 }
                 first
             });
+            // The session read the turn of its start, so a later new session must not tell the own work of that turn again.
+            if first && went {
+                lock(&self.inner.resumed_own_work).remove(&process.agent);
+            }
             // A lost session ran no turn, so its error result counts none.
             if !went {
                 change = RowChange::None;
@@ -391,6 +396,7 @@ impl Supervisor {
             })
             .await?;
         self.inner.bus.publish(buffer);
+        self.turn_ended(agent);
         if let Some(wait) = wait {
             tracing::info!(%agent, reason = wait.group().reason.as_str(), "a worker's turn waits for a cause outside it");
             self.owed_turns_changed(Vec::new());
@@ -475,7 +481,7 @@ impl Supervisor {
                 agents::close_open_questions(tx, id, now).await?;
                 let event = if row.state == WorkerState::Stopping {
                     agents::record_exit(tx, id, ProcessEnd::Stopped, code, now).await?;
-                    stopped_event(&row, code)?
+                    stopped_event(&row, code, process.park_ended.load(Ordering::SeqCst))?
                 } else {
                     if let Some(stderr) = &stderr {
                         agents::set_exit_error(tx, id, stderr, now).await?;
@@ -499,7 +505,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Does from the stored state what the events the watcher missed would have done: answers each `ask` question whose messages all have their replies, stops each short-lived worker whose work is done, tells each running task worker about changes requested of it, and serves the resumes, send-backs, failed proposal checks and reviews of new versions the limits held back.
+    /// Does from the stored state what the events the watcher missed would have done: answers each `ask` question whose messages all have their replies, stops each short-lived worker whose work is done, tells each running task worker about changes requested of it, and serves the resumes, send-backs, failed proposal checks, reviews of new versions and notices of unanswered asks the limits held back.
     async fn recover(self) {
         self.answer_open_asks().await;
         self.stop_done_workers().await;
@@ -510,6 +516,7 @@ impl Supervisor {
         self.clone().resume_owed_reviewers(None).await;
         self.clone().give_owed_conflicts().await;
         self.clone().resume_owed_messages().await;
+        self.clone().resume_owed_ask_notices().await;
         self.resume_pending().await;
     }
 }
@@ -602,15 +609,44 @@ pub(super) async fn watch_done(
         {
             tokio::spawn(supervisor.clone().resume_sent_back(task));
         }
-        // A version that waits for a reviewer that has ended resumes that reviewer, which still holds the review claim.
+        // A version that waits for a reviewer that has ended resumes that reviewer, which still holds the review claim; a reviewer's own fix version that fold applied after its turn ended is one, and so is a human's edit.
         if (event.event_type == types::PROPOSAL_VERSION_ADDED
-            || event.event_type == types::PROPOSAL_REVIEW_AGAIN_REQUESTED)
+            || event.event_type == types::PROPOSAL_HUMAN_EDITED
+            || event.event_type == types::PROPOSAL_REVIEW_AGAIN_REQUESTED
+            || event.event_type == types::PROPOSAL_REVIEWER_FIXED)
             && let Some(proposal) = event.proposal
         {
             tokio::spawn(supervisor.clone().resume_owed_reviewers(Some(proposal)));
         }
+        // fold's message of a fix it dropped for a refusal starts no worker, so the review claim holder that waits stopped hears of it here; a drop for a new version, of the author or of a human's edit, resumes the reviewer through its owed review above.
+        if event.event_type == types::PROPOSAL_REVIEW_FIX_DROPPED
+            && let Some(proposal) = event.proposal
+            && let Some(version) = event
+                .data
+                .get("version")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|version| u32::try_from(version).ok())
+            && let Some(reason) = event
+                .data
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .filter(|reason| *reason != "new_version")
+        {
+            tokio::spawn(supervisor.clone().resume_for_dropped_fix(
+                proposal,
+                version,
+                reason.to_owned(),
+            ));
+        }
         if let Some(agent) = super::message::answering_agent(&event) {
             supervisor.stop_if_answered(&agent).await;
+        }
+        // A task worker whose proposal waits for review keeps its place only while it waits on a check run, an ask or a permission question of its own.
+        if event.event_type == types::CHECKS_FINISHED
+            || event.event_type == types::MESSAGE_ASK_CLOSED
+            || event.event_type == types::WORKER_PERMISSION_ANSWERED
+        {
+            tokio::spawn(supervisor.clone().stop_done_task_workers());
         }
         if event.event_type == types::WORKERS_ACCOUNT_CHANGED {
             supervisor.switch_accounts();
@@ -621,6 +657,15 @@ pub(super) async fn watch_done(
             || event.event_type == types::WORKER_FAILED
         {
             tokio::spawn(supervisor.clone().resume_owed_messages());
+        }
+        // fold's notice of an unanswered ask starts the reviewer that parked itself to wait for a person, also once a place under the limits frees.
+        if (event.event_type == types::MESSAGE_SENT
+            && event.actor.as_str() == fold_core::EventActor::FOLD)
+            || event.event_type == types::WORKER_STOPPED
+            || event.event_type == types::WORKER_FAILED
+            || event.event_type == types::WORKERS_LIMITS_CHANGED
+        {
+            tokio::spawn(supervisor.clone().resume_owed_ask_notices());
         }
         // A freed worker slot or a raised limit can serve a resume that the limits refused earlier.
         if event.event_type == types::WORKER_STOPPED

@@ -1,3 +1,4 @@
+use fold_daemon::services::messages::SendMarks;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -644,26 +645,30 @@ async fn awaiting_human_drops_an_ask_once_a_human_replies() {
     let fixture = Fixture::new().await;
     let question = fixture
         .messages
-        .send_marked(
+        .send_with_marks(
             &agent("frontend"),
             SendMessage {
                 task: Some(t(1)),
                 ..message(&["human:tanim", "backend"], "which colour?")
             },
             None,
-            None,
-            true,
+            SendMarks {
+                asks_human: true,
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap();
     let broadcast = fixture
         .messages
-        .send_marked(
+        .send_with_marks(
             &agent("backend"),
             message(&["humans"], "anyone around?"),
             None,
-            None,
-            true,
+            SendMarks {
+                asks_human: true,
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap();

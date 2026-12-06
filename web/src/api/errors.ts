@@ -58,6 +58,15 @@ export function apiErrorCode(error: unknown): string | null {
   return isCodedBody(error) ? error.error.code : null;
 }
 
+/** `details.reason` of an `ApiError`, which tells apart the refusals that share one code; null without one. */
+export function apiErrorReason(error: unknown): string | null {
+  if (!(error instanceof ApiError)) {
+    return null;
+  }
+  const { reason } = error.details;
+  return typeof reason === "string" ? reason : null;
+}
+
 export function isApiError(error: unknown, code: string): boolean {
   return apiErrorCode(error) === code;
 }

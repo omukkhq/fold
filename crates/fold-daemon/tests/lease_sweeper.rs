@@ -1,4 +1,5 @@
 use crate::common::intents::Covering as _;
+use fold_daemon::services::messages::SendMarks;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
@@ -1038,7 +1039,7 @@ async fn say(
 ) -> MessageId {
     fx.handle
         .messages(fx.project.registry())
-        .send_marked(
+        .send_with_marks(
             actor,
             SendMessage {
                 to: Address::parse_all(to).unwrap(),
@@ -1048,8 +1049,10 @@ async fn say(
                 reply_to,
             },
             None,
-            None,
-            asks_human,
+            SendMarks {
+                asks_human,
+                ..SendMarks::default()
+            },
         )
         .await
         .unwrap()

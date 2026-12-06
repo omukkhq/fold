@@ -1,7 +1,8 @@
 use fold_core::events::types;
 use fold_core::reviews::{ProposalIntent, missing_intent, proposal_intent};
 use fold_core::{
-    Actor, CheckpointId, FoldError, HumanName, NewEvent, ProposalId, WorkerState, codes, policy,
+    Actor, CheckpointId, FoldError, HumanName, NewEvent, ProposalId, WorkerName, WorkerState,
+    codes, policy,
 };
 use fold_store::reviews::{self, NewVersion, ProposalRow, VersionRow};
 use fold_store::workspaces::{self, CheckpointReason, WorkspaceRow};
@@ -9,6 +10,7 @@ use fold_store::{SqliteConnection, StoreError, agents};
 use fold_vcs::browse::FileContent;
 use serde_json::json;
 
+use super::pending_fixes::DropReason;
 use super::proposals::{ProposalDetail, is_human_edit, require_open, usable_workspace};
 use super::verdicts::require_version;
 use super::{ReviewError, ReviewService};
@@ -29,7 +31,7 @@ pub struct HumanEdit {
 impl ReviewService {
     /// A human's change of one text file of the current version of an open proposal, in a human review only (`policy::can_edit_as_human`). `version` is the version the human read; another current version is `stale_version`. `content` replaces the whole file. A human made the change, so no proposal check runs on the new version; its integration checks run when it integrates.
     ///
-    /// The edit is a new version authored by `human:<name>` on the same base, with the version's evidence and `intent`, checked as for `create_proposal`; `None` keeps the version's intent, and a version made before intents existed has none to keep, so its edit is `invalid_intent` with the reason `missing`. The parts of the intent the edit carries or keeps must cover the files of the edited tree, so an edit of a file outside the diff, or one that undoes a file's whole change, needs an intent that says so. Versions never change. It keeps the agent approvals that stood on the version it was made from, the one exception to a new version starting without approvals, until the human sends it for review again. No human approval is kept, so a human approves the edit again and it never integrates on a human's earlier approval. It is recorded in the task workspace as a changeset and as a `human_edit` checkpoint marked as the workspace's pending write, without touching the files: fold writes into a workspace only on create, sync and restore. The worker's next sync writes the edit into the files first, and until then `record_changes` and `update_proposal` refuse with `workspace_write_unfinished`; the worker gets a push notice to sync.
+    /// The edit is a new version authored by `human:<name>` on the same base, with the version's evidence and `intent`, checked as for `create_proposal`; `None` keeps the version's intent, and a version made before intents existed has none to keep, so its edit is `invalid_intent` with the reason `missing`. The parts of the intent the edit carries or keeps must cover the files of the edited tree, so an edit of a file outside the diff, or one that undoes a file's whole change, needs an intent that says so. Versions never change. It keeps the agent approvals that stood on the version it was made from, the one exception to a new version starting without approvals, until the human sends it for review again. No human approval is kept, so a human approves the edit again and it never integrates on a human's earlier approval: the edit is on the same base, so its version is never conflict-only and its `conflict_only` flag is false. A human approval is kept only through that flag, which `update_proposal` and `submit_review_fix` decide with `fold_core::reviews::conflict_only` before they write a version on a newer main, and which `integration_facts` reads with `kept_human_approval` for the human review gate alone; no review row is copied, so the version still needs an approval by an agent that decides reviews. It is recorded in the task workspace as a changeset and as a `human_edit` checkpoint marked as the workspace's pending write, without touching the files: fold writes into a workspace only on create, sync and restore. The worker's next sync writes the edit into the files first, and until then `record_changes` and `update_proposal` refuse with `workspace_write_unfinished`; the worker gets a push notice to sync.
     ///
     /// The edit is refused with `worker_busy` while the task worker may be changing the workspace: its worker process is starting, working or stopping, the workspace waits for an unfinished sync or restore other than the human edit the version came from, or it holds work the version does not (another base or a later changeset). Changes the worker made in the files without recording them stay in the safety checkpoint its sync takes.
     pub async fn edit_as_human(
@@ -78,10 +80,12 @@ impl ReviewService {
                 .await?;
         }
         let now = edited.taken_at;
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let (made, kept, checkpoint) = self
             .store
             .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
                 let row =
                     require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                 edit_gate(actor, &row)?;
@@ -140,10 +144,19 @@ impl ReviewService {
                     intent: intent.as_ref().or(current.intent.as_ref()),
                     created_by: by.as_str(),
                     fixed_in_checkout: None,
+                    conflict_only: false,
                 };
-                reviews::add_version(tx, proposal, next, &new, now).await?;
-                let kept =
-                    reviews::keep_approvals(tx, proposal, current.version, next, now).await?;
+                reviews::add_version(tx, proposal, next, &new, version_at).await?;
+                super::pending_fixes::drop_in_tx(
+                    tx,
+                    &mut buffer,
+                    proposal,
+                    DropReason::NewVersion,
+                    now,
+                )
+                .await?;
+                let kept = reviews::keep_approvals(tx, proposal, current.version, next, version_at)
+                    .await?;
                 let event = NewEvent::new(types::PROPOSAL_HUMAN_EDITED, by)?
                     .task(row.task)
                     .proposal(proposal)
@@ -183,10 +196,11 @@ impl ReviewService {
         proposal: ProposalId,
         version: u32,
     ) -> Result<ProposalDetail, ReviewError> {
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         self.store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let row =
                     require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                 let human = edit_gate(actor, &row)?;
@@ -264,14 +278,33 @@ pub(super) async fn idle_checks(
     workspace: &WorkspaceRow,
     current: &VersionRow,
 ) -> Result<(), ReviewError> {
-    if let Some(process) = agents::find_worker_process(&mut *conn, &row.author.agent()).await?
-        && matches!(
-            process.state,
-            WorkerState::Starting | WorkerState::Working | WorkerState::Stopping
-        )
-    {
+    if author_working(&mut *conn, &row.author).await? {
         return Err(busy(workspace, "working"));
     }
+    workspace_checks(conn, workspace, current).await
+}
+
+/// Whether the worker process of `author`'s agent is starting, working or stopping, so it may be changing its task workspace now.
+pub(super) async fn author_working(
+    conn: &mut SqliteConnection,
+    author: &WorkerName,
+) -> Result<bool, ReviewError> {
+    Ok(agents::find_worker_process(conn, &author.agent())
+        .await?
+        .is_some_and(|process| {
+            matches!(
+                process.state,
+                WorkerState::Starting | WorkerState::Working | WorkerState::Stopping
+            )
+        }))
+}
+
+/// The refusals of [`idle_checks`] that no end of the author's turn clears: a sync or restore that has not finished, and work that `current` does not hold.
+pub(super) async fn workspace_checks(
+    conn: &mut SqliteConnection,
+    workspace: &WorkspaceRow,
+    current: &VersionRow,
+) -> Result<(), ReviewError> {
     if let Some(mark) = workspaces::sync_checkpoint(&mut *conn, workspace.id).await? {
         let pending = workspaces::get_checkpoint(&mut *conn, mark).await?;
         let earlier_edit = pending.is_some_and(|checkpoint| {
@@ -291,10 +324,20 @@ pub(super) async fn idle_checks(
 }
 
 pub(super) fn busy(workspace: &WorkspaceRow, reason: &str) -> ReviewError {
-    let message = match reason {
-        "working" => "the task worker is working, so a change of its proposal waits",
-        "unfinished_write" => "the task workspace waits for a sync or restore to finish",
-        _ => "the task workspace holds work that the current version does not",
+    // The end of the author's turn clears only `working`.
+    let (message, hint) = match reason {
+        "working" => (
+            "the task worker is working, so a change of its proposal waits",
+            "try again when the task worker is idle, or comment and request changes",
+        ),
+        "unfinished_write" => (
+            "the task workspace waits for a sync or restore to finish",
+            "comment and request changes, or wait until the author syncs the workspace, then review the current version",
+        ),
+        _ => (
+            "the task workspace holds work that the current version does not",
+            "comment and request changes, or wait until the author sends the work as a new version, then review that version",
+        ),
     };
     FoldError::new(codes::WORKER_BUSY, message)
         .with_details([
@@ -305,7 +348,7 @@ pub(super) fn busy(workspace: &WorkspaceRow, reason: &str) -> ReviewError {
                 json!(workspace.worker.as_ref().map(|worker| worker.as_str())),
             ),
         ])
-        .with_hint("try again when the task worker is idle, or comment and request changes")
+        .with_hint(hint)
         .into()
 }
 

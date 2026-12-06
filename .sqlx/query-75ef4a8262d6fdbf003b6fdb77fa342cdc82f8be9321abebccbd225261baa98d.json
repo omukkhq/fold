@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.id AS \"id!: i64\", g.name AS \"agent!: String\", pa.name AS \"by!: String\"\n           FROM worker_processes p\n           JOIN agents g ON g.id = p.agent_id\n           JOIN agents pa ON pa.id = p.parked_by\n           WHERE p.parked_at IS NOT NULL AND p.parked_on_waits = 1\n             AND NOT EXISTS (\n                 SELECT 1 FROM worker_park_waits x\n                 LEFT JOIN tasks t ON t.id = x.task_id\n                 WHERE x.worker_process_id = p.id\n                   AND ((x.task_id IS NOT NULL AND t.status <> 'done' AND t.archived_at IS NULL)\n                        OR EXISTS (SELECT 1 FROM open_human_questions q WHERE q.id = x.message_id)))\n           ORDER BY p.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "agent!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "by!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "75ef4a8262d6fdbf003b6fdb77fa342cdc82f8be9321abebccbd225261baa98d"
+}

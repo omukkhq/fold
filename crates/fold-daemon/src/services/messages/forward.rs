@@ -94,8 +94,10 @@ pub(crate) async fn forward_in_tx(
             choices: None,
             questions: None,
             asks_human: false,
+            no_reply: false,
             lines: None,
             answers: None,
+            relay: None,
             recipients,
             now,
         },
@@ -137,7 +139,9 @@ pub(crate) async fn tell_lead_in_tx(
             questions: None,
             lines: None,
             answers: None,
+            relay: None,
             asks_human: false,
+            no_reply: false,
             recipients: vec![Recipient {
                 target: Target::Worker(WorkerName::main(&lead)),
                 addressed_as: AddressedAs::Agent,
@@ -149,7 +153,7 @@ pub(crate) async fn tell_lead_in_tx(
     Ok(Some(lead))
 }
 
-/// Tells the agent that decides who reviews `proposal` with `text` from fold about its conflict that waits for a reviewer: the main agent for a task of the area main (`main_task`), whose reviews only it or a human decides, else the review lead, else the main agent. Returns the agent told; `None`, and nothing is sent, when none exists. The caller publishes the buffer after the commit.
+/// Tells the agent that decides who reviews `proposal` with `text` from fold, such as about its conflict that waits for a reviewer or a cleared human review mark: the main agent for a task of the area main (`main_task`), whose reviews only it or a human decides, else the review lead, else the main agent. Returns the agent told; `None`, and nothing is sent, when none exists. The caller publishes the buffer after the commit.
 pub(crate) async fn tell_review_decider_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -166,6 +170,39 @@ pub(crate) async fn tell_review_decider_in_tx(
     let Some(lead) = lead else {
         return Ok(None);
     };
+    tell_agent_in_tx(tx, buffer, lead, task, proposal, text, now)
+        .await
+        .map(Some)
+}
+
+/// Tells the main agent `text` from fold about `proposal` of `task`, unless the main agent is `except`, such as the caller whose own answer says it already. Returns the agent told; `None`, and nothing is sent, when no agent holds the main tag or it is `except`. The caller publishes the buffer after the commit.
+pub(crate) async fn tell_main_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    except: Option<&AgentName>,
+    task: TaskId,
+    proposal: fold_core::ProposalId,
+    text: String,
+    now: Timestamp,
+) -> Result<Option<AgentName>, MessageError> {
+    let Some(main) = main_agent(tx).await?.filter(|main| Some(main) != except) else {
+        return Ok(None);
+    };
+    tell_agent_in_tx(tx, buffer, main, task, proposal, text, now)
+        .await
+        .map(Some)
+}
+
+/// Sends `text` from fold to the main worker of `agent`, linked to `task` and `proposal`.
+async fn tell_agent_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    agent: AgentName,
+    task: TaskId,
+    proposal: fold_core::ProposalId,
+    text: String,
+    now: Timestamp,
+) -> Result<AgentName, MessageError> {
     let body = MessageBody::parse(text)?;
     write_message(
         tx,
@@ -183,16 +220,18 @@ pub(crate) async fn tell_review_decider_in_tx(
             questions: None,
             lines: None,
             answers: None,
+            relay: None,
             asks_human: false,
+            no_reply: false,
             recipients: vec![Recipient {
-                target: Target::Worker(WorkerName::main(&lead)),
+                target: Target::Worker(WorkerName::main(&agent)),
                 addressed_as: AddressedAs::Agent,
             }],
             now,
         },
     )
     .await?;
-    Ok(Some(lead))
+    Ok(agent)
 }
 
 /// Sends fold's `text` to `to`, the stored label of an agent's worker or a human; a label of fold itself, or one that names neither, gets nothing and returns false. The caller publishes the buffer after the commit.
@@ -239,7 +278,9 @@ pub(crate) async fn tell_actor_in_tx(
             questions: None,
             lines: None,
             answers: None,
+            relay: None,
             asks_human: false,
+            no_reply: false,
             recipients: vec![recipient],
             now,
         },

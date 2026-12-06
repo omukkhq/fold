@@ -15,7 +15,7 @@ use crate::worker_resume::{MAIN, REVIEWER, until_runs, until_state, worker};
 use crate::workers_support::FakeClaude;
 
 /// The review lead starts `reviewer` for `proposal`, which approves `v1` without waiting for fold to stop it, so an automatic integration of the approval can conflict while fold stops the reviewer as finished.
-async fn approve(harness: &mut Harness, proposal: &str, reviewer: &str) {
+pub async fn approve(harness: &mut Harness, proposal: &str, reviewer: &str) {
     let started = harness
         .call(
             LEAD,
@@ -51,7 +51,7 @@ async fn until_stopped_on_the_clock(harness: &Harness, agent: &str) {
 }
 
 /// The `worker.resumed` events of reason `conflict`, once there are `count` of them.
-async fn conflict_resumes(harness: &Harness, count: usize) -> Vec<Value> {
+pub async fn conflict_resumes(harness: &Harness, count: usize) -> Vec<Value> {
     eventually(WAIT, async || {
         let found: Vec<Value> = harness
             .events()

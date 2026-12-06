@@ -1,10 +1,14 @@
 import type { CheckResult, CheckRun } from "@/api/proposals";
 
-/** A run as the Checks tab lists it, with the version it checked. */
+/** A run as the Checks view lists it, with the version it checked. */
 export interface RunItem {
   run: CheckRun;
-  /** The version whose proposal read listed the run; an integration run names its own. */
-  version: number;
+  /** The version whose proposal read listed the run; an integration run names its own. Null for a run read alone that names no version: the run of main's direct change, or a proposal-stage run on the screen of one check run. */
+  version: number | null;
+}
+
+function isDirect(run: CheckRun): boolean {
+  return run.purpose === "integrate_direct";
 }
 
 function runNumber(id: string): number {
@@ -30,16 +34,26 @@ export function allRuns(
   );
 }
 
-/** `v4 proposal checks`, `v4 integration checks on r52`, or `batch rb-2 integration checks on r52`. A batch's run checked every member together and is stored on the last of them, so on another member's page its version would name the wrong proposal. */
+/** `v4 proposal checks`, `v4 integration checks on r52`, `batch rb-2 integration checks on r52`, or `direct change integration checks on r52`; a run without a version reads `proposal checks` or `integration checks on r52`. A batch's run checked every member together and is stored on the last of them, so on another member's page its version would name the wrong proposal. */
 export function runTitle(item: RunItem): string {
-  if (item.run.stage !== "integration") {
-    return `v${String(item.version)} proposal checks`;
+  if (isDirect(item.run)) {
+    return `direct change integration checks on ${item.run.base}`;
   }
-  const who =
-    item.run.batch === null
-      ? `v${String(item.version)}`
-      : `batch ${item.run.batch}`;
-  return `${who} integration checks on ${item.run.base}`;
+  const version = item.version === null ? null : `v${String(item.version)}`;
+  if (item.run.stage !== "integration") {
+    return version === null ? "proposal checks" : `${version} proposal checks`;
+  }
+  const who = item.run.batch === null ? version : `batch ${item.run.batch}`;
+  const on = `integration checks on ${item.run.base}`;
+  return who === null ? on : `${who} ${on}`;
+}
+
+/** `run cr-4 on v4, base r52` beside a step's outcome; a run without a version, such as the run of a direct change, reads `run cr-4, base r52`. */
+export function runDetail(item: RunItem): string {
+  const { id, base } = item.run;
+  return item.version === null
+    ? `run ${id}, base ${base}`
+    : `run ${id} on v${String(item.version)}, base ${base}`;
 }
 
 export interface StepRef {
@@ -47,18 +61,54 @@ export interface StepRef {
   step: string;
 }
 
-function broke(result: CheckResult): boolean {
+/** Whether a command ran and did not pass. */
+export function broke(result: CheckResult): boolean {
   return result.outcome === "failed" || result.outcome === "timed_out";
 }
 
-/** The step a run opens at: the one that broke, else its first. */
+/** One command of a run as the tab lists it; `result` is null while it runs. */
+export interface Step {
+  name: string;
+  result: CheckResult | null;
+}
+
+/** The commands of a run in run order: the ones with a result, then the one that runs. */
+export function runSteps(run: CheckRun): Step[] {
+  const steps: Step[] = run.results.map((result) => ({
+    name: result.name,
+    result,
+  }));
+  const running = run.state === "running" ? run.running : null;
+  if (running && !steps.some((step) => step.name === running.name)) {
+    steps.push({ name: running.name, result: null });
+  }
+  return steps;
+}
+
+/** Each run still running as its own read has it, which follows its commands; the proposal reads learn of a run only when it starts and ends. */
+export function withLiveRuns(
+  items: readonly RunItem[],
+  reads: ReadonlyMap<string, CheckRun>,
+): RunItem[] {
+  return items.map((item) => {
+    const read =
+      item.run.state === "running" ? reads.get(item.run.id) : undefined;
+    return read ? { ...item, run: read } : item;
+  });
+}
+
+/** The step a run opens at: the one that broke, else the one that runs, else its first. A running run between two commands stays at the one that just ended. */
 export function openingStep(run: CheckRun): StepRef | null {
-  const result = run.results.find(broke) ?? run.results[0];
-  return result ? { run: run.id, step: result.name } : null;
+  const steps = runSteps(run);
+  const step =
+    steps.find((s) => s.result !== null && broke(s.result)) ??
+    steps.find((s) => s.result === null) ??
+    (run.state === "running" ? steps.at(-1) : steps[0]);
+  return step ? { run: run.id, step: step.name } : null;
 }
 
 /**
- * The step the tab shows: the one the address names when its run has it, the step that broke in the run the address names, else the failed step of the newest failed run, else the first step of the newest run.
+ * The step the tab shows: the one the address names when its run has it, the opening step of the run the address names, else the failed step of the newest failed run, else the opening step of the newest run.
  */
 export function chosenStep(
   items: readonly RunItem[],
@@ -66,7 +116,7 @@ export function chosenStep(
 ): StepRef | null {
   const named = items.find((item) => item.run.id === search.run)?.run;
   if (named) {
-    const step = named.results.find((r) => r.name === search.step);
+    const step = runSteps(named).find((s) => s.name === search.step);
     return step ? { run: named.id, step: step.name } : openingStep(named);
   }
   const failed = items.find((item) => item.run.results.some(broke))?.run;

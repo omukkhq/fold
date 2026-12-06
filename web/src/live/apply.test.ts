@@ -1,6 +1,18 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryObserver,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../api/keys";
+import {
+  messagesQuery,
+  proposalThreadsQuery,
+  requestQuery,
+  requestThreadQuery,
+  threadQuery,
+} from "../api/queries";
+import { taskMessagesQuery } from "../api/tasks";
 import {
   applyEvent,
   domainOf,
@@ -173,6 +185,35 @@ describe("patch rules", () => {
     expect(invalidated).toEqual(onlyActivity);
   });
 
+  it("patches a task's status and blocked flag in the cached task list with no refetch", () => {
+    client.setQueryData(keys.taskList(slug), [
+      { task: "T-1", status: "todo", title: "x" },
+      { task: "T-2", status: "todo", title: "y" },
+    ]);
+    applyEvent(
+      client,
+      slug,
+      ev("task.status_changed", {
+        task: "T-1",
+        data: { from: "todo", to: "done" },
+      }),
+    );
+    applyEvent(
+      client,
+      slug,
+      ev("task.blocked_changed", {
+        task: "T-2",
+        data: { blocked: true, blocked_by: ["T-1"] },
+      }),
+    );
+    expect(client.getQueryData(keys.taskList(slug))).toEqual([
+      { task: "T-1", status: "done", title: "x" },
+      { task: "T-2", status: "todo", title: "y", blocked: true },
+    ]);
+    // Each of the two events refreshes the activity list and nothing else.
+    expect(invalidated).toEqual([...onlyActivity, ...onlyActivity]);
+  });
+
   it("leaves an uncached task and board alone", () => {
     applyEvent(
       client,
@@ -184,6 +225,7 @@ describe("patch rules", () => {
     );
     expect(client.getQueryData(keys.task(slug, "T-1"))).toBeUndefined();
     expect(client.getQueryData(keys.board(slug))).toBeUndefined();
+    expect(client.getQueryData(keys.taskList(slug))).toBeUndefined();
     expect(invalidated).toEqual(onlyActivity);
   });
 
@@ -263,6 +305,38 @@ describe("patch rules", () => {
     expect(invalidated.filter((key) => key !== undefined)).toEqual([
       JSON.stringify(keys.workspaceTrees(slug, "ws-1")),
     ]);
+  });
+
+  it("reads the main-change diffs of its project again when the main workspace records", () => {
+    const diffKeys = (project: string) => [
+      keys.comparison(project, undefined, "main-change"),
+      keys.comparison(project, "r5", "main-change"),
+      keys.fileDiff(project, undefined, "main-change", "src/a.ts"),
+    ];
+    const kept = [
+      ...diffKeys("other"),
+      keys.comparison(slug, undefined, "C-4"),
+      keys.fileDiff(slug, "r1", "C-4", "src/a.ts"),
+    ];
+    for (const key of [...diffKeys(slug), ...kept]) {
+      client.setQueryData(key, {});
+    }
+    const invalid = (key: readonly unknown[]) =>
+      client.getQueryState(key)?.isInvalidated;
+    // A task workspace's record names its task, so main's change stays as it is.
+    applyEvent(
+      client,
+      slug,
+      ev("changeset.recorded", { task: "T-1", workspace: "ws-2" }),
+    );
+    expect(diffKeys(slug).map(invalid)).toEqual([false, false, false]);
+    applyEvent(
+      client,
+      slug,
+      ev("changeset.recorded", { task: null, workspace: "ws-1" }),
+    );
+    expect(diffKeys(slug).map(invalid)).toEqual([true, true, true]);
+    expect(kept.map(invalid)).toEqual(kept.map(() => false));
   });
 
   it("reads Needs you, the board and the agents again when a stall starts or stops waiting for a person", () => {
@@ -422,9 +496,202 @@ describe("patch rules", () => {
     expect(invalidated).toEqual([]);
   });
 
-  it("refetches only the thread of a message_pushed frame", () => {
+  describe("a checks_output frame", () => {
+    const frame = (fields: Record<string, unknown> = {}) =>
+      guarded({
+        kind: "checks_output",
+        run: "cr-4",
+        position: 1,
+        name: "test",
+        setup: false,
+        log_bytes: 12,
+        running: true,
+        ...fields,
+      });
+    const key = keys.checkRun(slug, "cr-4");
+    const output = (bytes: number) => ({
+      running: { position: 1, log_bytes: bytes },
+    });
+
+    /** An observed read of the run whose every fetch waits until the test answers it. */
+    function observe() {
+      const answers: ((bytes: number) => void)[] = [];
+      let signals = 0;
+      let aborted = 0;
+      const observer = new QueryObserver(client, {
+        queryKey: key,
+        queryFn: ({ signal }) => {
+          signals += 1;
+          signal.addEventListener("abort", () => {
+            aborted += 1;
+          });
+          return new Promise<ReturnType<typeof output>>((resolve) => {
+            answers.push((bytes) => {
+              resolve(output(bytes));
+            });
+          });
+        },
+        staleTime: Infinity,
+      });
+      const stop = observer.subscribe(() => {});
+      return {
+        reads: () => signals,
+        aborted: () => aborted,
+        async answer(bytes: number) {
+          await vi.waitFor(() => {
+            expect(answers.length).toBeGreaterThan(0);
+          });
+          answers.shift()?.(bytes);
+        },
+        stop,
+      };
+    }
+
+    const held = () =>
+      client.getQueryData<ReturnType<typeof output>>(key)?.running.log_bytes;
+    const idle = () =>
+      vi.waitFor(() => {
+        expect(client.isFetching()).toBe(0);
+      });
+
+    it("reads the run's new output again, and no other cache", async () => {
+      const read = observe();
+      await read.answer(5);
+      await idle();
+      applyEvent(client, slug, frame());
+      await read.answer(12);
+      await idle();
+      expect(read.reads()).toBe(2);
+      expect(held()).toBe(12);
+      expect(invalidated).toEqual([JSON.stringify(key)]);
+      read.stop();
+    });
+
+    it("reads nothing when no screen reads the run", () => {
+      applyEvent(client, slug, frame());
+      expect(client.getQueryCache().getAll()).toEqual([]);
+    });
+
+    it("reads nothing when the cache already holds the output", async () => {
+      const read = observe();
+      await read.answer(12);
+      await idle();
+      applyEvent(client, slug, frame());
+      applyEvent(client, slug, frame({ log_bytes: 3 }));
+      expect(read.reads()).toBe(1);
+      read.stop();
+    });
+
+    it("reads again for another command and for a command's end", async () => {
+      const read = observe();
+      await read.answer(12);
+      await idle();
+      applyEvent(client, slug, frame({ position: 2 }));
+      await read.answer(12);
+      await idle();
+      applyEvent(client, slug, frame({ running: false }));
+      await read.answer(12);
+      await idle();
+      expect(read.reads()).toBe(3);
+      read.stop();
+    });
+
+    it("lets a slow read end and follows many frames with one more", async () => {
+      const read = observe();
+      await read.answer(1);
+      await idle();
+      applyEvent(client, slug, frame({ log_bytes: 10 }));
+      applyEvent(client, slug, frame({ log_bytes: 20 }));
+      applyEvent(client, slug, frame({ log_bytes: 30 }));
+      expect(read.reads()).toBe(2);
+      await read.answer(10);
+      await read.answer(30);
+      await idle();
+      expect(read.reads()).toBe(3);
+      expect(read.aborted()).toBe(0);
+      expect(held()).toBe(30);
+      applyEvent(client, slug, frame({ log_bytes: 40 }));
+      await read.answer(40);
+      await idle();
+      expect(read.reads()).toBe(4);
+      read.stop();
+    });
+
+    it("follows a read that was under way before the frame", async () => {
+      const read = observe();
+      applyEvent(client, slug, frame());
+      await read.answer(5);
+      await read.answer(12);
+      await idle();
+      expect(read.reads()).toBe(2);
+      expect(held()).toBe(12);
+      read.stop();
+    });
+
+    it("lets go of a run whose screen closed while its read was under way", async () => {
+      let answer: (bytes: number) => void = () => {};
+      const stop = new QueryObserver(client, {
+        queryKey: key,
+        queryFn: () =>
+          new Promise<ReturnType<typeof output>>((resolve) => {
+            answer = (bytes) => {
+              resolve(output(bytes));
+            };
+          }),
+        staleTime: Infinity,
+      }).subscribe(() => {});
+      stop();
+      expect(client.isFetching()).toBe(1);
+      applyEvent(client, slug, frame());
+      // A loop that waits only for itself never lets a timer run.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      answer(12);
+      await idle();
+      expect(held()).toBe(12);
+      expect(invalidated).toEqual([JSON.stringify(key)]);
+    });
+  });
+
+  it("reads each running check run again at a snapshot, and no ended one", () => {
+    const running = keys.checkRun(slug, "cr-4");
+    const ended = keys.checkRun(slug, "cr-3");
+    const elsewhere = keys.checkRun("other", "cr-4");
+    client.setQueryData(running, { state: "running" });
+    client.setQueryData(ended, { state: "passed" });
+    client.setQueryData(elsewhere, { state: "running" });
     applyEvent(
       client,
+      slug,
+      guarded({ kind: "snapshot", seq: 3, workspaces: [] }),
+    );
+    const stale = (key: readonly unknown[]) =>
+      client.getQueryState(key)?.isInvalidated;
+    expect(stale(running)).toBe(true);
+    expect(stale(ended)).toBe(false);
+    expect(stale(elsewhere)).toBe(false);
+  });
+
+  it("reads again, for a message_pushed frame, the chat list and the pushed thread of its project", () => {
+    const holding = (s: string): QueryKey[] => [
+      messagesQuery(s).queryKey,
+      threadQuery(s, "m-208").queryKey,
+    ];
+    const others: QueryKey[] = [
+      threadQuery(slug, "m-9").queryKey,
+      requestThreadQuery(slug, "RQ-4", "m-208").queryKey,
+      requestQuery(slug, "RQ-4").queryKey,
+      proposalThreadsQuery(slug, "P-3").queryKey,
+      taskMessagesQuery(slug, "T-1").queryKey,
+      ...holding("other"),
+    ];
+    const cache = new QueryClient();
+    for (const key of [...holding(slug), ...others]) {
+      cache.setQueryData(key, {});
+    }
+    applyEvent(
+      cache,
       slug,
       guarded({
         kind: "message_pushed",
@@ -433,9 +700,28 @@ describe("patch rules", () => {
         agent: "backend",
       }),
     );
-    expect(invalidated).toEqual([
-      JSON.stringify(keys.messagesThread(slug, "m-208")),
-    ]);
+    const stale = (key: readonly unknown[]) =>
+      cache.getQueryState(key)?.isInvalidated;
+    expect(holding(slug).map(stale)).toEqual([true, true]);
+    expect(others.map(stale)).toEqual(others.map(() => false));
+  });
+
+  it("refetches only the waiting-changes group for a direct_change_queue_changed frame", () => {
+    applyEvent(
+      client,
+      slug,
+      guarded({ kind: "direct_change_queue_changed", changeset: "C-40" }),
+    );
+    expect(invalidated).toEqual([JSON.stringify(keys.waitingChanges(slug))]);
+  });
+
+  it("refetches only the project's Needs you for a needs_you_changed frame", () => {
+    applyEvent(
+      client,
+      slug,
+      guarded({ kind: "needs_you_changed", project: slug }),
+    );
+    expect(invalidated).toEqual([JSON.stringify(keys.needsYou(slug))]);
   });
 
   it("refetches the agents and the workers when a worker's turn starts or ends", () => {
@@ -592,6 +878,28 @@ describe("invalidation rules", () => {
     expect(hit(keys.proposal(slug, "P-3"))).toBe(true);
   });
 
+  it("refreshes the work that waits for main on each event that changes it: main moves, a workspace opens, closes or changes hands, a checkpoint or changeset, and a task edit", () => {
+    for (const type of [
+      "main.advanced",
+      "workspace.created",
+      "workspace.adopted",
+      "workspace.archived",
+      "workspace.abandoned",
+      "workspace.missing",
+      "workspace.recovered",
+      "workspace.synced",
+      "claim.taken_over",
+      "checkpoint.recorded",
+      "checkpoint.pruned",
+      "changeset.recorded",
+      "task.updated",
+    ]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type));
+      expect(refreshes(keys.waitingChanges(slug)), type).toBe(true);
+    }
+  });
+
   it("refreshes the review batches and their merged changes when main moves", () => {
     invalidated = [];
     applyEvent(client, slug, ev("main.advanced", { revision: "r9" }));
@@ -654,6 +962,19 @@ describe("invalidation rules", () => {
       applyEvent(client, slug, ev(type));
       expect(hit(keys.needsYou(slug)), type).toBe(true);
       expect(hit(keys.shared(slug)), type).toBe(true);
+      expect(hit(keys.board(slug)), type).toBe(false);
+    }
+  });
+
+  it("refreshes Needs you and the workers, and not the board, for every event of the setup preflight", () => {
+    for (const type of [
+      "setup.preflight_finished",
+      "setup.preflight_overridden",
+    ]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type));
+      expect(hit(keys.needsYou(slug)), type).toBe(true);
+      expect(hit(keys.workers(slug)), type).toBe(true);
       expect(hit(keys.board(slug)), type).toBe(false);
     }
   });
@@ -764,8 +1085,12 @@ describe("invalidation rules", () => {
     expect(hit(keys.task(slug, "T-1"))).toBe(false);
   });
 
-  it("refreshes the linked task, whose question attention an ask opens and its closure ends", () => {
-    for (const type of ["message.sent", "message.ask_closed"]) {
+  it("refreshes the linked task, whose question attention an ask opens, its closure ends and its reopen restores", () => {
+    for (const type of [
+      "message.sent",
+      "message.ask_closed",
+      "message.ask_reopened",
+    ]) {
       invalidated = [];
       applyEvent(client, slug, ev(type, { task: "T-3" }));
       expect(hit(keys.task(slug, "T-3")), type).toBe(true);
@@ -822,6 +1147,25 @@ describe("invalidation rules", () => {
     invalidated = [];
     applyEvent(client, slug, ev("claim.acquired", { task: "T-2" }));
     expect(hit(keys.proposals(slug))).toBe(false);
+  });
+
+  it("refreshes the waiting-changes group when a direct integration's check run starts or ends, and for no other purpose", () => {
+    for (const type of ["checks.started", "checks.finished"]) {
+      invalidated = [];
+      applyEvent(
+        client,
+        slug,
+        ev(type, { data: { run: "cr-5", purpose: "integrate_direct" } }),
+      );
+      expect(hit(keys.waitingChanges(slug)), type).toBe(true);
+      invalidated = [];
+      applyEvent(
+        client,
+        slug,
+        ev(type, { task: "T-2", data: { run: "cr-6", purpose: "integrate" } }),
+      );
+      expect(hit(keys.waitingChanges(slug)), type).toBe(false);
+    }
   });
 
   it("refreshes the agents and the workers, whose workspaces name the run that goes, when a check run starts or ends", () => {
@@ -903,6 +1247,35 @@ describe("invalidation rules", () => {
       ]) {
         expect(hit(key)).toBe(true);
       }
+    }
+  });
+
+  it("reads the plans again only when a task is created or deleted, since no plan event exists", () => {
+    for (const type of ["task.created", "task.deleted"]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, { task: "T-3" }));
+      expect(refreshes(keys.taskPlans(slug)), type).toBe(true);
+      expect(refreshes(keys.taskPlan(slug, "T-1")), type).toBe(true);
+    }
+    for (const type of ["task.updated", "task.archived", "task.hold_set"]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, { task: "T-3" }));
+      expect(refreshes(keys.taskPlans(slug)), type).toBe(false);
+    }
+  });
+
+  it("reads the task list again when a task is created, changed, archived, held or marked", () => {
+    for (const type of [
+      "task.created",
+      "task.updated",
+      "task.archived",
+      "task.deleted",
+      "task.hold_set",
+      "task.human_review_set",
+    ]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, { task: "T-3" }));
+      expect(hit(keys.taskList(slug)), type).toBe(true);
     }
   });
 
@@ -1094,6 +1467,34 @@ describe("invalidation rules", () => {
     applyEvent(client, slug, ev("checklist.item_done", { task: "T-3" }));
     expect(refreshes(keys.task(slug, "T-9"))).toBe(false);
   });
+
+  it.each([
+    "worker.start_queued",
+    "worker.queued_start_dropped",
+    "worker.started",
+    "worker.resumed",
+    "worker.parked",
+    "worker.permission_asked",
+    "worker.permission_answered",
+    "workers.limits_changed",
+    "claim.acquired",
+    "proposal.integrated",
+    "review.submitted",
+    "review.batch_ready",
+    "integration.queued",
+    "integration.unqueued",
+    "message.sent",
+    "message.ask_closed",
+    "message.ask_reopened",
+    "task.human_review_set",
+    "task.completed",
+  ])(
+    "refreshes every task read for %s, which can change what a task waits for",
+    (type) => {
+      applyEvent(client, slug, ev(type));
+      expect(refreshes(keys.task(slug, "T-9"))).toBe(true);
+    },
+  );
 
   it("refreshes only the activity list for an event of an unknown type", () => {
     applyEvent(

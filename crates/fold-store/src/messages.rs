@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 
+use fold_core::policy::UserWords;
 use fold_core::reviews::Side;
 use fold_core::{
-    AddressedAs, AgentName, Choice, Directory, DirectoryAgent, EventActor, HumanName, MessageId,
-    ProposalId, Recipient, RequestId, Sender, SetQuestion, Tag, Target, TaskId, Timestamp,
-    WorkerName,
+    AddressedAs, AgentName, Choice, Directory, DirectoryAgent, DirectoryArea, EventActor,
+    HumanName, MessageId, ProposalId, Recipient, RequestId, Role, Sender, SetQuestion, Tag, Target,
+    TaskId, Timestamp, WorkerName, WorkerState,
 };
 use sqlx::{SqliteConnection, SqliteExecutor};
 
@@ -28,6 +29,8 @@ pub struct NewMessage<'a> {
     pub body: &'a str,
     /// The sender marked the message as asking a human for an answer.
     pub asks_human: bool,
+    /// The sender marked the message as needing no reply.
+    pub no_reply: bool,
     pub now: Timestamp,
 }
 
@@ -72,6 +75,8 @@ pub struct MessageRow {
     pub header: Option<String>,
     /// The sender marked the message as asking a human for an answer.
     pub asks_human: bool,
+    /// The sender marked the message as needing no reply.
+    pub no_reply: bool,
     /// The lines of a proposal version the message asks about.
     pub lines: Option<MessageLines>,
     /// The questions of a question set, in order; empty for any other message.
@@ -130,16 +135,17 @@ pub async fn insert(tx: &mut WriteTx, message: &NewMessage<'_>) -> Result<(), St
     let body = message.body;
     let now = message.now.as_millis();
     let asks = message.asks_human;
+    let no_reply = message.no_reply;
     sqlx::query!(
         "INSERT INTO messages
              (number, thread_id, reply_to, sender_kind, sender_worker_id, sender_human,
-              task_id, proposal_id, request_id, body, created_at, asks_human)
+              task_id, proposal_id, request_id, body, created_at, asks_human, no_reply)
          VALUES (?1, ?2, ?3, ?4,
                  (SELECT w.id FROM workers w JOIN agents a ON a.id = w.agent_id
                   WHERE a.name = ?11 AND w.name = ?5), ?6,
                  (SELECT id FROM tasks WHERE number = ?7),
                  (SELECT id FROM proposals WHERE number = ?8),
-                 (SELECT id FROM requests WHERE number = ?12), ?9, ?10, ?13)",
+                 (SELECT id FROM requests WHERE number = ?12), ?9, ?10, ?13, ?14)",
         number,
         thread,
         reply_to,
@@ -152,7 +158,8 @@ pub async fn insert(tx: &mut WriteTx, message: &NewMessage<'_>) -> Result<(), St
         now,
         agent,
         request,
-        asks
+        asks,
+        no_reply
     )
     .execute(tx.conn())
     .await?;
@@ -230,24 +237,52 @@ pub async fn insert_questions(
     Ok(())
 }
 
-/// Stores the answers that the human reply `reply` gives to the ask `ask`, one per question in order. The database refuses a reply outside the ask's thread, a reply that already answers another ask, and a second answer to a question.
+/// Stores the answers that the reply `reply` gives to the ask `ask` in its current answer round, one per question in order. The database refuses a reply outside the ask's thread or before its newest reopen, a reply that already answers another ask, and a second answer to a question in one round.
 pub async fn insert_answers(
     tx: &mut WriteTx,
     reply: MessageId,
     ask: MessageId,
     answers: &[String],
 ) -> Result<(), StoreError> {
+    insert_answer_rows(tx, reply, ask, answers, None).await
+}
+
+/// Stores the answers that the main agent `relayed_by` gives to the ask `ask` for the user with its reply `reply`, with the user's quoted `words`. The database refuses what `insert_answers` refuses.
+pub async fn insert_relayed_answers(
+    tx: &mut WriteTx,
+    reply: MessageId,
+    ask: MessageId,
+    answers: &[String],
+    relayed_by: &str,
+    words: &UserWords,
+) -> Result<(), StoreError> {
+    insert_answer_rows(tx, reply, ask, answers, Some((relayed_by, words))).await
+}
+
+async fn insert_answer_rows(
+    tx: &mut WriteTx,
+    reply: MessageId,
+    ask: MessageId,
+    answers: &[String],
+    relay: Option<(&str, &UserWords)>,
+) -> Result<(), StoreError> {
     let reply = reply.to_db();
     let ask = ask.to_db();
+    let relayed_by = relay.map(|(by, _)| by);
+    let words = relay.map(|(_, words)| words.as_str());
     for (question, answer) in (1_i64..).zip(answers) {
         sqlx::query!(
-            "INSERT INTO message_answers (reply_id, ask_id, question, answer)
+            "INSERT INTO message_answers (reply_id, ask_id, round, question, answer, relayed_by, user_words)
              VALUES ((SELECT id FROM messages WHERE number = ?1),
-                     (SELECT id FROM messages WHERE number = ?2), ?3, ?4)",
+                     (SELECT id FROM messages WHERE number = ?2),
+                     (SELECT COUNT(*) FROM message_ask_reopens o JOIN messages k ON k.id = o.message_id
+                      WHERE k.number = ?2), ?3, ?4, ?5, ?6)",
             reply,
             ask,
             question,
-            answer
+            answer,
+            relayed_by,
+            words
         )
         .execute(tx.conn())
         .await?;
@@ -379,6 +414,14 @@ pub async fn directory(
     for (agent_id, tag) in agents::all_tags(&mut *conn).await? {
         tags_of.entry(agent_id).or_default().push(tag);
     }
+    let areas = agents::list_areas(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|area| DirectoryArea {
+            name: area.name,
+            lead: area.lead,
+        })
+        .collect();
     Ok(Directory {
         agents: rows
             .into_iter()
@@ -388,6 +431,7 @@ pub async fn directory(
             })
             .collect(),
         humans,
+        areas,
     })
 }
 
@@ -406,7 +450,7 @@ pub async fn thread(
     by_numbers(conn, &numbers).await
 }
 
-/// The open asks: messages from a worker to a human that ask for an answer, with no later message from a human in their thread and no closure, in number order. The `open_human_questions` view holds the rule, so the board's question mark, Needs you and the Messages count agree.
+/// The open asks: messages from a worker to a human that ask for an answer, with no later message from a human in their thread, no answers and no closure since their newest reopen, in number order. The `open_human_questions` view holds the rule, so the board's question mark, Needs you and the Messages count agree.
 pub async fn awaiting_human(conn: &mut SqliteConnection) -> Result<Vec<MessageRow>, StoreError> {
     let numbers = sqlx::query_scalar!(
         r#"SELECT number AS "number!: i64" FROM open_human_questions ORDER BY number"#
@@ -541,7 +585,7 @@ pub struct OwedMessage {
     pub sender: Sender,
 }
 
-/// Every [`OwedMessage`] in message number order, of `agent` alone when it is given. Only rows addressed to the agent by name count, also those to a row named `agent/name` that a project still holds, so a message to a tag or to every agent starts no stopped worker, and fold's own messages never do. An agent with a connected session, or with a session opened since its process stopped, such as one a person runs in a terminal of their own, is left out: that session takes the message, and a second process must not run beside it.
+/// Every [`OwedMessage`] in message number order, of `agent` alone when it is given. Only rows addressed to the agent by name count, also those to a row named `agent/name` that a project still holds, so a message to a tag or to every agent starts no stopped worker, and fold's own messages never do. A message marked `no_reply` to an agent with the `main` tag is not owed work: the main agent reads it in its digest of notices that need no action, and it stays unread until the main agent reads its inbox. An agent with a connected session, or with a session opened since its process stopped, such as one a person runs in a terminal of their own, is left out: that session takes the message, and a second process must not run beside it.
 pub async fn owed_to_stopped(
     executor: impl SqliteExecutor<'_>,
     agent: Option<&AgentName>,
@@ -562,6 +606,9 @@ pub async fn owed_to_stopped(
              AND r.addressed_as IN ('agent', 'worker') AND m.sender_kind <> 'fold'
              AND r.delivered_at IS NULL AND r.acked_at IS NULL AND r.pushed_at IS NULL
              AND r.forwarded_at IS NULL
+             AND NOT (m.no_reply = 1 AND EXISTS (
+                 SELECT 1 FROM agent_tags t WHERE t.agent_id = g.id AND t.tag = 'main'
+             ))
              AND NOT EXISTS (
                  SELECT 1 FROM sessions s
                  WHERE s.agent_id = g.id AND (s.ended_at IS NULL OR s.started_at > p.stopped_at)
@@ -1086,7 +1133,7 @@ pub async fn open_asks(
         .collect()
 }
 
-/// Records that the open ask `message` stopped waiting. The database refuses a message that is no open ask, and an `AskUserQuestion` message.
+/// Records that the open ask `message` stopped waiting, closed by a human or by the asking agent, whose own words need no relay. The database refuses a message that is no open ask, and an `AskUserQuestion` message.
 pub async fn close_ask(
     tx: &mut WriteTx,
     message: MessageId,
@@ -1094,20 +1141,223 @@ pub async fn close_ask(
     closed_by: &str,
     now: Timestamp,
 ) -> Result<(), StoreError> {
+    insert_closure(tx, message, reason, closed_by, None, now).await
+}
+
+/// Records that the main agent `relayed_by` closed the open ask `message` for the user, with the user's quoted `words`. The main agent is also the closure's `closed_by`. The database refuses what `close_ask` refuses.
+pub async fn close_relayed_ask(
+    tx: &mut WriteTx,
+    message: MessageId,
+    reason: AskClosure,
+    relayed_by: &str,
+    words: &UserWords,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    insert_closure(tx, message, reason, relayed_by, Some(words), now).await
+}
+
+async fn insert_closure(
+    tx: &mut WriteTx,
+    message: MessageId,
+    reason: AskClosure,
+    closed_by: &str,
+    words: Option<&UserWords>,
+    now: Timestamp,
+) -> Result<(), StoreError> {
     let number = message.to_db();
     let reason = reason.as_str();
+    let relayed_by = words.map(|_| closed_by);
+    let words = words.map(UserWords::as_str);
     let now = now.as_millis();
     sqlx::query!(
-        "INSERT INTO message_ask_closures (message_id, reason, closed_by, created_at)
-         VALUES ((SELECT id FROM messages WHERE number = ?1), ?2, ?3, ?4)",
+        "INSERT INTO message_ask_closures (message_id, round, reason, closed_by, relayed_by, user_words, created_at)
+         VALUES ((SELECT id FROM messages WHERE number = ?1),
+                 (SELECT COUNT(*) FROM message_ask_reopens o JOIN messages k ON k.id = o.message_id
+                  WHERE k.number = ?1), ?2, ?3, ?4, ?5, ?6)",
         number,
         reason,
         closed_by,
+        relayed_by,
+        words,
         now
     )
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// Records that `reopened_by` reopened the ask `message`: it waits again, and its earlier closures, answers and the human messages of its thread up to now count no more. The database refuses an ask that still waits, a message that is no ask to a human, and an `AskUserQuestion` message.
+pub async fn reopen_ask(
+    tx: &mut WriteTx,
+    message: MessageId,
+    reopened_by: &str,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let number = message.to_db();
+    let now = now.as_millis();
+    sqlx::query!(
+        "INSERT INTO message_ask_reopens (message_id, reopened_by, after_number, created_at)
+         VALUES ((SELECT id FROM messages WHERE number = ?1), ?2,
+                 (SELECT MAX(t.number) FROM messages t JOIN messages k ON k.thread_id = t.thread_id
+                  WHERE k.number = ?1), ?3)",
+        number,
+        reopened_by,
+        now
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// An open ask of a reviewer to the humans that waits for fold's notice of no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnansweredAsk {
+    pub id: MessageId,
+    pub thread: MessageId,
+    pub task: Option<TaskId>,
+    pub proposal: Option<ProposalId>,
+    pub sender: WorkerName,
+}
+
+/// The open asks to the humans, by the rule of the `open_human_questions` view, sent before `sent_before` by a reviewer whose process runs or is parked, with no notice yet, in number order. A worker's `AskUserQuestion` message is left out, because its worker waits inside the call for the human's reply.
+pub async fn unanswered_reviewer_asks(
+    conn: &mut SqliteConnection,
+    sent_before: Timestamp,
+) -> Result<Vec<UnansweredAsk>, StoreError> {
+    let before = sent_before.as_millis();
+    let reviewer = Role::Reviewer.as_str();
+    let (stopped, failed) = (WorkerState::Stopped.as_str(), WorkerState::Failed.as_str());
+    let rows = sqlx::query!(
+        r#"SELECT q.number AS "number!: i64", q.thread_id AS "thread!: i64",
+                  t.number AS "task?: i64", pr.number AS "proposal?: i64",
+                  w.name AS "worker!: String"
+           FROM open_human_questions q
+           JOIN messages m ON m.id = q.id
+           JOIN workers w ON w.id = m.sender_worker_id
+           JOIN worker_processes p ON p.agent_id = w.agent_id
+           LEFT JOIN tasks t ON t.id = q.task_id
+           LEFT JOIN proposals pr ON pr.id = m.proposal_id
+           WHERE m.created_at < ?1 AND p.role = ?2
+             AND (p.state NOT IN (?3, ?4) OR p.parked_at IS NOT NULL)
+             AND NOT EXISTS (SELECT 1 FROM worker_question_messages x WHERE x.message_id = q.id)
+             AND NOT EXISTS (SELECT 1 FROM message_ask_notices n WHERE n.ask_id = q.id)
+           ORDER BY q.number"#,
+        before,
+        reviewer,
+        stopped,
+        failed
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(UnansweredAsk {
+                id: message_id(row.number, "messages.number")?,
+                thread: message_id(row.thread, "messages.thread_id")?,
+                task: row.task.map(task_id).transpose()?,
+                proposal: row.proposal.map(proposal_id).transpose()?,
+                sender: WorkerName::parse(&row.worker)
+                    .map_err(|_| StoreError::Corrupt("workers.name"))?,
+            })
+        })
+        .collect()
+}
+
+/// Records that fold's message `notice` told the asking reviewer that `ask` has no answer; `false` when the ask has a notice already, so each ask gets one ever.
+pub async fn record_ask_notice(
+    tx: &mut WriteTx,
+    ask: MessageId,
+    notice: MessageId,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
+    let (ask, notice, now) = (ask.to_db(), notice.to_db(), now.as_millis());
+    let done = sqlx::query!(
+        "INSERT OR IGNORE INTO message_ask_notices (ask_id, notice_id, created_at)
+         VALUES ((SELECT id FROM messages WHERE number = ?1),
+                 (SELECT id FROM messages WHERE number = ?2), ?3)",
+        ask,
+        notice,
+        now
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// The open asks of `agent` to the humans, by the rule of the `open_human_questions` view, that fold's notice of no answer told it of, in number order.
+pub async fn noticed_open_asks(
+    conn: &mut SqliteConnection,
+    agent: &AgentName,
+) -> Result<Vec<MessageId>, StoreError> {
+    let agent = agent.as_str();
+    let numbers = sqlx::query_scalar!(
+        r#"SELECT q.number AS "number!: i64"
+           FROM open_human_questions q
+           JOIN message_ask_notices n ON n.ask_id = q.id
+           JOIN messages m ON m.id = q.id
+           JOIN workers w ON w.id = m.sender_worker_id
+           JOIN agents g ON g.id = w.agent_id
+           WHERE g.name = ?
+           ORDER BY q.number"#,
+        agent
+    )
+    .fetch_all(conn)
+    .await?;
+    numbers
+        .into_iter()
+        .map(|number| message_id(number, "messages.number"))
+        .collect()
+}
+
+/// fold's notice of an unanswered ask that waits for its parked reviewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwedAskNotice {
+    pub agent: AgentName,
+    pub notice: MessageId,
+    pub ask: MessageId,
+    pub proposal: Option<ProposalId>,
+}
+
+/// The notices of unanswered asks whose reviewer parked itself and ended, with no delivery, push, acknowledgement or forward on the notice and no session of the agent since the stop, in notice order. Each one is owed a resume of its reviewer; a park that another agent made waits for that agent's go.
+pub async fn ask_notices_owed_to_parked(
+    executor: impl SqliteExecutor<'_>,
+) -> Result<Vec<OwedAskNotice>, StoreError> {
+    let (stopped, failed) = (WorkerState::Stopped.as_str(), WorkerState::Failed.as_str());
+    let rows = sqlx::query!(
+        r#"SELECT DISTINCT g.name AS "agent!: String", nm.number AS "notice!: i64",
+                  am.number AS "ask!: i64", pr.number AS "proposal?: i64"
+           FROM message_ask_notices n
+           JOIN messages nm ON nm.id = n.notice_id
+           JOIN messages am ON am.id = n.ask_id
+           JOIN message_recipients r ON r.message_id = n.notice_id
+           JOIN workers k ON k.id = r.worker_id
+           JOIN agents g ON g.id = k.agent_id
+           JOIN worker_processes p ON p.agent_id = g.id
+           LEFT JOIN proposals pr ON pr.id = am.proposal_id
+           WHERE p.state IN (?1, ?2) AND p.parked_by = g.id
+             AND r.delivered_at IS NULL AND r.acked_at IS NULL AND r.pushed_at IS NULL
+             AND r.forwarded_at IS NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM sessions s
+                 WHERE s.agent_id = g.id AND (s.ended_at IS NULL OR s.started_at > p.stopped_at)
+             )
+           ORDER BY nm.number"#,
+        stopped,
+        failed
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(OwedAskNotice {
+                agent: AgentName::parse(&row.agent)
+                    .map_err(|_| StoreError::Corrupt("agents.name"))?,
+                notice: message_id(row.notice, "messages.number")?,
+                ask: message_id(row.ask, "messages.number")?,
+                proposal: row.proposal.map(proposal_id).transpose()?,
+            })
+        })
+        .collect()
 }
 
 fn id_list(ids: &[i64]) -> Result<String, StoreError> {
@@ -1128,6 +1378,7 @@ struct RawMessage {
     body: String,
     created_at: i64,
     asks_human: bool,
+    no_reply: bool,
     worker_question: bool,
 }
 
@@ -1165,6 +1416,7 @@ impl RawMessage {
             choices: asked.choices,
             header: asked.header,
             asks_human: self.asks_human,
+            no_reply: self.no_reply,
             lines: asked.lines,
             questions: asked.questions,
             answers: asked.answers,
@@ -1193,7 +1445,7 @@ async fn raw_by_numbers(
         r#"SELECT m.number, m.thread_id, m.reply_to, m.sender_kind, w.name AS "worker?: String",
                   m.sender_human, t.number AS "task?: i64", p.number AS "proposal?: i64",
                   rq.number AS "request?: i64", m.body, m.created_at,
-                  m.asks_human AS "asks_human!: bool",
+                  m.asks_human AS "asks_human!: bool", m.no_reply AS "no_reply!: bool",
                   EXISTS (SELECT 1 FROM worker_question_messages q WHERE q.message_id = m.id)
                       AS "worker_question!: bool"
            FROM messages m
@@ -1303,7 +1555,7 @@ pub async fn first_human_reply(
     .transpose()
 }
 
-/// The answers that a reply gave to the ask `ask`, one per question in order, and who gave them: the human, or the main agent's worker that answered for the user; `None` while no reply carries answers to it.
+/// The answers that a reply gave to the ask `ask` in its current answer round, one per question in order, and who gave them: the human, or the main agent's worker that answered for the user; `None` while no reply carries answers to it since its newest reopen.
 pub async fn answers_of(
     executor: impl SqliteExecutor<'_>,
     ask: MessageId,
@@ -1316,6 +1568,7 @@ pub async fn answers_of(
            JOIN messages r ON r.id = a.reply_id
            LEFT JOIN workers w ON w.id = r.sender_worker_id
            WHERE k.number = ?1
+             AND a.round = (SELECT COUNT(*) FROM message_ask_reopens o WHERE o.message_id = k.id)
            ORDER BY a.question"#,
         number
     )
@@ -1334,6 +1587,76 @@ pub async fn answers_of(
         _ => return Err(StoreError::Corrupt("message_answers.reply_id")),
     };
     Ok(Some((rows.into_iter().map(|row| row.answer).collect(), by)))
+}
+
+/// Where a worker's ask to a human stands in its current answer round, the `round` of the `human_asks` view: the number of its reopens, so a reopen starts a new round and sets aside the earlier answers and closures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskState {
+    /// It waits for a human, as the `open_human_questions` view decides.
+    Open,
+    /// A reply ended it: a human's message in its thread, or a reply that carries its answers.
+    Answered,
+    /// A closure ended it without a reply: the asking agent, the main agent or a human marked it answered.
+    Closed,
+}
+
+/// An ask's state in its current answer round, and who relayed that round's answers or closure for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskStatusRow {
+    pub id: MessageId,
+    pub state: AskState,
+    /// The main agent that relayed the answers or the closure, as events name it; `None` when a human or the asking agent gave them, and while the ask waits.
+    pub relayed_by: Option<String>,
+    /// The user's quoted words that came with the relay. They are for people to read; never write them to a log.
+    pub user_words: Option<String>,
+}
+
+/// The status of every ask of the `human_asks` view in the threads `threads`, in number order. Answers and a closure of one round exclude each other, and every answer row of one reply holds the same relay, so the newest relayed row of the round is the relay.
+pub async fn ask_statuses(
+    conn: &mut SqliteConnection,
+    threads: &[MessageId],
+) -> Result<Vec<AskStatusRow>, StoreError> {
+    if threads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let threads = id_list(&threads.iter().map(|id| id.to_db()).collect::<Vec<_>>())?;
+    let rows = sqlx::query!(
+        r#"SELECT k.number AS "number!: i64",
+                  EXISTS (SELECT 1 FROM open_human_questions o WHERE o.id = k.id) AS "open!: bool",
+                  EXISTS (SELECT 1 FROM message_ask_closures x
+                          WHERE x.message_id = k.id AND x.round = k.round) AS "closed!: bool",
+                  COALESCE(a.relayed_by, c.relayed_by) AS "relayed_by?: String",
+                  COALESCE(a.user_words, c.user_words) AS "user_words?: String"
+           FROM human_asks k
+           LEFT JOIN message_answers a ON a.id = (
+               SELECT r.id FROM message_answers r
+               WHERE r.ask_id = k.id AND r.round = k.round AND r.relayed_by IS NOT NULL
+               ORDER BY r.id DESC LIMIT 1)
+           LEFT JOIN message_ask_closures c ON c.id = (
+               SELECT x.id FROM message_ask_closures x
+               WHERE x.message_id = k.id AND x.round = k.round AND x.relayed_by IS NOT NULL
+               ORDER BY x.id DESC LIMIT 1)
+           WHERE k.thread_id IN (SELECT value FROM json_each(?))
+           ORDER BY k.number"#,
+        threads
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let state = match (row.open, row.closed) {
+                (true, _) => AskState::Open,
+                (false, true) => AskState::Closed,
+                (false, false) => AskState::Answered,
+            };
+            Ok(AskStatusRow {
+                id: message_id(row.number, "messages.number")?,
+                state,
+                relayed_by: row.relayed_by,
+                user_words: row.user_words,
+            })
+        })
+        .collect()
 }
 
 /// What a message asks beyond its body: the options and the header of a question, and the lines of a proposal version it asks about.
@@ -1408,6 +1731,7 @@ async fn choices_of(
            JOIN messages m ON m.id = a.reply_id
            JOIN messages k ON k.id = a.ask_id
            WHERE m.number IN (SELECT value FROM json_each(?))
+             AND a.round = (SELECT COUNT(*) FROM message_ask_reopens o WHERE o.message_id = k.id)
            ORDER BY m.number, a.question"#,
         numbers
     )

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use fold_store::testing::eventually;
 use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest};
@@ -39,19 +39,7 @@ async fn gated(h: &Harness) -> Gate {
 
 /// The main agent writes `files` in its main workspace, records them and gives the changeset.
 async fn recorded(h: &Harness, files: &[(&str, &str)], message: &str) -> Value {
-    let opened = h.call(MAIN, "open_main_workspace", json!({})).await;
-    let dir = Path::new(h.root()).join(opened["path"].as_str().unwrap());
-    for (path, text) in files {
-        let at = dir.join(path);
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::fs::write(at, text).unwrap();
-    }
-    h.call(
-        MAIN,
-        "record_changes",
-        json!({"ws": opened["workspace"], "message": message}),
-    )
-    .await
+    h.record_on_main(MAIN, files, message).await
 }
 
 async fn submit(h: &Harness, changeset: &Value, message: &str) -> Value {

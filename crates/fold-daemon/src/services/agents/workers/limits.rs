@@ -35,6 +35,8 @@ pub(super) enum Turn<'a> {
         agent: Option<&'a AgentName>,
         tool: &'static str,
     },
+    /// No limit applies: the answer turn of a task worker that [`fold_core::roles::message_start`] lets start beyond the limits. The worker counts as running, so the limits refuse the other starts while it answers.
+    BeyondLimits,
 }
 
 impl Turn<'_> {
@@ -48,7 +50,7 @@ impl Turn<'_> {
     }
 }
 
-/// Refuses one more worker of `role` in `area`, with its row id and name, when the running workers already fill a limit, or, for a [`Turn::Owed`] start, when the place it would take goes to an owed resume first. Read on the writer inside the start, so two starts cannot both take the last place.
+/// Refuses one more worker of `role` in `area`, with its row id and name, when the running workers already fill a limit, or, for a [`Turn::Owed`] start, when the place it would take goes to an owed resume first. A [`Turn::BeyondLimits`] start is never refused. Read on the writer inside the start, so two starts cannot both take the last place.
 pub(super) async fn check_running(
     tx: &mut WriteTx,
     limits: WorkerLimits,
@@ -56,6 +58,9 @@ pub(super) async fn check_running(
     area: Option<(i64, &AreaName)>,
     turn: Turn<'_>,
 ) -> Result<(), AgentError> {
+    if let Turn::BeyondLimits = turn {
+        return Ok(());
+    }
     let (running, in_area) =
         agents::running_counts(tx.conn(), role, area.map(|(id, _)| id)).await?;
     let area = area.map(|(_, name)| (name, in_area));

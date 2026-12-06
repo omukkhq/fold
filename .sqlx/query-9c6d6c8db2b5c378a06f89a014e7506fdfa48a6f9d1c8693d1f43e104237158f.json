@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.number AS \"revision!: i64\", s.checks_file, s.result,\n                  s.exit_code AS \"exit_code?: i32\", s.log, s.started_at, s.finished_at,\n                  s.overridden_by, s.overridden_at\n           FROM setup_preflights s JOIN revisions r ON r.id = s.revision_id\n           ORDER BY s.id DESC\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "revision!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "checks_file",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "setup_preflights",
+            "name": "checks_file"
+          }
+        }
+      },
+      {
+        "name": "result",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "setup_preflights",
+            "name": "result"
+          }
+        }
+      },
+      {
+        "name": "exit_code?: i32",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "setup_preflights",
+            "name": "exit_code"
+          }
+        }
+      },
+      {
+        "name": "log",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "setup_preflights",
+            "name": "log"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "setup_preflights",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "finished_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "setup_preflights",
+            "name": "finished_at"
+          }
+        }
+      },
+      {
+        "name": "overridden_by",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "setup_preflights",
+            "name": "overridden_by"
+          }
+        }
+      },
+      {
+        "name": "overridden_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "setup_preflights",
+            "name": "overridden_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "9c6d6c8db2b5c378a06f89a014e7506fdfa48a6f9d1c8693d1f43e104237158f"
+}

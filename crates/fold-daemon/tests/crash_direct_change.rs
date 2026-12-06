@@ -164,11 +164,22 @@ async fn a_cancelled_direct_change_that_fails_tells_the_main_agent() {
     let changeset = recorded(&fx, &main).await;
     fail::cfg("integration_after_merge", "return").unwrap();
     {
-        // One poll takes the free turn and spawns the integration; dropping the call is the cancel.
+        // The call is polled until its integration holds the free turn; dropping the call then is the cancel.
         let mut call = std::pin::pin!(fx.reviews.integrate_direct(&main, change(changeset)));
-        let polled =
-            std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx))).await;
-        assert!(polled.is_pending());
+        let held = async {
+            loop {
+                let polled =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx))).await;
+                assert!(polled.is_pending());
+                if fx.integration.waiting_first() == 0 && fx.integration.try_lock().is_none() {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), held)
+            .await
+            .expect("the integration takes the free turn");
     }
     let sql = format!(
         "SELECT COUNT(*) FROM messages WHERE sender_kind = 'fold' AND body LIKE 'The direct change {changeset} did not integrate%(failpoint)%'"

@@ -42,6 +42,15 @@ export async function loadGrammar(
   await highlighter.loadLanguage(module.default);
 }
 
+/**
+ * No wall-clock limit on one line. Shiki's own limit (500 ms by default) makes the tokenizer stop in the middle of a
+ * line: the rest of it comes back in the colour of the last token, and the state handed to the next line is wrong. A
+ * result then depends on the speed of the machine. The work is bounded by the size limits of `highlight.ts` instead;
+ * the tokenizer runs on the page's thread, so a slow grammar holds the page for the whole of a line (at most
+ * `MAX_LINE_LENGTH` characters), and the page paints only between chunks.
+ */
+export const TOKENIZE_TIME_LIMIT_MS = 0;
+
 /** Tokenizes consecutive lines from `state`, the state the lines before them ended in. */
 export function tokenizeLines(
   highlighter: HighlighterCore,
@@ -54,6 +63,7 @@ export function tokenizeLines(
     lang: language,
     theme: THEME_NAME,
     tokenizeMaxLineLength: maxLineLength,
+    tokenizeTimeLimit: TOKENIZE_TIME_LIMIT_MS,
     grammarState: state,
   });
   return {

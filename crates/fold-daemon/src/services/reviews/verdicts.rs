@@ -64,11 +64,14 @@ impl ReviewService {
         };
         #[cfg(feature = "failpoints")]
         fail::fail_point!("review_after_range_check");
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("review_before_write");
         let (task, ids) = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let row =
                     require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                 let current = reviews::review_target(tx.conn(), proposal)

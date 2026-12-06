@@ -280,7 +280,9 @@ async fn a_conflicting_unstash_writes_markers_keeps_the_entry_and_holds_the_fold
         Some(vec!["README.md".to_owned()])
     );
     assert_eq!(stored(&h, types::STASH_CONFLICTED).await.len(), 1);
-    let items = needs_you(&h.handle.store).await.unwrap();
+    let items = needs_you(&h.handle.store, h.handle.clock.now())
+        .await
+        .unwrap();
     let item = items
         .iter()
         .find(|item| item.kind == NeedsYouKind::UnstashConflicted)
@@ -319,7 +321,7 @@ async fn a_conflicting_unstash_writes_markers_keeps_the_entry_and_holds_the_fold
     // The folder follows main again.
     assert_eq!(read(&dir, "src/new.rs").as_deref(), Some("fn new() {}\n"));
     assert!(
-        !needs_you(&h.handle.store)
+        !needs_you(&h.handle.store, h.handle.clock.now())
             .await
             .unwrap()
             .iter()
@@ -519,7 +521,7 @@ async fn a_stash_closes_the_conflicted_human_change_that_waits_for_the_main_agen
         "{notice}"
     );
     assert!(
-        needs_you(&h.handle.store)
+        needs_you(&h.handle.store, h.handle.clock.now())
             .await
             .unwrap()
             .iter()
@@ -707,7 +709,7 @@ async fn a_git_commit_that_records_the_markers_of_an_unstash_drops_the_entry_and
     let notice = crate::human_changes::notice_with(&mut inbox, &task).await;
     assert!(notice.contains(&task), "{notice}");
     assert!(
-        needs_you(&h.handle.store)
+        needs_you(&h.handle.store, h.handle.clock.now())
             .await
             .unwrap()
             .iter()

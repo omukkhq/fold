@@ -674,6 +674,89 @@ describe("BoardScreen", () => {
     expect(tasksIn("In progress")).toEqual([]);
   });
 
+  it("keeps the spaces a person types in the search box", async () => {
+    const { router } = setup();
+    await screen.findByRole("region", { name: "Backlog" });
+    const box = screen.getByRole<HTMLInputElement>("searchbox", {
+      name: "Search tasks",
+    });
+    await userEvent.type(box, "two words");
+    expect(box.value).toBe("two words");
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ q: "two words" });
+    });
+  });
+
+  it("filters by the trimmed text, and shows it once the box loses the focus", async () => {
+    const { router } = setup();
+    await screen.findByRole("region", { name: "Backlog" });
+    const box = screen.getByRole<HTMLInputElement>("searchbox", {
+      name: "Search tasks",
+    });
+    await userEvent.type(box, " login form ");
+    expect(box.value).toBe(" login form ");
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ q: "login form" });
+    });
+    expect(tasksIn("In progress")).toEqual(["T-2"]);
+    await userEvent.tab();
+    expect(box.value).toBe("login form");
+  });
+
+  it("gives no filter for a box of only spaces", async () => {
+    const { router } = setup(demoBoard(), "/p/demo/board?q=login");
+    await screen.findByRole("region", { name: "Backlog" });
+    const box = screen.getByRole<HTMLInputElement>("searchbox", {
+      name: "Search tasks",
+    });
+    await userEvent.clear(box);
+    await userEvent.type(box, "   ");
+    expect(box.value).toBe("   ");
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    expect(tasksIn("To do")).toEqual(["T-1", "T-6"]);
+  });
+
+  it("follows the address while the box has no focus, and stops at the longest text the address keeps", async () => {
+    const { router } = setup(demoBoard(), "/p/demo/board?q=login");
+    await screen.findByRole("region", { name: "Backlog" });
+    const box = screen.getByRole<HTMLInputElement>("searchbox", {
+      name: "Search tasks",
+    });
+    act(() => {
+      router.history.push("/p/demo/board?q=gate");
+    });
+    await waitFor(() => {
+      expect(box.value).toBe("gate");
+    });
+    const longest = "x".repeat(200);
+    await userEvent.clear(box);
+    await userEvent.click(box);
+    await userEvent.paste(`${longest}y`);
+    expect(box.value).toBe(longest);
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ q: longest });
+    });
+  });
+
+  it("keeps the caret where a person edits in the middle of the search text", async () => {
+    const { router } = setup(demoBoard(), "/p/demo/board?q=logn");
+    await screen.findByRole("region", { name: "Backlog" });
+    const box = screen.getByRole<HTMLInputElement>("searchbox", {
+      name: "Search tasks",
+    });
+    await userEvent.type(box, "i", {
+      initialSelectionStart: 3,
+      initialSelectionEnd: 3,
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ q: "login" });
+    });
+    expect(box.value).toBe("login");
+    expect(box.selectionStart).toBe(4);
+  });
+
   it("waits for the workers answer before it filters by a lead, and says when it fails", async () => {
     const client = new QueryClient({
       defaultOptions: { queries: { staleTime: Infinity, retry: false } },

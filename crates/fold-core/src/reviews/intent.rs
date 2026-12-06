@@ -118,7 +118,7 @@ impl ProposalIntent {
     }
 }
 
-/// Checks the shape of an intent and returns it as it is stored: every text trimmed with each line break as `\n`, so it becomes part of the version's Git commit byte for byte. The summary and what a part does may hold line breaks and tabs; a part's name, its paths and every entry are one line. A refusal is `invalid_intent`, whose details name the `field` (such as `intent.parts[1].does`) and the `reason` and never repeat the text: `empty`, `too_long` (with `max_chars` of the first such text, and in `fields` every such text with its `field`, `length` and `max_chars`, so one refusal names them all, and `fields_count`), `control_character`, `no_parts`, `too_many_parts` or `too_many_entries` (with `max`), `duplicate_part`, or `file_in_two_parts` (with at most 50 of the paths in `files` and their number in `files_count`). `again` names the call that sends it again. Whether the parts cover the version's files is [`intent_coverage`], which needs the diff.
+/// Checks the shape of an intent and returns it as it is stored: every text trimmed with each line break as `\n`, so it becomes part of the version's Git commit byte for byte. The summary and what a part does may hold line breaks and tabs; a part's name, its paths and every entry are one line. A refusal is `invalid_intent`, whose details name the `field` (such as `intent.parts[1].does`) and the `reason` and never repeat the text: `empty`, `too_long` (with `max_chars` of the first such text, and in `fields` every such text with its `field`, `length` and `max_chars`, so one refusal names them all, and `fields_count`), `control_character`, `no_parts`, `too_many_parts` or `too_many_entries` (with `max` and `count`), `duplicate_part`, or `file_in_two_parts` (with at most 50 of the paths in `files` and their number in `files_count`). `again` names the call that sends it again. Whether the parts cover the version's files is [`intent_coverage`], which needs the diff.
 pub fn proposal_intent(intent: ProposalIntent, again: &str) -> Result<ProposalIntent, FoldError> {
     let mut long = Vec::new();
     let checked = check_intent(intent, again, &mut long);
@@ -154,11 +154,13 @@ fn check_intent(
         return Err(refusal(again, "intent.parts", "no_parts", []));
     }
     if intent.parts.len() > MAX_PARTS {
-        return Err(refusal(
+        return Err(too_many_refusal(
             again,
             "intent.parts",
             "too_many_parts",
-            [("max", json!(MAX_PARTS))],
+            "parts",
+            intent.parts.len(),
+            MAX_PARTS,
         ));
     }
     let mut parts = Vec::with_capacity(intent.parts.len());
@@ -365,11 +367,13 @@ fn list(
     long: &mut Vec<TooLong>,
 ) -> Result<Vec<String>, FoldError> {
     if entries.len() > MAX_ENTRIES {
-        return Err(refusal(
+        return Err(too_many_refusal(
             again,
             field,
             "too_many_entries",
-            [("max", json!(MAX_ENTRIES))],
+            "entries",
+            entries.len(),
+            MAX_ENTRIES,
         ));
     }
     entries
@@ -388,17 +392,33 @@ fn list(
         .collect()
 }
 
-/// The `too_long` refusal for every text in `long`, which is never empty. The top-level `field` and `max_chars` are the first text's; `fields` lists each text with its `field`, its `length` and its `max_chars`, and `fields_count` counts them. The message names the count and the first field.
+/// How many of the texts that are too long the message of a `too_long` refusal names; `fields` of its details names them all.
+const MAX_NAMED_LONG_TEXTS: usize = 5;
+
+/// The `too_long` refusal for every text in `long`, which is never empty. The top-level `field` and `max_chars` are the first text's; `fields` lists each text with its `field`, its `length` and its `max_chars`, and `fields_count` counts them. The message names the first [`MAX_NAMED_LONG_TEXTS`] texts, each with its field, its length and its limit, and never their text.
 fn too_long_refusal(long: &[TooLong], again: &str) -> FoldError {
     let first = &long[0];
+    let mut named = long
+        .iter()
+        .take(MAX_NAMED_LONG_TEXTS)
+        .map(|text| {
+            format!(
+                "{} is {} characters, the limit is {}",
+                text.field, text.length, text.max_chars
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    if long.len() > MAX_NAMED_LONG_TEXTS {
+        named.push_str(&format!(
+            "; and {} more in details.fields",
+            long.len() - MAX_NAMED_LONG_TEXTS
+        ));
+    }
     let message = if long.len() > 1 {
-        format!(
-            "{} texts of the intent are too long, the first is {}",
-            long.len(),
-            first.field
-        )
+        format!("{} texts of the intent are too long: {named}", long.len())
     } else {
-        format!("{}: {}", first.field, problem("too_long"))
+        named
     };
     refusal_with_message(
         message,
@@ -417,6 +437,24 @@ fn too_long_refusal(long: &[TooLong], again: &str) -> FoldError {
             ),
             ("fields_count", json!(long.len())),
         ],
+    )
+}
+
+/// The `too_many_parts` or `too_many_entries` refusal of `field`, which holds `count` `items` where `max` is the limit: the message and the details name both numbers.
+fn too_many_refusal(
+    again: &str,
+    field: &str,
+    reason: &str,
+    items: &str,
+    count: usize,
+    max: usize,
+) -> FoldError {
+    refusal_with_message(
+        format!("{field} has {count} {items}, the limit is {max}"),
+        again,
+        field,
+        reason,
+        [("max", json!(max)), ("count", json!(count))],
     )
 }
 
@@ -459,13 +497,10 @@ fn problem(reason: &str) -> &'static str {
             "the value does not have the schema's form: a wrong type, a missing field or a field the schema does not have"
         }
         "empty" => "the text is empty",
-        "too_long" => "the text is too long",
         "control_character" => {
             "the text holds a control character (only a summary or what a part does may hold line breaks and tabs)"
         }
         "no_parts" => "the intent needs at least one part",
-        "too_many_parts" => "the intent has too many parts",
-        "too_many_entries" => "the list has too many entries",
         "duplicate_part" => "two parts have the same name",
         "file_in_two_parts" => "a file belongs to more than one part",
         _ => "every changed file must belong to one part",
@@ -584,7 +619,7 @@ mod tests {
                         .map(|n| part(&format!("p{n}"), &[]))
                         .collect(),
                 ),
-                json!({"field": "intent.parts", "reason": "too_many_parts", "max": MAX_PARTS}),
+                json!({"field": "intent.parts", "reason": "too_many_parts", "max": MAX_PARTS, "count": MAX_PARTS + 1}),
             ),
             (
                 intent(vec![part("Board\nquery", &[])]),
@@ -617,7 +652,7 @@ mod tests {
                     },
                     ..base()
                 },
-                json!({"field": "intent.contracts.errors", "reason": "too_many_entries", "max": MAX_ENTRIES}),
+                json!({"field": "intent.contracts.errors", "reason": "too_many_entries", "max": MAX_ENTRIES, "count": MAX_ENTRIES + 1}),
             ),
             (
                 ProposalIntent {
@@ -683,7 +718,13 @@ mod tests {
         assert_eq!(error.code(), codes::INVALID_INTENT);
         assert_eq!(
             error.message(),
-            "4 texts of the intent are too long, the first is intent.summary"
+            format!(
+                "4 texts of the intent are too long: intent.summary is {} characters, the limit is {MAX_SUMMARY_CHARS}; intent.parts[0].does is {} characters, the limit is {MAX_PART_CHARS}; intent.parts[2].name is {} characters, the limit is {MAX_PART_NAME_CHARS}; intent.decisions[0] is {} characters, the limit is {MAX_ENTRY_CHARS}",
+                MAX_SUMMARY_CHARS + 5,
+                MAX_PART_CHARS + 1,
+                MAX_PART_NAME_CHARS + 2,
+                MAX_ENTRY_CHARS + 3,
+            )
         );
         assert_eq!(
             details(&error),
@@ -717,7 +758,12 @@ mod tests {
         let error = proposal_intent(raw, "update_proposal").unwrap_err();
         assert_eq!(
             error.message(),
-            "3 texts of the intent are too long, the first is intent.summary"
+            format!(
+                "3 texts of the intent are too long: intent.summary is {} characters, the limit is {MAX_SUMMARY_CHARS}; intent.parts[0].does is {} characters, the limit is {MAX_PART_CHARS}; intent.parts[1].does is {} characters, the limit is {MAX_PART_CHARS}",
+                MAX_SUMMARY_CHARS + 1,
+                MAX_PART_CHARS + 10,
+                MAX_PART_CHARS + 10,
+            )
         );
         assert_eq!(
             details(&error)["fields"],
@@ -739,7 +785,123 @@ mod tests {
         let error = proposal_intent(raw, "create_proposal").unwrap_err();
         assert_eq!(details(&error)["reason"], "too_long");
         assert_eq!(details(&error)["fields_count"], 1);
-        assert_eq!(error.message(), "intent.summary: the text is too long");
+        assert_eq!(
+            error.message(),
+            format!(
+                "intent.summary is {} characters, the limit is {MAX_SUMMARY_CHARS}",
+                MAX_SUMMARY_CHARS + 1
+            )
+        );
+    }
+
+    #[test]
+    fn each_refusal_of_a_length_or_a_count_names_the_field_the_number_and_the_limit() {
+        let base = || intent(vec![part("Board", &["a"])]);
+        let cases = [
+            (
+                ProposalIntent {
+                    summary: format!("  {}  ", "s".repeat(MAX_SUMMARY_CHARS + 7)),
+                    ..base()
+                },
+                format!(
+                    "intent.summary is {} characters, the limit is {MAX_SUMMARY_CHARS}",
+                    MAX_SUMMARY_CHARS + 7
+                ),
+                json!({"field": "intent.summary", "reason": "too_long", "max_chars": MAX_SUMMARY_CHARS, "fields": [{"field": "intent.summary", "length": MAX_SUMMARY_CHARS + 7, "max_chars": MAX_SUMMARY_CHARS}], "fields_count": 1}),
+            ),
+            (
+                intent(vec![IntentPart {
+                    does: "d".repeat(MAX_PART_CHARS + 1),
+                    ..part("Board", &["a"])
+                }]),
+                format!(
+                    "intent.parts[0].does is {} characters, the limit is {MAX_PART_CHARS}",
+                    MAX_PART_CHARS + 1
+                ),
+                json!({"field": "intent.parts[0].does", "reason": "too_long", "max_chars": MAX_PART_CHARS, "fields": [{"field": "intent.parts[0].does", "length": MAX_PART_CHARS + 1, "max_chars": MAX_PART_CHARS}], "fields_count": 1}),
+            ),
+            (
+                ProposalIntent {
+                    not_changed: vec!["n".repeat(MAX_ENTRY_CHARS + 2)],
+                    ..base()
+                },
+                format!(
+                    "intent.not_changed[0] is {} characters, the limit is {MAX_ENTRY_CHARS}",
+                    MAX_ENTRY_CHARS + 2
+                ),
+                json!({"field": "intent.not_changed[0]", "reason": "too_long", "max_chars": MAX_ENTRY_CHARS, "fields": [{"field": "intent.not_changed[0]", "length": MAX_ENTRY_CHARS + 2, "max_chars": MAX_ENTRY_CHARS}], "fields_count": 1}),
+            ),
+            (
+                // Each of these characters is two or three bytes: the length counts characters, as the limit does.
+                ProposalIntent {
+                    decisions: vec![
+                        "é".repeat(MAX_ENTRY_CHARS),
+                        "日".repeat(MAX_ENTRY_CHARS + 1),
+                    ],
+                    ..base()
+                },
+                format!(
+                    "intent.decisions[1] is {} characters, the limit is {MAX_ENTRY_CHARS}",
+                    MAX_ENTRY_CHARS + 1
+                ),
+                json!({"field": "intent.decisions[1]", "reason": "too_long", "max_chars": MAX_ENTRY_CHARS, "fields": [{"field": "intent.decisions[1]", "length": MAX_ENTRY_CHARS + 1, "max_chars": MAX_ENTRY_CHARS}], "fields_count": 1}),
+            ),
+            (
+                intent(
+                    (0..MAX_PARTS + 2)
+                        .map(|n| part(&format!("p{n}"), &[]))
+                        .collect(),
+                ),
+                format!(
+                    "intent.parts has {} parts, the limit is {MAX_PARTS}",
+                    MAX_PARTS + 2
+                ),
+                json!({"field": "intent.parts", "reason": "too_many_parts", "max": MAX_PARTS, "count": MAX_PARTS + 2}),
+            ),
+            (
+                ProposalIntent {
+                    decisions: vec!["ok".to_owned(); MAX_ENTRIES + 3],
+                    ..base()
+                },
+                format!(
+                    "intent.decisions has {} entries, the limit is {MAX_ENTRIES}",
+                    MAX_ENTRIES + 3
+                ),
+                json!({"field": "intent.decisions", "reason": "too_many_entries", "max": MAX_ENTRIES, "count": MAX_ENTRIES + 3}),
+            ),
+        ];
+        for (raw, message, expected) in cases {
+            let error = proposal_intent(raw, "create_proposal").unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_INTENT);
+            assert_eq!(error.message(), message);
+            assert_eq!(details(&error), expected);
+        }
+    }
+
+    #[test]
+    fn a_too_long_message_names_five_texts_and_counts_the_rest() {
+        let raw = ProposalIntent {
+            decisions: vec!["x".repeat(MAX_ENTRY_CHARS + 1); 7],
+            ..intent(vec![part("Board", &["a"])])
+        };
+        let error = proposal_intent(raw, "create_proposal").unwrap_err();
+        let one = |index: usize| {
+            format!(
+                "intent.decisions[{index}] is {} characters, the limit is {MAX_ENTRY_CHARS}",
+                MAX_ENTRY_CHARS + 1
+            )
+        };
+        let named: Vec<String> = (0..5).map(one).collect();
+        assert_eq!(
+            error.message(),
+            format!(
+                "7 texts of the intent are too long: {}; and 2 more in details.fields",
+                named.join("; ")
+            )
+        );
+        assert_eq!(details(&error)["fields_count"], 7);
+        assert_eq!(details(&error)["fields"].as_array().unwrap().len(), 7);
+        assert!(!error.message().contains("xxx"));
     }
 
     #[test]

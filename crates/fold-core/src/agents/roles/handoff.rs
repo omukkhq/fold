@@ -38,13 +38,36 @@ pub const DEFAULT_HANDOFF_SMALL_PERCENT: u64 = 85;
 /// The default hand-off share, in percent, of a window of [`DEFAULT_HANDOFF_LARGE_WINDOW`] or more.
 pub const DEFAULT_HANDOFF_LARGE_PERCENT: u64 = 60;
 
+/// The smallest token count a `handoff_at` takes, so that a count such as `"60"` meant as a percent is refused instead of asking for a note at every turn.
+const MIN_HANDOFF_TOKENS: u64 = 1000;
+
 /// When fold asks a long-lived worker for its hand-off note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffAt {
-    /// The role's own `handoff_at`: this percent of every window.
+    /// The role's own `handoff_at` as a whole number: this percent of every window.
     Percent(u64),
+    /// The role's own `handoff_at` as a token count such as `"600k"`: this many tokens of context, whatever the window.
+    Tokens(u64),
     /// No `handoff_at`: the percent of [`default_handoff_percent`], which depends on the window.
     Default,
+}
+
+impl HandoffAt {
+    /// The token count of a `handoff_at` string: whole digits with an optional `k` (thousands) or `m` (millions) suffix, such as `"600k"`, `"1m"` or `"600000"`. `None` for any other text, and for a count below 1k tokens.
+    pub fn parse_tokens(text: &str) -> Option<u64> {
+        let (digits, unit) = match text.strip_suffix(['k', 'K']) {
+            Some(digits) => (digits, 1_000),
+            None => match text.strip_suffix(['m', 'M']) {
+                Some(digits) => (digits, 1_000_000),
+                None => (text, 1),
+            },
+        };
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let tokens = digits.parse::<u64>().ok()?.checked_mul(unit)?;
+        (tokens >= MIN_HANDOFF_TOKENS).then_some(tokens)
+    }
 }
 
 /// The default hand-off share of a window of `context_window` tokens: 85% of the window below 220k tokens and 60% from 220k, so a 200k window hands off at 170k tokens and a 1M window at 600k.
@@ -56,9 +79,10 @@ pub fn default_handoff_percent(context_window: u64) -> u64 {
     }
 }
 
-/// Whether a context of `context_tokens` has reached the hand-off share `at` of a window of `context_window` tokens. An unknown window of 0 never does.
+/// Whether a context of `context_tokens` has reached the hand-off point `at` in a window of `context_window` tokens. A token count does not depend on the window; a share of an unknown window of 0 is never reached.
 pub fn handoff_due(context_tokens: u64, context_window: u64, at: HandoffAt) -> bool {
     let percent = match at {
+        HandoffAt::Tokens(tokens) => return context_tokens >= tokens,
         HandoffAt::Percent(percent) => percent,
         HandoffAt::Default => default_handoff_percent(context_window),
     };
@@ -275,6 +299,44 @@ mod tests {
         assert!(!handoff_due(131_999, 220_000, at));
         assert!(handoff_due(132_000, 220_000, at));
         assert!(!handoff_due(u64::MAX, 0, at));
+    }
+
+    #[test]
+    fn a_token_count_is_due_at_that_count_in_every_window() {
+        let at = HandoffAt::Tokens(600_000);
+        assert!(!handoff_due(599_999, 1_000_000, at));
+        assert!(handoff_due(600_000, 1_000_000, at));
+        assert!(handoff_due(600_000, 200_000, at));
+        assert!(handoff_due(600_000, 0, at), "an unknown window");
+        assert!(!handoff_due(0, 0, at));
+    }
+
+    #[test]
+    fn a_token_count_takes_a_k_or_m_suffix_and_at_least_1k() {
+        assert_eq!(HandoffAt::parse_tokens("600k"), Some(600_000));
+        assert_eq!(HandoffAt::parse_tokens("600K"), Some(600_000));
+        assert_eq!(HandoffAt::parse_tokens("1m"), Some(1_000_000));
+        assert_eq!(HandoffAt::parse_tokens("2M"), Some(2_000_000));
+        assert_eq!(HandoffAt::parse_tokens("600000"), Some(600_000));
+        assert_eq!(HandoffAt::parse_tokens("1k"), Some(MIN_HANDOFF_TOKENS));
+        for bad in [
+            "",
+            "k",
+            "60",
+            "999",
+            "0k",
+            "-5k",
+            "+5k",
+            "1.5m",
+            "60%",
+            "600 k",
+            "600kb",
+            "６00k",
+            "99999999999999999999k",
+            "18446744073709551615m",
+        ] {
+            assert_eq!(HandoffAt::parse_tokens(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

@@ -14,7 +14,12 @@ export function withQuery(
   return text === "" ? path : `${path}?${text}`;
 }
 
-/** The screen of a public id; a workspace and a checkpoint open as the diff against them. */
+/** The view of a published plan, which lists the tasks it created. */
+export function planPath(slug: string, name: string): string {
+  return projectPath(slug, "plans", name);
+}
+
+/** The screen of a public id; a changeset, a checkpoint and a workspace open as the diff of that state against its base, which the diff screen resolves from `to` alone. */
 export function idHref(slug: string, kind: IdKind, id: string): string {
   switch (kind) {
     case "task":
@@ -27,6 +32,12 @@ export function idHref(slug: string, kind: IdKind, id: string): string {
       return withQuery(projectPath(slug, "repository"), { revision: id });
     case "message":
       return withQuery(projectPath(slug, "messages"), { thread: id });
+    case "checkrun":
+      return projectPath(slug, "runs", id);
+    case "batch":
+      return projectPath(slug, "batches", id);
+    case "question":
+      return withQuery(projectPath(slug, "agents"), { question: id });
     case "changeset":
     case "workspace":
     case "checkpoint":

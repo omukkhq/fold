@@ -69,6 +69,8 @@
   --height-bar: 60px;
   --height-bar-compact: 56px;
   --height-chart: 140px;
+  /* The tallest box of a log's end under a Needs you line; it opens at its last line and scrolls up. */
+  --height-log-end: 180px;
   /* The fixed box of an attachment thumbnail, and the tallest an opened image grows. */
   --width-thumb: 96px;
   --height-thumb: 64px;
@@ -77,6 +79,8 @@
   --width-skeleton-l: 120px;
   --width-diff-number: 44px;
   --width-search: 240px;
+  /* The narrowest the Go to ID box gets: the placeholder and an id such as RQ-1234 in full. `GO_TO_ID_MIN` in app/topBarLayout.ts holds the same number. */
+  --width-search-min: 104px;
   --width-file-list: 280px;
   --width-side-panel: 300px;
   --width-content: 1120px;

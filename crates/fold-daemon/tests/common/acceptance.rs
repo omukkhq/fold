@@ -515,6 +515,19 @@ impl Harness {
         body(&result)
     }
 
+    /// The agent `main` writes `files` in its main workspace and records them; gives the record's result.
+    pub async fn record_on_main(&self, main: &str, files: &[(&str, &str)], message: &str) -> Value {
+        let opened = self.call(main, "open_main_workspace", json!({})).await;
+        let dir = Path::new(self.root()).join(opened["path"].as_str().unwrap());
+        write_files(&dir, files);
+        self.call(
+            main,
+            "record_changes",
+            json!({"ws": opened["workspace"], "message": message}),
+        )
+        .await
+    }
+
     /// `send_message` from `from` to `to`; returns the new message id.
     pub async fn send(&self, from: &str, to: &[&str], text: &str) -> String {
         self.send_with(from, json!({"to": to, "body": text})).await
@@ -833,11 +846,15 @@ pub struct Work {
 impl Work {
     /// Writes each `(path, content)` into the workspace directory.
     pub fn write(&self, files: &[(&str, &str)]) {
-        for (path, content) in files {
-            let target = self.dir.join(path);
-            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-            std::fs::write(target, content).unwrap();
-        }
+        write_files(&self.dir, files);
+    }
+}
+
+fn write_files(dir: &Path, files: &[(&str, &str)]) {
+    for (path, content) in files {
+        let target = dir.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, content).unwrap();
     }
 }
 

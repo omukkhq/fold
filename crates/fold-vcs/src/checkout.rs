@@ -259,6 +259,7 @@ pub fn follow(
     main: &FlatTree,
     changes: &[(RepoPath, FolderEntry)],
     caps: Capabilities,
+    group_write: bool,
 ) -> Result<Followed, WorkspaceError> {
     let mut followed = hold(record, main, changes);
     if !followed.held.is_empty() {
@@ -282,6 +283,7 @@ pub fn follow(
     let mut batch = Batch::open(root)?;
     let opts = MaterialiseOptions {
         read_only: false,
+        group_write,
         caps,
     };
     for path in removals {

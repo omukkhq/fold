@@ -1,37 +1,40 @@
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use fold_core::{Actor, Clock, FoldError, ProjectConfig, ProjectPaths, codes};
+use fold_core::{Actor, Clock, FoldError, ProjectConfig, ProjectPaths, TaskId, codes};
 use fold_store::Store;
 use fold_store::projects::ProjectRow;
 use fold_vcs::git::Git;
 use fold_vcs::platform::Capabilities;
 
-use crate::daemon::{DRAIN_TIMEOUT, DaemonStart};
+use crate::daemon::{AppState, DRAIN_TIMEOUT, DaemonStart, DaemonState};
 use crate::jobs::{self, AutoCommit, ProjectTask};
 use crate::live::{LiveConfig, LiveState, WatchStart, follow_watch_owners};
 use crate::push::{self, PushTargets, PushTask};
 use crate::services::agents::environment::WorkerEnvironment;
 use crate::services::agents::{
-    AgentService, Launcher, ResumeGroups, SeenPresence, Supervisor, code_of, follow_queued_starts,
+    AgentService, Launcher, ResumeGroups, SeenPresence, Supervisor, code_of, follow_park_waits,
+    follow_queued_starts,
 };
 use crate::services::events::EventBus;
 use crate::services::messages::MessageService;
 use crate::services::projects::closing::FolderLock;
+use crate::services::projects::sharing::{Sharing, check_database_owner};
 use crate::services::projects::{
     FoldSkills, GitAttention, ProjectError, RemoteContext, ToolWindows, keep_fold_skills_out,
     load_config,
 };
 use crate::services::reviews::checks::{CheckPermits, CheckRunner, recover_check_runs};
-use crate::services::reviews::{IntegrationLock, ReviewService};
-use crate::services::tasks::{TaskService, follow_task_watches};
+use crate::services::reviews::{IntegrationLock, ReviewError, ReviewService};
+use crate::services::tasks::{TaskService, WaitsFor, follow_task_watches};
 use crate::services::workspaces::{
     BatchMergeCache, CarryCache, WorkspaceLocks, WorkspaceService, follow_closed_workspaces,
     follow_stall_turns,
 };
+use crate::shared_socket::SharedSocketSlot;
 use crate::shutdown;
 use crate::support::unpoisoned;
 
@@ -97,8 +100,12 @@ pub struct ProjectHandle {
     task_watches: ProjectTask,
     /// Runs the queued worker starts when a place frees.
     queued_starts: ProjectTask,
+    /// Tells each parker whose park's tasks are Done or whose ask is answered.
+    park_waits: ProjectTask,
     /// The device and inode of the database file this handle opened. SQLite keeps reading a file that was deleted, so only this tells the handle's database from a new one at the same path.
     database_file: Option<(u64, u64)>,
+    /// The socket in `.fold/` that serves the project to the other users of its group, and what became of it.
+    pub shared_socket: SharedSocketSlot,
 }
 
 impl std::fmt::Debug for ProjectHandle {
@@ -250,7 +257,11 @@ impl ProjectHandle {
             bus.subscribe(),
         ));
         let presence = SeenPresence::new();
+        let checks = CheckRunner::default()
+            .with_project(&row.slug)
+            .with_output(paths.root(), bus.clone());
         let queue_service = AgentService::new(store.clone(), bus.clone(), clock.clone())
+            .with_preflight_lock(checks.preflight())
             .with_project_config(paths.clone())
             .with_seen_presence(presence.clone())
             .with_push_targets(push.clone())
@@ -259,6 +270,11 @@ impl ProjectHandle {
             .with_workspace_locks(workspace_locks.clone());
         let queued_starts = ProjectTask::spawn(follow_queued_starts(
             queue_service,
+            bus.clone(),
+            bus.subscribe(),
+        ));
+        let park_waits = ProjectTask::spawn(follow_park_waits(
+            AgentService::new(store.clone(), bus.clone(), clock.clone()),
             bus.clone(),
             bus.subscribe(),
         ));
@@ -294,7 +310,7 @@ impl ProjectHandle {
             main_sessions: Arc::default(),
             push_task,
             workers,
-            checks: CheckRunner::default().with_project(&row.slug),
+            checks,
             auto_commit,
             workspace_cleanup,
             cleanup_due,
@@ -302,7 +318,9 @@ impl ProjectHandle {
             watch_owners,
             task_watches,
             queued_starts,
+            park_waits,
             database_file,
+            shared_socket: SharedSocketSlot::default(),
         })
     }
 
@@ -342,6 +360,13 @@ impl ProjectHandle {
     }
 
     async fn stop_steps(&self, limited: bool) {
+        self.step(
+            limited,
+            "shared_socket",
+            shutdown::SOCKET_LIMIT,
+            self.shared_socket.close(),
+        )
+        .await;
         self.step(
             limited,
             "checks",
@@ -412,6 +437,7 @@ impl ProjectHandle {
             self.watch_owners.stopped(timeout),
             self.task_watches.stopped(timeout),
             self.queued_starts.stopped(timeout),
+            self.park_waits.stopped(timeout),
         );
     }
 
@@ -433,7 +459,7 @@ impl ProjectHandle {
             .with_reviews(self.cancel_reviews())
     }
 
-    /// The review service that the agent service cancels check runs with: it shares the project's check runner, and it needs no registry, because a cancel tells only the worker of the run.
+    /// The review service without the registry: the agent service cancels check runs with it, and [`ProjectHandle::waits_for`] reads with it. It shares the project's check runner. Neither needs the registry, because a cancel tells only the worker of the run and the read names humans only from stored rows.
     fn cancel_reviews(&self) -> ReviewService {
         ReviewService::new(
             self.store.clone(),
@@ -443,6 +469,11 @@ impl ProjectHandle {
             self.integration.clone(),
         )
         .with_checks(self.checks.clone())
+    }
+
+    /// What the task `task` waits for, as [`ReviewService::waits_for`] reads it.
+    pub async fn waits_for(&self, task: TaskId) -> Result<Option<WaitsFor>, ReviewError> {
+        self.cancel_reviews().waits_for(task).await
     }
 
     /// Every item that waits for a human, oldest first: the stored items with the stalls, the project folder's items and, with `notify`, the notice targets fold turned off. The web app's Needs you, the notices and the main agent's `get_needs_you` read this one list, so they name the same items.
@@ -498,7 +529,10 @@ impl ProjectHandle {
     /// The handle with its check runs taking `permits`, the ones every project of the daemon shares.
     #[must_use]
     pub fn with_check_permits(mut self, permits: CheckPermits) -> Self {
-        self.checks = CheckRunner::new(permits).with_project(&self.slug);
+        self.checks = CheckRunner::new(permits)
+            .with_project(&self.slug)
+            .with_output(self.paths.root(), self.bus.clone())
+            .with_preflight_of(&self.checks);
         self
     }
 }
@@ -721,6 +755,12 @@ pub struct Projects {
     folder_files: FolderFiles,
     /// The folder of the project folders' locks that `fld init` shares; `None` closes a handle without one.
     closing: Option<PathBuf>,
+    /// The projects whose reset runs: no open makes a handle on their files until the reset ends.
+    resetting: RwLock<HashSet<String>>,
+    /// Who the daemon shares its projects with, and how it learns who a shared socket's peer is.
+    sharing: Sharing,
+    /// The daemon state whose routes each shared project socket serves; unset for a state that serves no socket, such as a test's.
+    app: OnceLock<Weak<DaemonState>>,
 }
 
 /// An init in another process holds the lock of the project folder, so the daemon leaves the folder's old handle as it is until the next look.
@@ -757,6 +797,20 @@ impl Projects {
     pub fn with_start(mut self, start: DaemonStart) -> Self {
         self.start = start;
         self
+    }
+
+    pub fn with_sharing(mut self, sharing: Sharing) -> Self {
+        self.sharing = sharing;
+        self
+    }
+
+    pub fn sharing(&self) -> &Sharing {
+        &self.sharing
+    }
+
+    /// Lets each project that opens from now on serve its shared socket with the routes of `state`.
+    pub fn serve_shared_sockets(&self, state: &AppState) {
+        let _ = self.app.set(Arc::downgrade(state));
     }
 
     pub fn start(&self) -> DaemonStart {
@@ -880,6 +934,11 @@ impl Projects {
             Ok(None) => {}
             Err(InitRunning) => return Err(unopened(&row.slug, root).await),
         }
+        if self.is_resetting(&row.slug) {
+            return Err(crate::services::projects::resetting(&row.slug));
+        }
+        // A reset that a stop cut short is undone before anything reads the folder, so the old project opens whole.
+        crate::services::projects::recover_reset(root).await?;
         // Read again under the open lock, which a removal holds too, so an open that read the row before a person removed it does not open the project again.
         if self.removed_by_person(&row.slug).await {
             return Err(removed_by_person(&row.slug, root));
@@ -894,11 +953,23 @@ impl Projects {
         }
         // An open of a folder that is there settles it, so a project that fails to open is not tried again on every tick.
         self.mark_away(&row.slug, false);
-        let outcome =
-            ProjectHandle::open_with(row, clock, self.launcher.clone(), self.watch.clone())
-                .await
-                .map(|handle| handle.with_check_permits(self.check_permits.clone()))
-                .map(ProjectHandle::share);
+        let owned = {
+            let paths = ProjectPaths::new(root);
+            let owner = self.sharing.owner_uid();
+            crate::support::blocking(move || check_database_owner(&paths, owner)).await
+        };
+        let outcome = match owned {
+            Ok(()) => {
+                ProjectHandle::open_with(row, clock, self.launcher.clone(), self.watch.clone())
+                    .await
+                    .map(|handle| handle.with_check_permits(self.check_permits.clone()))
+                    .map(ProjectHandle::share)
+            }
+            Err(error) => {
+                tracing::warn!(project = %row.slug, code = error.code(), "the daemon may not open the project database; the project is unavailable");
+                Err(error)
+            }
+        };
         if let Ok(handle) = &outcome {
             self.folder_files.write(root).await;
             unpoisoned(self.removed.write()).remove(&row.slug);
@@ -923,6 +994,10 @@ impl Projects {
                 )
                 .with_checks(handle.checks.clone()),
             };
+            reviews.follow_setup_preflight();
+            let (turn_ends, ended) = tokio::sync::mpsc::unbounded_channel();
+            handle.workers.set_turn_ends(turn_ends);
+            reviews.follow_pending_fixes(ended);
             if let Err(error) = reviews.requeue_integrations().await {
                 tracing::error!(project = %row.slug, code = error.log_code(), "could not queue again the integrations a stop left waiting");
             }
@@ -944,6 +1019,9 @@ impl Projects {
             Err(_) => Slot::Unavailable,
         };
         unpoisoned(self.slots.write()).insert(row.slug.clone(), slot);
+        if let (Ok(handle), Some(state)) = (&outcome, self.app.get().and_then(Weak::upgrade)) {
+            crate::shared_socket::open(&state, handle).await;
+        }
         outcome.map(|handle| (handle, true))
     }
 
@@ -1078,6 +1156,26 @@ impl Projects {
         }
         tracing::info!(project = %slug, "a person removed the project from fold");
         Ok(true)
+    }
+
+    /// Takes the project `slug` out for a project reset, under the open lock: it is marked as resetting, so no open makes a handle on its files until [`Projects::end_reset`], and its open handle closes with its workers, live state, jobs and store and leaves the slot, as the daemon's stop closes a project.
+    pub async fn begin_reset(&self, slug: &str) {
+        let _opening = self.opening.lock().await;
+        unpoisoned(self.resetting.write()).insert(slug.to_owned());
+        let slot = unpoisoned(self.slots.write()).remove(slug);
+        if let Some(Slot::Open(handle)) = slot {
+            handle.close().await;
+        }
+    }
+
+    /// Ends the mark of [`Projects::begin_reset`], so the next open of `slug` opens its files again.
+    pub fn end_reset(&self, slug: &str) {
+        unpoisoned(self.resetting.write()).remove(slug);
+    }
+
+    /// True while a reset of `slug` runs.
+    pub fn is_resetting(&self, slug: &str) -> bool {
+        unpoisoned(self.resetting.read()).contains(slug)
     }
 
     /// The root of `slug` when fold removed that project because its `.fold/` was gone and no answer for the slug has told it yet.

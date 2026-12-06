@@ -137,7 +137,7 @@ describe("needsYouGroups", () => {
     expect(new Set(Object.values(GROUP_OF))).toEqual(
       new Set(["ask", "wait", "project"]),
     );
-    expect(Object.keys(GROUP_OF)).toHaveLength(21);
+    expect(Object.keys(GROUP_OF)).toHaveLength(22);
   });
 
   it("drops an empty group and words a missing tool", () => {
@@ -187,11 +187,20 @@ describe("needsYouGroups", () => {
     expect(titleText(null)).toBeNull();
   });
 
-  it("gives a question or a permission no title", () => {
+  it("gives a question no title", () => {
     const [group] = needsYouGroups("demo", [
-      needsItem({ kind: "permission", agent: "w", title: "ignored" }),
+      needsItem({ kind: "question", agent: "w", title: "ignored" }),
     ]);
     expect(group?.lines[0]?.title).toBeNull();
+  });
+
+  it("shows the call of a permission as its title", () => {
+    const [group] = needsYouGroups("demo", [
+      needsItem({ kind: "permission", agent: "w", title: " echo `a` ↵ ls " }),
+      needsItem({ kind: "permission", agent: "w", title: null }),
+    ]);
+    expect(group?.lines[0]?.title).toBe(codeData("echo `a` ↵ ls"));
+    expect(group?.lines[1]?.title).toBeNull();
   });
 
   it("lists ready human tasks and holds last, each opening its task", () => {
@@ -429,6 +438,41 @@ describe("needsYouGroups", () => {
       text: "Integrations wait until the checks file on main is fixed",
       href: null,
     });
+  });
+
+  it("shows a failed setup preflight after main's checks file in Project, with the log's end and its actions under a line that opens nothing", () => {
+    const groups = needsYouGroups("demo", [
+      needsItem({
+        kind: "setup_preflight_failed",
+        screen: "repository",
+        title: "The [setup] of fold-checks.toml failed on main r1 (exit 4)",
+        paths: ["fold-checks.toml"],
+        log: "error: .env not found",
+        actions: [
+          { action: "run_setup_again" },
+          { action: "let_starts_continue" },
+        ],
+      }),
+      needsItem({ kind: "checks_file_invalid_on_main", paths: ["a.toml"] }),
+    ]);
+    expect(groups.map((g) => g.title)).toEqual(["Project"]);
+    expect(lineKinds(groups)).toEqual([
+      "checks_file_invalid_on_main",
+      "setup_preflight_failed",
+    ]);
+    expect(allLines(groups)[1]).toMatchObject({
+      person: null,
+      chip: null,
+      task: null,
+      key: "setup_preflight_failed",
+      text: "Task workers wait until the setup passes",
+      href: null,
+      setup: {
+        log: "error: .env not found",
+        actions: ["run_setup_again", "let_starts_continue"],
+      },
+    });
+    expect(allLines(groups)[0]?.setup).toBeNull();
   });
 
   it("puts an unstash conflict, then main's checks file, after the holds", () => {

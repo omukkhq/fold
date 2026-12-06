@@ -47,7 +47,11 @@ pub fn tree(store: &ObjectStore, entries: &[(&str, EntryKind, ObjectHash)]) -> O
 }
 
 pub fn opts(caps: Capabilities, read_only: bool) -> MaterialiseOptions {
-    MaterialiseOptions { read_only, caps }
+    MaterialiseOptions {
+        read_only,
+        group_write: false,
+        caps,
+    }
 }
 
 /// src/lib.rs, src/deep/run.sh (executable), link -> src/lib.rs, empty.

@@ -8,8 +8,9 @@ use hyper::Method;
 use serde_json::{Value, json};
 
 use super::confirm::Consent;
-use super::remote::{RemoteError, find_project, refusal, request_project, request_project_with};
+use super::remote::{RemoteError, refusal, request_project, request_project_with};
 use super::stash::{finished_unstash_lines, skipped_reason};
+use super::untrack::root_and_cwd;
 use crate::output;
 
 /// The most paths the commands list; the rest are counted.
@@ -81,10 +82,7 @@ pub fn run_restore(
     input: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<(), RemoteError> {
-    let cwd = std::env::current_dir().map_err(RemoteError::Cwd)?;
-    let root = find_project(args.project.as_deref().unwrap_or(&cwd));
-    let root = std::fs::canonicalize(&root).map_err(RemoteError::Cwd)?;
-    let cwd = std::fs::canonicalize(&cwd).map_err(RemoteError::Cwd)?;
+    let (root, cwd) = root_and_cwd(args.project.as_deref())?;
     let paths = args
         .paths
         .iter()

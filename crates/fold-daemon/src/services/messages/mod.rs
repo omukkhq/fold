@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use fold_core::events::types;
 use fold_core::messages::{AskParts, ask_questions, resolve};
+use fold_core::policy::UserWords;
 use fold_core::tasks::areas::feedback_to;
 use fold_core::{
-    Actor, Address, AddressedAs, AgentActor, AgentName, Choice, Clock, EventError, FoldError,
-    HumanName, IdKind, MessageBody, MessageChoices, MessageId, NewEvent, ProposalId, QuestionSet,
-    Recipient, RequestId, Sender, SetQuestion, Target, TaskId, Timestamp, WorkerName, codes,
-    policy,
+    Actor, Address, AddressedAs, AgentName, Choice, Clock, EventError, FoldError, HumanName,
+    IdKind, MessageBody, MessageChoices, MessageId, NewEvent, ProposalId, QuestionSet, Recipient,
+    RequestId, Sender, SetQuestion, Target, TaskId, Timestamp, WorkerName, codes, policy,
 };
 use fold_store::messages::{
     self, AskScope, MessageHead, MessageLines, MessageRow, NewMessage, RecipientRow,
@@ -18,7 +18,7 @@ use serde_json::json;
 use thiserror::Error;
 
 use crate::push::PushTargets;
-use crate::services::agents::{actor_worker, worker_not_found};
+use crate::services::agents::{actor_worker, worker_actor, worker_not_found};
 use crate::services::events::{EventBuffer, EventBus};
 #[cfg(feature = "failpoints")]
 use crate::services::fired;
@@ -28,13 +28,16 @@ mod forward;
 mod inbox;
 mod threads;
 
-pub(crate) use asks::asked_proposals;
-pub use asks::{DismissScope, OpenAskView};
+pub use asks::{ASK_NOTICE_WAIT, AskStatus, DismissScope, OpenAskView};
+pub(crate) use asks::{asked_proposals, not_open as ask_not_open};
 pub(crate) use forward::{
-    forward_in_tx, tell_actor_in_tx, tell_lead_in_tx, tell_review_decider_in_tx,
+    forward_in_tx, tell_actor_in_tx, tell_lead_in_tx, tell_main_in_tx, tell_review_decider_in_tx,
 };
 pub use inbox::{Acknowledged, InboxItem, StopCarry, unread_count};
-pub(crate) use inbox::{carry_for_push, record_pushed};
+pub(crate) use inbox::{
+    carry_for_push, is_owed_work_note, record_pushed, undelivered_needing_turn,
+    unread_needing_turn, unshown_without_owed_work,
+};
 pub use threads::{
     DEFAULT_THREAD_LIMIT, Feedback, MAX_THREAD_LIMIT, ThreadPage, ThreadQuery, ThreadView,
 };
@@ -122,6 +125,8 @@ pub struct MessageView {
     pub answers_ask: Option<MessageId>,
     /// The message stands for a worker's `AskUserQuestion` call, which only a human's reply in its thread ends.
     pub worker_question: bool,
+    /// Where the message stands as a worker's ask to a human. Only the thread reads, [`MessageService::threads`] and [`MessageService::thread_view`], set it; it is `None` for any other message and in every other read and send result.
+    pub ask: Option<AskStatus>,
 }
 
 /// The questions of a stored message as a set, as [`ask_questions`] decides them.
@@ -168,6 +173,7 @@ fn message_view(row: MessageRow) -> MessageView {
         answers: row.answers,
         answers_ask: row.answers_ask,
         worker_question: row.worker_question,
+        ask: None,
     }
 }
 
@@ -268,43 +274,37 @@ impl MessageService {
             .await
     }
 
-    /// [`MessageService::send_with_choices`] for a message that `asks_human` marks as asking a human for an answer: it waits for a human, as a question with choices does, until a human writes in its thread or the ask is closed. A mark without a human recipient is `invalid_request`.
-    pub async fn send_marked(
+    /// Sends a message with the sender's `marks`. A question with choices, a question set and a message that `asks_human` marks each ask a human for an answer and wait for a human until a human writes in their thread or the ask is closed; an ask without a human recipient is `invalid_request`. The humans answer a question set together in one reply with [`MessageService::answer`]. A message with `no_reply` reaches a main agent in its digest of notices that need no action; an ask with `no_reply` is `invalid_request` with `details.reason = "no_reply_ask"`, because an ask waits for an answer.
+    pub async fn send_with_marks(
         &self,
         actor: &Actor,
         input: SendMessage,
         request: Option<RequestId>,
-        choices: Option<MessageChoices>,
-        asks_human: bool,
+        marks: SendMarks,
     ) -> Result<MessageView, MessageError> {
+        if marks.no_reply
+            && (marks.asks_human || marks.choices.is_some() || marks.questions.is_some())
+        {
+            return Err(ask_with_no_reply().into());
+        }
+        // A question set asks by itself; its sender's mark adds nothing to it.
         let send = SendOptions {
-            asks_human,
+            asks_human: marks.asks_human && marks.questions.is_none(),
+            questions: marks.questions,
+            no_reply: marks.no_reply,
             ..SendOptions::default()
         };
-        self.send_inner(actor, input, request, choices, send).await
+        self.send_inner(actor, input, request, marks.choices, send)
+            .await
     }
 
-    /// Sends a question set: one message that asks the humans every question of `questions`, which they answer together in one reply with [`MessageService::answer`]. It waits for a human as any ask does. A set without a human recipient is `invalid_request`.
-    pub async fn send_set(
-        &self,
-        actor: &Actor,
-        input: SendMessage,
-        request: Option<RequestId>,
-        questions: QuestionSet,
-    ) -> Result<MessageView, MessageError> {
-        let send = SendOptions {
-            questions: Some(questions),
-            ..SendOptions::default()
-        };
-        self.send_inner(actor, input, request, None, send).await
-    }
-
-    /// A human, or the main agent with the answers the user gave it, answers every question of the open ask `ask` in one reply: one answer per question in order, each a choice of its question or free text. The reply joins the ask's thread from the one who answers, goes to the asker, holds each question with its answer, and stores the answers, so the ask stops waiting while another ask of the thread still waits; a worker's `AskUserQuestion` gets them as its tool's answer. Another agent is `main_agent_required`; an ask that is not open is `ask_not_open`; answers that do not match the questions one to one are `invalid_request`.
+    /// A human, or the main agent with the answers the user gave it, answers every question of the open ask `ask` in one reply: one answer per question in order, each a choice of its question or free text. The reply joins the ask's thread from the one who answers, goes to the asker, holds each question with its answer, and stores the answers, so the ask stops waiting while another ask of the thread still waits; a worker's `AskUserQuestion` gets them as its tool's answer. The main agent answers only with the user's quoted `words`, which the answers store as relayed by it, else `user_words_required`; another agent is `main_agent_required`; an ask that is not open is `ask_not_open`; answers that do not match the questions one to one are `invalid_request`.
     pub async fn answer(
         &self,
         actor: &Actor,
         ask: MessageId,
         answers: &[String],
+        words: Option<&UserWords>,
     ) -> Result<MessageView, MessageError> {
         let mut conn = self
             .store
@@ -313,7 +313,9 @@ impl MessageService {
             .await
             .map_err(StoreError::from)?;
         let standing = agents::standing_of(&mut *conn, actor).await?;
-        policy::can_answer_ask(actor, standing).map_err(FoldError::from)?;
+        let relay = policy::can_answer_ask(actor, standing, words)
+            .map_err(FoldError::from)?
+            .cloned();
         let row = messages::get(&mut conn, ask)
             .await?
             .ok_or_else(|| message_not_found(ask))?;
@@ -332,6 +334,7 @@ impl MessageService {
         let to = fold_core::messages::reply_addresses(&row.sender, &recipients, &Sender::of(actor));
         let send = SendOptions {
             answers: Some(answers),
+            relay,
             ..SendOptions::default()
         };
         self.send_inner(
@@ -350,7 +353,7 @@ impl MessageService {
         .await
     }
 
-    /// The send of [`MessageService::send_marked`]. With `send.to_drafter` the message goes to the drafter of `request`, read in the send's own transaction, instead of to `input.to`.
+    /// The send of [`MessageService::send_with_marks`]. With `send.to_drafter` the message goes to the drafter of `request`, read in the send's own transaction, instead of to `input.to`.
     pub(super) async fn send_inner(
         &self,
         actor: &Actor,
@@ -429,8 +432,10 @@ impl MessageService {
                     choices: choices.as_ref(),
                     questions: send.questions.as_ref(),
                     asks_human: send.asks_human,
+                    no_reply: send.no_reply,
                     lines: None,
                     answers: send.answers.as_deref().zip(parent.map(|parent| parent.id)),
+                    relay: send.relay.as_ref(),
                     recipients,
                     now,
                 };
@@ -505,8 +510,10 @@ impl MessageService {
                     choices: None,
                     questions: None,
                     asks_human: false,
+                    no_reply: false,
                     lines: None,
                     answers: None,
+                    relay: None,
                     recipients,
                     now,
                 };
@@ -542,10 +549,14 @@ struct Draft<'a> {
     choices: Option<&'a MessageChoices>,
     questions: Option<&'a QuestionSet>,
     asks_human: bool,
+    /// The sender marked the message as needing no reply.
+    no_reply: bool,
     /// The lines of a version of `proposal` the message asks about.
     lines: Option<MessageLines>,
     /// The answers the message gives, one per question, to the open ask it replies to.
     answers: Option<(&'a [String], MessageId)>,
+    /// The user's words for `answers` when the main agent relays them.
+    relay: Option<&'a UserWords>,
     recipients: Vec<Recipient>,
     now: Timestamp,
 }
@@ -559,8 +570,12 @@ pub(super) struct SendOptions {
     pub asks_human: bool,
     /// The message asks these questions as one set.
     pub questions: Option<QuestionSet>,
-    /// The message is a human's reply that answers each question of the open ask it replies to, in order.
+    /// The sender marks the message as needing no reply.
+    pub no_reply: bool,
+    /// The message is a reply that answers each question of the open ask it replies to, in order.
     pub answers: Option<Vec<String>>,
+    /// The user's words for `answers` when the main agent relays them.
+    pub relay: Option<UserWords>,
 }
 
 fn reaches_human(recipients: &[Recipient]) -> bool {
@@ -575,6 +590,30 @@ fn ask_without_human() -> FoldError {
         "only a message to a human asks a human for an answer",
     )
     .with_hint("send the ask to humans or human:<name>, or leave out asks_human")
+}
+
+fn ask_with_no_reply() -> FoldError {
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        "a message that asks for an answer cannot be marked no_reply",
+    )
+    .with_details([("reason", json!("no_reply_ask"))])
+    .with_hint(
+        "call send_message again without no_reply, or without asks_human, choices and questions",
+    )
+}
+
+/// What a sender marks on a message besides its text and links.
+#[derive(Debug, Clone, Default)]
+pub struct SendMarks {
+    /// A multiple-choice question.
+    pub choices: Option<MessageChoices>,
+    /// A question set to the humans.
+    pub questions: Option<QuestionSet>,
+    /// The message asks a human for an answer.
+    pub asks_human: bool,
+    /// The message needs no reply. A message that asks for an answer cannot have it.
+    pub no_reply: bool,
 }
 
 /// Allocates the number, writes the message, its answers and its recipient rows, and appends `message.sent`, whose data names the recipients and never holds the body. A human's message also names in `answered` the agents' asks to the humans that it ends, which the asks of its thread open before it and not after it show.
@@ -613,12 +652,18 @@ async fn write_message(
             request: draft.request,
             body: draft.body.as_str(),
             asks_human: draft.asks_human,
+            no_reply: draft.no_reply,
             now: draft.now,
         },
     )
     .await?;
-    if let Some((answers, ask)) = draft.answers {
-        messages::insert_answers(tx, id, ask, answers).await?;
+    match (draft.answers, draft.relay) {
+        (Some((answers, ask)), Some(words)) => {
+            let by = draft.actor.event_actor();
+            messages::insert_relayed_answers(tx, id, ask, answers, by.as_str(), words).await?;
+        }
+        (Some((answers, ask)), None) => messages::insert_answers(tx, id, ask, answers).await?,
+        (None, _) => {}
     }
     for recipient in &draft.recipients {
         messages::insert_recipient(tx, id, recipient).await?;
@@ -660,6 +705,9 @@ async fn write_message(
     });
     if let Some(request) = draft.request {
         data["request"] = json!(request.to_string());
+    }
+    if draft.no_reply {
+        data["no_reply"] = json!(true);
     }
     if !open_before.is_empty() {
         let open_after: Vec<MessageId> = messages::open_asks(tx.conn(), AskScope::Thread(thread))
@@ -720,6 +768,7 @@ async fn write_message(
             .unwrap_or_default(),
         answers_ask: draft.answers.map(|(_, ask)| ask),
         worker_question: false,
+        ask: None,
     })
 }
 
@@ -730,6 +779,30 @@ pub(crate) async fn send_from_fold_in_tx(
     recipients: Vec<Recipient>,
     links: (impl Into<Option<TaskId>>, Option<ProposalId>),
     body: &MessageBody,
+    now: Timestamp,
+) -> Result<MessageView, MessageError> {
+    write_from_fold(tx, buffer, recipients, links, body, false, now).await
+}
+
+/// [`send_from_fold_in_tx`] for a message marked `no_reply`, which reaches a main agent in its digest of notices that need no action and any other recipient as any message.
+pub(crate) async fn send_no_reply_from_fold_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    recipients: Vec<Recipient>,
+    links: (impl Into<Option<TaskId>>, Option<ProposalId>),
+    body: &MessageBody,
+    now: Timestamp,
+) -> Result<MessageView, MessageError> {
+    write_from_fold(tx, buffer, recipients, links, body, true, now).await
+}
+
+async fn write_from_fold(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    recipients: Vec<Recipient>,
+    links: (impl Into<Option<TaskId>>, Option<ProposalId>),
+    body: &MessageBody,
+    no_reply: bool,
     now: Timestamp,
 ) -> Result<MessageView, MessageError> {
     let draft = Draft {
@@ -744,8 +817,10 @@ pub(crate) async fn send_from_fold_in_tx(
         choices: None,
         questions: None,
         asks_human: false,
+        no_reply,
         lines: None,
         answers: None,
+        relay: None,
         recipients,
         now,
     };
@@ -785,8 +860,10 @@ pub(crate) async fn ask_author_in_tx(
         choices: None,
         questions: None,
         asks_human: false,
+        no_reply: false,
         lines: question.lines,
         answers: None,
+        relay: None,
         recipients,
         now: question.now,
     };
@@ -814,11 +891,7 @@ pub(crate) async fn ask_humans_in_tx(
     let sender = Sender::Worker(question.worker.clone());
     let directory = messages::directory(tx.conn(), question.humans).await?;
     let recipients = resolve(&[Address::Humans], &directory, &sender).map_err(FoldError::from)?;
-    let actor = Actor::Agent(AgentActor {
-        agent: question.worker.agent(),
-        worker: question.worker.clone(),
-        tags: Vec::new(),
-    });
+    let actor = worker_actor(question.worker);
     let draft = Draft {
         actor: &actor,
         sender: &sender,
@@ -831,8 +904,10 @@ pub(crate) async fn ask_humans_in_tx(
         choices: question.choices,
         questions: question.questions,
         asks_human: false,
+        no_reply: false,
         lines: None,
         answers: None,
+        relay: None,
         recipients,
         now: question.now,
     };
@@ -887,7 +962,7 @@ fn other_thread(request: RequestId, parent: MessageId) -> FoldError {
     .with_hint("call get_thread with the request to see its messages, then leave out reply_to to join the request's thread, or leave out request to reply")
 }
 
-fn message_not_found(message: MessageId) -> FoldError {
+pub(crate) fn message_not_found(message: MessageId) -> FoldError {
     FoldError::new(
         codes::MESSAGE_NOT_FOUND,
         format!("{message} does not exist"),

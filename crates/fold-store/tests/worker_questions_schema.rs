@@ -1,7 +1,7 @@
 use fold_core::roles::PermissionBehavior;
 use fold_core::{EventActor, HumanName, MessageId, PermissionQuestionId, Role, Timestamp};
 use fold_store::Store;
-use fold_store::agents::{self, NewQuestion, NewWorkerProcess, QuestionKind};
+use fold_store::agents::{self, AnswerWrite, NewQuestion, NewWorkerProcess, QuestionKind};
 use serde_json::json;
 
 use crate::common::{count, exec, open};
@@ -100,11 +100,8 @@ async fn a_question_takes_one_answer_or_one_closure_and_never_changes() {
             agents::insert_answer(tx, first, PermissionBehavior::Allow, &ana, None, at(4)).await
         })
         .await
-        .unwrap_err();
-    assert_eq!(
-        again.constraint().as_deref(),
-        Some("worker_permission_answers.question_id")
-    );
+        .unwrap();
+    assert_eq!(again, AnswerWrite::AlreadyAnswered);
     let closed = store
         .write(async |tx| agents::close_open_questions(tx, process, at(5)).await)
         .await
@@ -342,4 +339,135 @@ async fn an_ask_question_links_its_messages_and_is_only_allowed() {
             "{error}"
         );
     }
+}
+
+#[tokio::test]
+async fn fold_only_denies_a_tool_question_and_its_deny_is_no_persons_answer() {
+    let (_dir, store, process) = seeded().await;
+    let ana = EventActor::human(&HumanName::parse("ana").unwrap());
+    let fold = EventActor::fold();
+    let main = EventActor::parse("main").unwrap();
+    let first = question(&store, process, QuestionKind::Tool, Some(1)).await;
+    let second = question(&store, process, QuestionKind::Tool, Some(2)).await;
+    let answer = async |id: i64, behavior: PermissionBehavior, by: &EventActor, now: i64| {
+        store
+            .write(async |tx| agents::insert_answer(tx, id, behavior, by, None, at(now)).await)
+            .await
+    };
+    let allowed = answer(first, PermissionBehavior::Allow, &fold, 3)
+        .await
+        .unwrap_err();
+    assert!(
+        allowed
+            .to_string()
+            .contains("worker_permission_answers_tool_by_human"),
+        "fold never allows: {allowed}"
+    );
+    let by_agent = answer(first, PermissionBehavior::Deny, &main, 3)
+        .await
+        .unwrap_err();
+    assert!(
+        by_agent
+            .to_string()
+            .contains("worker_permission_answers_tool_by_human"),
+        "an agent never answers a tool question: {by_agent}"
+    );
+    let overdue = agents::overdue_tool_questions(store.read(), at(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        overdue.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [first, second]
+    );
+    assert!(
+        agents::overdue_tool_questions(store.read(), at(1))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a question asked after the cutoff is not overdue"
+    );
+
+    // fold's deny first, then the person's late answer.
+    assert_eq!(
+        answer(first, PermissionBehavior::Deny, &fold, 4)
+            .await
+            .unwrap(),
+        AnswerWrite::Stored
+    );
+    assert_eq!(
+        answer(first, PermissionBehavior::Allow, &ana, 5)
+            .await
+            .unwrap(),
+        AnswerWrite::AlreadyAnswered
+    );
+    // The person's answer first, then fold's deny.
+    assert_eq!(
+        answer(second, PermissionBehavior::Allow, &ana, 6)
+            .await
+            .unwrap(),
+        AnswerWrite::Stored
+    );
+    assert_eq!(
+        answer(second, PermissionBehavior::Deny, &fold, 7)
+            .await
+            .unwrap(),
+        AnswerWrite::AlreadyAnswered
+    );
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM worker_permission_answers").await,
+        2
+    );
+    let rows = agents::questions_of_worker(store.read(), process)
+        .await
+        .unwrap();
+    let first_answer = rows[0].answer.as_ref().unwrap();
+    assert_eq!(
+        (first_answer.behavior, first_answer.answered_by.as_str()),
+        (PermissionBehavior::Deny, "fold")
+    );
+    let second_answer = rows[1].answer.as_ref().unwrap();
+    assert_eq!(
+        (second_answer.behavior, second_answer.answered_by.as_str()),
+        (PermissionBehavior::Allow, "human:ana")
+    );
+    assert!(
+        agents::overdue_tool_questions(store.read(), at(9))
+            .await
+            .unwrap()
+            .is_empty(),
+        "an answered question is not overdue"
+    );
+    let last = agents::last_answers_by_agent(store.read()).await.unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].1, at(6), "fold's later deny is no person's answer");
+
+    let closed = question(&store, process, QuestionKind::Tool, Some(3)).await;
+    store
+        .write(async |tx| agents::close_open_questions(tx, process, at(8)).await)
+        .await
+        .unwrap();
+    assert!(
+        agents::overdue_tool_questions(store.read(), at(9))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a closed question is not overdue: {closed}"
+    );
+    // The main agent's answer to an ask for the user still counts.
+    let ask = question(&store, process, QuestionKind::Ask, None).await;
+    assert!(
+        agents::overdue_tool_questions(store.read(), at(12))
+            .await
+            .unwrap()
+            .is_empty(),
+        "an open ask question is never overdue"
+    );
+    assert_eq!(
+        answer(ask, PermissionBehavior::Allow, &main, 11)
+            .await
+            .unwrap(),
+        AnswerWrite::Stored
+    );
+    let last = agents::last_answers_by_agent(store.read()).await.unwrap();
+    assert_eq!(last[0].1, at(11));
 }

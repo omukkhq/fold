@@ -8,6 +8,7 @@ use fold_store::agents;
 use fold_store::tasks::reports::{self, Resolution};
 use serde_json::json;
 
+use super::own_work::OwnWork;
 use super::resume::SessionStart;
 use super::{Input, Supervisor, lock};
 use crate::services::agents::AgentError;
@@ -69,49 +70,11 @@ impl Supervisor {
         }
     }
 
-    /// The send-backs recorded since each working, idle or starting task worker's process started, as the turn text that tells the task worker of them, by task worker: what a paused task worker missed.
-    pub(super) async fn send_backs_owed_to_paused(&self) -> BTreeMap<AgentName, String> {
-        let owed = match reports::owed_send_backs(
-            self.inner.store.read(),
-            &[
-                WorkerState::Working,
-                WorkerState::Idle,
-                WorkerState::Starting,
-            ],
-        )
-        .await
-        {
-            Ok(owed) => owed,
-            Err(error) => {
-                tracing::warn!(
-                    code = error.log_code(),
-                    "could not read the send-backs owed to paused task workers"
-                );
-                return BTreeMap::new();
-            }
-        };
-        let mut by_agent: BTreeMap<AgentName, Vec<SentBack>> = BTreeMap::new();
-        for owed in owed {
-            let latest = reports::latest_for_task(self.inner.store.read(), owed.task).await;
-            if let Ok(Some(report)) = latest {
-                by_agent.entry(owed.agent).or_default().push(SentBack {
-                    task: owed.task,
-                    by: report.resolved_by.unwrap_or_default(),
-                    note: report.send_back_note.unwrap_or_default(),
-                });
-            }
-        }
-        by_agent
-            .into_iter()
-            .map(|(agent, found)| (agent, sections(&found)))
-            .collect()
-    }
-
-    /// The send-backs that a task worker, caught by a pause before its process read its first turn, still owes on its bound tasks, as turn text: a task whose newest report is a send-back of the task worker's report, which only a new report clears.
+    /// The send-backs that a task worker, caught by a pause before its process read its first turn, still owes on its bound tasks, as turn text with its tasks: a task whose newest report is a send-back of the task worker's report, which only a new report clears.
     pub(super) async fn send_backs_of_unstarted(
         &self,
         row: &fold_store::agents::WorkerProcessRow,
-    ) -> Result<Option<String>, AgentError> {
+    ) -> Result<Option<(String, Vec<TaskId>)>, AgentError> {
         if row.role != Role::TaskWorker {
             return Ok(None);
         }
@@ -129,7 +92,12 @@ impl Supervisor {
                 });
             }
         }
-        Ok((!found.is_empty()).then(|| sections(&found)))
+        Ok((!found.is_empty()).then(|| {
+            (
+                sections(&found),
+                found.iter().map(|sent| sent.task).collect(),
+            )
+        }))
     }
 
     async fn resume_reporter(&self, agent: &AgentName, tasks: &[TaskId]) -> Result<(), AgentError> {
@@ -156,34 +124,27 @@ impl Supervisor {
         {
             return Ok(());
         }
-        let mut found = Vec::with_capacity(tasks.len());
-        for task in tasks {
-            let latest = reports::latest_for_task(self.inner.store.read(), *task).await?;
-            if let Some(report) = latest
-                && report.resolution == Some(Resolution::SentBack)
-                && report.worker.agent() == *agent
-            {
-                found.push(SentBack {
-                    task: *task,
-                    by: report.resolved_by.unwrap_or_default(),
-                    note: report.send_back_note.unwrap_or_default(),
-                });
-            }
-        }
+        let found = self.sent_back(agent, tasks).await?;
         if found.is_empty() {
             return Ok(());
         }
         let bound: Vec<TaskId> = found.iter().map(|sent| sent.task).collect();
         let turn = resume_turn(&found);
-        let watch = match self.resume(agent, turn.clone(), &bound).await {
+        let told = OwnWork {
+            send_backs: bound.clone(),
+            ..OwnWork::default()
+        };
+        let watch = match self.resume(agent, turn.clone(), &bound, &told).await {
             Ok(watch) => watch,
             // The send-back stays owed, and the resume of the pause or the next free place serves it.
             Err(error) if is_paused_refusal(&error) || is_limit_refusal(&error) => {
                 return Ok(());
             }
-            // A start outside this path, such as `resume_worker`, came first; the task worker takes this turn as its next one.
+            // A start outside this path, such as `resume_worker`, came first; the task worker takes this turn as its next one, unless it answers beyond the limits.
             Err(AgentError::Fold(error)) if error.code() == codes::WORKER_EXISTS => {
-                if let Some(run) = lock(&self.inner.running).get(agent) {
+                if self.tells_owed_work(agent)
+                    && let Some(run) = lock(&self.inner.running).get(agent)
+                {
                     let _ = run.input.send(Input::Turn(turn));
                 }
                 return Ok(());
@@ -203,6 +164,39 @@ impl Supervisor {
             self.record_sent_back(agent, &found).await?;
         }
         Ok(())
+    }
+
+    /// The tasks of `tasks` whose newest report is a send-back of a report of `agent`, with who sent each back and the note.
+    async fn sent_back(
+        &self,
+        agent: &AgentName,
+        tasks: &[TaskId],
+    ) -> Result<Vec<SentBack>, AgentError> {
+        let mut found = Vec::with_capacity(tasks.len());
+        for task in tasks {
+            let latest = reports::latest_for_task(self.inner.store.read(), *task).await?;
+            if let Some(report) = latest
+                && report.resolution == Some(Resolution::SentBack)
+                && report.worker.agent() == *agent
+            {
+                found.push(SentBack {
+                    task: *task,
+                    by: report.resolved_by.unwrap_or_default(),
+                    note: report.send_back_note.unwrap_or_default(),
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    /// The turn of a resumed task worker that tells the send-backs of `tasks` (see [`Supervisor::sent_back`]), or `None` when none is still sent back.
+    pub(super) async fn sent_back_turn(
+        &self,
+        agent: &AgentName,
+        tasks: &[TaskId],
+    ) -> Result<Option<String>, AgentError> {
+        let found = self.sent_back(agent, tasks).await?;
+        Ok((!found.is_empty()).then(|| resume_turn(&found)))
     }
 
     /// `worker.resumed` for each sent-back task, once the resumed session runs.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  parseCheckRunParam,
   parseProposalParam,
   parseRequestParam,
   parseSlug,
@@ -44,6 +45,18 @@ describe("parseRequestParam", () => {
   it.each(["RQ-0", "rq-4", "RQ-4x", "R-4", "P-4"])("rejects %j", (raw) => {
     expect(parseRequestParam(raw)).toBeNull();
   });
+});
+
+describe("parseCheckRunParam", () => {
+  it("reads a check run id", () => {
+    expect(parseCheckRunParam("cr-4")).toBe(4);
+  });
+  it.each(["cr-0", "CR-4", "cr-4x", "c-4", "rc-4", "T-4"])(
+    "rejects %j",
+    (raw) => {
+      expect(parseCheckRunParam(raw)).toBeNull();
+    },
+  );
 });
 
 describe("parseSlug", () => {

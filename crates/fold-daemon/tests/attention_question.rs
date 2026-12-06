@@ -1,3 +1,5 @@
+use fold_core::policy::UserWords;
+use fold_daemon::services::messages::SendMarks;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -148,7 +150,7 @@ impl Fixture {
         asks_human: bool,
     ) -> Result<MessageId, MessageError> {
         self.messages
-            .send_marked(
+            .send_with_marks(
                 &agent(from),
                 SendMessage {
                     to: Address::parse_all(to).unwrap(),
@@ -158,8 +160,10 @@ impl Fixture {
                     reply_to,
                 },
                 None,
-                None,
-                asks_human,
+                SendMarks {
+                    asks_human,
+                    ..SendMarks::default()
+                },
             )
             .await
             .map(|sent| sent.id)
@@ -167,7 +171,7 @@ impl Fixture {
 
     /// The tasks of the `question` items of Needs you.
     async fn needs_you_questions(&self) -> BTreeSet<TaskId> {
-        needs_you(&self.handle.store)
+        needs_you(&self.handle.store, self.project.now())
             .await
             .unwrap()
             .into_iter()
@@ -257,7 +261,10 @@ impl Fixture {
     }
 
     async fn mark_answered(&self, by: &str, message: u32) -> Result<MessageId, MessageError> {
-        self.messages.mark_answered(&agent(by), m(message)).await
+        let words = UserWords::parse("the user answered it").unwrap();
+        self.messages
+            .mark_answered(&agent(by), m(message), Some(&words))
+            .await
     }
 
     async fn questions(&self) -> BTreeSet<TaskId> {
@@ -557,7 +564,7 @@ async fn the_messages_count_means_the_asks_that_wait_for_the_signed_in_human() {
     fixture.ask("backend", &["humans"], 2, None).await;
     assert_eq!(fixture.agreed().await, BTreeSet::from([t(1), t(2)]));
     assert_eq!(fixture.messages_count().await, (vec!["m-2".to_owned()], 1));
-    let ana_ask = needs_you(&fixture.handle.store)
+    let ana_ask = needs_you(&fixture.handle.store, fixture.handle.clock.now())
         .await
         .unwrap()
         .into_iter()

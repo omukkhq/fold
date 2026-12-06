@@ -2,7 +2,7 @@
 
 use crate::common::gated;
 use crate::common::intents::Covering as _;
-use crate::common::roles::{give_main_tag, give_review_claim, give_role};
+use crate::common::roles::{give_batch, give_main_tag, give_review_claim, give_role};
 use crate::reviews_support;
 use fold_core::roles::Role;
 
@@ -454,6 +454,122 @@ async fn push_goes_to_the_review_lead_on_proposal_opened() {
         backend.next().await,
         "fold: message m-1 arrived. [m-1 from frontend] \"sentinel\""
     );
+}
+
+const RELEASED: &str = "fold: P-1 for T-1 has no reviewer: its review claim was released with no verdict. Call start_worker.";
+
+/// An open `P-1` whose review claim `backend` holds, with the review lead's inbox past the notice of the opening.
+async fn reviewed_by_backend(n: &Notified) -> Inbox {
+    let mut review = n.inbox("review");
+    n.fx.proposal().await;
+    assert_eq!(
+        review.next().await,
+        "fold: P-1 opened for T-1. Call start_worker."
+    );
+    n.give_claim("backend").await;
+    review
+}
+
+/// Sends a sentinel message from `backend` to the review lead and checks that it is the next notice the lead gets, so no notice came before it.
+async fn only_the_sentinel_follows(n: &Notified, review: &mut Inbox) {
+    n.send(&agent("backend"), &["review"]).await;
+    let next = review.next().await;
+    assert!(
+        next.starts_with("fold: message m-") && next.ends_with(" from backend] \"sentinel\""),
+        "{next}"
+    );
+}
+
+#[tokio::test]
+async fn a_review_claim_released_with_no_verdict_pushes_the_review_lead() {
+    let n = Notified::new().await;
+    let mut review = reviewed_by_backend(&n).await;
+    let mut author = n.inbox("frontend");
+    let backend = n.actor(&n.fx.backend).await;
+
+    n.fx.reviews
+        .release_review(&backend, p(1), None)
+        .await
+        .unwrap();
+
+    assert_eq!(review.next().await, RELEASED);
+    // The author's agent hears nothing of it, so the sentinel is its first notice.
+    n.send(&agent("backend"), &["frontend"]).await;
+    assert_eq!(
+        author.next().await,
+        "fold: message m-1 arrived. [m-1 from backend] \"sentinel\""
+    );
+}
+
+#[tokio::test]
+async fn a_proposal_its_reviewer_takes_out_of_its_batch_with_no_verdict_pushes_the_review_lead() {
+    let n = Notified::new().await;
+    let mut review = n.inbox("review");
+    n.fx.proposal().await;
+    assert_eq!(
+        review.next().await,
+        "fold: P-1 opened for T-1. Call start_worker."
+    );
+    let batch = give_batch(n.fx.project.store(), "backend", &[p(1)], n.fx.project.now()).await;
+    let backend = n.actor(&n.fx.backend).await;
+
+    n.fx.reviews
+        .remove_from_batch(&backend, batch, p(1))
+        .await
+        .unwrap();
+
+    assert_eq!(review.next().await, RELEASED);
+}
+
+#[tokio::test]
+async fn a_review_claim_released_after_a_verdict_pushes_nothing() {
+    let n = Notified::new().await;
+    let mut review = reviewed_by_backend(&n).await;
+    n.approve(&human()).await;
+    let backend = n.actor(&n.fx.backend).await;
+
+    n.fx.reviews
+        .release_review(&backend, p(1), None)
+        .await
+        .unwrap();
+
+    only_the_sentinel_follows(&n, &mut review).await;
+}
+
+#[tokio::test]
+async fn a_review_claim_the_main_agent_releases_pushes_nothing() {
+    let n = Notified::new().await;
+    let mut review = reviewed_by_backend(&n).await;
+    give_main_tag(n.fx.project.store(), "backend").await;
+    let backend = n.actor(&n.fx.backend).await;
+
+    n.fx.reviews
+        .release_review(&backend, p(1), None)
+        .await
+        .unwrap();
+
+    only_the_sentinel_follows(&n, &mut review).await;
+}
+
+#[tokio::test]
+async fn a_review_claim_released_by_the_close_of_its_proposal_pushes_nothing() {
+    let n = Notified::new().await;
+    let mut review = reviewed_by_backend(&n).await;
+    let author = n.actor(&n.fx.frontend).await;
+
+    n.fx.reviews
+        .close_proposal(&author, p(1), "not needed")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        n.fx.count(
+            "SELECT COUNT(*) FROM events WHERE type = 'claim.released' AND json_extract(data, '$.kind') = 'review'"
+        )
+        .await,
+        1
+    );
+    only_the_sentinel_follows(&n, &mut review).await;
 }
 
 #[tokio::test]

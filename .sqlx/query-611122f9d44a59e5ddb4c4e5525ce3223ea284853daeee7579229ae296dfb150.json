@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT v.version AS \"version!: i64\", v.conflict_only AS \"conflict_only!: bool\"\n           FROM proposal_versions v\n           JOIN proposals p ON p.id = v.proposal_id\n           WHERE p.number = ?1\n           ORDER BY v.version",
+  "describe": {
+    "columns": [
+      {
+        "name": "version!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposal_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "conflict_only!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposal_versions",
+            "name": "conflict_only"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "611122f9d44a59e5ddb4c4e5525ce3223ea284853daeee7579229ae296dfb150"
+}

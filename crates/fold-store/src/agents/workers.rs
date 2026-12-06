@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use fold_core::accounts::AccountName;
 use fold_core::roles::AreaProfile;
 use fold_core::turn_waits::{LimitKind, TurnWait, WaitGroup, WaitReason};
-use fold_core::{AgentName, AreaName, LabelName, ProposalId, Role, TaskId, Timestamp, WorkerState};
+use fold_core::{
+    AgentName, AreaName, LabelName, MessageId, ProposalId, Role, TaskId, Timestamp, WorkerState,
+};
 use sqlx::{SqliteConnection, SqliteExecutor};
 
 use super::optional_time;
@@ -99,6 +101,10 @@ pub struct WorkerPark {
     /// What the worker waits for, in the parking agent's words.
     pub wait_for: String,
     pub at: Timestamp,
+    /// The tasks whose Done the park waits for, in number order; a deleted task leaves the list.
+    pub tasks: Vec<TaskId>,
+    /// The ask whose answer the park waits for.
+    pub ask: Option<MessageId>,
 }
 
 pub struct NewWorkerProcess<'a> {
@@ -532,6 +538,8 @@ impl RawProcess {
                     by: AgentName::parse(&by).map_err(|_| StoreError::Corrupt("agents.name"))?,
                     wait_for,
                     at: time(at, "worker_processes.parked_at")?,
+                    tasks: Vec::new(),
+                    ask: None,
                 }),
                 _ => None,
             },
@@ -601,11 +609,39 @@ async fn with_bindings(
             ProposalId::try_from_db(row.number).ok_or(StoreError::Corrupt("proposals.number"))?;
         proposals.entry(row.worker).or_default().push(proposal);
     }
+    let mut waits: HashMap<i64, (Vec<TaskId>, Option<MessageId>)> = HashMap::new();
+    for row in sqlx::query!(
+        r#"SELECT x.worker_process_id AS "worker!: i64", t.number AS "task?: i64", m.number AS "message?: i64"
+           FROM worker_park_waits x
+           LEFT JOIN tasks t ON t.id = x.task_id
+           LEFT JOIN messages m ON m.id = x.message_id
+           WHERE x.worker_process_id IN (SELECT value FROM json_each(?1))
+           ORDER BY x.worker_process_id, t.number"#,
+        ids
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        let entry = waits.entry(row.worker).or_default();
+        if let Some(number) = row.task {
+            entry.0.push(TaskId::try_from_db(number).ok_or(StoreError::Corrupt("tasks.number"))?);
+        }
+        if let Some(number) = row.message {
+            entry.1 =
+                Some(MessageId::try_from_db(number).ok_or(StoreError::Corrupt("messages.number"))?);
+        }
+    }
     raw.into_iter()
         .map(|raw| {
             let mut row = raw.into_row()?;
             row.tasks = tasks.remove(&row.id).unwrap_or_default();
             row.proposals = proposals.remove(&row.id).unwrap_or_default();
+            if let Some(park) = &mut row.park
+                && let Some((tasks, ask)) = waits.remove(&row.id)
+            {
+                park.tasks = tasks;
+                park.ask = ask;
+            }
             Ok(row)
         })
         .collect()
@@ -751,6 +787,17 @@ pub async fn process_starts(
         .collect()
 }
 
+/// The latest `started_at` of any worker process, ended ones included, or `None` before the first start.
+pub async fn newest_process_start(
+    executor: impl SqliteExecutor<'_>,
+) -> Result<Option<Timestamp>, StoreError> {
+    let newest =
+        sqlx::query_scalar!(r#"SELECT MAX(started_at) AS "newest: i64" FROM worker_processes"#)
+            .fetch_one(executor)
+            .await?;
+    optional_time(newest, "worker_processes.started_at")
+}
+
 /// The agent of the project's review lead, the first one started, or `None` before any.
 pub async fn review_lead(
     executor: impl SqliteExecutor<'_>,
@@ -804,7 +851,8 @@ pub async fn set_worker_state(
              failed_reason = CASE WHEN ?2 = 'failed' THEN failed_reason ELSE NULL END,
              parked_by = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_by ELSE NULL END,
              parked_for = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_for ELSE NULL END,
-             parked_at = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_at ELSE NULL END
+             parked_at = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_at ELSE NULL END,
+             parked_on_waits = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_on_waits ELSE 0 END
          WHERE id = ?1",
         id,
         state,
@@ -864,25 +912,169 @@ pub async fn hold_worker(tx: &mut WriteTx, id: i64, now: Timestamp) -> Result<()
     Ok(())
 }
 
-/// Records that the agent `by_agent_id` parked the stopping or ended row `id` at `now` to wait for its go, for `wait_for`. A later park replaces an earlier one.
+/// Records that the agent `by_agent_id` parked the stopping or ended row `id` at `now` to wait for its go, for `wait_for`, and for the Done of `tasks` and the answer of `ask` when it names them. A later park replaces an earlier one with its waits. It runs inside the caller's write transaction; an unknown task or message is refused as `StoreError::Invalid`.
 pub async fn park_worker(
     tx: &mut WriteTx,
     id: i64,
     by_agent_id: i64,
     wait_for: &str,
+    tasks: &[TaskId],
+    ask: Option<MessageId>,
     now: Timestamp,
 ) -> Result<(), StoreError> {
     let now = now.as_millis();
+    let on_waits = !tasks.is_empty() || ask.is_some();
     sqlx::query!(
-        "UPDATE worker_processes SET parked_by = ?2, parked_for = ?3, parked_at = ?4 WHERE id = ?1",
+        "UPDATE worker_processes SET parked_by = ?2, parked_for = ?3, parked_at = ?4, parked_on_waits = ?5 WHERE id = ?1",
         id,
         by_agent_id,
         wait_for,
-        now
+        now,
+        on_waits
+    )
+    .execute(tx.conn())
+    .await?;
+    sqlx::query!(
+        "DELETE FROM worker_park_waits WHERE worker_process_id = ?",
+        id
+    )
+    .execute(tx.conn())
+    .await?;
+    for task in tasks {
+        let number = task.to_db();
+        let inserted = sqlx::query!(
+            "INSERT INTO worker_park_waits (worker_process_id, task_id)
+             SELECT ?1, id FROM tasks WHERE number = ?2",
+            id,
+            number
+        )
+        .execute(tx.conn())
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(StoreError::Invalid("a park waits for an unknown task"));
+        }
+    }
+    if let Some(ask) = ask {
+        let number = ask.to_db();
+        let inserted = sqlx::query!(
+            "INSERT INTO worker_park_waits (worker_process_id, message_id)
+             SELECT ?1, id FROM messages WHERE number = ?2",
+            id,
+            number
+        )
+        .execute(tx.conn())
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(StoreError::Invalid("a park waits for an unknown message"));
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the waits of the parked row `id` inside the caller's write transaction, once fold told the parker that they are met; the park itself stays until the parker's go.
+pub async fn clear_park_waits(tx: &mut WriteTx, id: i64) -> Result<(), StoreError> {
+    sqlx::query!(
+        "DELETE FROM worker_park_waits WHERE worker_process_id = ?",
+        id
+    )
+    .execute(tx.conn())
+    .await?;
+    sqlx::query!(
+        "UPDATE worker_processes SET parked_on_waits = 0 WHERE id = ?",
+        id
     )
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// Ends the park of row `id` with its waits inside the caller's write transaction, for a plain stop of a parked worker; the row keeps its state. Returns whether the row was parked.
+pub async fn end_park(tx: &mut WriteTx, id: i64) -> Result<bool, StoreError> {
+    clear_park_waits(tx, id).await?;
+    let ended = sqlx::query!(
+        "UPDATE worker_processes SET parked_by = NULL, parked_for = NULL, parked_at = NULL
+         WHERE id = ? AND parked_at IS NOT NULL",
+        id
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(ended.rows_affected() == 1)
+}
+
+/// A parked row whose waits are all met (see [`met_park_waits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetPark {
+    /// The `worker_processes` row id.
+    pub id: i64,
+    /// The parked worker's agent.
+    pub agent: AgentName,
+    /// The agent whose go the worker waits for.
+    pub by: AgentName,
+    /// The waited tasks that are Done, in number order.
+    pub done: Vec<TaskId>,
+    /// The waited tasks that are archived without being Done, in number order.
+    pub archived: Vec<TaskId>,
+    /// The waited ask, which is no longer open.
+    pub ask: Option<MessageId>,
+}
+
+/// The parked rows that named waits and whose every wait is met, in row order. A task wait is met when the task is Done or archived, and a deleted task's wait has gone with it, so a park whose last wait went that way is met with empty lists. An ask wait is met while the message is not in the `open_human_questions` view: answered or closed, and not reopened since. A row that a start or a resume left is not parked, so its waits are never met.
+pub async fn met_park_waits(conn: &mut SqliteConnection) -> Result<Vec<MetPark>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT p.id AS "id!: i64", g.name AS "agent!: String", pa.name AS "by!: String"
+           FROM worker_processes p
+           JOIN agents g ON g.id = p.agent_id
+           JOIN agents pa ON pa.id = p.parked_by
+           WHERE p.parked_at IS NOT NULL AND p.parked_on_waits = 1
+             AND NOT EXISTS (
+                 SELECT 1 FROM worker_park_waits x
+                 LEFT JOIN tasks t ON t.id = x.task_id
+                 WHERE x.worker_process_id = p.id
+                   AND ((x.task_id IS NOT NULL AND t.status <> 'done' AND t.archived_at IS NULL)
+                        OR EXISTS (SELECT 1 FROM open_human_questions q WHERE q.id = x.message_id)))
+           ORDER BY p.id"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut met = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut park = MetPark {
+            id: row.id,
+            agent: AgentName::parse(&row.agent).map_err(|_| StoreError::Corrupt("agents.name"))?,
+            by: AgentName::parse(&row.by).map_err(|_| StoreError::Corrupt("agents.name"))?,
+            done: Vec::new(),
+            archived: Vec::new(),
+            ask: None,
+        };
+        for wait in sqlx::query!(
+            r#"SELECT t.number AS "task?: i64", t.status = 'done' AS "done?: bool", m.number AS "message?: i64"
+               FROM worker_park_waits x
+               LEFT JOIN tasks t ON t.id = x.task_id
+               LEFT JOIN messages m ON m.id = x.message_id
+               WHERE x.worker_process_id = ?1
+               ORDER BY t.number"#,
+            row.id
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        {
+            if let Some(number) = wait.task {
+                let task = TaskId::try_from_db(number).ok_or(StoreError::Corrupt("tasks.number"))?;
+                if wait.done == Some(true) {
+                    park.done.push(task);
+                } else {
+                    park.archived.push(task);
+                }
+            }
+            if let Some(number) = wait.message {
+                park.ask = Some(
+                    MessageId::try_from_db(number).ok_or(StoreError::Corrupt("messages.number"))?,
+                );
+            }
+        }
+        met.push(park);
+    }
+    Ok(met)
 }
 
 /// The workers, by `workers.id`, whose agent's row is parked, each with whether the agent that parked it runs: its process runs, or it has an open session. Their claims hold their lease while it runs.
@@ -1265,7 +1457,8 @@ pub async fn restart_worker_process(
     sqlx::query!(
         "UPDATE worker_processes
          SET state = 'starting', started_at = ?2, stopped_at = NULL, idle_since = NULL, pid = NULL, exit_code = NULL,
-             failed_reason = NULL, held_at = NULL, parked_by = NULL, parked_for = NULL, parked_at = NULL
+             failed_reason = NULL, held_at = NULL, parked_by = NULL, parked_for = NULL, parked_at = NULL,
+             parked_on_waits = 0
          WHERE id = ?1",
         id,
         now
@@ -1350,7 +1543,7 @@ pub async fn reviewers_of_proposal(
         .collect()
 }
 
-/// How many bound tasks of each worker in `worker_process_ids` still wait for its work; every id has an entry. A task is finished when it is Done, when it is archived, when it has an integrated proposal (a proposal can integrate before fold looks), when it is a task without a proposal whose report waits for a lead check, or when it has an open proposal that is not conflicted, whose integration checks did not fail and whose latest verdict on its newest version is not `request_changes`, read with the rule `reviews::get_proposal` uses. A requested change, a conflict or failed integration checks therefore keep the task worker bound until it sends the next version.
+/// How many bound tasks of each worker in `worker_process_ids` still wait for its work; every id has an entry. A Backlog task waits for its prerequisites, not for the worker, so it is left out, read from the stored status cache: a worker whose other bound task waits for the one it proposed gives up its place. A task is finished when it is Done, when it is archived, when it has an integrated proposal (a proposal can integrate before fold looks), when it is a task without a proposal whose report waits for a lead check, or when it has an open proposal that is not conflicted, whose integration checks did not fail and whose latest verdict on its newest version is not `request_changes`, read with the rule `reviews::get_proposal` uses. A requested change, a conflict or failed integration checks therefore keep the task worker bound until it sends the next version.
 pub async fn tasks_awaiting_proposal(
     executor: impl SqliteExecutor<'_>,
     worker_process_ids: &[i64],
@@ -1359,7 +1552,7 @@ pub async fn tasks_awaiting_proposal(
     let rows = sqlx::query!(
         r#"SELECT b.worker_process_id AS "worker!: i64", COUNT(*) AS "count!: i64"
            FROM worker_tasks b JOIN tasks t ON t.id = b.task_id
-           WHERE b.worker_process_id IN (SELECT value FROM json_each(?1)) AND t.status <> 'done' AND t.archived_at IS NULL
+           WHERE b.worker_process_id IN (SELECT value FROM json_each(?1)) AND t.status NOT IN ('done', 'backlog') AND t.archived_at IS NULL
              AND NOT EXISTS (SELECT 1 FROM proposals p WHERE p.task_id = b.task_id AND p.state = 'integrated')
              AND NOT EXISTS (SELECT 1 FROM task_reports r WHERE r.task_id = b.task_id AND r.resolution IS NULL)
              AND NOT EXISTS (
@@ -1483,7 +1676,7 @@ pub async fn pending_resumes(
         .collect()
 }
 
-/// The newest version of an open proposal that waits on a reviewer that has ended: the reviewer is bound to the proposal and its agent still holds the unreleased review claim, the version has no verdict, and the version came, or a human sent it for review again, after the reviewer last started.
+/// The newest version of an open proposal that waits on a reviewer: the reviewer is bound to the proposal and its agent still holds the unreleased review claim, the version has no verdict, and the version came, or a human sent it for review again, after the reviewer last started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwedReview {
     pub agent: AgentName,
@@ -1491,11 +1684,19 @@ pub struct OwedReview {
     pub version: u32,
 }
 
-/// The reviews owed to stopped or failed reviewers, by reviewer and proposal. Each start moves the row's `started_at`, so a version that a resumed reviewer did not review before it stopped again is not owed a second time; a resume that the worker limits or a pause refused leaves the row as it was, so the review stays owed until a start succeeds. With `proposal`, only that proposal, whose new version an event just announced, whatever the times: the event itself says the version came after the reviewer's verdict.
-pub async fn reviews_owed_to_ended_reviewers(
+/// The reviews owed to the reviewers whose row is in one of `states`, by reviewer and proposal; the caller chooses the states, such as stopped and failed for the reviewers a resume serves, or the row's own state for a start that reads it inside its transaction. Each start moves the row's `started_at`, so a version that a resumed reviewer did not review before it stopped again is not owed a second time; a resume that the worker limits or a pause refused leaves the row as it was, so the review stays owed until a start succeeds. With `proposal`, only that proposal, whose new version an event just announced, whatever the times: the event itself says the version came after the reviewer's verdict.
+pub async fn reviews_owed_to_reviewers(
     executor: impl SqliteExecutor<'_>,
+    states: &[WorkerState],
     proposal: Option<ProposalId>,
 ) -> Result<Vec<OwedReview>, StoreError> {
+    let states = serde_json::Value::from(
+        states
+            .iter()
+            .map(|state| state.as_str())
+            .collect::<Vec<_>>(),
+    )
+    .to_string();
     let number = proposal.map(ProposalId::to_db);
     let rows = sqlx::query!(
         r#"SELECT g.name AS "agent!: String", p.number AS "proposal!: i64", v.version AS "version!: i64"
@@ -1506,7 +1707,7 @@ pub async fn reviews_owed_to_ended_reviewers(
            JOIN proposal_versions v ON v.proposal_id = p.id
            JOIN claims c ON c.proposal_id = p.id AND c.kind = 'review' AND c.released_at IS NULL
            JOIN workers k ON k.id = c.worker_id AND k.agent_id = w.agent_id
-           WHERE w.role = 'reviewer' AND w.state IN ('stopped', 'failed')
+           WHERE w.role = 'reviewer' AND w.state IN (SELECT value FROM json_each(?2))
              AND v.version = (SELECT MAX(x.version) FROM proposal_versions x WHERE x.proposal_id = p.id)
              AND (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) IS NULL
              AND CASE WHEN ?1 IS NULL
@@ -1515,7 +1716,8 @@ pub async fn reviews_owed_to_ended_reviewers(
                                       WHERE q.version_id = v.id AND q.created_at > w.started_at)
                       ELSE p.number = ?1 END
            ORDER BY w.id, p.number"#,
-        number
+        number,
+        states
     )
     .fetch_all(executor)
     .await?;
@@ -1539,7 +1741,7 @@ pub struct OwedStart {
     pub resume: fold_core::roles::OwedResume,
 }
 
-/// Every resume that fold owes a stopped or failed task worker or reviewer, one per worker, oldest first: the requested changes, conflicts and failed integration checks of [`pending_resumes`], the send-backs of `reports::owed_send_backs`, the failed proposal checks of `checks::owed_gate_runs`, the reviews of [`reviews_owed_to_ended_reviewers`] and the conflicts, or lane failures of integration checks, of an open proposal whose newest version the reviewer approved and whose review claim it holds, while the latest verdict does not request changes and the reviewer's session is not gone, each dated by the time its work came after the worker last started. A worker owed several is dated by its oldest. Each comes with the running workers of its role in its area, so the limits can say whether it can take a place.
+/// Every resume that fold owes a stopped or failed task worker or reviewer, one per worker, oldest first: the requested changes, conflicts and failed integration checks of [`pending_resumes`], the send-backs of `reports::owed_send_backs`, the failed proposal checks of `checks::owed_gate_runs`, the reviews of [`reviews_owed_to_reviewers`] for stopped and failed reviewers and the conflicts, or lane failures of integration checks, of an open proposal whose newest version the reviewer approved and whose review claim it holds, while the latest verdict does not request changes and the reviewer's session is not gone, each dated by the time its work came after the worker last started. A worker owed several is dated by its oldest. Each comes with the running workers of its role in its area, so the limits can say whether it can take a place.
 pub async fn owed_starts(executor: impl SqliteExecutor<'_>) -> Result<Vec<OwedStart>, StoreError> {
     let rows = sqlx::query!(
         r#"WITH latest AS (

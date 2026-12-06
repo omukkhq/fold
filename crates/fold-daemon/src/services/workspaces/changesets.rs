@@ -7,7 +7,7 @@ use fold_core::tree::ChangeCounts;
 use fold_core::{
     Actor, ChangesetId, CheckpointId, FoldError, NewEvent, Timestamp, WorkspaceId, codes,
 };
-use fold_store::workspaces::{self, CheckpointReason, WorkspaceRow};
+use fold_store::workspaces::{self, CheckpointReason, WorkspaceKind, WorkspaceRow};
 use fold_vcs::scan::{changes, count_changes};
 use serde_json::json;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard};
@@ -39,10 +39,12 @@ pub struct RecordedChanges {
     pub changeset: ChangesetId,
     pub checkpoint: CheckpointId,
     pub files: u32,
+    /// On the main workspace, the changeset recorded before this one, which waited as the direct change to submit until this one took its place: an integration archives the main workspace, so every changeset of a live one waits. `None` for its first changeset and for every task workspace.
+    pub replaces: Option<ChangesetId>,
 }
 
 impl WorkspaceService {
-    /// Records the files of a workspace the actor's worker owns as a changeset with `message`, chained to the workspace's previous changeset. A `before_record` automatic checkpoint of the same tree is the first step of the same transaction, so a checkpoint that cannot be taken refuses the record. Refused with `unresolved_conflicts` while a conflicted path still holds a marker line or its `<path>.fold-main`; once none does, the conflict list is cleared with the record. Refused with `workspace_write_unfinished` while a sync or restore that stopped part-way has left the files half written.
+    /// Records the files of a workspace the actor's worker owns as a changeset with `message`, chained to the workspace's previous changeset; on the main workspace the result names that changeset in `replaces`. A `before_record` automatic checkpoint of the same tree is the first step of the same transaction, so a checkpoint that cannot be taken refuses the record. Refused with `unresolved_conflicts` while a conflicted path still holds a marker line or its `<path>.fold-main`; once none does, the conflict list is cleared with the record. Refused with `workspace_write_unfinished` while a sync or restore that stopped part-way has left the files half written.
     pub async fn record_changes(
         &self,
         actor: &Actor,
@@ -131,6 +133,7 @@ impl WorkspaceService {
                     changeset: changeset.id,
                     checkpoint: checkpoint.checkpoint,
                     files,
+                    replaces: changeset.parent.filter(|_| row.kind == WorkspaceKind::Main),
                 })
             })
             .await?;

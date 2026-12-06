@@ -17,6 +17,7 @@ use super::{ProjectError, load_config};
 use crate::projects::ProjectHandle;
 use crate::services::agents::{FolderDecision, WorkerFolder, collect_worker_folders};
 use crate::services::events::EventBuffer;
+use crate::services::reviews::checks::sweep_logs;
 use crate::services::workspaces::{
     ClosedDecision, ClosedDirectory, DirectoryRemoval, KeepReason, WorkspaceError,
     WorkspaceService, pruned_event,
@@ -43,7 +44,7 @@ pub struct GcReport {
     pub workers: Vec<WorkerFolder>,
 }
 
-/// Collects the garbage of one project. It reads `now` once, prunes the automatic checkpoints of each workspace beyond the configured number, removes the directory of every closed workspace not recorded as removed, or that came back after its removal, once its owning agent has no running worker process and no open session or once it closed longer than `closed_workspace_days` ago (see [`WorkspaceService::remove_closed_directory`]), which retries a removal that failed when the workspace closed, removes the folders of the task workers and reviewers that stopped longer than `closed_workspace_days` ago and can never run again on their own (see [`collect_worker_folders`]), prunes all the checkpoints of the closed workspaces past `closed_workspace_days`, then marks every object the remaining rows reach and sweeps the rest that is older than the grace period while it holds the project's object lock exclusive. A dry run makes the same database changes in a write that always rolls back and plans the sweep, so its counts are those of a real run and nothing changes; it takes no final checkpoint, reads no workspace file and deletes no folder. The report names each closed workspace and worker folder with what the run did, or would do, and why. One run per project at a time; a second call is `gc_in_progress`.
+/// Collects the garbage of one project. It reads `now` once, prunes the automatic checkpoints of each workspace beyond the configured number, removes the directory of every closed workspace not recorded as removed, or that came back after its removal, once its owning agent has no running worker process and no open session or once it closed longer than `closed_workspace_days` ago (see [`WorkspaceService::remove_closed_directory`]), which retries a removal that failed when the workspace closed, removes the folders of the task workers and reviewers that stopped longer than `closed_workspace_days` ago and can never run again on their own (see [`collect_worker_folders`]), removes the log folder of every check run that ended longer than `closed_workspace_days` ago or has no row (see [`sweep_logs`]), prunes all the checkpoints of the closed workspaces past `closed_workspace_days`, then marks every object the remaining rows reach and sweeps the rest that is older than the grace period while it holds the project's object lock exclusive. A dry run makes the same database changes in a write that always rolls back and plans the sweep, so its counts are those of a real run and nothing changes; it takes no final checkpoint, reads no workspace file and deletes no folder. The report names each closed workspace and worker folder with what the run did, or would do, and why. One run per project at a time; a second call is `gc_in_progress`.
 pub async fn gc(project: &ProjectHandle, dry_run: bool) -> Result<GcReport, ProjectError> {
     let Ok(_running) = project.gc.try_lock() else {
         return Err(FoldError::new(
@@ -115,6 +116,21 @@ pub async fn gc(project: &ProjectHandle, dry_run: bool) -> Result<GcReport, Proj
             Vec::new()
         }
     };
+    match sweep_logs(
+        &project.store,
+        project.paths.root(),
+        window_cutoff(now, days),
+        dry_run,
+    )
+    .await
+    {
+        Ok(logs) => {
+            tracing::info!(project = %project.slug, logs, dry_run, "garbage collection removed the log folders of old check runs");
+        }
+        Err(error) => {
+            tracing::warn!(project = %project.slug, code = error.log_code(), "the check logs were not removed; the next run tries again");
+        }
+    }
     let removed: Vec<&WorkerFolder> = workers
         .iter()
         .filter(|folder| folder.decision == FolderDecision::Remove)

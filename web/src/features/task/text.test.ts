@@ -99,6 +99,17 @@ describe("historyText", () => {
     ).toBe("Taken off hold by @tanim · 13:40");
   });
 
+  it("says who reopened the task", () => {
+    expect(
+      historyText({
+        type: "task.reopened",
+        actor: "human:tanim",
+        created_at: AT,
+        seq: 4,
+      }),
+    ).toBe("Reopened by @tanim · 13:40");
+  });
+
   it("names a type that has no sentence", () => {
     expect(
       historyText({

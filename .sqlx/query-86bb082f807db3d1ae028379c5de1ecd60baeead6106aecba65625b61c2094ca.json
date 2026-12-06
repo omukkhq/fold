@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_plans (name, author_agent_id, author_human, summary, created_at, updated_at)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?5)\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plans",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "86bb082f807db3d1ae028379c5de1ecd60baeead6106aecba65625b61c2094ca"
+}

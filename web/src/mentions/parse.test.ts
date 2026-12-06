@@ -135,6 +135,9 @@ describe("mentionHref", () => {
     ["#C-40", "/p/demo/diff?to=C-40"],
     ["#ws-9", "/p/demo/diff?to=ws-9"],
     ["#ck-88", "/p/demo/diff?to=ck-88"],
+    ["#cr-4", "/p/demo/runs/cr-4"],
+    ["#rb-3", "/p/demo/batches/rb-3"],
+    ["#pq-2", "/p/demo/agents?question=pq-2"],
     ["@web/src/a.ts", "/p/demo/repository?path=web%2Fsrc%2Fa.ts"],
     ["@ws-9:web/a.ts", "/p/demo/diff?to=ws-9&path=web%2Fa.ts"],
   ])("links %s to %s", (text, target) => {

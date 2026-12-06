@@ -10,9 +10,9 @@ use fold_core::reviews::checks::Purpose;
 use fold_core::stall::{self, Activity, CallKind, ProposalTurn, Slot, WorkspaceFact};
 use fold_core::tree::{ChangeKind as FileChangeKind, ChangeTally, FlatTree};
 use fold_core::{
-    AgentName, CheckRunId, CheckpointId, Clock, EventActor, EventError, FoldError, LiveEvent,
-    NewEvent, ProjectConfig, ProjectPaths, ProposalId, RevisionId, TaskId, Timestamp, WorkerName,
-    WorkerState, WorkspaceId, codes,
+    AgentName, ChangesetId, CheckRunId, CheckpointId, Clock, EventActor, EventError, FoldError,
+    LiveEvent, NewEvent, ProjectConfig, ProjectPaths, ProposalId, RevisionId, TaskId, Timestamp,
+    WorkerName, WorkerState, WorkspaceId, codes,
 };
 use fold_store::workspaces::{self, Checkpoint, CheckpointKind, WorkspaceKind, WorkspaceState};
 use fold_store::{Store, reviews};
@@ -616,6 +616,8 @@ struct Shared {
     stalls_decided: AtomicBool,
     /// The check runs that stop at the first edit of a tracked file of their workspace.
     edits: Arc<EditWatches>,
+    /// The submitted direct changes that have no stored integration run yet.
+    direct_queue: Arc<DirectQueue>,
 }
 
 /// The senders of the runs that watch their workspace's edits, by workspace. A workspace has at most one running check run.
@@ -645,6 +647,55 @@ impl Drop for EditWatch {
             .is_some_and(|sender| sender.same_channel(&self.sender))
         {
             edits.remove(&self.workspace);
+        }
+    }
+}
+
+/// The submits of direct changes that wait for their integration turn or their merge, counted by changeset: two submits of one changeset can overlap.
+type DirectQueue = Mutex<HashMap<ChangesetId, usize>>;
+
+/// The live mark of one submit of a direct change, from the submit until the integration run of the change is stored or the submit ends without one. It counts in the project's queue of direct changes while it lives, so the mark of one submit never takes away the mark of another submit of the same changeset. The mark is gone after [`QueuedDirect::release`] or the drop, whichever comes first.
+#[derive(Debug)]
+#[must_use = "the mark goes when the guard drops"]
+pub struct QueuedDirect {
+    changeset: ChangesetId,
+    queue: Arc<DirectQueue>,
+    bus: EventBus,
+    released: AtomicBool,
+}
+
+impl QueuedDirect {
+    /// Takes the mark away and publishes `direct_change.queue_changed`; a second call does nothing.
+    pub fn release(&self) {
+        if self.released.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        {
+            let mut queue = lock(&self.queue);
+            if let Some(count) = queue.get_mut(&self.changeset) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    queue.remove(&self.changeset);
+                }
+            }
+        }
+        publish_queue_changed(&self.bus, self.changeset);
+    }
+}
+
+impl Drop for QueuedDirect {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Tells the event stream that the queued state of `changeset` changed, after the change, so a client that reads the waiting changes on the event reads the new state.
+fn publish_queue_changed(bus: &EventBus, changeset: ChangesetId) {
+    let data = json!({ "changeset": changeset.to_string() });
+    match LiveEvent::new(types::DIRECT_CHANGE_QUEUE_CHANGED, None, data) {
+        Ok(event) => bus.publish_live(event),
+        Err(error) => {
+            tracing::error!(changeset = %changeset, %error, "the direct_change.queue_changed event could not be made");
         }
     }
 }
@@ -976,6 +1027,7 @@ impl LiveState {
                 told: Mutex::default(),
                 stalls_decided: AtomicBool::new(false),
                 edits: Arc::default(),
+                direct_queue: Arc::default(),
             }),
         }
     }
@@ -1577,6 +1629,25 @@ impl LiveState {
             sender,
             receiver,
         }
+    }
+
+    /// Marks a submit of the direct change `changeset` as queued until the returned guard is released or dropped, and publishes `direct_change.queue_changed`.
+    pub fn queue_direct(&self, changeset: ChangesetId) -> QueuedDirect {
+        *lock(&self.shared.direct_queue)
+            .entry(changeset)
+            .or_default() += 1;
+        publish_queue_changed(&self.shared.bus, changeset);
+        QueuedDirect {
+            changeset,
+            queue: Arc::clone(&self.shared.direct_queue),
+            bus: self.shared.bus.clone(),
+            released: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether a submit of the direct change `changeset` holds its queued mark now.
+    pub fn direct_queued(&self, changeset: ChangesetId) -> bool {
+        lock(&self.shared.direct_queue).contains_key(&changeset)
     }
 
     /// Sets the check run that goes in the workspace, as the stall check read it from the store. A run that goes clears the stalled flag at once; returns whether it cleared one.

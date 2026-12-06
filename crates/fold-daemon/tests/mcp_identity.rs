@@ -320,8 +320,12 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "get_task_graph",
             "get_ready_tasks",
             "get_task",
+            "list_decisions",
             "create_task",
             "create_task_plan",
+            "publish_task_plan",
+            "get_task_plan",
+            "discard_task_plan",
             "update_task",
             "delete_task",
             "archive_task",
@@ -338,6 +342,8 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "report_task",
             "complete_task",
             "send_back_task",
+            "back_to_todo",
+            "reopen_task",
             "set_hold",
             "clear_hold",
             "watch_tasks",
@@ -358,6 +364,7 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "get_thread",
             "acknowledge_message",
             "mark_answered",
+            "reopen_ask",
             "list_open_asks"
         ]
     );

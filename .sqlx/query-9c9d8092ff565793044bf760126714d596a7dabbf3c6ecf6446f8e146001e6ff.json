@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE setup_preflights SET overridden_by = ?1, overridden_at = ?2\n         WHERE id = (SELECT MAX(id) FROM setup_preflights)\n           AND result = 'failed' AND overridden_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "9c9d8092ff565793044bf760126714d596a7dabbf3c6ecf6446f8e146001e6ff"
+}

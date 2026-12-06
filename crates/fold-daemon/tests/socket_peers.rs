@@ -417,13 +417,14 @@ async fn a_hook_from_a_workers_process_tree_names_only_the_workers_own_agent() {
     let host = Host::start().await;
     host.record_worker("web-worker", std::process::id()).await;
     let body = |agent: &str| {
-        json!({"cwd": host.root, "agent": agent, "workspace": ".fold/ws/review-p-1", "messages": []})
+        json!({"cwd": host.root, "agent": agent, "workspace": ".fold/ws/review-p-1", "messages": [], "socket": host.root.join("none.sock")})
             .to_string()
     };
     for hook in [
         "/api/v1/hooks/stop",
         "/api/v1/hooks/stop/delivered",
         "/api/v1/hooks/session-start",
+        "/api/v1/hooks/main-role",
         "/api/v1/hooks/edit",
     ] {
         let (status, code) = socket_http(&host, "POST", hook, "x", &body("main")).await;

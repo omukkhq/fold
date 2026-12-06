@@ -171,9 +171,19 @@ async fn the_review_lead_hears_which_related_tasks_a_plan_can_wait_for() {
             "create_review_plan(proposals[{proposal}], tasks[{schema}, {export}, {screen}]) waits for them"
         )
     );
+    // needed_by names the docs, which need the API, and the parent, whose linked item the API is; no other part of the answer names a task the plan leaves out.
+    let dependents: Vec<&str> = read["needed_by"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(dependents, [docs.as_str(), parent.as_str()], "{read}");
+    let mut rest = read.clone();
+    rest.as_object_mut().unwrap().remove("needed_by");
     for left_out in [&tests, &docs, &seed, &parent, &unrelated] {
         assert!(
-            !read.to_string().contains(&format!("\"{left_out}\"")),
+            !rest.to_string().contains(&format!("\"{left_out}\"")),
             "{left_out}: {read}"
         );
     }

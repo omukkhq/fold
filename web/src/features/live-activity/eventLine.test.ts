@@ -231,6 +231,23 @@ describe("eventLine", () => {
       "fixed P-4 in review as v3",
     );
     expect(line("proposal.reviewer_fixed")).toBe("fixed P-4 in review");
+    expect(line("proposal.review_fix_pending", { version: 3 })).toBe(
+      "holds a review fix of v3 of P-4 until the author's turn ends",
+    );
+    expect(
+      line("proposal.review_fix_dropped", {
+        version: 3,
+        reason: "new_version",
+      }),
+    ).toBe(
+      "dropped a review fix of v3 of P-4: the author sent a new version first",
+    );
+    expect(
+      line("proposal.review_fix_dropped", {
+        version: 3,
+        reason: "worker_busy",
+      }),
+    ).toBe("dropped a review fix of v3 of P-4");
     expect(
       line("review.scope_chosen", { scope: "full", version: 3, reason: "API" }),
     ).toBe("chose a full review of P-4 v3");
@@ -269,6 +286,10 @@ describe("eventLine", () => {
     expect(line("message.ask_closed", { reason: "answered_elsewhere" })).toBe(
       "recorded that an ask was answered elsewhere",
     );
+    expect(line("message.ask_reopened", { message: "m-31" })).toBe(
+      "reopened m-31",
+    );
+    expect(line("message.ask_reopened")).toBe("reopened an ask");
     expect(line("request.created", { request: "RQ-4" })).toBe("created RQ-4");
     expect(line("request.created")).toBe("created a request");
     expect(line("request.claimed", { request: "RQ-4" })).toBe("claimed RQ-4");
@@ -523,6 +544,15 @@ describe("eventLine", () => {
     expect(line("proposal.opened", { version: 1 })).toBe(
       "opened P-4 v1 for T-12",
     );
+  });
+
+  it("names the reopened task and never the user's words", () => {
+    const line = eventLine(
+      event("task.reopened", {
+        data: { user_words: "T-12 is not done, open it again" },
+      }),
+    );
+    expect(line.text).toBe("reopened T-12");
   });
 
   it("falls back to a plain noun when an id is missing", () => {
@@ -844,6 +874,32 @@ describe("eventLine", () => {
     );
     expect(eventLine(event("checks.flaky")).text).toBe(
       "marked failed checks of T-12 as flaky",
+    );
+  });
+
+  it("names the revision and the result of a setup preflight", () => {
+    const on = (data: Record<string, unknown>) => ({ revision: "r7", data });
+    expect(
+      eventLine(event("setup.preflight_finished", on({ result: "failed" })))
+        .text,
+    ).toBe("ran the setup of fold-checks.toml on r7: failed");
+    expect(
+      eventLine(event("setup.preflight_finished", on({ result: "no_setup" })))
+        .text,
+    ).toBe("found no setup in fold-checks.toml on r7");
+    expect(
+      eventLine(event("setup.preflight_overridden", { revision: null })).text,
+    ).toBe("let task workers start despite the failed setup on main");
+  });
+
+  it("counts the removed and the unreadable paths of a clean of the check folder", () => {
+    const cleaned = (data: Record<string, unknown>) =>
+      eventLine(event("checks.dir_cleaned", { data })).text;
+    expect(cleaned({ count: 3, unreadable: 0, named: false })).toBe(
+      "cleaned the check folder: 3 removed",
+    );
+    expect(cleaned({ count: 0, unreadable: 2, named: false })).toBe(
+      "cleaned the check folder: 0 removed, 2 unreadable",
     );
   });
 

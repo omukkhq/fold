@@ -3,7 +3,7 @@
 use crate::workspaces_support::{service, three_revisions};
 use fold_core::tree::EntryKind;
 use fold_core::{RevisionId, TaskId};
-use fold_daemon::services::workspaces::{RevisionOrigin, RevisionSummary};
+use fold_daemon::services::workspaces::{ListedRevision, RevisionOrigin, RevisionSummary};
 use fold_store::testing::TestProject;
 use fold_vcs::compare::ChangeKind;
 
@@ -15,6 +15,13 @@ fn numbers(revisions: &[RevisionSummary]) -> Vec<String> {
     revisions
         .iter()
         .map(|summary| summary.number.to_string())
+        .collect()
+}
+
+fn listed(revisions: &[ListedRevision]) -> Vec<String> {
+    revisions
+        .iter()
+        .map(|listed| listed.summary.number.to_string())
         .collect()
 }
 
@@ -61,20 +68,30 @@ async fn revisions_page_newest_first() {
     let project = TestProject::new().await;
     three_revisions(&project).await;
     let workspaces = service(&project);
-    let first = workspaces.list_revisions(Some(2), None).await.unwrap();
-    assert_eq!(numbers(&first.revisions), ["r3", "r2"]);
-    assert_eq!(first.before, Some(id(2)));
-    let second = workspaces
-        .list_revisions(Some(2), first.before)
+    let first = workspaces
+        .list_revisions(Some(2), None, true)
         .await
         .unwrap();
-    assert_eq!(numbers(&second.revisions), ["r1"]);
+    assert_eq!(listed(&first.revisions), ["r3", "r2"]);
+    // r2's parent r1 is not on the page, so its tree is read for the compare.
+    let r2 = first.revisions[1].totals.unwrap();
+    assert_eq!((r2.files, r2.added_lines, r2.removed_lines), (2, 2, 0));
+    assert_eq!(first.before, Some(id(2)));
+    let second = workspaces
+        .list_revisions(Some(2), first.before, false)
+        .await
+        .unwrap();
+    assert_eq!(listed(&second.revisions), ["r1"]);
+    assert_eq!(second.revisions[0].totals, None);
     assert_eq!(second.before, None);
-    let all = workspaces.list_revisions(None, None).await.unwrap();
-    assert_eq!(numbers(&all.revisions), ["r3", "r2", "r1"]);
+    let all = workspaces.list_revisions(None, None, false).await.unwrap();
+    assert_eq!(listed(&all.revisions), ["r3", "r2", "r1"]);
     assert_eq!(all.before, None);
-    let one = workspaces.list_revisions(Some(0), None).await.unwrap();
-    assert_eq!(numbers(&one.revisions), ["r3"]);
+    let one = workspaces
+        .list_revisions(Some(0), None, false)
+        .await
+        .unwrap();
+    assert_eq!(listed(&one.revisions), ["r3"]);
     assert_eq!(one.before, Some(id(3)));
 }
 

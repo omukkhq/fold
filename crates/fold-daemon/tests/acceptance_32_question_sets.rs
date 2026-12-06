@@ -129,7 +129,13 @@ async fn acceptance_32_two_workers_wait_the_user_tells_main_and_both_continue() 
             }),
         )
         .await;
-        let answered = h.call(MAIN, "mark_answered", json!({"message": ask})).await;
+        let answered = h
+            .call(
+                MAIN,
+                "mark_answered",
+                json!({"message": ask, "user_words": "I reconnected Bifrost; mock Mistral"}),
+            )
+            .await;
         assert_eq!(answered, json!({"answered": ask}));
     }
     assert!(needs_you(&h).await.is_empty());

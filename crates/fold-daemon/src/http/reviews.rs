@@ -23,7 +23,7 @@ use super::actor::Human;
 use super::diff::{DiffView, comparison_view, file_view};
 use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::messages::MessageView;
-use super::tasks::{HumanReviewMark, TaskStatus, TaskView, id, task_view};
+use super::tasks::{HumanReviewMark, TaskStatus, TaskView, id, read_task};
 use super::workspaces::{
     ChangeSource, ComparedFile, ComparisonTotals, FileContentView, file_view as content_view,
 };
@@ -36,11 +36,13 @@ use crate::services::reviews::{
 
 pub mod batches;
 pub mod checks;
+pub mod preflight;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(batches::routes())
         .merge(checks::routes())
+        .merge(preflight::routes())
         .routes(routes!(set_human_review, clear_human_review))
         .routes(routes!(list_proposals))
         .routes(routes!(get_proposal))
@@ -135,12 +137,9 @@ pub async fn clear_human_review(
 ) -> Result<Json<TaskView>, ApiError> {
     let task: TaskId = id(&task)?;
     service(&state, &project)
-        .clear_human_review(&human.actor(), task)
+        .clear_human_review(&human.actor(), &[task], None)
         .await?;
-    Ok(Json(task_view(
-        project.0.tasks.get_view(task).await?,
-        Some(&human),
-    )))
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
 /// Where a proposal stands.
@@ -185,6 +184,28 @@ impl From<Turn> for ProposalTurn {
         match turn {
             Turn::WithReviewer => Self::WithReviewer,
             Turn::WithAuthor => Self::WithAuthor,
+        }
+    }
+}
+
+/// Where the task's human review mark stands on the current version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanApprovalState {
+    /// The task has no mark, so no human approval is asked for.
+    NotRequired,
+    /// The mark waits for an approval by a human it accepts.
+    Waiting,
+    /// A human the mark accepts approved, and no later `request_changes` withdrew it.
+    Approved,
+}
+
+impl From<service::HumanApproval> for HumanApprovalState {
+    fn from(approval: service::HumanApproval) -> Self {
+        match approval {
+            service::HumanApproval::NotRequired => Self::NotRequired,
+            service::HumanApproval::Waiting => Self::Waiting,
+            service::HumanApproval::Approved => Self::Approved,
         }
     }
 }
@@ -268,8 +289,10 @@ pub struct ProposalSummary {
     /// The latest verdict on the current version; comments are not verdicts.
     #[schema(required = true)]
     pub latest_verdict: Option<ReviewVerdict>,
-    /// The task's human review mark is met on the current version: a human it accepts approved it and no later `request_changes` withdrew that. True without a mark, so an approved proposal with this false is an agent's approval that waits for a human.
-    pub human_approved: bool,
+    /// Where the task's human review mark stands on the current version: `not_required` without a mark, so an approved proposal with `waiting` is an agent's approval that waits for a human.
+    pub human_approval: HumanApprovalState,
+    /// `human_approval` is `approved` only because a human approval of an earlier version is kept on a conflict-only version, one that only resolves an integration conflict onto a newer main: no human approved the current version itself.
+    pub human_approval_kept: bool,
     /// A request to integrate the current version waits in the integration queue; it ends when fold integrates, refuses or sends the proposal back.
     pub integration_queued: bool,
     /// The worker that holds the review claim.
@@ -303,7 +326,8 @@ impl From<service::ProposalSummary> for ProposalSummary {
             current_version: summary.current_version,
             turn: summary.turn.map(ProposalTurn::from),
             latest_verdict: summary.latest_verdict.map(ReviewVerdict::from),
-            human_approved: summary.human_approved,
+            human_approval: summary.human_approval.into(),
+            human_approval_kept: summary.human_approval_kept,
             integration_queued: summary.integration_queued,
             review_claim: summary.review_claim.map(|worker| worker.to_string()),
             human_review: summary.human_review.map(HumanReviewMark::from),
@@ -469,7 +493,7 @@ pub enum IntegrationWait {
         #[schema(example = "rb-2")]
         batch: String,
     },
-    /// fold could not run the integration checks on this version and main; an integrate call or a move of main tries again.
+    /// fold could not run the integration checks on this version and main, where an integrate call or a move of main tries again; or their setup failed once in fold's check directory, where an integrate call or a clean of the directory tries again.
     FoldFailedChecks,
     /// The author's update or a reviewer's fix runs the checks of the next version.
     NextVersionRun,
@@ -914,6 +938,8 @@ pub enum GateStatusKind {
     Unmet,
     /// Only the integration procedure can tell, such as whether the version merges cleanly.
     CheckedAtIntegration,
+    /// The gate does not apply and never blocks: the human review gate of a task without the human review mark.
+    NotRequired,
 }
 
 /// One gate between the requesting human and integrating the selected version.
@@ -941,6 +967,7 @@ impl From<GateState> for ProposalGate {
             GateStatus::Met => (GateStatusKind::Met, None),
             GateStatus::Unmet(refusal) => (GateStatusKind::Unmet, Some(refusal.code().to_owned())),
             GateStatus::CheckedAtIntegration => (GateStatusKind::CheckedAtIntegration, None),
+            GateStatus::NotRequired => (GateStatusKind::NotRequired, None),
         };
         Self { gate, status, code }
     }
@@ -1840,7 +1867,7 @@ pub async fn submit_review(
         (status = 404, description = "`proposal_not_found` or `project_not_found`", body = ErrorEnvelope),
         (status = 409, description = "A gate refusal: `stale_version` (`details.expected_version`, `details.current_version`), `changes_requested`, `not_approved`, `human_approval_missing` (`details.reviewer`), `agent_approval_required` (a marked task whose version no reviewer agent approved), `prerequisites_not_done` (`details.prerequisites`); or `proposal_not_open`, `integration_conflicted` (`details.files`: path and kind), `head_moved`, or `update_checks_running` while the author's update or a reviewer's fix runs the checks of the next version (`details.run`, `details.purpose`)", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`, or `integration_failed` (`details.cause`)", body = ErrorEnvelope),
-        (status = 500, description = "Internal error, or `workspace_io` with `details.reason` `fold_failed` when fold itself could not run the integration checks: the version is not sent back, so integrate again once the fault is fixed", body = ErrorEnvelope),
+        (status = 500, description = "Internal error, or `workspace_io` with `details.reason` `fold_failed` when fold itself could not run the integration checks: the version is not sent back, so integrate again once the fault is fixed; or with `details.reason` `check_dir_setup` when the setup command of the integration checks failed the first time for the version: it is not sent back, so clean the check directory and integrate again", body = ErrorEnvelope),
     )
 )]
 pub async fn integrate_proposal(

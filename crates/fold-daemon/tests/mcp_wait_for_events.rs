@@ -1780,10 +1780,10 @@ async fn an_undeclared_type_is_refused_with_the_five_closest_types_and_the_neare
     let fx = Fixture::new().await;
     let session = fx.connect("frontend").await;
     for tool in ["wait_for_events", "get_events"] {
-        let result = call_raw(&session, tool, json!({"types": ["proposal.created"]})).await;
+        let result = call_raw(&session, tool, json!({"types": ["proposal.opend"]})).await;
         let error = body(&result)["error"].clone();
         assert_eq!(error["code"], json!("invalid_event_filter"), "{tool}");
-        assert_eq!(error["details"]["type"], "proposal.created");
+        assert_eq!(error["details"]["type"], "proposal.opend");
         assert_eq!(error["details"]["nearest"], "proposal.opened", "{error}");
         let closest: Vec<&str> = error["details"]["closest"]
             .as_array()

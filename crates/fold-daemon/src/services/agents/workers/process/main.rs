@@ -12,6 +12,7 @@ use fold_store::{StoreError, messages};
 use serde_json::json;
 
 use super::message::message_turn;
+use super::own_work::OwnWork;
 use super::stop::stopped_event;
 use super::{Supervisor, lock};
 use crate::services::agents::AgentError;
@@ -371,7 +372,10 @@ impl Supervisor {
         if answering {
             lock(&self.inner.answering).insert(row.agent.clone());
         }
-        match self.resume(&row.agent, parts.join("\n\n"), &[]).await {
+        match self
+            .resume(&row.agent, parts.join("\n\n"), &[], &OwnWork::default())
+            .await
+        {
             Ok(watch) => {
                 for owed in &owed {
                     self.record_told(&row.agent, owed).await;
@@ -398,13 +402,14 @@ impl Supervisor {
         let session = new_session()?;
         let agent = self.main_agent().await?;
         let by = EventActor::fold();
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
         let mut buffer = EventBuffer::new();
         let main_tag = Tag::parse(MAIN_TAG).map_err(FoldError::from)?;
         let row = self
             .inner
             .store
             .write(async |tx| {
+                let now = clock.now();
                 refuse_while_paused(tx).await?;
                 let agent_id = match agents::find_agent(tx.conn(), &agent).await? {
                     Some(found) => {
@@ -507,7 +512,9 @@ impl Supervisor {
                 }
                 agents::record_exit(tx, row.id, ProcessEnd::Stopped, None, now).await?;
                 agents::close_open_questions(tx, row.id, now).await?;
-                buffer.append(tx, &stopped_event(row, None)?, now).await?;
+                buffer
+                    .append(tx, &stopped_event(row, None, false)?, now)
+                    .await?;
                 Ok::<_, AgentError>(())
             })
             .await?;

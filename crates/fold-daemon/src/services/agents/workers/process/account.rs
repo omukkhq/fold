@@ -228,7 +228,8 @@ impl Supervisor {
     ) -> Result<bool, AgentError> {
         run.detached.store(true, Ordering::SeqCst);
         self.terminate(run, false).await;
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
+        let now = clock.now();
         let mut buffer = EventBuffer::new();
         let current = self
             .inner
@@ -247,12 +248,13 @@ impl Supervisor {
                     WorkerState::Stopping => {
                         agents::record_exit(tx, current.id, ProcessEnd::Stopped, None, now).await?;
                         buffer
-                            .append(tx, &stopped_event(&current, None)?, now)
+                            .append(tx, &stopped_event(&current, None, false)?, now)
                             .await?;
                         Ok(None)
                     }
                     WorkerState::Idle | WorkerState::Working => {
-                        agents::restart_worker_process(tx, current.id, now).await?;
+                        let started = crate::services::start_ordered_now(tx, clock).await?;
+                        agents::restart_worker_process(tx, current.id, started).await?;
                         Ok(Some(current))
                     }
                     _ => Ok(None),

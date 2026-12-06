@@ -53,10 +53,10 @@ impl From<PermissionBehavior> for Behavior {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct QuestionAnswer {
     pub behavior: Behavior,
-    /// `human:<name>`.
+    /// `human:<name>`, or `fold` for a deny that fold gave once the project's `permission_wait_minutes` passed without a person's answer.
     #[schema(example = "human:tanim")]
     pub answered_by: String,
-    /// The human's note to the worker.
+    /// The human's note to the worker, or the reason of fold's deny.
     #[schema(required = true)]
     pub message: Option<String>,
     /// UTC milliseconds.
@@ -123,7 +123,7 @@ pub struct AnswerWorkerQuestionBody {
 pub enum NeedsYouItemKind {
     /// An open ask from an agent to a human: a message the agent marked as asking, a question with choices, or a worker's `AskUserQuestion` call, with no human reply in its thread and no closure. A report to the humans is not an item.
     Question,
-    /// A worker's permission question.
+    /// A worker's permission question; `title` holds the call. fold denies it once the project's `permission_wait_minutes` passed without an answer, which ends the item.
     Permission,
     /// A proposal of a marked task that waits for a human approval.
     HumanReview,
@@ -144,6 +144,8 @@ pub enum NeedsYouItemKind {
     UnstashConflicted,
     /// The checks file on main is not valid, so fold holds the integrations of proposals until a revision of main fixes it; `title` states the file, the line and the problem, and `paths` names the file.
     ChecksFileInvalidOnMain,
+    /// The newest setup preflight of main failed and no human let task workers start anyway, so fold refuses task worker starts: `title` names the revision and the exit code, `log` holds the end of the setup's log, `paths` names the checks file, `reason` what the human does and `actions` `run_setup_again` and `let_starts_continue`. A preflight that passes, a checks file without `[setup]` on main or the override ends the item.
+    SetupPreflightFailed,
     /// The worker `agent` failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. Starting it again fails the same way until the daemon runs the installed fld; `reason` says what the human does. A daemon start resumes the worker once fld is there. The item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read; `reason` says to add the account or choose another, then to message the worker, which resumes it.
     WorkerUnreachable,
     /// The worker `agent` failed several turns in a row before any token reached the model, so it does no work until a human fixes what Claude Code needs, such as its sign-in, its model or its usage limit: `title` holds Claude Code's error and `reason` what to check. The item ends when a turn of the worker reaches the model, with or without an error, or when the worker is stopped. A worker whose process failed cannot be stopped, so it keeps the item until `resume_worker` runs it again and a turn reaches the model; a start that runs a stopped worker again shows the item again until then. The same kind with a null `agent` is the project's one item for turns that could not reach the model at all, such as while the network is down: `agents` names the workers whose turn waits, `title` holds Claude Code's newest error and `reason` says what fold does. fold runs each turn again in its session once the model answers, which ends the item.
@@ -198,6 +200,10 @@ pub enum NeedsYouActionKind {
     Pause,
     /// Make `account` the project's account, as `PUT /api/v1/projects/{slug}/account` does; each waiting turn then runs again on it.
     SwitchAccount,
+    /// Run the setup preflight of main again, as `POST /api/v1/projects/{slug}/setup-preflight/runs` does.
+    RunSetupAgain,
+    /// Let task workers start despite the failed setup preflight, as `POST /api/v1/projects/{slug}/setup-preflight/override` does.
+    LetStartsContinue,
 }
 
 /// One action of an item.
@@ -220,6 +226,14 @@ impl From<NeedsYouAction> for NeedsYouActionEntry {
             NeedsYouAction::SwitchAccount(name) => Self {
                 action: NeedsYouActionKind::SwitchAccount,
                 account: Some(name.as_str().to_owned()),
+            },
+            NeedsYouAction::RunSetupAgain => Self {
+                action: NeedsYouActionKind::RunSetupAgain,
+                account: None,
+            },
+            NeedsYouAction::LetStartsContinue => Self {
+                action: NeedsYouActionKind::LetStartsContinue,
+                account: None,
             },
         }
     }
@@ -280,7 +294,7 @@ pub struct NeedsYouEntry {
     pub header: Option<String>,
     /// How many questions a `question` asks as one set, which a human answers together in one reply; 0 for every other kind.
     pub questions: usize,
-    /// The second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
+    /// The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
     #[schema(required = true, example = "Database schema for reports")]
     pub title: Option<String>,
     /// The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`.
@@ -317,6 +331,10 @@ pub struct NeedsYouEntry {
     /// The project's account of a `usage_limit` when fold lists the item, and the account whose login the API refused in the newest turn of a `login_refused`; `default` for Claude Code's own login; null for every other kind.
     #[schema(required = true, example = "work-a")]
     pub account: Option<String>,
+    /// The end of the setup's log of a `setup_preflight_failed`, at most 30 lines; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "error: .env not found")]
+    pub log: Option<String>,
 }
 
 impl From<NeedsYouItem> for NeedsYouEntry {
@@ -333,6 +351,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             NeedsYouKind::FolderHeld => NeedsYouItemKind::FolderHeld,
             NeedsYouKind::UnstashConflicted => NeedsYouItemKind::UnstashConflicted,
             NeedsYouKind::ChecksFileInvalidOnMain => NeedsYouItemKind::ChecksFileInvalidOnMain,
+            NeedsYouKind::SetupPreflightFailed => NeedsYouItemKind::SetupPreflightFailed,
             NeedsYouKind::WorkerUnreachable => NeedsYouItemKind::WorkerUnreachable,
             NeedsYouKind::WorkerModelUnreachable => NeedsYouItemKind::WorkerModelUnreachable,
             NeedsYouKind::ClaudeNotFound => NeedsYouItemKind::ClaudeNotFound,
@@ -383,6 +402,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             actions: item.actions.into_iter().map(Into::into).collect(),
             action: item.action.map(crate::http::tasks::PersonAction::from),
             account: item.account.map(|name| name.as_str().to_owned()),
+            log: item.log,
         }
     }
 }
@@ -450,7 +470,7 @@ pub async fn answer_worker_question(
     Ok(Json(answered.into()))
 }
 
-/// Every item that waits for a human, oldest first: open asks from agents to a human (messages marked as asking, questions with choices and `AskUserQuestion` calls), workers' permission questions, proposals waiting for a human approval, card drafts waiting for their human requester, a Git branch of the project folder that fold did not move, a project folder that waits on changes of the human's that no revision records, which a waiting conflicted human change stands for while it waits, an unstash whose conflict markers wait in the folder, which stands for the folder too, a worker that failed because it cannot reach fold, a worker whose turns fail before they reach the model, the turns that could not reach the model at all and those that reached a usage limit, which fold runs again, a notice target fold turned off, which a person's change of the target or a test send that gets through ends, and the files that changed in the project folder during supervised workers' tool calls, whose paths leave the waiting folder's item, and stale claims whose holder's lead did not act or that no agent can act on. Each item names the screen that answers it. The list changes with the stored events `message.sent`, `message.ask_closed`, `worker.permission_asked`, `worker.permission_answered`, `worker.stopped`, `worker.failed`, `review.submitted`, `task.human_review_set`, `task.human_review_cleared`, `proposal.*`, `request.*`, `git.head_moved`, `git.uncommitted_changes`, `git.attention_cleared`, `stash.conflicted`, `stash.dropped`, `stash.discarded`, `worker.started`, `worker.resumed`, `worker.refreshed` and `worker.model_unreachable`, `notify.target_changed`, `folder.agent_changed`, `folder.agent_change_cleared`, `worker.waiting`, `worker.wait_ended`, `claim.*`, and with the live `worker.output` steps `result` and `result_error`, which end a turn, and with the live `workspace.changed` whose `stalled` changed, which starts or ends a `worker_stalled` item.
+/// Every item that waits for a human, oldest first: open asks from agents to a human (messages marked as asking, questions with choices and `AskUserQuestion` calls), workers' permission questions, proposals waiting for a human approval, card drafts waiting for their human requester, a Git branch of the project folder that fold did not move, a project folder that waits on changes of the human's that no revision records, which a waiting conflicted human change stands for while it waits, an unstash whose conflict markers wait in the folder, which stands for the folder too, a worker that failed because it cannot reach fold, a worker whose turns fail before they reach the model, the turns that could not reach the model at all and those that reached a usage limit, which fold runs again, a notice target fold turned off, which a person's change of the target or a test send that gets through ends, and the files that changed in the project folder during supervised workers' tool calls, whose paths leave the waiting folder's item, and stale claims whose holder's lead did not act or that no agent can act on. Each item names the screen that answers it. The list changes with the stored events `message.sent`, `message.ask_closed`, `message.ask_reopened`, `worker.permission_asked`, `worker.permission_answered`, `worker.stopped`, `worker.failed`, `review.submitted`, `task.human_review_set`, `task.human_review_cleared`, `proposal.*`, `request.*`, `git.head_moved`, `git.uncommitted_changes`, `git.attention_cleared`, `stash.conflicted`, `stash.dropped`, `stash.discarded`, `worker.started`, `worker.resumed`, `worker.refreshed` and `worker.model_unreachable`, `notify.target_changed`, `folder.agent_changed`, `folder.agent_change_cleared`, `worker.waiting`, `worker.wait_ended`, `claim.*`, and with the live `worker.output` steps `result` and `result_error`, which end a turn, and with the live `workspace.changed` whose `stalled` changed, which starts or ends a `worker_stalled` item.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/needs-you",

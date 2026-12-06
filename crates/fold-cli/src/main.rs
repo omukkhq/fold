@@ -1,6 +1,7 @@
 mod claude;
 mod claude_setup;
 mod commands;
+mod context_window;
 mod doctor;
 mod fold_name;
 mod git_identity;
@@ -15,6 +16,7 @@ mod restart;
 mod seed;
 mod serve;
 mod service;
+mod shared_project;
 mod shell_env;
 mod shell_targets;
 mod status;
@@ -22,6 +24,7 @@ mod token;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::Path;
 
 use clap::{Parser, Subcommand};
 
@@ -34,7 +37,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create a project in a directory and register it
+    /// Create a project in a directory and register it; fld init --reset starts the project again with its setup, after it says what it keeps and moves into a backup and asks
     Init(init::InitArgs),
     /// Run the daemon in the foreground
     Serve(serve::ServeArgs),
@@ -75,10 +78,12 @@ enum Command {
     Pause(commands::pause::PauseArgs),
     /// Resume the agents of a paused project: each stopped worker runs again in its own session
     Resume(commands::pause::PauseArgs),
-    /// Record your changes in the project folder on main as one change of yours; a conflict with the agents' work waits for the main agent
+    /// Record your changes in the project folder on main as one change of yours; a conflict with the agents' work waits for the main agent. It names new files and new top-level folders and asks first; fld record --dry-run only shows the change
     Record(commands::record::RecordArgs),
     /// Stop tracking files of the project folder, as git rm --cached does: one revision of yours removes them from main from now on and leaves them on disk. Older revisions keep them, so a leaked secret still needs to be changed. Add them to .foldignore, or fld record records them again. fold's own lines in .fold/exclude leave out its skills and .claude/settings.local.json; a ! line in .foldignore, such as !/.claude/skills/fold/, keeps one of them tracked
     Untrack(commands::untrack::UntrackArgs),
+    /// Leave paths out of fold and Git on this machine through .fold/exclude: fld exclude <path-or-pattern>... adds the line of each path or the pattern as it is, fld exclude --list lists the lines, fld exclude --remove <line>... takes them out
+    Exclude(commands::exclude::ExcludeArgs),
     /// Share ignored files or folders, such as design files, with every workspace through read-only links; fld share --list lists them with the ignored paths workers cannot see. Many ignored files are secrets, so fold shares only the paths you name
     Share(commands::share::ShareArgs),
     /// Stop sharing paths with the workspaces; each workspace drops its link at its next sync
@@ -133,10 +138,53 @@ enum Failure {
     #[cfg(feature = "dev-seed")]
     Seed(seed::SeedError),
     Account(commands::account::AccountError),
+    Shared(shared_project::SharedError),
+}
+
+/// The name of each host command, which only a project's owner runs in its folder, and the folder it acts on when it names one; `None` for the other commands, which a shared project's socket serves or refuses itself.
+fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
+    Some(match command {
+        Command::Init(args) => ("init", args.dir.as_deref()),
+        Command::Serve(_) => ("serve", None),
+        Command::Mcp(_) => ("mcp", None),
+        Command::Restart(_) => ("restart", None),
+        Command::Setup(_) => ("setup", None),
+        Command::Gc(_) => ("gc", None),
+        Command::Claude(_) => ("claude", None),
+        Command::New(_) => ("new", None),
+        Command::Token(_) => ("token", None),
+        Command::Account(args) => ("account", args.project()),
+        Command::Remote(args) => ("remote", args.project()),
+        Command::Push(args) => ("push", args.project()),
+        Command::Pull(args) => ("pull", args.project()),
+        Command::Pause(args) => ("pause", args.project()),
+        Command::Resume(args) => ("resume", args.project()),
+        _ => return None,
+    })
 }
 
 fn run(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> Result<(), Failure> {
-    match Cli::try_parse_from(args).map_err(Failure::Parse)?.command {
+    run_as(args, out, shared_project::caller_uid())
+}
+
+/// [`run`] for the user `caller_uid`. A host command in a project that another user owns is refused before it reads or sends anything else.
+fn run_as(
+    args: impl IntoIterator<Item = OsString>,
+    out: &mut impl Write,
+    caller_uid: u32,
+) -> Result<(), Failure> {
+    let command = Cli::try_parse_from(args).map_err(Failure::Parse)?.command;
+    if let Some((name, dir)) = command.as_ref().and_then(host_command) {
+        let cwd = std::env::current_dir().ok();
+        if let Some(dir) = dir.or(cwd.as_deref()) {
+            shared_project::refuse_host_command_as(name, dir, caller_uid)
+                .map_err(Failure::Shared)?;
+        }
+    }
+    match command {
+        Some(Command::Init(args)) if args.reset => {
+            commands::project_reset::run(&args, out).map_err(Failure::Remote)
+        }
         Some(Command::Init(args)) => {
             init::run(&args, &serve::Dirs::from_env(), out).map_err(Failure::Init)
         }
@@ -196,6 +244,9 @@ fn run(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> Result
         }
         Some(Command::Untrack(args)) => {
             commands::untrack::run_untrack(&args, out).map_err(Failure::Remote)
+        }
+        Some(Command::Exclude(args)) => {
+            commands::exclude::run_exclude(&args, out).map_err(Failure::Remote)
         }
         Some(Command::Share(args)) => {
             commands::share::run_share(&args, out).map_err(Failure::Remote)
@@ -286,6 +337,7 @@ coded!(commands::remote::RemoteError, hint);
 #[cfg(feature = "dev-seed")]
 coded!(seed::SeedError, hint);
 coded!(commands::account::AccountError, hint);
+coded!(shared_project::SharedError, hint);
 
 /// The error and every cause in its chain that its own message does not already hold, joined with `: `. Most of the CLI's errors name their cause in their message, which the chain would print a second time.
 fn message_with_causes(error: &dyn std::error::Error) -> String {
@@ -339,6 +391,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(feature = "dev-seed")]
         Err(Failure::Seed(error)) => Err(failure_message(&error)),
         Err(Failure::Account(error)) => Err(failure_message(&error)),
+        Err(Failure::Shared(error)) => Err(failure_message(&error)),
     }
 }
 
@@ -374,8 +427,38 @@ mod tests {
             panic!("expected a parse failure, got {result:?}");
         };
         assert_eq!(error.kind(), ErrorKind::DisplayVersion);
-        assert_eq!(error.to_string().trim(), "fld 0.9.6");
+        assert_eq!(error.to_string().trim(), "fld 0.10.0");
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn the_flags_of_record_exclude_and_init_reset_refuse_their_conflicts() {
+        for args in [
+            &["fld", "record", "--yes", "--dry-run"][..],
+            &["fld", "init", "--reset", "--with-git"],
+            &["fld", "init", "--reset", "--refresh"],
+            &["fld", "init", "--reset", "--name", "x"],
+            &["fld", "exclude", "--list", "/data/"],
+            &["fld", "exclude", "--list", "--remove"],
+        ] {
+            assert_eq!(
+                parse_kind(run_with(args).0),
+                ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
+        for args in [&["fld", "exclude"][..], &["fld", "exclude", "--remove"]] {
+            assert_eq!(
+                parse_kind(run_with(args).0),
+                ErrorKind::MissingRequiredArgument,
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            host_command(&parsed(&["fld", "init", "--reset", "/srv/app"])),
+            Some(("init", Some(Path::new("/srv/app"))))
+        );
+        assert_eq!(host_command(&parsed(&["fld", "exclude", "--list"])), None);
     }
 
     #[test]
@@ -469,6 +552,103 @@ mod tests {
                 reference.contains(&format!("`fld {path}`"))
                     || reference.contains(&format!("`fld {path} ")),
                 "REFERENCE.md does not name `fld {path}`"
+            );
+        }
+    }
+
+    fn parsed(args: &[&str]) -> Command {
+        Cli::try_parse_from(args).unwrap().command.unwrap()
+    }
+
+    #[test]
+    fn the_host_commands_are_the_ones_only_the_owner_runs() {
+        for name in [
+            "init", "serve", "mcp", "restart", "setup", "gc", "claude", "new", "pause", "resume",
+            "remote", "push", "pull",
+        ] {
+            let command = parsed(&["fld", name]);
+            assert_eq!(host_command(&command), Some((name, None)), "{name}");
+        }
+        assert_eq!(
+            host_command(&parsed(&["fld", "token", "list"])),
+            Some(("token", None))
+        );
+        assert_eq!(
+            host_command(&parsed(&[
+                "fld",
+                "account",
+                "use",
+                "work",
+                "--project",
+                "/srv/app"
+            ])),
+            Some(("account", Some(Path::new("/srv/app"))))
+        );
+        assert_eq!(
+            host_command(&parsed(&["fld", "init", "/srv/app/new"])),
+            Some(("init", Some(Path::new("/srv/app/new"))))
+        );
+        for args in [
+            &["fld", "status"][..],
+            &["fld", "log"],
+            &["fld", "web"],
+            &["fld", "record"],
+            &["fld", "stash"],
+            &["fld", "doctor"],
+            &["fld", "cost"],
+            &["fld", "worker", "restart", "w"],
+        ] {
+            assert_eq!(host_command(&parsed(args)), None, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_host_command_in_another_users_project_is_refused_before_any_request() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join(".fold")).unwrap();
+        std::fs::write(dir.path().join(".fold/fold.db"), b"").unwrap();
+        let socket = dir.path().join("daemon.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (project, socket) = (dir.path().to_str().unwrap(), socket.to_str().unwrap());
+        let other = shared_project::caller_uid() + 1;
+        for args in [
+            vec!["fld", "pause", "--project", project, "--socket", socket],
+            vec!["fld", "resume", "--project", project, "--socket", socket],
+            vec!["fld", "push", "--project", project, "--socket", socket],
+            vec!["fld", "pull", "--project", project, "--socket", socket],
+            vec!["fld", "remote", "list", "--project", project],
+            vec![
+                "fld",
+                "account",
+                "use",
+                "work",
+                "--project",
+                project,
+                "--socket",
+                socket,
+            ],
+            vec!["fld", "init", project],
+        ] {
+            let mut out = Vec::new();
+            let result = run_as(args.iter().map(OsString::from), &mut out, other);
+            let Err(Failure::Shared(error)) = result else {
+                panic!("{args:?}: expected the host command refusal, got {result:?}");
+            };
+            assert!(
+                matches!(error, shared_project::SharedError::HostCommand { .. }),
+                "{error:?}"
+            );
+            let shown = failure_message(&error).to_string();
+            assert!(
+                shown.starts_with("shared_command_refused: only "),
+                "{shown}"
+            );
+            assert!(out.is_empty());
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock,
+                "{args:?} sent a request"
             );
         }
     }

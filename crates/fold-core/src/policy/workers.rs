@@ -4,6 +4,7 @@ use crate::agents::{AreaName, Tag};
 use crate::error::codes;
 
 use super::PolicyDenied;
+use super::user_words::{UserWords, human_or_main_with_words};
 
 /// Who asks to define an area or to start or stop a worker. The services work it out from the actor and the actor's own worker process, if fold supervises it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +303,38 @@ pub fn can_complete_human_task(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// A person sometimes marks a human task Done by mistake. A reopen reverses that completion, so the task is open again and its dependents wait for it again. It undoes a person's word, so a human reopens the task, or the main agent when the call carries the user's own words for it.
+pub fn can_reopen_human_task(
+    starter: &Starter,
+    words: Option<&UserWords>,
+) -> Result<(), PolicyDenied> {
+    human_or_main_with_words(
+        starter,
+        words,
+        PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: "only a human, or the main agent with the user's words, reopens a Done human task",
+            hint: "call send_message to ask a human to reopen the task",
+        },
+    )
+}
+
+/// Sending a task back to To-do releases its implementation claim and marks its task workspace for abandon without a turn of the worker that holds it. The claim's lease and a paused project do not stop it, so it is the user's correction alone: a human does it, or the main agent when the call carries the user's own words for it.
+pub fn can_return_task_to_todo(
+    starter: &Starter,
+    words: Option<&UserWords>,
+) -> Result<(), PolicyDenied> {
+    human_or_main_with_words(
+        starter,
+        words,
+        PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: "only a human, or the main agent with the user's words, sends a claimed task back to To-do",
+            hint: "call send_message to the task's area lead, which releases the claim with its worker",
+        },
+    )
+}
+
 /// A direct change reaches main without a task, a proposal or a review: the user's word in the conversation is its approval. Only the main agent talks with the user, so it alone opens the main workspace and submits a direct change. A lead, a worker and the daemon are refused, and so is a human, who changes the files of the project folder and records them with `fld record`.
 pub fn can_change_main_directly(starter: &Starter) -> Result<(), PolicyDenied> {
     match starter {
@@ -318,6 +351,22 @@ pub fn can_change_main_directly(starter: &Starter) -> Result<(), PolicyDenied> {
             code: codes::MAIN_AGENT_REQUIRED,
             message: "only the main agent makes a direct change to main",
             hint: "record the work in a task workspace and open a proposal",
+        }),
+    }
+}
+
+/// fold's check directory holds the ignored files that the integration checks of every proposal share, such as installed dependencies, so only a named human or the main agent, which asks the human, removes them. A worker that removed them could change the result of another proposal's integration.
+pub fn can_clean_check_dir(starter: &Starter) -> Result<(), PolicyDenied> {
+    match starter {
+        Starter::Human | Starter::MainAgent => Ok(()),
+        Starter::Unsupervised
+        | Starter::AreaLead(_)
+        | Starter::ReviewLead
+        | Starter::ShortLived
+        | Starter::System => Err(PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: "only the main agent or a human removes the ignored files of fold's check directory",
+            hint: "ask the main agent, which asks the user",
         }),
     }
 }
@@ -394,6 +443,23 @@ mod tests {
             assert_eq!(refused.code(), codes::CHECK_CANCEL_DENIED, "{starter:?}");
         }
         assert!(can_cancel_check_run(&Starter::AreaLead(area("daemon")), false, &[]).is_err());
+    }
+
+    #[test]
+    fn only_a_human_and_the_main_agent_clean_the_check_directory() {
+        for starter in [Starter::Human, Starter::MainAgent] {
+            assert!(can_clean_check_dir(&starter).is_ok(), "{starter:?}");
+        }
+        for starter in [
+            Starter::Unsupervised,
+            Starter::AreaLead(area("daemon")),
+            Starter::ReviewLead,
+            Starter::ShortLived,
+            Starter::System,
+        ] {
+            let refused = can_clean_check_dir(&starter).unwrap_err();
+            assert_eq!(refused.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+        }
     }
 
     #[test]
@@ -797,6 +863,37 @@ mod tests {
         ] {
             assert_eq!(denied.code(), codes::ORCHESTRATOR_REQUIRED);
             assert!(denied.hint().contains("web interface"));
+        }
+    }
+
+    #[test]
+    fn a_human_or_the_main_agent_with_the_users_words_reopens_and_returns_to_todo() {
+        type Gate = fn(&Starter, Option<&UserWords>) -> Result<(), PolicyDenied>;
+        let words = UserWords::parse("T-7 is not done, open it again").unwrap();
+        let gates: [(Gate, &str); 2] = [
+            (can_reopen_human_task, "reopens"),
+            (can_return_task_to_todo, "back to To-do"),
+        ];
+        for (gate, action) in gates {
+            assert!(gate(&Starter::Human, None).is_ok(), "{action}");
+            assert!(gate(&Starter::Human, Some(&words)).is_ok(), "{action}");
+            assert!(gate(&Starter::MainAgent, Some(&words)).is_ok(), "{action}");
+            let without = gate(&Starter::MainAgent, None).unwrap_err();
+            assert_eq!(without.code(), codes::USER_WORDS_REQUIRED, "{action}");
+            for starter in [
+                Starter::Unsupervised,
+                Starter::AreaLead(area("web")),
+                Starter::ReviewLead,
+                Starter::ShortLived,
+                Starter::System,
+            ] {
+                for words in [None, Some(&words)] {
+                    let denied = gate(&starter, words).unwrap_err();
+                    assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+                    assert!(denied.to_string().contains(action), "{starter:?}");
+                    assert!(denied.hint().contains("send_message"));
+                }
+            }
         }
     }
 

@@ -6,23 +6,27 @@ use fold_core::object::ObjectHash;
 use fold_core::policy::AgentStanding;
 use fold_core::reviews::checks::{Purpose, RunReason, RunState};
 use fold_core::reviews::{MAX_REASON_CHARS, ProposalIntent, proposal_intent};
+use fold_core::text::LineFault;
 use fold_core::{
     Actor, AgentActor, ChangesetId, CheckRunId, CheckpointId, FoldError, NewEvent, ProposalId,
     RevisionId, TaskId, WorkspaceId, codes, policy,
 };
 use fold_store::agents;
 use fold_store::reviews::checks::CheckRunRow;
+use fold_store::reviews::pending_fixes::{self, NewPendingFix, PendingFixInsert};
 use fold_store::reviews::{self, NewVersion, ProposalRow, ReviewClaimRow};
 use fold_store::workspaces::{self, CheckpointReason, WorkspaceRow};
 use fold_store::{StoreError, WriteTx};
 use serde_json::json;
 
+use super::changes::ConflictOnly;
 use super::checks::{
     CancelWatch, FixJob, GateDecision, GateJob, NewProposalRun, Ran, SlotTicket, Verdict, Waiting,
     end_run_in_tx, insert_proposal_run, is_refusal, run_gated_commands_for, tell_requester,
 };
-use super::human_edits::{busy, current_version, idle_checks};
-use super::proposals::{ProposalDetail, mark_checks_change, require_open, usable_workspace};
+use super::human_edits::{author_working, busy, current_version, workspace_checks};
+use super::pending_fixes::{fix_pending, tell_reviewer};
+use super::proposals::{ProposalDetail, mark_checks_change, require_open_or, usable_workspace};
 use super::verdicts::require_version;
 use super::{ReviewError, ReviewService};
 use crate::services::agents::{actor_worker, worker_not_found};
@@ -64,7 +68,7 @@ impl ReviewService {
     ///
     /// The new version starts without approvals: the reviewer approves it with `submit_review` after its checks pass, and the review claim stays with the reviewer. The fix is recorded in the task workspace as a changeset and as a `review_fix` checkpoint marked as the workspace's pending write, without touching its files: fold writes into a workspace only on create, sync and restore. The worker's next sync writes the fix into the files first, and until then `record_changes` and `update_proposal` refuse with `workspace_write_unfinished`; the author's agent gets a push notice to sync. The checkout then holds the new version, so the reviewer builds, tests and approves it there, or fixes it again. A batch checkout mixes every member's work and is never one member's version, so a fix of a member is made in that member's own checkout.
     ///
-    /// The fix is refused with `worker_busy` by the rules of a human edit: the task worker may be changing its workspace, or it holds work the version does not.
+    /// While the author's worker process is starting, working or stopping, the fix is not refused: fold stores it as the proposal's pending fix (`proposal.review_fix_pending`) and answers [`FixOutcome::Pending`], and makes it the next version when the author's turn ends (see [`ReviewService::apply_pending_fixes`]). The fix is refused with `worker_busy` when the task workspace waits for a sync or restore, or holds work the version does not, and with `worker_busy` and the reason `fix_pending` while a fix of the proposal is pending.
     pub async fn submit_review_fix(
         &self,
         actor: &Actor,
@@ -83,7 +87,7 @@ impl ReviewService {
             .acquire()
             .await
             .map_err(StoreError::from)?;
-        let row = require_open(reviews::get_proposal(&mut *conn, proposal).await?, proposal)?;
+        let row = open_to_fix(reviews::get_proposal(&mut *conn, proposal).await?, proposal)?;
         let holder = reviews::unreleased_review_claim(&mut *conn, proposal).await?;
         let standing = agents::standing_of(&mut *conn, actor).await?;
         let reviewer = fix_gate(actor, standing, &row, holder.as_ref())?;
@@ -101,7 +105,10 @@ impl ReviewService {
             .ok_or(StoreError::Corrupt("workspaces.number"))?;
         let live = workspaces::live_task_workspace(&mut *conn, row.task).await?;
         let workspace = usable_workspace(live, row.task, &row.author)?;
-        idle_checks(&mut conn, &row, &workspace, &current).await?;
+        if let Some(pending) = pending_fixes::get(&mut *conn, proposal).await? {
+            return Err(fix_pending(proposal, pending.version));
+        }
+        workspace_checks(&mut conn, &workspace, &current).await?;
         drop(conn);
         let (base, from_tree) = if checkout.base == current.base {
             (current.base, current.tree)
@@ -161,6 +168,9 @@ impl ReviewService {
                     .await;
             }
         };
+        let conflict_only = self
+            .conflict_only_version(proposal, &current, base, fixed.tree)
+            .await?;
         let input = FixInput {
             actor,
             proposal,
@@ -171,14 +181,31 @@ impl ReviewService {
             intent: Some(&intent),
             fix,
             checks_changed,
+            applying: false,
+            conflict_only,
         };
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
-        let made = self
+        let written = self
             .store
-            .write(async |tx| fix_in_tx(tx, &mut buffer, &input).await)
+            .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
+                fix_in_tx(tx, &mut buffer, &input, version_at).await
+            })
             .await?;
         drop(fixed);
         self.bus.publish(buffer);
+        let made = match written {
+            FixWrite::Made(made) => made,
+            FixWrite::Pending | FixWrite::Unchanged => {
+                tracing::info!(proposal = %proposal, version, "a review fix waits for the author's turn to end");
+                return Ok(FixOutcome::Pending {
+                    proposal,
+                    version,
+                    checkout: checkout_id,
+                });
+            }
+        };
         self.workspaces
             .proposal_changed(workspace.id, Some(proposal))
             .await;
@@ -218,8 +245,7 @@ impl ReviewService {
         let run = self
             .store
             .write(async |tx| {
-                let row =
-                    require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
+                let row = open_to_fix(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                 let holder = reviews::unreleased_review_claim(tx.conn(), proposal).await?;
                 let standing = agents::standing_of(tx.conn(), actor).await?;
                 let reviewer = fix_gate(actor, standing, &row, holder.as_ref())?;
@@ -285,7 +311,10 @@ impl ReviewService {
             if let Some(workspace) = run.workspace {
                 self.checks.setup_finished(workspace).await;
             }
-            let permit = self.checks.start_permit(run.id, &*self.clock).await;
+            let permit = self
+                .checks
+                .start_permit(run.id, run.stage, &*self.clock)
+                .await;
             let dir = self.workspaces.workspace_dir(&checkout);
             let owner = self
                 .checks
@@ -330,7 +359,7 @@ impl ReviewService {
                     .snapshot_review_fix(live.id, &checkout, run.base, current.tree)
                     .await
                 {
-                    Ok(snapshot) => Some((live, snapshot)),
+                    Ok(snapshot) => Some((live, snapshot, current)),
                     Err(error) => {
                         tracing::debug!(run = %run.id, code = error.log_code(), "the review checkout could not be recorded after its checks");
                         None
@@ -339,7 +368,7 @@ impl ReviewService {
             }
             None => None,
         };
-        let Some((live, snapshot)) = snapshot else {
+        let Some((live, snapshot, current)) = snapshot else {
             verdict = Verdict::failed(RunReason::WorkspaceChanged);
             return self.end_proposal_run(&run, &results, verdict, None).await;
         };
@@ -353,6 +382,9 @@ impl ReviewService {
             return self.end_proposal_run(&run, &results, verdict, None).await;
         }
         let evidence = run.evidence.clone().unwrap_or_default();
+        let conflict_only = self
+            .conflict_only_version(proposal, &current, run.base, snapshot.tree)
+            .await?;
         let input = FixInput {
             actor: &actor,
             proposal,
@@ -363,35 +395,47 @@ impl ReviewService {
             intent: run.intent.as_ref(),
             fix,
             checks_changed: job.checks_changed,
+            applying: false,
+            conflict_only,
         };
         let now = snapshot.taken_at;
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let made = self
             .store
             .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, &run, &results, verdict, now).await? {
                     return Ok(None);
                 }
-                let made = fix_in_tx(tx, &mut buffer, &input).await?;
-                let body = format!(
-                    "fold made {proposal} v{} for {}: the checks of your fix passed ({}).",
-                    made.version,
-                    run.subject(),
-                    run.id
-                );
+                let written = fix_in_tx(tx, &mut buffer, &input, version_at).await?;
+                let body = match &written {
+                    FixWrite::Made(made) => format!(
+                        "fold made {proposal} v{} for {}: the checks of your fix passed ({}).",
+                        made.version,
+                        run.subject(),
+                        run.id
+                    ),
+                    FixWrite::Pending | FixWrite::Unchanged => format!(
+                        "The checks of your fix of {proposal} v{} passed ({}), and the author works now: fold holds the fix and makes it the next version when the author's turn ends.",
+                        fix.version, run.id
+                    ),
+                };
                 tell_requester(tx, &mut buffer, &run, &body, now).await?;
-                Ok::<_, ReviewError>(Some(made))
+                Ok::<_, ReviewError>(Some(written))
             })
             .await;
         drop(snapshot);
         match made {
-            Ok(Some(_)) => {
+            Ok(Some(written)) => {
                 self.bus.publish(buffer);
-                self.workspaces
-                    .proposal_changed(live.id, Some(proposal))
-                    .await;
+                if matches!(written, FixWrite::Made(_)) {
+                    self.workspaces
+                        .proposal_changed(live.id, Some(proposal))
+                        .await;
+                }
                 self.workspaces.checks_changed().await;
-                tracing::info!(run = %run.id, proposal = %proposal, "check run passed and made the review fix version");
+                tracing::info!(run = %run.id, proposal = %proposal, "check run of a review fix passed");
                 Ok(())
             }
             Ok(None) => Ok(()),
@@ -419,6 +463,12 @@ pub enum FixOutcome {
         task: TaskId,
         checkout: WorkspaceId,
     },
+    /// The author's worker works now, so fold holds the fix of `version` and makes it the next version when the author's turn ends.
+    Pending {
+        proposal: ProposalId,
+        version: u32,
+        checkout: WorkspaceId,
+    },
 }
 
 impl FixOutcome {
@@ -426,44 +476,61 @@ impl FixOutcome {
     pub fn fixed(self) -> Option<FixedVersion> {
         match self {
             FixOutcome::Fixed(fixed) => Some(*fixed),
-            FixOutcome::Checking { .. } => None,
+            FixOutcome::Checking { .. } | FixOutcome::Pending { .. } => None,
         }
     }
 }
 
 /// The inputs of the transaction that makes a reviewer's fix version.
-struct FixInput<'a> {
-    actor: &'a Actor,
-    proposal: ProposalId,
+pub(super) struct FixInput<'a> {
+    pub(super) actor: &'a Actor,
+    pub(super) proposal: ProposalId,
     /// The new version's base: the fixed version's, or main's head that a checkout of a conflicted version was merged onto.
-    base: RevisionId,
+    pub(super) base: RevisionId,
     /// The task workspace the snapshot was taken against.
-    workspace: WorkspaceId,
-    fixed: &'a ReviewFixTree,
-    evidence: &'a str,
+    pub(super) workspace: WorkspaceId,
+    pub(super) fixed: &'a ReviewFixTree,
+    pub(super) evidence: &'a str,
     /// `None` keeps the fixed version's intent, as for a run started before intents existed.
-    intent: Option<&'a ProposalIntent>,
-    fix: FixJob,
-    checks_changed: bool,
+    pub(super) intent: Option<&'a ProposalIntent>,
+    pub(super) fix: FixJob,
+    pub(super) checks_changed: bool,
+    /// The fix is the proposal's stored pending fix, which fold applies now.
+    pub(super) applying: bool,
+    /// Whether the fix only resolves the integration conflict of the fixed version, decided before the write.
+    pub(super) conflict_only: ConflictOnly,
+}
+
+/// What [`fix_in_tx`] wrote.
+pub(super) enum FixWrite {
+    /// The fix version.
+    Made(MadeFix),
+    /// The author works, so the fix is stored as the proposal's pending fix.
+    Pending,
+    /// Nothing: the pending fix being applied is gone or another one, or the author works again.
+    Unchanged,
 }
 
 /// What a fix version wrote.
-struct MadeFix {
-    from_version: u32,
-    version: u32,
-    changeset: ChangesetId,
-    checkpoint: CheckpointId,
+pub(super) struct MadeFix {
+    pub(super) from_version: u32,
+    pub(super) version: u32,
+    pub(super) changeset: ChangesetId,
+    pub(super) checkpoint: CheckpointId,
 }
 
-/// The writes of a fix version in the caller's transaction: the refusals again, the changeset and the pending `review_fix` checkpoint in the task workspace, the version under the reviewer's name, the moved checkout, `proposal.reviewer_fixed`, the mark of a changed checks file and the recalculated status.
-async fn fix_in_tx(
+/// The writes of a fix version in the caller's transaction: the refusals again, the changeset and the pending `review_fix` checkpoint in the task workspace, the version under the reviewer's name, the moved checkout, `proposal.reviewer_fixed`, the mark of a changed checks file and the recalculated status. `version_at`, read on the writer, dates the version; the snapshot's time dates the rest.
+///
+/// While the author's worker works, a new fix is stored as the proposal's pending fix with `proposal.review_fix_pending` instead, and a fix of a proposal that already has one is refused with `fix_pending`. A fix that is `applying` the stored pending fix writes nothing while the author works again or when that row is gone or another one; once its version is made, the row is deleted and the reviewer gets a message from fold.
+pub(super) async fn fix_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     input: &FixInput<'_>,
-) -> Result<MadeFix, ReviewError> {
+    version_at: fold_core::Timestamp,
+) -> Result<FixWrite, ReviewError> {
     let (actor, proposal, version) = (input.actor, input.proposal, input.fix.version);
     let (fixed, checkout_id, now) = (input.fixed, input.fix.checkout, input.fixed.taken_at);
-    let row = require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
+    let row = open_to_fix(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
     let holder = reviews::unreleased_review_claim(tx.conn(), proposal).await?;
     let standing = agents::standing_of(tx.conn(), actor).await?;
     let reviewer = fix_gate(actor, standing, &row, holder.as_ref())?;
@@ -479,8 +546,52 @@ async fn fix_in_tx(
     if live.id != input.workspace {
         return Err(busy(&live, "newer_work"));
     }
-    idle_checks(tx.conn(), &row, &live, &current).await?;
+    let pending = pending_fixes::get(tx.conn(), proposal).await?;
+    if input.applying {
+        let same = pending.is_some_and(|pending| {
+            pending.version == version
+                && pending.tree == fixed.tree
+                && pending.checkout == checkout_id
+        });
+        if !same {
+            return Ok(FixWrite::Unchanged);
+        }
+    } else if let Some(pending) = pending {
+        return Err(fix_pending(proposal, pending.version));
+    }
+    workspace_checks(tx.conn(), &live, &current).await?;
     let by = actor.event_actor();
+    if author_working(tx.conn(), &row.author).await? {
+        if input.applying {
+            return Ok(FixWrite::Unchanged);
+        }
+        let new = NewPendingFix {
+            proposal,
+            version,
+            checkout: checkout_id,
+            worker_id: worker.id,
+            base: input.base,
+            tree: fixed.tree,
+            evidence: input.evidence,
+            intent: input.intent,
+            files: &fixed.changed,
+            checks_changed: input.checks_changed,
+        };
+        if pending_fixes::insert(tx, &new, now).await? == PendingFixInsert::Exists {
+            return Err(fix_pending(proposal, version));
+        }
+        let event = NewEvent::new(types::PROPOSAL_REVIEW_FIX_PENDING, by)?
+            .task(row.task)
+            .proposal(proposal)
+            .workspace(checkout_id)
+            .data(json!({
+                "version": version,
+                "checkout": checkout_id.to_string(),
+                "reason": "working",
+            }))?;
+        buffer.append(tx, &event, now).await?;
+        return Ok(FixWrite::Pending);
+    }
     let message = format!("Review fix of v{} by {by}", current.version);
     // A fix merged onto main holds main's changes, so the task workspace takes that main as its base.
     let workspace_base = if input.base == current.base {
@@ -536,8 +647,11 @@ async fn fix_in_tx(
         intent: input.intent.or(current.intent.as_ref()),
         created_by: worker.name.as_str(),
         fixed_in_checkout: Some(checkout_id),
+        conflict_only: input
+            .conflict_only
+            .holds(current.version, input.base, fixed.tree),
     };
-    reviews::add_version(tx, proposal, next, &new, now).await?;
+    reviews::add_version(tx, proposal, next, &new, version_at).await?;
     if !workspaces::move_review_checkout(tx, checkout_id, proposal, next).await? {
         return Err(StoreError::Corrupt("workspaces.version_id").into());
     }
@@ -556,13 +670,30 @@ async fn fix_in_tx(
         }))?;
     buffer.append(tx, &event, now).await?;
     mark_checks_change(tx, buffer, row.task, input.checks_changed, now).await?;
+    if input.applying {
+        pending_fixes::delete(tx, proposal).await?;
+        let body = format!(
+            "fold applied your review fix of v{} of {proposal} as v{next}; review and approve it with submit_review.",
+            current.version
+        );
+        tell_reviewer(tx, buffer, &worker.name, row.task, proposal, &body, now).await?;
+    }
     buffer.extend(recompute(tx, &[row.task], now).await?.events);
-    Ok(MadeFix {
+    Ok(FixWrite::Made(MadeFix {
         from_version: current.version,
         version: next,
         changeset: changeset.id,
         checkpoint: checkpoint.id,
-    })
+    }))
+}
+
+/// [`require_open_or`] with the next step of a reviewer, which opens no proposal.
+fn open_to_fix(row: Option<ProposalRow>, proposal: ProposalId) -> Result<ProposalRow, ReviewError> {
+    require_open_or(
+        row,
+        proposal,
+        "the proposal takes no fix: call get_proposal to see its state, then end your turn; describe work it still misses with create_request",
+    )
 }
 
 fn fix_gate<'a>(
@@ -607,20 +738,35 @@ fn check_fixes(fixes: &[ReviewFix]) -> Result<Vec<ReviewFix>, ReviewError> {
             .with_hint("name each file once and give all its reasons in one line")
             .into());
         }
-        let reason = fold_core::text::one_line(&fix.reason, MAX_REASON_CHARS).map_err(|_| {
-            FoldError::new(
-                codes::INVALID_REQUEST,
-                format!("fixes[{index}]: the reason must be one line of 1 to {MAX_REASON_CHARS} characters"),
-            )
-            .with_details([("field", json!(format!("fixes[{index}].reason")))])
-            .with_hint("say in one short line what was wrong and how the fix and its test show it")
-        })?;
+        let reason = fold_core::text::one_line(&fix.reason, MAX_REASON_CHARS)
+            .map_err(|fault| reason_refusal(index, &fix.reason, fault))?;
         out.push(ReviewFix {
             path,
             reason: reason.to_owned(),
         });
     }
     Ok(out)
+}
+
+/// The refusal of the reason of `fixes[index]`: the message and the details name the field, the reason's length in characters as [`fold_core::text::one_line`] counts it (trimmed) and the limit, never the text.
+fn reason_refusal(index: usize, reason: &str, fault: LineFault) -> FoldError {
+    let field = format!("fixes[{index}].reason");
+    let length = reason.trim().chars().count();
+    let problem = match fault {
+        LineFault::Empty => "is empty (0 characters)".to_owned(),
+        LineFault::NotOneLine => format!("has more than one line ({length} characters)"),
+        LineFault::TooLong => format!("is {length} characters"),
+    };
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        format!("{field} {problem}; it must be one line of 1 to {MAX_REASON_CHARS} characters"),
+    )
+    .with_details([
+        ("field", json!(field)),
+        ("length", json!(length)),
+        ("max_chars", json!(MAX_REASON_CHARS)),
+    ])
+    .with_hint("say in one short line what was wrong and how the fix and its test show it")
 }
 
 fn check_checks(checks: &str) -> Result<String, ReviewError> {

@@ -8,6 +8,7 @@ use fold_core::{
 use fold_store::testing::{TestProject, assert_append_only};
 use fold_store::{StoreError, events};
 use serde_json::json;
+use sqlx::Row;
 
 #[cfg(test)]
 fn task(n: u32) -> TaskId {
@@ -340,6 +341,93 @@ async fn newest_by_agent_reads_the_agent_and_its_children_only() {
         .await
         .unwrap();
     assert_eq!(two.iter().map(|e| e.seq).collect::<Vec<_>>(), [8, 6]);
+}
+
+#[tokio::test]
+async fn newest_for_task_of_types_reads_the_task_and_types_newest_first_before_a_seq() {
+    let project = TestProject::new().await;
+    append_all(
+        &project,
+        vec![
+            new_event(types::CHECKS_FINISHED).task(task(7)),
+            new_event(types::TASK_UPDATED).task(task(7)),
+            new_event(types::PROPOSAL_OPENED).task(task(8)),
+            new_event(types::PROPOSAL_OPENED).task(task(7)),
+            new_event(types::CHECKS_FINISHED),
+            new_event(types::CHECKS_FINISHED).task(task(7)),
+            new_event(types::MAIN_ADVANCED),
+            new_event(types::CHECKS_FINISHED).task(task(8)),
+        ],
+    )
+    .await;
+    let pool = project.store().read();
+    let wanted = [types::CHECKS_FINISHED, types::PROPOSAL_OPENED];
+    let seqs = |of: TaskId, before: Option<u64>, limit: usize| async move {
+        events::newest_for_task_of_types(pool, of, &wanted, before, limit)
+            .await
+            .unwrap()
+            .iter()
+            .map(|e| e.seq)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(seqs(task(7), None, 100).await, [6, 4, 1]);
+    assert_eq!(seqs(task(7), None, 2).await, [6, 4]);
+    assert_eq!(seqs(task(7), Some(4), 100).await, [1]);
+    assert!(seqs(task(7), Some(1), 100).await.is_empty());
+    assert_eq!(seqs(task(8), None, 100).await, [8, 3]);
+    assert!(seqs(task(99), None, 100).await.is_empty());
+    assert!(
+        events::newest_for_task_of_types(pool, task(7), &[], None, 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn newest_for_task_of_types_caps_the_page_at_one_thousand() {
+    let project = TestProject::new().await;
+    let batch = (0..1005)
+        .map(|_| new_event(types::TASK_UPDATED).task(task(1)))
+        .collect();
+    append_all(&project, batch).await;
+    let read = |before: Option<u64>| {
+        events::newest_for_task_of_types(
+            project.store().read(),
+            task(1),
+            &[types::TASK_UPDATED],
+            before,
+            5000,
+        )
+    };
+    let page = read(None).await.unwrap();
+    assert_eq!(page.len(), events::MAX_PAGE);
+    let rest = read(Some(page.last().unwrap().seq)).await.unwrap();
+    assert_eq!(rest.len(), 5);
+}
+
+#[tokio::test]
+async fn the_newest_reads_of_a_task_and_of_a_proposal_use_their_index() {
+    let project = TestProject::new().await;
+    for (column, index) in [
+        ("task_id", "events_task_seq"),
+        ("proposal_id", "events_proposal_seq"),
+    ] {
+        let sql = format!(
+            "EXPLAIN QUERY PLAN SELECT seq, type, actor, task_id, proposal_id, workspace_id, revision_id, data, created_at FROM events WHERE {column} = ?1 AND type IN (SELECT value FROM json_each(?2)) AND seq < ?3 ORDER BY seq DESC LIMIT ?4"
+        );
+        let plan = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .fetch_all(project.store().read())
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        println!("{column}: {plan}");
+        let search = format!("SEARCH events USING INDEX {index} ({column}=? AND seq<?)");
+        assert!(plan.starts_with(&search), "{plan}");
+    }
 }
 
 #[tokio::test]
@@ -699,6 +787,7 @@ async fn read_reaching_selects_a_message_to_the_waking_worker_past_the_filter() 
                 event_type: types::MESSAGE_SENT,
                 worker_id,
                 since: Timestamp::from_millis(0).unwrap(),
+                skip_no_reply: false,
             }),
             ..reach(agent_id)
         };
@@ -762,6 +851,7 @@ async fn read_reaching_wakes_only_for_an_unread_message_the_worker_did_not_send(
                 event_type: types::MESSAGE_SENT,
                 worker_id,
                 since: Timestamp::from_millis(since).unwrap(),
+                skip_no_reply: false,
             }),
             ..reach(1)
         };
@@ -824,6 +914,7 @@ async fn woken_since(project: &TestProject, seqs: &[u64], since: i64) -> Vec<u64
         event_type: types::MESSAGE_SENT,
         worker_id: 1,
         since: Timestamp::from_millis(since).unwrap(),
+        skip_no_reply: false,
     };
     let filter = EventFilter {
         types: vec![types::PROPOSAL_OPENED],
@@ -908,4 +999,100 @@ async fn move_cursor_moves_only_from_where_the_cursor_stands() {
     assert!(mv(5, 9).await);
     assert!(!mv(5, 12).await);
     assert_eq!(cursor().await, 9);
+}
+
+#[tokio::test]
+async fn a_no_reply_message_wakes_no_wait_that_skips_it_and_still_counts_as_unread() {
+    let project = TestProject::new().await;
+    exec(
+        &project,
+        "INSERT INTO agents (id, name, created_at) VALUES (1, 'main', 0);
+         INSERT INTO workers (id, agent_id, name, parent_worker_id, created_at)
+         VALUES (1, 1, 'main', NULL, 0);
+         INSERT INTO messages (number, thread_id, sender_kind, sender_human, body, created_at, no_reply)
+         VALUES (1, 1, 'human', 'ana', 'noted', 0, 1), (2, 2, 'human', 'ana', 'act', 0, 0);
+         INSERT INTO message_recipients (message_id, worker_id, addressed_as)
+         SELECT m.id, 1, 'worker' FROM messages m;",
+    )
+    .await;
+    let message = |n: u32| MessageId::from_number(n).unwrap();
+    let seqs = append_all(
+        &project,
+        vec![
+            by(types::MESSAGE_SENT, "human:ana").message(message(1)),
+            by(types::MESSAGE_SENT, "human:ana").message(message(2)),
+        ],
+    )
+    .await;
+    let filter = EventFilter {
+        types: vec![types::PROPOSAL_OPENED],
+        ..EventFilter::default()
+    };
+    let woken = async |skip_no_reply: bool| -> (Vec<u64>, Vec<MessageId>) {
+        let wake = events::MessageWake {
+            event_type: types::MESSAGE_SENT,
+            worker_id: 1,
+            since: Timestamp::from_millis(0).unwrap(),
+            skip_no_reply,
+        };
+        let reach = events::Reach {
+            wake: Some(wake),
+            ..reach(1)
+        };
+        let read = events::read_reaching(project.store().read(), 0, &filter, reach, 10)
+            .await
+            .unwrap()
+            .iter()
+            .map(|event| event.seq)
+            .collect();
+        let waiting = events::waiting_messages(project.store().read(), &seqs, wake)
+            .await
+            .unwrap();
+        (read, waiting)
+    };
+    assert_eq!(
+        woken(true).await,
+        (vec![seqs[1]], vec![message(2)]),
+        "a no_reply message does not wake a wait that skips it; a message without the mark does"
+    );
+    assert_eq!(
+        woken(false).await,
+        (seqs.clone(), vec![message(1), message(2)]),
+        "with the flag off a no_reply message wakes the wait"
+    );
+    let unfiltered = events::Reach {
+        wake: Some(events::MessageWake {
+            event_type: types::MESSAGE_SENT,
+            worker_id: 1,
+            since: Timestamp::from_millis(0).unwrap(),
+            skip_no_reply: true,
+        }),
+        ..reach(1)
+    };
+    let page: Vec<u64> = events::read_reaching(
+        project.store().read(),
+        0,
+        &EventFilter::default(),
+        unfiltered,
+        10,
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|event| event.seq)
+    .collect();
+    assert_eq!(
+        page,
+        [seqs[1]],
+        "the skipped message is not in a page without a filter either"
+    );
+    let mut conn = project.store().read().acquire().await.unwrap();
+    let agent = fold_core::AgentName::parse("main").unwrap();
+    assert_eq!(
+        fold_store::messages::undelivered_count(&mut *conn, &agent)
+            .await
+            .unwrap(),
+        2,
+        "the no_reply message still counts as unread"
+    );
 }

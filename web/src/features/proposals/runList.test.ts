@@ -7,8 +7,11 @@ import {
   isErrorLine,
   logLines,
   openingStep,
+  runDetail,
+  runSteps,
   runTitle,
   stepMeta,
+  withLiveRuns,
 } from "./runList";
 
 const failedV1 = checkRun(82, {
@@ -55,6 +58,46 @@ describe("allRuns", () => {
       "cr-6",
       "cr-5",
     ]);
+  });
+});
+
+describe("the run of main's direct change", () => {
+  const run = checkRun(91, {
+    stage: "integration",
+    purpose: "integrate_direct",
+    version: null,
+    base: "r9",
+  });
+
+  it("is titled by the direct change and carries no version in its detail", () => {
+    expect(runTitle({ run, version: null })).toBe(
+      "direct change integration checks on r9",
+    );
+    expect(runDetail({ run, version: null })).toBe("run cr-91, base r9");
+  });
+
+  it("names the version of every other run in its detail", () => {
+    expect(runDetail({ run: checkRun(92), version: 3 })).toBe(
+      "run cr-92 on v3, base r7",
+    );
+  });
+});
+
+describe("a run read alone that names no version", () => {
+  it("names no version in its title or its detail", () => {
+    const proposal = checkRun(93, { base: "r9" });
+    expect(runTitle({ run: proposal, version: null })).toBe("proposal checks");
+    expect(runDetail({ run: proposal, version: null })).toBe(
+      "run cr-93, base r9",
+    );
+    const integration = checkRun(94, {
+      stage: "integration",
+      purpose: "integrate",
+      base: "r9",
+    });
+    expect(runTitle({ run: integration, version: null })).toBe(
+      "integration checks on r9",
+    );
   });
 });
 
@@ -108,6 +151,77 @@ describe("chosenStep", () => {
     expect(chosenStep(passed, {})).toEqual({ run: "cr-83", step: "setup" });
     expect(chosenStep([], {})).toBeNull();
     expect(openingStep(checkRun(1, { results: [] }))).toBeNull();
+  });
+});
+
+describe("a running run", () => {
+  const running = { name: "web", position: 1, setup: false };
+  const live = checkRun(90, {
+    state: "running",
+    finished_at: null,
+    results: [checkResult("setup")],
+    running: { ...running, log: "", log_bytes: 0 },
+  });
+
+  it("lists the command that runs after the ended ones", () => {
+    expect(runSteps(live).map((s) => [s.name, s.result !== null])).toEqual([
+      ["setup", true],
+      ["web", false],
+    ]);
+  });
+
+  it("lists no command twice, and none for a run that ended", () => {
+    const ended = { ...live, results: [checkResult("web")] };
+    expect(runSteps(ended)).toHaveLength(1);
+    expect(runSteps({ ...live, state: "passed" })).toHaveLength(1);
+    expect(runSteps({ ...live, running: null })).toHaveLength(1);
+  });
+
+  it("opens at the running command, else at the one that broke", () => {
+    expect(openingStep(live)).toEqual({ run: "cr-90", step: "web" });
+    const failed = {
+      ...live,
+      results: [checkResult("setup", { outcome: "failed" })],
+    };
+    expect(openingStep(failed)).toEqual({ run: "cr-90", step: "setup" });
+  });
+
+  it("stays at the command that just ended until the next one runs", () => {
+    const between = {
+      ...live,
+      running: null,
+      results: [checkResult("setup"), checkResult("web")],
+    };
+    expect(openingStep(between)).toEqual({ run: "cr-90", step: "web" });
+    expect(openingStep({ ...between, results: [] })).toBeNull();
+  });
+
+  it("opens the command the address names while it runs", () => {
+    const items = allRuns(new Map([[4, [live]]]));
+    expect(chosenStep(items, { run: "cr-90", step: "web" })).toEqual({
+      run: "cr-90",
+      step: "web",
+    });
+  });
+
+  it("takes a running run's own read, and keeps an ended run as listed", () => {
+    const listed = allRuns(
+      new Map([[4, [{ ...live, results: [], running: null }, passedV4]]]),
+    );
+    const shown = withLiveRuns(
+      listed,
+      new Map([
+        ["cr-90", live],
+        ["cr-83", live],
+      ]),
+    );
+    expect(
+      shown.map((i) => [i.run.id, i.version, i.run.results.length]),
+    ).toEqual([
+      ["cr-90", 4, 1],
+      ["cr-83", 4, 2],
+    ]);
+    expect(withLiveRuns(listed, new Map())).toEqual(listed);
   });
 });
 

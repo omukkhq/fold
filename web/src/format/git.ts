@@ -13,6 +13,10 @@ export function shortCommit(commit: string): string {
 const FAILURES: Record<string, string> = {
   remote_ahead: "remote has newer commits",
   remote_not_set: "the remote is no longer set",
+  git_key_refused: "the remote refused the SSH key",
+  git_host_key_unknown: "the remote's host key is unknown or changed",
+  git_repository_not_found: "the remote repository was not found",
+  git_network_unreachable: "the remote cannot be reached",
 };
 
 /** The caption of the first row: fold works on this branch of the repository, not on the remote's. */

@@ -29,13 +29,14 @@ export function visibleChats(
 /**
  * A linked thread or message opens the chat that holds it; a chat key opens that chat; with neither, the newest visible chat opens.
  * A requested thread that no listed thread holds is read directly, and a requested chat that no listed chat has is missing: opening another chat instead would show another conversation under the requested address.
- * A chat that the filters hide falls back to the first visible chat, as the filters ask.
+ * A chat that the filters hide, or an address with no chat, falls back to `held`, the chat the pane showed before, while it is visible, else to the newest visible chat. A message in another chat so never moves the pane.
  */
 export function openChat(
   all: ThreadView[],
   chats: readonly AgentChat[],
   visible: readonly AgentChat[],
   requested: { chat?: string; thread?: string },
+  held: string | null = null,
 ): OpenChat {
   const { chat, thread } = requested;
   if (thread !== undefined && findThread(all, thread) === null) {
@@ -46,7 +47,9 @@ export function openChat(
   if (chat !== undefined && thread === undefined && wanted === null) {
     return { kind: "missing", key: chat };
   }
-  const shown = visible.find((c) => c.key === wanted?.key);
+  const shown =
+    visible.find((c) => c.key === wanted?.key) ??
+    visible.find((c) => c.key === held);
   return { kind: "listed", chat: shown ?? visible[0] ?? null };
 }
 

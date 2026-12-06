@@ -179,6 +179,8 @@ pub struct MessageWake {
     pub event_type: EventType,
     pub worker_id: i64,
     pub since: Timestamp,
+    /// A message its sender marked `no_reply` (the column `messages.no_reply`) neither wakes the wait nor reaches its page. The caller sets it for the main agent, which gets such a message in its digest; the message still counts as unread, and the inbox and its thread still show it.
+    pub skip_no_reply: bool,
 }
 
 /// The messages that the events `seqs` name and that select an event past the filter by the rule of [`MessageWake`] now, in seq order.
@@ -190,6 +192,7 @@ pub async fn waiting_messages(
     let seqs = json_list(seqs.iter(), |seq| (*seq).into());
     let wake_type = wake.event_type.as_str();
     let since = wake.since.as_millis();
+    let skip_no_reply = wake.skip_no_reply;
     let rows = sqlx::query!(
         r#"SELECT m.number AS "number!: i64"
            FROM events e
@@ -201,12 +204,14 @@ pub async fn waiting_messages(
              AND (r.delivered_at IS NULL OR r.delivered_at >= ?4)
              AND (r.acked_at IS NULL OR (r.delivered_at >= ?4 AND r.acked_at >= ?4))
              AND r.worker_id = ?2
+             AND NOT (?5 AND m.no_reply = 1)
            GROUP BY m.number
            ORDER BY MIN(e.seq)"#,
         seqs,
         wake.worker_id,
         wake_type,
-        since
+        since,
+        skip_no_reply
     )
     .fetch_all(executor)
     .await?;
@@ -235,6 +240,7 @@ pub async fn read_reaching(
     let wake_type = reach.wake.map(|wake| wake.event_type.as_str());
     let wake_worker = reach.wake.map(|wake| wake.worker_id);
     let wake_since = reach.wake.map(|wake| wake.since.as_millis());
+    let skip_no_reply = reach.wake.is_some_and(|wake| wake.skip_no_reply);
     let wake_types = json_list(reach.wake_types.iter(), |t| t.as_str().into());
     let rows = sqlx::query_as!(
         EventRecord,
@@ -251,6 +257,7 @@ pub async fn read_reaching(
                           SELECT 1 FROM messages m
                           JOIN message_recipients r ON r.message_id = m.id
                           WHERE m.number = e.message_id
+                            AND NOT (?13 AND m.no_reply = 1)
                             AND (r.delivered_at IS NULL OR r.delivered_at >= ?11)
                             AND (r.acked_at IS NULL OR (r.delivered_at >= ?11 AND r.acked_at >= ?11))
                             AND r.worker_id = ?10))
@@ -260,7 +267,8 @@ pub async fn read_reaching(
                       SELECT 1 FROM messages m
                       JOIN message_recipients r ON r.message_id = m.id
                       JOIN workers w ON w.id = r.worker_id
-                      WHERE m.number = e.message_id AND w.agent_id = ?5))
+                      WHERE m.number = e.message_id AND w.agent_id = ?5
+                        AND NOT (?13 AND m.no_reply = 1)))
              AND (e.type NOT IN (SELECT value FROM json_each(?8))
                   OR EXISTS (
                       SELECT 1 FROM agents g
@@ -279,7 +287,8 @@ pub async fn read_reaching(
         wake_type,
         wake_worker,
         wake_since,
-        wake_types
+        wake_types,
+        skip_no_reply
     )
     .fetch_all(executor)
     .await?;
@@ -374,6 +383,38 @@ pub async fn newest_for_proposal(
            ORDER BY seq DESC
            LIMIT ?4"#,
         proposal,
+        types,
+        before,
+        limit
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter().map(EventRecord::into_event).collect()
+}
+
+/// The newest `limit` events of `types` that carry `task` with `seq < before`, newest first; `before` `None` starts at the newest event. It reads through the `events_task_seq` index, so its cost grows with the task's own events, not with the whole log.
+pub async fn newest_for_task_of_types(
+    executor: impl SqliteExecutor<'_>,
+    task: TaskId,
+    types: &[EventType],
+    before: Option<u64>,
+    limit: usize,
+) -> Result<Vec<Event>, StoreError> {
+    let task = task.to_db();
+    let types = json_list(types.iter(), |t| t.as_str().into());
+    let before = before.map(seq_param).transpose()?.unwrap_or(i64::MAX);
+    let limit = i64::try_from(limit.min(MAX_PAGE)).unwrap_or(MAX_PAGE as i64);
+    let rows = sqlx::query_as!(
+        EventRecord,
+        r#"SELECT seq AS "seq!: i64", type AS event_type, actor, task_id, proposal_id,
+                  workspace_id, revision_id, data, created_at
+           FROM events
+           WHERE task_id = ?1
+             AND type IN (SELECT value FROM json_each(?2))
+             AND seq < ?3
+           ORDER BY seq DESC
+           LIMIT ?4"#,
+        task,
         types,
         before,
         limit

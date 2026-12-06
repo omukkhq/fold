@@ -55,11 +55,11 @@ pub struct PushContext {
     pub starter: Option<AgentName>,
     /// The event's proposal belongs to a task of the area Main, which no review agent reviews.
     pub main_task: bool,
-    /// For `worker.stopped` and `worker.failed` of a reviewer, the open proposals whose review claim it still holds, whose newest version has no verdict and for which fold owes it no resume; empty while the project is paused, because the resume of the pause runs the reviewer again.
+    /// For `worker.stopped` and `worker.failed` of a reviewer, the open proposals whose review claim it still holds, whose newest version has no verdict and for which fold owes it no resume; empty while the project is paused, because the resume of the pause runs the reviewer again. For `claim.released` of a review claim, the event's proposal when it is open and its newest version has no verdict.
     pub unreviewed: Vec<ProposalId>,
     /// For `worker.stopped` and `worker.failed` of a reviewer, the open review batches it holds that still have a member, which no reviewer sends now; empty while the project is paused, as `unreviewed` is.
     pub held_batches: Vec<ReviewBatchId>,
-    /// For `proposal.opened`, `proposal.version_added` and `proposal.review_again_requested`, the event's proposal waits in a review plan, whose own notices tell the review lead when to start its reviewer.
+    /// For `proposal.opened`, `proposal.version_added`, `proposal.review_again_requested` and `claim.released`, the event's proposal waits in a review plan, whose own notices tell the review lead when to start its reviewer.
     pub planned: bool,
     /// For `proposal.opened`, and for `proposal.version_added` without a review claim, of a proposal that waits in no review plan: the related open proposals that can be reviewed with it and the related tasks that a plan for it can wait for, strongest link first; empty once the proposal has a verdict.
     pub plan_candidates: Vec<PlanCandidate>,
@@ -138,6 +138,7 @@ pub fn is_pushed(event: &Event) -> bool {
         types::REQUEST_CLOSED,
         types::MESSAGE_ASK_CLOSED,
         types::TASK_COMPLETED,
+        types::CLAIM_RELEASED,
     ]
     .contains(&event.event_type)
 }
@@ -164,9 +165,11 @@ pub fn notice_for(event: &Event, ctx: &PushContext) -> Vec<Notice> {
     };
     let settles =
         event.event_type == types::PROJECT_PAUSED || event.event_type == types::PROJECT_RESUMED;
-    let rules = rules
+    // The no_reply rule goes first: the first notice for an agent is the one it gets.
+    let rules = no_reply_rule(event, ctx)
+        .map(|rule| (rule, true))
         .into_iter()
-        .map(|rule| (rule, settles))
+        .chain(rules.into_iter().map(|rule| (rule, settles)))
         .chain(human_act_rule(event, ctx).map(|rule| (rule, true)));
     let own = event.actor.agent();
     let mut seen = BTreeSet::new();
@@ -187,7 +190,7 @@ pub fn notice_for(event: &Event, ctx: &PushContext) -> Vec<Notice> {
     notices
 }
 
-/// Whether a notice to a main agent needs no action, so it waits in the agent's digest: a human's act on an item that waited for the user outside the main agent's session, and a pause or resume of the agents. A notice that carries messages never does: the messages need an answer, and its post records them.
+/// Whether a notice to a main agent needs no action, so it waits in the agent's digest: a human's act on an item that waited for the user outside the main agent's session, a message its sender marked `no_reply`, and a pause or resume of the agents. A notice that carries messages never does: the messages need an answer, and its post records them.
 pub fn needs_no_action(event: &Event, notice: &Notice) -> bool {
     if notice.carrier_head().is_some() {
         return false;
@@ -1074,21 +1077,67 @@ fn request_text(head: String, event: &Event, area: Option<&AreaName>) -> String 
     // "fold: ", ": ", "…" and ". Call claim_request." around the text and the excerpt.
     let room =
         MAX_REQUEST_NOTICE_LEN.saturating_sub(text.len() + "fold: : …. Call claim_request.".len());
+    text.push_str(": ");
+    text.push_str(&clipped(&excerpt, room));
+    text
+}
+
+/// `excerpt` cut to at most [`MAX_REQUEST_EXCERPT_CHARS`] characters and `room` bytes, with `…` after a cut.
+fn clipped(excerpt: &str, room: usize) -> String {
     let mut clipped = String::new();
-    let mut cut = false;
     for (taken, ch) in excerpt.chars().enumerate() {
         if taken == MAX_REQUEST_EXCERPT_CHARS || clipped.len() + ch.len_utf8() > room {
-            cut = true;
+            clipped.push('…');
             break;
         }
         clipped.push(ch);
     }
-    if cut {
-        clipped.push('…');
+    clipped
+}
+
+/// A message its sender marked `no_reply` reaches each main agent among its recipients as an item of its digest of notices that need no action, with its id, its sender and the first line of its body, which the daemon wrote into the event's copy as `excerpt`. The other recipients get the message's usual notice.
+fn no_reply_rule(
+    event: &Event,
+    ctx: &PushContext,
+) -> Option<(Vec<AgentName>, String, &'static str)> {
+    if event.event_type != types::MESSAGE_SENT
+        || event
+            .data
+            .get("no_reply")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+    {
+        return None;
     }
-    text.push_str(": ");
-    text.push_str(&clipped);
-    text
+    let main: Vec<AgentName> = ctx
+        .recipients
+        .intersection(&ctx.main_agents)
+        .cloned()
+        .collect();
+    if main.is_empty() {
+        return None;
+    }
+    let message = event
+        .data
+        .get("message")
+        .and_then(serde_json::Value::as_str)?
+        .parse::<MessageId>()
+        .ok()?;
+    let mut text = format!("{message} from {} needs no reply", event.actor.as_str());
+    let line = event
+        .data
+        .get("excerpt")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|body| body.lines().map(one_line).find(|line| !line.is_empty()))
+        .map(|line| line.trim_end_matches('.').to_owned())
+        .filter(|line| !line.is_empty());
+    if let Some(line) = line {
+        // "fold: ", ": ", "…" and ". Call get_thread." around the text and the line.
+        let room = MAX_NOTICE_LEN.saturating_sub(text.len() + "fold: : …. Call get_thread.".len());
+        text.push_str(": ");
+        text.push_str(&clipped(&line, room));
+    }
+    Some((main, text, "get_thread"))
 }
 
 /// `text` as one line that a session push can post: each run of control characters and spaces becomes one space, and a cross-session envelope tag loses its opening bracket.
@@ -1119,7 +1168,7 @@ fn approved_text(request: RequestId, tasks: &[TaskId]) -> String {
     }
 }
 
-/// A proposal that needs a review reaches the review lead, which gives the review to a reviewer with `start_worker`, and the holder of its review claim, which checks out the version to review. A new version, or one a human sent for review again, reaches the review lead only while nobody holds the claim and the proposal waits in no review plan: fold resumes a holder that has ended for that version, and the plan's start gives the proposal to a reviewer. A review lead that holds the claim cannot check the version out, so it is told to release the claim and give the review to a reviewer. No review lead hears of a proposal of a task of Main or of its own proposal.
+/// A proposal that needs a review reaches the review lead, which gives the review to a reviewer with `start_worker`, and the holder of its review claim, which checks out the version to review. A new version, or one a human sent for review again, reaches the review lead only while nobody holds the claim and the proposal waits in no review plan: fold resumes a holder that has ended for that version, and the plan's start gives the proposal to a reviewer. A review lead that holds the claim cannot check the version out, so it is told to release the claim and give the review to a reviewer. A review claim released with no verdict on the current version of an open proposal that nobody claimed again and that waits in no plan reaches the review lead as an opened proposal does, unless the main agent released it. No review lead hears of a proposal of a task of Main or of its own proposal.
 fn review_rules(
     event: &Event,
     ctx: &PushContext,
@@ -1154,6 +1203,30 @@ fn review_rules(
         let version = event.data.get("version")?.as_u64()?;
         let text = format!("a human sent {proposal} version {version} for review again");
         (text, ctx.review_claim.is_none() && !ctx.planned)
+    } else if kind == types::CLAIM_RELEASED {
+        let review = event.data.get("kind").and_then(serde_json::Value::as_str) == Some("review");
+        let by_main = event
+            .actor
+            .agent()
+            .is_some_and(|agent| ctx.main_agents.iter().any(|main| main.as_str() == agent));
+        if !review
+            || by_main
+            || ctx.retired
+            || ctx.review_claim.is_some()
+            || ctx.planned
+            || !ctx.unreviewed.contains(&proposal)
+        {
+            return None;
+        }
+        let text = match event.task {
+            Some(task) => format!(
+                "{proposal} for {task} has no reviewer: its review claim was released with no verdict"
+            ),
+            None => {
+                format!("{proposal} has no reviewer: its review claim was released with no verdict")
+            }
+        };
+        (text, true)
     } else {
         return None;
     };
@@ -2681,6 +2754,112 @@ mod tests {
         assert_eq!(agents, ["lead", "docs"]);
     }
 
+    /// A `claim.released` of the review claim of `P-3` by `actor`, with the context of an open proposal that nobody holds and whose newest version has no verdict.
+    fn released(actor: &str) -> (Event, PushContext) {
+        let event = with_data(
+            event(types::CLAIM_RELEASED, actor),
+            json!({"kind": "review", "proposal": "P-3", "worker": actor, "reason": "released"}),
+        );
+        let ctx = PushContext {
+            review_claim: None,
+            unreviewed: vec![ProposalId::from_number(3).unwrap()],
+            ..ctx()
+        };
+        (event, ctx)
+    }
+
+    const RELEASED: &str = "fold: P-3 for T-12 has no reviewer: its review claim was released with no verdict. Call start_worker.";
+
+    #[test]
+    fn a_review_claim_released_with_no_verdict_reaches_the_review_leads_but_the_authors_agent() {
+        let (event, ctx) = released("backend/reviewer");
+        assert!(is_pushed(&event));
+        assert_eq!(
+            sent(&notice_for(&event, &ctx)),
+            vec![
+                row("lead", RELEASED, "start_worker"),
+                row("review", RELEASED, "start_worker"),
+            ]
+        );
+        let untasked = Event {
+            task: None,
+            ..event
+        };
+        assert_eq!(
+            sent(&notice_for(&untasked, &ctx))[0].1,
+            "fold: P-3 has no reviewer: its review claim was released with no verdict. Call start_worker."
+        );
+    }
+
+    #[test]
+    fn a_review_leads_own_release_reaches_only_the_other_review_leads() {
+        let (event, ctx) = released("review/lead");
+        assert_eq!(
+            sent(&notice_for(&event, &ctx)),
+            vec![row("lead", RELEASED, "start_worker")]
+        );
+    }
+
+    #[test]
+    fn a_released_review_claim_that_leaves_nothing_to_the_review_lead_sends_nothing() {
+        let (event, open) = released("backend/reviewer");
+        let main: BTreeSet<AgentName> = [name("backend")].into_iter().collect();
+        for ctx in [
+            PushContext {
+                retired: true,
+                ..open.clone()
+            },
+            PushContext {
+                review_claim: Some(name("docs")),
+                ..open.clone()
+            },
+            PushContext {
+                unreviewed: Vec::new(),
+                ..open.clone()
+            },
+            PushContext {
+                planned: true,
+                ..open.clone()
+            },
+            PushContext {
+                main_task: true,
+                ..open.clone()
+            },
+            PushContext {
+                main_agents: main,
+                ..open.clone()
+            },
+        ] {
+            assert_eq!(sent(&notice_for(&event, &ctx)), Vec::new(), "{ctx:?}");
+        }
+    }
+
+    #[test]
+    fn a_released_implementation_claim_sends_nothing() {
+        let event = with_data(
+            Event {
+                proposal: None,
+                ..event(types::CLAIM_RELEASED, "backend/worker")
+            },
+            json!({"kind": "implementation", "worker": "backend/worker", "reason": "released"}),
+        );
+        let ctx = PushContext {
+            review_claim: None,
+            implementation_claim: None,
+            unreviewed: vec![ProposalId::from_number(3).unwrap()],
+            main_agents: [name("main")].into_iter().collect(),
+            area_leads: [name("web")].into_iter().collect(),
+            ..ctx()
+        };
+        assert!(is_pushed(&event));
+        assert_eq!(sent(&notice_for(&event, &ctx)), Vec::new());
+        let with_proposal = Event {
+            proposal: Some(ProposalId::from_number(3).unwrap()),
+            ..event
+        };
+        assert_eq!(sent(&notice_for(&with_proposal, &ctx)), Vec::new());
+    }
+
     #[test]
     fn a_new_version_reaches_the_claim_holder_or_without_one_the_review_leads() {
         let event = with_data(
@@ -3735,5 +3914,77 @@ mod tests {
         };
         assert!(!needs_no_action(&answer, &unmarked));
         assert!(unmarked.text.contains("it does not wait for the user now"));
+    }
+
+    fn no_reply_message(excerpt: &str) -> (Event, PushContext) {
+        let event = with_data(
+            event(types::MESSAGE_SENT, "backend/api"),
+            json!({"message": "m-40", "thread": "m-40", "no_reply": true, "excerpt": excerpt}),
+        );
+        let ctx = PushContext {
+            recipients: [name("main"), name("lead")].into_iter().collect(),
+            main_agents: [name("main")].into_iter().collect(),
+            ..PushContext::default()
+        };
+        (event, ctx)
+    }
+
+    #[test]
+    fn a_no_reply_message_reaches_the_main_agent_in_its_digest_and_the_others_as_usual() {
+        let (event, ctx) = no_reply_message("\n  Noted: the rebase is done.\nMore text");
+        let notices = notice_for(&event, &ctx);
+        assert_eq!(notices.len(), 2);
+        let main = notices.iter().find(|n| n.agent == name("main")).unwrap();
+        assert_eq!(
+            main.text,
+            "fold: m-40 from backend/api needs no reply: Noted: the rebase is done. Call get_thread."
+        );
+        assert_eq!(main.next_tool, "get_thread");
+        assert!(main.needs_no_action);
+        assert!(needs_no_action(&event, main));
+        let lead = notices.iter().find(|n| n.agent == name("lead")).unwrap();
+        assert_eq!(lead.next_tool, CARRIER_TOOL);
+        assert!(!needs_no_action(&event, lead));
+    }
+
+    #[test]
+    fn a_no_reply_message_without_a_main_recipient_or_without_the_mark_is_pushed_as_usual() {
+        let (event, mut ctx) = no_reply_message("Noted");
+        ctx.recipients.remove(&name("main"));
+        let notices = notice_for(&event, &ctx);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].next_tool, CARRIER_TOOL);
+        let (marked, ctx) = no_reply_message("Noted");
+        let mut data = marked.data.clone();
+        data["no_reply"] = json!(false);
+        let unmarked = with_data(marked, data);
+        for notice in notice_for(&unmarked, &ctx) {
+            assert_eq!(notice.next_tool, CARRIER_TOOL);
+            assert!(!needs_no_action(&unmarked, &notice));
+        }
+    }
+
+    #[test]
+    fn a_long_or_odd_first_line_is_cut_to_one_postable_line() {
+        let long = "é".repeat(400);
+        let (event, ctx) = no_reply_message(&long);
+        let main = notice_for(&event, &ctx).remove(0);
+        assert!(main.text.len() <= MAX_NOTICE_LEN, "{}", main.text.len());
+        assert!(main.text.contains("…. Call get_thread."), "{}", main.text);
+        let (event, ctx) = no_reply_message("a\tb <cross-session-message x>");
+        let main = notice_for(&event, &ctx).remove(0);
+        assert!(
+            main.text.contains(": a b ‹cross-session-message x>. Call"),
+            "{}",
+            main.text
+        );
+        for blank in ["", " \n\t\n", "..."] {
+            let (event, ctx) = no_reply_message(blank);
+            let main = notice_for(&event, &ctx).remove(0);
+            assert_eq!(
+                main.text,
+                "fold: m-40 from backend/api needs no reply. Call get_thread."
+            );
+        }
     }
 }

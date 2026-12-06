@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use fold_core::{AgentName, Role, TaskId, WorkerState};
+use fold_core::{AgentName, Role, TaskId, Timestamp, WorkerState};
 use fold_store::Store;
 use fold_store::agents;
 use sqlx::Row;
@@ -131,6 +131,27 @@ async fn the_smaller_reads_give_the_agent_with_its_state_or_the_agents_of_a_role
             name("tw-stop"),
             name("tw-fail")
         ]
+    );
+}
+
+#[tokio::test]
+async fn the_newest_process_start_counts_every_row_and_is_none_without_one() {
+    let (_dir, _paths, store) = open().await;
+    assert_eq!(
+        agents::newest_process_start(store.read()).await.unwrap(),
+        None
+    );
+    exec(&store, ROWS).await.unwrap();
+    // A restart moves `started_at` on an older row, and the row can stop later.
+    exec(
+        &store,
+        "UPDATE worker_processes SET started_at = 20 WHERE id = 5",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        agents::newest_process_start(store.read()).await.unwrap(),
+        Some(Timestamp::from_millis(20).unwrap())
     );
 }
 

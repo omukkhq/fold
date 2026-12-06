@@ -213,6 +213,35 @@ async fn every_session_start_moves_an_existing_record_to_its_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_record_follows_when_the_daemon_cannot_say_whether_the_window_lost_the_role() {
+    let host = Host::new().await;
+    let record = ProjectPaths::new(&host.root).main_session(&AgentName::parse("frontend").unwrap());
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "11111111-1111-4111-8111-111111111111\n").unwrap();
+    // A socket that accepts and never answers fails the question about the role and the session start.
+    let silent = host.dir.path().join("silent.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&silent).unwrap();
+    let inbox = host.dir.path().join("inbox.sock");
+    let env = [
+        ("FOLD_AGENT", "frontend"),
+        ("CLAUDE_CODE_MESSAGING_SOCKET", inbox.to_str().unwrap()),
+    ];
+    let next = "22222222-2222-4222-8222-222222222222";
+    let stdin = json!({"session_id": next, "source": "clear", "cwd": host.root}).to_string();
+
+    let output = hook(&host, &silent, &host.root, &env, &stdin).await;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stderr),
+        "fld hook session-start: daemon_unreachable\n".repeat(2)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        format!("{next}\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_fold_agent_the_hook_prints_nothing() {
     let host = Host::new().await;
     let (daemon, socket, _handle) = start(&host).await;

@@ -121,19 +121,28 @@ pub fn readable_time<Zone: chrono::TimeZone>(at: Timestamp, zone: &Zone) -> Stri
 where
     Zone::Offset: Display,
 {
-    chrono::DateTime::from_timestamp_millis(at.as_millis()).map_or_else(
-        || at.to_string(),
-        |time| {
-            time.with_timezone(zone)
-                .format("%-d %b %Y, %H:%M")
-                .to_string()
-        },
-    )
+    formatted(at, zone, "%-d %b %Y, %H:%M")
 }
 
 /// [`readable_time`] in the local time zone of the user, from `TZ` or the system's setting.
 pub fn local_time(at: Timestamp) -> String {
     readable_time(at, &chrono::Local)
+}
+
+/// `17:11 UTC`: the time of day in UTC, as the daemon's takeover notice and its `main_session_taken_over` refusal give the same moment.
+pub fn utc_clock_time(at: Timestamp) -> String {
+    format!("{} UTC", formatted(at, &chrono::Utc, "%H:%M"))
+}
+
+/// `at` in `zone` as `format` says, or its UTC text past the years that chrono holds.
+fn formatted<Zone: chrono::TimeZone>(at: Timestamp, zone: &Zone, format: &str) -> String
+where
+    Zone::Offset: Display,
+{
+    chrono::DateTime::from_timestamp_millis(at.as_millis()).map_or_else(
+        || at.to_string(),
+        |time| time.with_timezone(zone).format(format).to_string(),
+    )
 }
 
 #[cfg(test)]
@@ -181,7 +190,7 @@ mod tests {
 
     #[test]
     fn version_line_names_the_workspace_version() {
-        assert_eq!(version_line(), "fld 0.9.6");
+        assert_eq!(version_line(), "fld 0.10.0");
     }
 
     #[test]
@@ -243,6 +252,14 @@ mod tests {
         assert_eq!(readable_time(at, &dhaka), "23 Oct 2026, 23:11");
         let early = Timestamp::from_millis(0).unwrap();
         assert_eq!(readable_time(early, &chrono::Utc), "1 Jan 1970, 00:00");
+    }
+
+    #[test]
+    fn a_utc_clock_time_is_the_hour_and_minute_in_utc() {
+        let at = Timestamp::from_millis(1_792_775_503_162).unwrap();
+        assert_eq!(utc_clock_time(at), "17:11 UTC");
+        let early = Timestamp::from_millis(0).unwrap();
+        assert_eq!(utc_clock_time(early), "00:00 UTC");
     }
 
     #[test]

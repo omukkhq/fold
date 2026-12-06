@@ -28,11 +28,12 @@ pub enum FeedItem {
     Live(Arc<LiveEvent>),
 }
 
-/// The unsent live frame that a newer one replaces: a live frame is a whole state, so only the newest of each workspace or agent matters.
+/// The unsent live frame that a newer one replaces: a live frame is a whole state, so only the newest of each workspace, agent or check run matters.
 #[derive(Debug, PartialEq, Eq)]
 enum Slot<'a> {
     Workspace(WorkspaceId),
     Agent(&'a str),
+    Run(&'a str),
 }
 
 fn slot_of(event: &LiveEvent) -> Option<Slot<'_>> {
@@ -44,6 +45,8 @@ fn slot_of(event: &LiveEvent) -> Option<Slot<'_>> {
             .get("agent")
             .and_then(Value::as_str)
             .map(Slot::Agent)
+    } else if event.event_type == types::CHECKS_OUTPUT {
+        event.data.get("run").and_then(Value::as_str).map(Slot::Run)
     } else {
         None
     }

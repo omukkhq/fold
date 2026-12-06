@@ -64,7 +64,8 @@ function verdictOf(
 }
 
 function needsHumanOf(summary: WithLane | undefined): string | null {
-  if (!summary?.human_review || summary.human_approved) return null;
+  if (!summary?.human_review || summary.human_approval === "approved")
+    return null;
   return reviewerActor(summary.human_review.reviewer) ?? "";
 }
 

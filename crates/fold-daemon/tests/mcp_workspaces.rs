@@ -279,6 +279,38 @@ async fn a_working_side_carries_its_workspace_and_a_rename_its_old_path() {
 }
 
 #[tokio::test]
+async fn a_changeset_side_carries_its_recorded_base_and_an_old_checkpoint_none() {
+    let project = TestProject::new().await;
+    three_revisions(&project).await;
+    workspaces_support::changeset(&project, 1, &[("README.md", b"hello\n")]).await;
+    // The helper's checkpoint has no base revision, as one made before checkpoints recorded it.
+    workspaces_support::checkpoint(&project, 1, &[("README.md", b"hello\n")]).await;
+    let client = connect(&project).await;
+    let compared = call(
+        &client,
+        "compare_revisions",
+        json!({"from": "r1", "to": "C-1"}),
+        true,
+    )
+    .await;
+    assert_eq!(
+        compared["to"],
+        json!({"id": "C-1", "kind": "changeset", "base": "r1", "task": "T-3"})
+    );
+    let compared = call(
+        &client,
+        "compare_revisions",
+        json!({"from": "r1", "to": "ck-1"}),
+        true,
+    )
+    .await;
+    assert_eq!(
+        compared["to"],
+        json!({"id": "ck-1", "kind": "checkpoint", "task": "T-3"})
+    );
+}
+
+#[tokio::test]
 async fn repository_tools_need_a_registered_agent() {
     let project = TestProject::new().await;
     let agents = AgentService::new(

@@ -23,7 +23,7 @@ impl CompletionKind {
     }
 }
 
-/// Records that `task` is done. This is the only writer of `completions`; the table refuses `UPDATE` and `DELETE`, a second row for the task fails on `completions.task_id`, and `completions_integration_matches_kind` refuses an integration that does not match `kind`. A task or an integration number that does not exist inserts nothing and fails with `StoreError::Invalid`. The caller runs recompute in the same transaction so the task shows Done.
+/// Records that `task` is done. This is the only writer of `completions`; the table refuses `UPDATE` and `DELETE`, `completions_task_open` refuses a new row while an earlier completion of the task has no reopen, and `completions_integration_matches_kind` refuses an integration that does not match `kind`. A task or an integration number that does not exist inserts nothing and fails with `StoreError::Invalid`. The caller runs recompute in the same transaction so the task shows Done.
 pub async fn insert(
     tx: &mut WriteTx,
     task: TaskId,

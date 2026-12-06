@@ -168,7 +168,10 @@ async fn a_task_completes_once_and_must_exist() {
     let error = complete(&project, 1, CompletionKind::Children, None)
         .await
         .unwrap_err();
-    assert!(error.unique_violation(), "{error}");
+    assert!(
+        error.to_string().contains("completions_task_open"),
+        "{error}"
+    );
 
     let error = complete(&project, 9, CompletionKind::Children, None)
         .await

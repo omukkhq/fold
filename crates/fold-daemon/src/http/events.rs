@@ -195,6 +195,9 @@ enum Frame<'a> {
     AgentPresenceChanged(&'a serde_json::Value),
     WorkerOutput(&'a serde_json::Value),
     MessagePushed(&'a serde_json::Value),
+    ChecksOutput(&'a serde_json::Value),
+    DirectChangeQueueChanged(&'a serde_json::Value),
+    NeedsYouChanged(&'a serde_json::Value),
     Snapshot {
         seq: u64,
         workspaces: Vec<&'a LiveWorkspace>,
@@ -221,6 +224,21 @@ fn live_frame(event: &LiveEvent) -> Option<Frame<'_>> {
             Frame::MessagePushed(data),
             MessagePushed::deserialize(data).is_ok(),
         )
+    } else if event.event_type == types::CHECKS_OUTPUT {
+        (
+            Frame::ChecksOutput(data),
+            ChecksOutput::deserialize(data).is_ok(),
+        )
+    } else if event.event_type == types::DIRECT_CHANGE_QUEUE_CHANGED {
+        (
+            Frame::DirectChangeQueueChanged(data),
+            DirectChangeQueueChanged::deserialize(data).is_ok(),
+        )
+    } else if event.event_type == types::NEEDS_YOU_CHANGED {
+        (
+            Frame::NeedsYouChanged(data),
+            NeedsYouChanged::deserialize(data).is_ok(),
+        )
     } else {
         return None;
     };
@@ -234,7 +252,7 @@ fn live_frame(event: &LiveEvent) -> Option<Frame<'_>> {
     Some(frame)
 }
 
-/// One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, or the snapshot sent after a replay.
+/// One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of Needs you, or the snapshot sent after a replay.
 // The `event` variant serialises as the stored `Event` plus `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -245,6 +263,9 @@ pub enum EventEnvelope {
     AgentPresenceChanged(PresenceChange),
     WorkerOutput(WorkerOutput),
     MessagePushed(MessagePushed),
+    ChecksOutput(ChecksOutput),
+    DirectChangeQueueChanged(DirectChangeQueueChanged),
+    NeedsYouChanged(NeedsYouChanged),
     Snapshot(Snapshot),
 }
 
@@ -274,7 +295,7 @@ pub struct DurableEvent {
     pub created_at: Timestamp,
 }
 
-/// Every stored event type. The live types arrive only as their own variants: `workspace.changed` as `workspace_changed`, `agent.presence_changed` as `agent_presence_changed`, `worker.output` as `worker_output` and `message.pushed` as `message_pushed`.
+/// Every stored event type. The live types arrive only as their own variants: `workspace.changed` as `workspace_changed`, `agent.presence_changed` as `agent_presence_changed`, `worker.output` as `worker_output`, `message.pushed` as `message_pushed`, `checks.output` as `checks_output`, `direct_change.queue_changed` as `direct_change_queue_changed` and `needs_you.changed` as `needs_you_changed`.
 pub struct DurableEventType;
 
 impl DurableEventType {
@@ -340,6 +361,38 @@ pub struct MessagePushed {
     /// The recipient agent whose session or worker process took the notice.
     #[schema(example = "backend")]
     pub agent: String,
+}
+
+/// A notice that the output of a check run's command grew, sent at most once a second while the command runs and once at its end: ids, the command's place and the output's size, never its text. Read the output with the run's route. It is the `data` of the live `checks.output` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ChecksOutput {
+    #[schema(example = "cr-4")]
+    pub run: String,
+    /// The command's place in the run, from 0.
+    pub position: u32,
+    /// The check's name, or `setup` for the setup command.
+    #[schema(example = "test")]
+    pub name: String,
+    pub setup: bool,
+    /// The size of the output so far.
+    pub log_bytes: u64,
+    /// False in the notice of the command's end.
+    pub running: bool,
+}
+
+/// A notice that a submit of a direct change of the main workspace set or released its queued mark: the mark is set when the main agent submits the change and released once its integration run is stored or the submit ends without one. Read the waiting changes again for the state. It is the `data` of the live `direct_change.queue_changed` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DirectChangeQueueChanged {
+    #[schema(example = "C-40")]
+    pub changeset: String,
+}
+
+/// A notice that a Needs you item appeared only because time passed, such as the item of a proposal of Main once its grace ended, with no stored event at that moment. Read Needs you again for the items. It is the `data` of the live `needs_you.changed` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct NeedsYouChanged {
+    /// The project's slug.
+    #[schema(example = "demo")]
+    pub project: String,
 }
 
 /// The newest durable sequence number and every live workspace, sent after a replay so a client starts from current state.
@@ -438,6 +491,66 @@ mod tests {
             serde_json::json!({"message": "m-2"}),
         )
         .unwrap();
+        assert!(live_frame(&bad).is_none());
+        let output = ChecksOutput {
+            run: "cr-4".into(),
+            position: 1,
+            name: "test".into(),
+            setup: false,
+            log_bytes: 12,
+            running: true,
+        };
+        let good = LiveEvent::new(
+            types::CHECKS_OUTPUT,
+            None,
+            serde_json::to_value(&output).unwrap(),
+        )
+        .unwrap();
+        same(
+            &live_frame(&good).unwrap(),
+            &EventEnvelope::ChecksOutput(output),
+        );
+        let bad = LiveEvent::new(
+            types::CHECKS_OUTPUT,
+            None,
+            serde_json::json!({"run": "cr-4"}),
+        )
+        .unwrap();
+        assert!(live_frame(&bad).is_none());
+        let queued = DirectChangeQueueChanged {
+            changeset: "C-40".into(),
+        };
+        let good = LiveEvent::new(
+            types::DIRECT_CHANGE_QUEUE_CHANGED,
+            None,
+            serde_json::to_value(&queued).unwrap(),
+        )
+        .unwrap();
+        same(
+            &live_frame(&good).unwrap(),
+            &EventEnvelope::DirectChangeQueueChanged(queued),
+        );
+        let bad = LiveEvent::new(
+            types::DIRECT_CHANGE_QUEUE_CHANGED,
+            None,
+            serde_json::json!({}),
+        )
+        .unwrap();
+        assert!(live_frame(&bad).is_none());
+        let changed = NeedsYouChanged {
+            project: "demo".into(),
+        };
+        let good = LiveEvent::new(
+            types::NEEDS_YOU_CHANGED,
+            None,
+            serde_json::to_value(&changed).unwrap(),
+        )
+        .unwrap();
+        same(
+            &live_frame(&good).unwrap(),
+            &EventEnvelope::NeedsYouChanged(changed),
+        );
+        let bad = LiveEvent::new(types::NEEDS_YOU_CHANGED, None, serde_json::json!({})).unwrap();
         assert!(live_frame(&bad).is_none());
     }
 }

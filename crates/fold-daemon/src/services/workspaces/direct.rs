@@ -228,6 +228,7 @@ impl WorkspaceService {
             let staging = staging_dir(&ws_dir)?;
             let opts = MaterialiseOptions {
                 read_only: false,
+                group_write: false,
                 caps,
             };
             let written = materialise(&objects, &human_tree, &staging, &opts)

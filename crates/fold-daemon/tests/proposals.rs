@@ -820,6 +820,25 @@ async fn update_proposal_refuses_others_and_proposals_that_are_not_open() {
         details(&error),
         json!({"proposal": "P-1", "state": "closed"})
     );
+    assert_eq!(
+        error.hint(),
+        Some("call create_proposal to open a new proposal for the task")
+    );
+    for actor in [by(&fx.backend), human(), reviewer("review")] {
+        let error = refusal(
+            fx.reviews
+                .update_proposal_covering(&actor, p(1), Some("x"))
+                .await,
+        );
+        assert_eq!(
+            (error.code(), error.hint()),
+            (
+                codes::PROPOSAL_NOT_OPEN,
+                Some("call get_proposal to see its state")
+            ),
+            "{actor:?}"
+        );
+    }
 }
 
 #[tokio::test]

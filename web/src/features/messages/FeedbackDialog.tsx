@@ -36,7 +36,7 @@ export function FeedbackDialog({
 
   const submit = handleSubmit(async (values) => {
     try {
-      await onSend(values.task.trim(), values.body.trim());
+      await onSend(values.task, values.body.trim());
       reset();
       onOpenChange(false);
     } catch (error) {

@@ -118,7 +118,16 @@ pub fn sync(
     let blob = |hash: &ObjectHash| read_blob(objects, hash);
     let merge = merge_trees(&base, &ours, &main, &blob)?;
     let labels = MarkerLabels::sync(input.base_number, input.main_number);
-    let applied = apply(objects, root, index, &merge, &ours, &labels, SIDECAR_SUFFIX)?;
+    let applied = apply(
+        objects,
+        root,
+        index,
+        &merge,
+        &ours,
+        &labels,
+        SIDECAR_SUFFIX,
+        false,
+    )?;
     Ok(SyncOutcome {
         new_base: input.main_number,
         conflicted: applied.conflicted,
@@ -144,10 +153,15 @@ pub fn write_merge(
         ours_tree,
         labels,
         SIDECAR_SUFFIX,
+        false,
     )
 }
 
-/// [`write_merge`], with the other side of a conflict that takes no markers written as `<path><suffix>`.
+/// [`write_merge`], with the other side of a conflict that takes no markers written as `<path><suffix>`, and every written file with the group-write bit when `group_write`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each input is a separate fact of the write; a struct would only rename them"
+)]
 pub fn write_merge_with(
     objects: &ObjectStore,
     root: &Path,
@@ -156,9 +170,20 @@ pub fn write_merge_with(
     ours_tree: &ObjectHash,
     labels: &MarkerLabels,
     suffix: &[u8],
+    group_write: bool,
 ) -> Result<Vec<ConflictedPath>, FoldError> {
     let ours = load_flat(objects, ours_tree)?;
-    Ok(apply(objects, root, index, merge, &ours, labels, suffix)?.conflicted)
+    Ok(apply(
+        objects,
+        root,
+        index,
+        merge,
+        &ours,
+        labels,
+        suffix,
+        group_write,
+    )?
+    .conflicted)
 }
 
 /// The tree that the folder holding `ours_tree` holds once [`write_merge_with`] wrote `merge` with `labels` and `suffix`, stored with every blob and tree it needs, and the paths that conflict, in the order [`write_merge_with`] returns them. Nothing in the folder is read or written, so a caller can record what the write does before it starts. Blocking.
@@ -218,6 +243,10 @@ struct Plan {
     conflicted: Vec<ConflictedPath>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each input is a separate fact of the write; a struct would only rename them"
+)]
 fn apply(
     objects: &ObjectStore,
     root: &Path,
@@ -226,6 +255,7 @@ fn apply(
     ours: &FlatTree,
     labels: &MarkerLabels,
     suffix: &[u8],
+    group_write: bool,
 ) -> Result<Applied, FoldError> {
     for (_, bytes) in &merge.new_blobs {
         objects.write(ObjectKind::Blob, bytes)?;
@@ -235,6 +265,7 @@ fn apply(
 
     let opts = MaterialiseOptions {
         read_only: false,
+        group_write,
         caps: *index.capabilities(),
     };
     let mut batch = Batch::open(root)?;

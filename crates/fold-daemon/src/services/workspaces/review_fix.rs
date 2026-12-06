@@ -2,6 +2,7 @@ use fold_core::object::ObjectHash;
 use fold_core::tree::ChangeCounts;
 use fold_core::{FoldError, RevisionId, Timestamp, WorkspaceId};
 use fold_store::workspaces::WorkspaceRow;
+use fold_vcs::compare::load_flat;
 use fold_vcs::integrate::tree_merge;
 use fold_vcs::scan::{changes, count_changes};
 use fold_vcs::sync::{ConflictedPath, MarkerLabels, SIDECAR_SUFFIX, merge_target, unresolved};
@@ -61,6 +62,37 @@ impl WorkspaceService {
             Ok(ReviewFixTree {
                 tree: snapshot.tree,
                 stats: count_changes(&changes(&base, &snapshot.entries)),
+                changed,
+                taken_at,
+                _held: held,
+            })
+        })
+        .await
+    }
+
+    /// The stored tree of a pending review fix as a [`ReviewFixTree`], with the locks [`WorkspaceService::snapshot_review_fix`] takes, in the same order: `tree` on `base` holds the fixed files and `changed` the paths the reviewer named. It reads only objects; the checkout's files are not read again.
+    pub(crate) async fn stored_review_fix(
+        &self,
+        task_workspace: WorkspaceId,
+        checkout: WorkspaceId,
+        base: RevisionId,
+        tree: ObjectHash,
+        changed: Vec<String>,
+    ) -> Result<ReviewFixTree, WorkspaceError> {
+        let task_op = self.ops.lock(task_workspace).await;
+        let checkout_op = self.ops.lock(checkout).await;
+        let base_tree = self.tree_of(base).await?;
+        let paths = self.paths.clone();
+        let objects = self.objects.clone().read_owned().await;
+        let taken_at = self.clock.now();
+        blocking(move || {
+            let held = (task_op, checkout_op, objects);
+            let store = open_objects(&paths)?;
+            let base = load_flat(&store, &base_tree)?;
+            let fixed = load_flat(&store, &tree)?;
+            Ok(ReviewFixTree {
+                tree,
+                stats: count_changes(&changes(&base, &fixed)),
                 changed,
                 taken_at,
                 _held: held,

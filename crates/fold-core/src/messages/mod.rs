@@ -6,7 +6,7 @@ use serde_json::json;
 use thiserror::Error;
 
 use crate::actor::Actor;
-use crate::agents::{AgentName, HumanName, Tag, WorkerName};
+use crate::agents::{AgentName, AreaName, HumanName, Tag, WorkerName};
 use crate::error::{FoldError, codes};
 use crate::events::EventActor;
 use crate::text::{LineFault, one_line};
@@ -231,11 +231,19 @@ pub struct DirectoryAgent {
     pub tags: Vec<Tag>,
 }
 
-/// The agents and registry humans at send time. `tag`, `all` and `humans` expand in the order of these lists.
+/// An area at send time with its lead, `None` until the main agent starts one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryArea {
+    pub name: AreaName,
+    pub lead: Option<AgentName>,
+}
+
+/// The agents, areas and registry humans at send time. `tag`, `all` and `humans` expand in the order of these lists.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Directory {
     pub agents: Vec<DirectoryAgent>,
     pub humans: Vec<HumanName>,
+    pub areas: Vec<DirectoryArea>,
 }
 
 /// Why `to[]` reaches nobody it can name. The `to` values are address strings.
@@ -247,6 +255,8 @@ pub enum ResolveError {
     UnknownHuman { to: String },
     #[error("the message has no recipient")]
     NoRecipient { to: Vec<String> },
+    #[error("area {to} has no lead")]
+    AreaWithoutLead { to: String },
 }
 
 impl From<ResolveError> for FoldError {
@@ -265,11 +275,16 @@ impl From<ResolveError> for FoldError {
             ResolveError::NoRecipient { to } => FoldError::new(codes::RECIPIENT_NOT_FOUND, message)
                 .with_details([("to", json!(to))])
                 .with_hint("address an agent or a human by name"),
+            ResolveError::AreaWithoutLead { to } => {
+                FoldError::new(codes::RECIPIENT_NOT_FOUND, message)
+                    .with_details([("to", json!([to])), ("reason", json!("area_without_lead"))])
+                    .with_hint("only the main agent starts an area lead; until then, address the main agent or an agent by name")
+            }
         }
     }
 }
 
-/// The recipient rows of `addresses`, one per worker or human, in input order. The first entry that reaches a target sets its `addressed_as`. `tag`, `all` and `humans` leave out the sender itself; a name the sender gives explicitly is kept.
+/// The recipient rows of `addresses`, one per worker or human, in input order. The first entry that reaches a target sets its `addressed_as`. `tag`, `all` and `humans` leave out the sender itself; a name the sender gives explicitly is kept. A name that is no agent but an area's reaches the area's lead at send time, so the row names the lead, addressed as an agent; an agent's name wins over an area's of the same text, and an area without a lead is `recipient_not_found`.
 pub fn resolve(
     addresses: &[Address],
     directory: &Directory,
@@ -280,11 +295,7 @@ pub fn resolve(
         let addressed_as = address.addressed_as();
         match address {
             Address::Agent(agent) => {
-                if !directory.agents.iter().any(|known| &known.name == agent) {
-                    return Err(ResolveError::UnknownRecipient {
-                        to: address.to_string(),
-                    });
-                }
+                let agent = agent_or_area_lead(agent, directory)?;
                 rows.add(Target::Worker(WorkerName::main(agent)), addressed_as);
             }
             Address::Tag(tag) => {
@@ -326,6 +337,28 @@ pub fn resolve(
         });
     }
     Ok(rows.list)
+}
+
+/// The agent `name` names: itself when it is an agent, else the lead of the area of that name.
+fn agent_or_area_lead<'a>(
+    name: &'a AgentName,
+    directory: &'a Directory,
+) -> Result<&'a AgentName, ResolveError> {
+    if directory.agents.iter().any(|known| &known.name == name) {
+        return Ok(name);
+    }
+    let to = || name.to_string();
+    match directory
+        .areas
+        .iter()
+        .find(|area| area.name.as_str() == name.as_str())
+    {
+        Some(DirectoryArea {
+            lead: Some(lead), ..
+        }) => Ok(lead),
+        Some(DirectoryArea { lead: None, .. }) => Err(ResolveError::AreaWithoutLead { to: to() }),
+        None => Err(ResolveError::UnknownRecipient { to: to() }),
+    }
 }
 
 /// The recipients of a reply that names none: the parent's sender, so an answer reaches whoever asked. When the replier sent the parent itself, or `fold` did, the reply goes to the parent's other recipients instead. An empty list resolves to `recipient_not_found`.

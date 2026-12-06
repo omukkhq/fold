@@ -157,8 +157,24 @@ fn all_equals_the_plans_event_types() {
         "worker.start_queued",
         "worker.queued_start_dropped",
         "checks.flaky",
+        "setup.preflight_finished",
+        "setup.preflight_overridden",
+        "checks.output",
+        "direct_change.queue_changed",
+        "needs_you.changed",
+        "checks.dir_cleaned",
+        "task.reopened",
+        "proposal.review_fix_pending",
+        "proposal.review_fix_dropped",
+        "message.ask_reopened",
     ]);
     assert_eq!(declared, expected);
+}
+
+#[test]
+fn an_ask_reopen_is_stored_not_live() {
+    assert!(!types::MESSAGE_ASK_REOPENED.is_live());
+    assert!(!types::MESSAGE_ASK_CLOSED.is_live());
 }
 
 #[test]
@@ -206,7 +222,7 @@ fn parse_accepts_declared_names_and_refuses_the_rest() {
 }
 
 #[test]
-fn workspace_changed_presence_changed_worker_output_and_message_pushed_are_the_live_types() {
+fn only_the_live_types_are_live() {
     let live: Vec<_> = EventType::ALL.iter().filter(|t| t.is_live()).collect();
     assert_eq!(
         live,
@@ -214,9 +230,18 @@ fn workspace_changed_presence_changed_worker_output_and_message_pushed_are_the_l
             &types::WORKSPACE_CHANGED,
             &types::AGENT_PRESENCE_CHANGED,
             &types::WORKER_OUTPUT,
-            &types::MESSAGE_PUSHED
+            &types::MESSAGE_PUSHED,
+            &types::CHECKS_OUTPUT,
+            &types::DIRECT_CHANGE_QUEUE_CHANGED,
+            &types::NEEDS_YOU_CHANGED
         ]
     );
+    assert!(!types::TASK_REOPENED.is_live());
+    assert!(NewEvent::new(types::TASK_REOPENED, EventActor::fold()).is_ok());
+    assert!(matches!(
+        NewEvent::new(types::CHECKS_OUTPUT, EventActor::fold()),
+        Err(EventError::LiveNotStored)
+    ));
 }
 
 #[test]

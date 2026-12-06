@@ -26,6 +26,10 @@ export function parseRequestParam(raw: string): number | null {
   return parsePrefixed("RQ", raw);
 }
 
+export function parseCheckRunParam(raw: string): number | null {
+  return parsePrefixed("cr", raw);
+}
+
 export function parseSlug(raw: string): string | null {
   return SLUG.test(raw) ? raw : null;
 }

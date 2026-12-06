@@ -4,6 +4,7 @@ pub mod clock;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod git_failure;
 pub mod ids;
 pub mod layout;
 pub mod messages;
@@ -50,8 +51,8 @@ pub use layout::{
     task_workspace_path,
 };
 pub use messages::{
-    Address, AddressError, AddressedAs, Choice, Directory, DirectoryAgent, MessageBody,
-    MessageChoices, QuestionSet, Recipient, ResolveError, Sender, SetQuestion, Target,
+    Address, AddressError, AddressedAs, Choice, Directory, DirectoryAgent, DirectoryArea,
+    MessageBody, MessageChoices, QuestionSet, Recipient, ResolveError, Sender, SetQuestion, Target,
 };
 pub use policy::PolicyDenied;
 pub use projects::{choose_slug, slugify};

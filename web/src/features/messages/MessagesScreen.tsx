@@ -27,6 +27,7 @@ import { buttonClasses } from "@/components/button/buttonStyles";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import { useMediaQuery } from "@/lib/pageState";
+import { pinKey, pinnedKey, type Pin } from "@/lib/pin";
 import { IconButton } from "@/components/button/Button";
 import { Tooltip } from "@/components/overlay/Tooltip";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
@@ -115,7 +116,16 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
   const kept = filterThreads(all, filter, you);
   const visible = visibleChats(chats, kept);
   const shown = visibleChats(visible, searchThreads(kept, query));
-  const target = openChat(all, chats, visible, search);
+  // The pane keeps the chat it showed while the address and the filters stay the same, so a message in another chat does not move it.
+  const scope = messagesHref(slug, search);
+  const [pin, setPin] = useState<Pin | null>(null);
+  const target = openChat(all, chats, visible, search, pinnedKey(pin, scope));
+  const pinned = pinKey(
+    pin,
+    scope,
+    target.kind === "listed" ? (target.chat?.key ?? null) : null,
+  );
+  if (pinned !== pin) setPin(pinned);
   const open = target.kind === "listed" ? target.chat : null;
   const requested = search.thread ?? search.chat;
   const paneOnScreen = paneShown(requested, useMediaQuery(WIDE_LAYOUT));

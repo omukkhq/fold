@@ -4,7 +4,8 @@ use crate::error::codes;
 use crate::events::EventActor;
 use crate::reviews::{HumanReviewMark, ReviewFact, deciding_approval};
 
-use super::PolicyDenied;
+use super::user_words::{UserWords, human_or_main_with_words};
+use super::{PolicyDenied, Starter};
 
 /// What setting the mark does to a task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +42,7 @@ pub fn can_set_human_review(
     Err(PolicyDenied {
         code: codes::HUMAN_REVIEW_ALREADY_SET,
         message: "the task already has a human review mark that says something else",
-        hint: "call get_task to see the mark; only a human changes or clears it",
+        hint: "call get_task to see the mark; only a human changes it",
     })
 }
 
@@ -91,21 +92,25 @@ pub fn main_area_unmark(current: Option<&HumanReviewMark>, leaving: bool) -> boo
         })
 }
 
-/// The mark holds integration until a human has looked, so only a human takes it off; fold takes off only its own mark of Main ([`main_area_unmark`]).
-pub fn can_clear_human_review(actor: &Actor) -> Result<(), PolicyDenied> {
-    if actor.is_human() {
-        return Ok(());
-    }
-    Err(PolicyDenied {
-        code: codes::HUMAN_REQUIRED,
-        message: "only a human can clear the human review mark",
-        hint: "call send_message to ask a human to clear the mark",
-    })
+/// The mark holds integration until a human has looked, so a human takes it off, or the main agent when the call carries the user's own words for that clear (`words`). The main agent never clears on an inference or because a lead asks, and no other agent clears at all. fold takes off only its own mark of Main ([`main_area_unmark`]).
+pub fn can_clear_human_review(
+    starter: &Starter,
+    words: Option<&UserWords>,
+) -> Result<(), PolicyDenied> {
+    human_or_main_with_words(
+        starter,
+        words,
+        PolicyDenied {
+            code: codes::HUMAN_REQUIRED,
+            message: "only a human, or the main agent with the user's words, can clear the human review mark",
+            hint: "call send_message to ask a human to clear the mark",
+        },
+    )
 }
 
 /// A human changes a proposal only in a human review: on a task with the human review mark, the human that the mark names, or any human when it names none, may edit a version or send a human edit for review again. Everywhere else the change goes back to the author with `request_changes`, and an agent or the system never edits. It returns the admitted human, who becomes the new version's author.
 ///
-/// The version a human edit makes keeps the agent approvals of the version it was made from. This is the one exception to the rule that a new version starts without approvals: the human looked at the change while making it. No human approval is kept, so a human approves the edited version again and an edit never integrates on a human's earlier approval. Sending the edit for review again withdraws the kept approvals and gives the turn to the reviewers.
+/// The version a human edit makes keeps the agent approvals of the version it was made from. This is the one exception to the rule that a new version starts without agent approvals: the human looked at the change while making it. A conflict-only version keeps the human approval instead ([`kept_human_approval`](crate::reviews::kept_human_approval)). A human edit keeps no human approval, so a human approves the edited version again and an edit never integrates on a human's earlier approval. Sending the edit for review again withdraws the kept approvals and gives the turn to the reviewers.
 pub fn can_edit_as_human<'a>(
     actor: &'a Actor,
     mark: Option<&HumanReviewMark>,
@@ -151,7 +156,8 @@ pub fn can_human_approve(
 mod tests {
     use super::*;
     use crate::actor::AgentActor;
-    use crate::agents::{Tag, WorkerName};
+    use crate::agents::roles::Role;
+    use crate::agents::{AreaName, Tag, WorkerName};
 
     fn agent(worker: &str, tags: &[&str]) -> Actor {
         let worker = WorkerName::parse(worker).unwrap();
@@ -354,15 +360,37 @@ mod tests {
     }
 
     #[test]
-    fn only_a_human_clears() {
-        assert!(can_clear_human_review(&Actor::human(name("ana"))).is_ok());
-        for actor in [
-            agent("frontend", &[]),
-            agent("review", &["review"]),
-            Actor::System,
-        ] {
-            let denied = can_clear_human_review(&actor).unwrap_err();
-            assert_eq!(denied.code(), codes::HUMAN_REQUIRED, "{actor:?}");
+    fn a_human_or_the_main_agent_with_the_users_words_clears() {
+        let words = UserWords::parse("clear the mark of T-12").unwrap();
+        assert!(can_clear_human_review(&Starter::Human, None).is_ok());
+        assert!(can_clear_human_review(&Starter::Human, Some(&words)).is_ok());
+        assert!(can_clear_human_review(&Starter::MainAgent, Some(&words)).is_ok());
+        let without = can_clear_human_review(&Starter::MainAgent, None).unwrap_err();
+        assert_eq!(without.code(), codes::USER_WORDS_REQUIRED);
+        assert!(without.hint().contains("user_words"));
+        let supervised = [
+            (
+                "web-lead",
+                (Role::AreaLead, Some(AreaName::parse("web").unwrap())),
+            ),
+            ("review", (Role::ReviewLead, None)),
+            ("web-worker-1", (Role::TaskWorker, None)),
+            ("reviewer-1", (Role::Reviewer, None)),
+        ];
+        let mut refused = vec![Starter::of(&agent("frontend", &[]), None), Starter::System];
+        // A supervised worker whose agent has the `main` tag is still no main agent.
+        for tags in [&[][..], &["main"][..]] {
+            for (worker, role) in &supervised {
+                refused.push(Starter::of(&agent(worker, tags), Some(role.clone())));
+            }
+        }
+        for starter in refused {
+            assert_ne!(starter, Starter::MainAgent);
+            for words in [None, Some(&words)] {
+                let denied = can_clear_human_review(&starter, words).unwrap_err();
+                assert_eq!(denied.code(), codes::HUMAN_REQUIRED, "{starter:?}");
+                assert!(denied.hint().contains("ask a human"));
+            }
         }
     }
 

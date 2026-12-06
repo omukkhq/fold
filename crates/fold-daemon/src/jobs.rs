@@ -6,7 +6,7 @@ use std::time::Duration;
 use fold_core::checkpoint_policy::quiet_checkpoint_due;
 use fold_core::events::{Event, EventType, types};
 use fold_core::reviews::checks::Purpose;
-use fold_core::{Actor, NewEvent, Timestamp, WorkspaceId, codes};
+use fold_core::{Actor, LiveEvent, NewEvent, Timestamp, WorkspaceId, codes};
 use fold_store::{StoreError, workspaces};
 use fold_vcs::git::Git;
 use fold_vcs::paths::RepoPath;
@@ -17,6 +17,7 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::daemon::AppState;
 use crate::projects::ProjectHandle;
+use crate::services::agents::next_timed_item;
 use crate::services::events::{BusMessage, EventBuffer};
 use crate::services::projects::notify::notify_project;
 use crate::services::projects::{self, RemoteContext};
@@ -53,6 +54,12 @@ pub const AUTO_INTEGRATE_TICK: Duration = Duration::from_secs(5);
 /// How often each project's notifier looks at the clock for a due send. A send waits its target's window after the first notice, so this only bounds how late it goes out.
 pub const NOTIFY_TICK: Duration = Duration::from_secs(1);
 
+/// How often each project's Needs you clock looks at the clock for an item that appears only because time passed, which bounds how late the live `needs_you.changed` signal comes.
+pub const NEEDS_YOU_TICK: Duration = Duration::from_secs(1);
+
+/// How long a look of the Needs you clock that failed holds back the next one, so a broken database does not fill the log.
+const NEEDS_YOU_RETRY: Duration = Duration::from_secs(60);
+
 /// How often the idle job looks for short-lived workers idle past their role's `idle_minutes`.
 pub const WORKER_IDLE_TICK: Duration = Duration::from_secs(30);
 
@@ -61,6 +68,14 @@ pub const PLAN_DEADLINE_TICK: Duration = Duration::from_secs(30);
 
 /// How often the request job looks for area requests that nobody claimed within `request_escalate_minutes`, which bounds how late the other leads hear of one.
 pub const REQUEST_ESCALATION_TICK: Duration = Duration::from_secs(30);
+
+/// How often the ask job looks for reviewers' asks to the humans that had no answer within [`ASK_NOTICE_WAIT`], which bounds how late a reviewer hears that it may ask the review lead.
+///
+/// [`ASK_NOTICE_WAIT`]: crate::services::messages::ASK_NOTICE_WAIT
+pub const ASK_NOTICE_TICK: Duration = Duration::from_secs(30);
+
+/// How often the permission wait job looks for permission questions whose `permission_wait_minutes` ran out, which bounds how late fold denies one.
+pub const PERMISSION_WAIT_TICK: Duration = Duration::from_secs(10);
 
 /// How many workspaces [`reconcile_workspaces`] scans at once.
 pub const RECONCILE_PARALLEL: usize = 4;
@@ -400,6 +415,97 @@ async fn request_escalations(
     }
 }
 
+/// Starts the permission wait job: every `tick` it denies, through [`Supervisor::deny_waited_questions`], each open permission question of each open project that nobody answered within the project's `permission_wait_minutes` by its clock, and tells the worker's lead. A cycle is a tick that denied at least one question. It stops when `stop` changes.
+///
+/// [`Supervisor::deny_waited_questions`]: crate::services::agents::Supervisor::deny_waited_questions
+pub fn spawn_permission_waits(state: AppState, tick: Duration, stop: watch::Receiver<bool>) -> Job {
+    let (progress, watcher) = watch::channel(JobProgress::default());
+    let task = tokio::spawn(permission_waits(state, tick, stop, progress));
+    Job {
+        task,
+        progress: watcher,
+    }
+}
+
+async fn permission_waits(
+    state: AppState,
+    tick: Duration,
+    mut stop: watch::Receiver<bool>,
+    progress: watch::Sender<JobProgress>,
+) {
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = ticks.tick() => {}
+        }
+        let mut denied = 0;
+        for handle in state.projects.handles() {
+            match handle.workers.deny_waited_questions().await {
+                Ok(count) => denied += count,
+                Err(error) => tracing::warn!(
+                    project = %handle.slug,
+                    code = crate::services::agents::code_of(&error),
+                    "the permission waits were not checked; the next tick tries again"
+                ),
+            }
+        }
+        progress.send_modify(|seen| {
+            seen.checks += 1;
+            seen.cycles += u64::from(denied > 0);
+        });
+    }
+}
+
+/// Starts the ask job: every `tick` it tells, through [`MessageService::notice_unanswered_asks`], each reviewer of each open project whose ask to the humans had no human answer within [`ASK_NOTICE_WAIT`] by the project's clock, so the reviewer may ask the review lead. A cycle is a tick that sent at least one notice. It stops when `stop` changes.
+///
+/// [`MessageService::notice_unanswered_asks`]: crate::services::messages::MessageService::notice_unanswered_asks
+/// [`ASK_NOTICE_WAIT`]: crate::services::messages::ASK_NOTICE_WAIT
+pub fn spawn_ask_notices(state: AppState, tick: Duration, stop: watch::Receiver<bool>) -> Job {
+    let (progress, watcher) = watch::channel(JobProgress::default());
+    let task = tokio::spawn(ask_notices(state, tick, stop, progress));
+    Job {
+        task,
+        progress: watcher,
+    }
+}
+
+async fn ask_notices(
+    state: AppState,
+    tick: Duration,
+    mut stop: watch::Receiver<bool>,
+    progress: watch::Sender<JobProgress>,
+) {
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = ticks.tick() => {}
+        }
+        let mut sent = 0;
+        for handle in state.projects.handles() {
+            match handle
+                .messages(&state.registry)
+                .notice_unanswered_asks()
+                .await
+            {
+                Ok(count) => sent += count,
+                Err(error) => tracing::warn!(
+                    project = %handle.slug,
+                    code = error.log_code(),
+                    "the unanswered asks were not checked; the next tick tries again"
+                ),
+            }
+        }
+        progress.send_modify(|seen| {
+            seen.checks += 1;
+            seen.cycles += u64::from(sent > 0);
+        });
+    }
+}
+
 async fn plan_deadlines(
     state: AppState,
     tick: Duration,
@@ -567,6 +673,127 @@ async fn notify(
     while notifiers.join_next().await.is_some() {}
 }
 
+/// Starts the Needs you clock job: every `tick` it starts a listener for each open project that has none, which sends the live `needs_you.changed` on the project's bus when a Needs you item appears only because time passed, as [`needs_you_clock`] describes. It runs with or without notice settings, as the event stream needs it in every project. A cycle is a signal sent. It stops when `stop` changes.
+pub fn spawn_needs_you_clock(state: AppState, tick: Duration, stop: watch::Receiver<bool>) -> Job {
+    let (progress, watcher) = watch::channel(JobProgress::default());
+    let task = tokio::spawn(needs_you_clocks(state, tick, stop, Arc::new(progress)));
+    Job {
+        task,
+        progress: watcher,
+    }
+}
+
+async fn needs_you_clocks(
+    state: AppState,
+    tick: Duration,
+    mut stop: watch::Receiver<bool>,
+    progress: Arc<watch::Sender<JobProgress>>,
+) {
+    let mut listening = HashSet::new();
+    let mut clocks = JoinSet::new();
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = ticks.tick() => {}
+        }
+        while let Some(ended) = clocks.try_join_next() {
+            if let Ok(slug) = ended {
+                listening.remove(&slug);
+            }
+        }
+        for handle in state.projects.handles() {
+            if listening.insert(handle.slug.clone()) {
+                clocks.spawn(needs_you_clock(
+                    handle,
+                    tick,
+                    Arc::clone(&progress),
+                    stop.clone(),
+                ));
+            }
+        }
+    }
+    while clocks.join_next().await.is_some() {}
+}
+
+/// Sends one live `needs_you.changed` for `handle` at the first tick at or after the time an item of [`next_timed_item`] appears, by the project's clock. It reads that time again after committed events, as an approval or a new version moves or removes it, at most once per `tick`, so an item that a change removed before its time sends nothing. Items due at the same tick send one signal. Returns the project's slug once its project closes or the job stops.
+async fn needs_you_clock(
+    handle: Arc<ProjectHandle>,
+    tick: Duration,
+    progress: Arc<watch::Sender<JobProgress>>,
+    mut stop: watch::Receiver<bool>,
+) -> String {
+    let mut events = handle.bus.subscribe();
+    let mut closing = handle.bus.closing();
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Every item due up to here has had its signal, or appeared before the clock started, when a client reads Needs you whole.
+    let mut seen_until = handle.clock.now();
+    let mut due: Option<Timestamp> = None;
+    let mut dirty = true;
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = closing.wait_for(|closed| *closed) => break,
+            received = events.recv() => {
+                match received {
+                    Ok(BusMessage::Durable(_)) | Err(RecvError::Lagged(_)) => dirty = true,
+                    Ok(BusMessage::Live(_)) => {}
+                    Err(RecvError::Closed) => break,
+                }
+                continue;
+            }
+            _ = ticks.tick() => {}
+        }
+        let now = handle.clock.now();
+        if !dirty && due.is_none_or(|due| now < due) {
+            continue;
+        }
+        dirty = false;
+        let looked = match next_timed_item(&handle.store, seen_until).await {
+            Ok(Some(first)) if first <= now => next_timed_item(&handle.store, now)
+                .await
+                .map(|next| (true, next)),
+            Ok(next) => Ok((false, next)),
+            Err(error) => Err(error),
+        };
+        match looked {
+            Ok((appeared, next)) => {
+                if appeared {
+                    publish_needs_you_changed(&handle);
+                }
+                seen_until = now;
+                due = next;
+                progress.send_modify(|seen| {
+                    seen.checks += 1;
+                    seen.cycles += u64::from(appeared);
+                });
+            }
+            Err(error) => {
+                let code = crate::services::error::from_store(error).code();
+                tracing::warn!(project = %handle.slug, code, "the Needs you clock skipped a look");
+                due = now.checked_add(NEEDS_YOU_RETRY);
+                progress.send_modify(|seen| seen.checks += 1);
+            }
+        }
+    }
+    handle.slug.clone()
+}
+
+fn publish_needs_you_changed(handle: &ProjectHandle) {
+    match LiveEvent::new(
+        types::NEEDS_YOU_CHANGED,
+        None,
+        json!({ "project": handle.slug }),
+    ) {
+        Ok(event) => handle.bus.publish_live(event),
+        Err(error) => {
+            tracing::error!(project = %handle.slug, %error, "the needs_you.changed event could not be made");
+        }
+    }
+}
+
 /// One run after each event of a kind that can make a proposal ready, rather than one run for a burst: a run that is already past a proposal does not see an approval that lands on it during the run. Returns the project's slug once its project closes or the job stops. The listener holds the handle and so its bus, whose channel never closes, so a closed project ends it through [`EventBus::closing`].
 ///
 /// [`EventBus::closing`]: crate::services::events::EventBus::closing
@@ -597,7 +824,7 @@ async fn integrate_project(
     handle.slug.clone()
 }
 
-/// A verdict, alone or in a batch review, a changed or cleared mark, a removed dependency, a status change, which covers a prerequisite becoming Done, an added tag, because an approval counts by the `main` tag and the role its agent holds now, and a move of main, which can fix the checks file that holds the integrations or clear fold's own failure to run the checks on the earlier main. A closed proposal and a closed batch can give the last member of a batch its final state, or let the members of a batch that ended without a review go on their own, and the end of a batch's wait lets its approved members go without the ones that wait.
+/// A verdict, alone or in a batch review, a changed or cleared mark, a removed dependency, a status change, which covers a prerequisite becoming Done, an added tag, because an approval counts by the `main` tag and the role its agent holds now, and a move of main, which can fix the checks file that holds the integrations or clear fold's own failure to run the checks on the earlier main, and a clean of fold's check directory, which lets a version whose integration setup failed once go again. A closed proposal and a closed batch can give the last member of a batch its final state, or let the members of a batch that ended without a review go on their own, and the end of a batch's wait lets its approved members go without the ones that wait.
 fn can_make_ready(event_type: EventType) -> bool {
     [
         types::REVIEW_SUBMITTED,
@@ -611,6 +838,7 @@ fn can_make_ready(event_type: EventType) -> bool {
         types::DEPENDENCY_REMOVED,
         types::TASK_STATUS_CHANGED,
         types::MAIN_ADVANCED,
+        types::CHECKS_DIR_CLEANED,
     ]
     .contains(&event_type)
 }
@@ -1135,6 +1363,11 @@ mod tests {
         assert!(can_make_ready(types::MAIN_ADVANCED));
         assert!(!can_make_ready(types::CHECKS_FINISHED));
         assert!(!can_make_ready(types::INTEGRATION_HELD));
+    }
+
+    #[test]
+    fn a_clean_of_the_check_directory_runs_the_automatic_integration() {
+        assert!(can_make_ready(types::CHECKS_DIR_CLEANED));
     }
 
     #[test]

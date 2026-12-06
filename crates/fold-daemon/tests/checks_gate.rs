@@ -360,7 +360,9 @@ async fn a_green_run_whose_proposal_was_refused_is_reused() {
         "{message}"
     );
     assert!(
-        message.ends_with(" Next: call claim_task and create_workspace, then create_proposal."),
+        message.ends_with(
+            " Next: your task has no claim of yours: tell your lead or the main agent with send_message, then end your turn."
+        ),
         "{message}"
     );
 

@@ -134,3 +134,39 @@ describe("isMissingThread", () => {
     expect(isMissingThread(null)).toBe(false);
   });
 });
+
+describe("the held chat of openChat", () => {
+  const docs = thread("m-9", {
+    participants: ["docs"],
+    last_at: 99,
+    messages: [message("m-9", { sender: "docs", sent_at: 99 })],
+  });
+  const newer = groupChats([docs, ...all]);
+  const keyOf = (target: ReturnType<typeof openChat>) =>
+    target.kind === "listed" ? target.chat?.key : target.kind;
+
+  it("falls back to the held chat, not the newest, while the address names no visible chat", () => {
+    expect(keyOf(openChat(all, newer, newer, {}, "frontend"))).toBe("frontend");
+    expect(keyOf(openChat(all, newer, newer, {}, null))).toBe("docs");
+    expect(
+      keyOf(openChat(all, newer, newer, { chat: "backend" }, "frontend")),
+    ).toBe("backend");
+    expect(
+      keyOf(
+        openChat(
+          all,
+          newer,
+          newer.filter((c) => c.key !== "backend"),
+          { chat: "backend" },
+          "frontend",
+        ),
+      ),
+    ).toBe("frontend");
+  });
+
+  it("falls back to the newest visible chat when the held chat is hidden or unknown", () => {
+    const visible = newer.filter((c) => c.key !== "frontend");
+    expect(keyOf(openChat(all, newer, visible, {}, "frontend"))).toBe("docs");
+    expect(keyOf(openChat(all, newer, visible, {}, "nobody"))).toBe("docs");
+  });
+});

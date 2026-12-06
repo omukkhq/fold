@@ -3,8 +3,8 @@ use fold_core::reviews::ProposalIntent;
 use fold_core::tree::empty_tree_hash;
 use fold_core::{Actor, Clock, FoldError, NewEvent, ProjectPaths, RevisionId, Timestamp, codes};
 use fold_store::workspaces::{
-    IntegrationKind, RevisionRow, genesis, get_by_number, git_sync, insert_revision_commits,
-    list_after, merged_commits, uncommitted_revisions,
+    IntegratedProposal, IntegrationInfo, IntegrationKind, RevisionRow, genesis, get_by_number,
+    git_sync, insert_revision_commits, list_after, merged_commits, uncommitted_revisions,
 };
 use fold_store::{Store, StoreError};
 use fold_vcs::git::{CommitId, Git};
@@ -308,25 +308,15 @@ pub fn commit_message(row: &RevisionRow) -> String {
     };
     match (&integration.proposal, integration.kind) {
         (Some(proposal), _) => format!(
-            "{}\n\n{}\n\nFold-Proposal: {}\nFold-Version: {}\nFold-Task: {}\nFold-Revision: {revision}\n",
-            one_line(&proposal.title),
-            proposal
-                .intent
-                .as_ref()
-                .map(intent_body)
-                .filter(|body| !body.is_empty())
-                .unwrap_or_else(|| one_line(&proposal.task_title)),
+            "{}\n\nFold-Proposal: {}\nFold-Version: {}\nFold-Task: {}\nFold-Revision: {revision}\n",
+            proposal_message(proposal),
             proposal.number,
             proposal.version,
             proposal.task,
         ),
         (None, IntegrationKind::Direct) => {
-            let mut message = integration
-                .message
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map_or_else(|| format!("fold {revision}"), str::to_owned);
+            let mut message =
+                direct_message(integration).unwrap_or_else(|| format!("fold {revision}"));
             message.push_str("\n\n");
             if let Some(changeset) = integration.changeset {
                 message.push_str(&format!("Fold-Changeset: {changeset}\n"));
@@ -347,14 +337,60 @@ pub fn commit_message(row: &RevisionRow) -> String {
                 let short = commit.get(..12).unwrap_or(commit);
                 format!("Merge commit {short} of the project folder\n\nFold-Revision: {revision}\n")
             }
-            None => match integration.message.as_deref() {
-                Some(title) => format!("{}\n\nFold-Revision: {revision}\n", one_line(title)),
+            None => match record_title(integration) {
+                Some(title) => format!("{title}\n\nFold-Revision: {revision}\n"),
                 None => format!(
                     "Record the changes of the project folder\n\nFold-Revision: {revision}\n"
                 ),
             },
         },
     }
+}
+
+/// The part of [`commit_message`] that an agent or a human wrote, without fold's trailers: an integrated proposal's subject and body, a direct change's message, or the title of a change of the project folder. `None` for a revision whose commit message fold makes from ids alone: the genesis, an import, a pull, a merged Git commit of the project folder and a change `fld record` read without a title.
+pub fn authored_message(row: &RevisionRow) -> Option<String> {
+    let integration = row.integration.as_ref()?;
+    match (&integration.proposal, integration.kind) {
+        (Some(proposal), _) => Some(proposal_message(proposal)),
+        (None, IntegrationKind::Direct) => direct_message(integration),
+        (None, IntegrationKind::Record) if integration.remote_commit.is_none() => {
+            record_title(integration)
+        }
+        (None, _) => None,
+    }
+}
+
+/// The subject and body of an integrated proposal's commit.
+fn proposal_message(proposal: &IntegratedProposal) -> String {
+    format!(
+        "{}\n\n{}",
+        one_line(&proposal.title),
+        proposal
+            .intent
+            .as_ref()
+            .map(intent_body)
+            .filter(|body| !body.is_empty())
+            .unwrap_or_else(|| one_line(&proposal.task_title)),
+    )
+}
+
+/// The message the main agent wrote for a direct change, without its outer blank lines.
+fn direct_message(integration: &IntegrationInfo) -> Option<String> {
+    integration
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// The title of a change of the project folder, such as the one `fld untrack` gives.
+fn record_title(integration: &IntegrationInfo) -> Option<String> {
+    integration
+        .message
+        .as_deref()
+        .map(one_line)
+        .filter(|title| !title.is_empty())
 }
 
 /// The intent as a commit body: the summary's paragraphs, a blank line and a line per part.
@@ -693,5 +729,88 @@ mod tests {
             ..integration(IntegrationKind::Pull, None, Some(&pulled))
         };
         assert!(merge_parents(&row(7, None, Some(corrupt))).is_err());
+    }
+
+    #[test]
+    fn the_authored_message_is_the_commit_message_without_what_fold_makes_up() {
+        let with_message = |kind, message: &str, remote: Option<&str>| IntegrationInfo {
+            message: Some(message.to_owned()),
+            ..integration(kind, None, remote)
+        };
+        let cases = [
+            (row(0, None, None), None),
+            (row(1, Some("git HEAD"), None), None),
+            (
+                row(
+                    2,
+                    None,
+                    Some(integration(
+                        IntegrationKind::Proposal,
+                        Some(("Add\nreports", 3)),
+                        None,
+                    )),
+                ),
+                Some("Add reports\n\nReports for admins"),
+            ),
+            (
+                row(
+                    3,
+                    None,
+                    Some(with_message(
+                        IntegrationKind::Direct,
+                        "\nFix it\n\nBody.\n",
+                        None,
+                    )),
+                ),
+                Some("Fix it\n\nBody."),
+            ),
+            (
+                row(
+                    4,
+                    None,
+                    Some(integration(IntegrationKind::Pull, None, Some("abc"))),
+                ),
+                None,
+            ),
+            (
+                row(
+                    5,
+                    None,
+                    Some(integration(IntegrationKind::Record, None, None)),
+                ),
+                None,
+            ),
+            (
+                row(
+                    6,
+                    None,
+                    Some(with_message(
+                        IntegrationKind::Record,
+                        "Untrack\nbuild",
+                        None,
+                    )),
+                ),
+                Some("Untrack build"),
+            ),
+            (
+                row(
+                    7,
+                    None,
+                    Some(with_message(IntegrationKind::Record, "Merged", Some("abc"))),
+                ),
+                None,
+            ),
+        ];
+        for (revision, expected) in cases {
+            let authored = authored_message(&revision);
+            assert_eq!(authored.as_deref(), expected, "r{}", revision.number);
+            if let Some(authored) = authored {
+                assert!(
+                    commit_message(&revision).starts_with(&format!("{authored}\n\nFold-")),
+                    "r{}",
+                    revision.number
+                );
+            }
+        }
     }
 }

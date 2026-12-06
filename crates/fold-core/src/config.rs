@@ -25,6 +25,8 @@ pub struct ProjectConfig {
     pub closed_workspace_days: u64,
     /// The minutes a new request in an area waits for a claim before fold tells the main agent and every area lead of it.
     pub request_escalate_minutes: u64,
+    /// The minutes a worker's permission question waits for a person before fold denies the call and tells the worker's lead.
+    pub permission_wait_minutes: u64,
     pub git: GitConfig,
     /// The remote Git repositories by name, as `[remotes.<name>]` sections.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -91,9 +93,59 @@ pub struct RoleConfig {
     /// The MCP servers the role may load, by name: `fold` and servers of the project's `.mcp.json`. Without it the role loads every server the user's own Claude Code loads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<Vec<String>>,
-    /// Only for the long-lived roles: the share of the model's context window, in percent, past which fold gives the worker a fresh context through a hand-off note. Without it, [`DEFAULT_REVIEW_LEAD_HANDOFF_PERCENT`] applies to the review lead and [`crate::roles::default_handoff_percent`] of the window to the other long-lived roles.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handoff_at: Option<u64>,
+    /// Only for the long-lived roles: the point past which fold gives the worker a fresh context through a hand-off note, as a whole percent of the model's context window or as a token count such as `"600k"`. Without it, [`DEFAULT_REVIEW_LEAD_HANDOFF_PERCENT`] applies to the review lead and [`crate::roles::default_handoff_percent`] of the window to the other long-lived roles.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "handoff_value"
+    )]
+    pub handoff_at: Option<HandoffAt>,
+}
+
+/// `handoff_at` as the file writes it: an integer is a percent, a string a token count of [`HandoffAt::parse_tokens`]. [`HandoffAt::Default`] is the absence of the key, never a value.
+mod handoff_value {
+    use serde::de::Error as _;
+    use serde::ser::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::agents::roles::HandoffAt;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Percent(u64),
+        Tokens(String),
+    }
+
+    #[expect(
+        clippy::ref_option,
+        reason = "serde's `with` passes the field by reference"
+    )]
+    pub fn serialize<S: Serializer>(
+        value: &Option<HandoffAt>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(HandoffAt::Percent(percent)) => serializer.serialize_u64(*percent),
+            Some(HandoffAt::Tokens(tokens)) => serializer.serialize_str(&tokens.to_string()),
+            Some(HandoffAt::Default) | None => Err(S::Error::custom(
+                "handoff_at has no value for the default; leave the key out",
+            )),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<HandoffAt>, D::Error> {
+        match Written::deserialize(deserializer)? {
+            Written::Percent(percent) => Ok(Some(HandoffAt::Percent(percent))),
+            Written::Tokens(text) => HandoffAt::parse_tokens(&text)
+                .map(|tokens| Some(HandoffAt::Tokens(tokens)))
+                .ok_or_else(|| {
+                    D::Error::custom("handoff_at is not a token count such as \"600k\"")
+                }),
+        }
+    }
 }
 
 /// A role's settings with the defaults filled in.
@@ -206,6 +258,7 @@ impl Default for ProjectConfig {
             stall_minutes: 5,
             closed_workspace_days: 14,
             request_escalate_minutes: 10,
+            permission_wait_minutes: 2,
             git: GitConfig::default(),
             remotes: BTreeMap::new(),
             integration: IntegrationConfig::default(),
@@ -229,7 +282,7 @@ impl ProjectConfig {
             mcp: section.mcp,
             deny_commands: self.deny_commands.clone(),
             handoff_at: role.is_long_lived().then(|| match section.handoff_at {
-                Some(percent) => HandoffAt::Percent(percent),
+                Some(at) => at,
                 None if role == Role::ReviewLead => {
                     HandoffAt::Percent(DEFAULT_REVIEW_LEAD_HANDOFF_PERCENT)
                 }
@@ -554,10 +607,19 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
                         "applies only to area_lead, review_lead and main",
                     ));
                 }
-                "handoff_at" => match value.as_integer() {
-                    Some(percent) if (1..=99).contains(&percent) => {}
-                    _ => return Err(refused(&name, "must be a whole percent from 1 to 99")),
-                },
+                "handoff_at" => {
+                    let valid = match value {
+                        toml::Value::Integer(percent) => (1..=99).contains(percent),
+                        toml::Value::String(text) => HandoffAt::parse_tokens(text).is_some(),
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err(refused(
+                            &name,
+                            "must be a whole percent from 1 to 99, or a token count of at least 1k such as \"600k\"",
+                        ));
+                    }
+                }
                 _ => return Err(refused(&name, "is not a config key")),
             }
         }
@@ -699,8 +761,8 @@ mod tests {
         // No remote exists by default, so the template names the section in a comment only.
         assert!(CONFIG_TEMPLATE.contains("`[remotes.<name>]`"));
         assert_eq!(named, fields);
-        assert_eq!(fields.len(), 14);
-        assert_eq!(known_keys().len(), 9);
+        assert_eq!(fields.len(), 15);
+        assert_eq!(known_keys().len(), 10);
         // Only comments: the file as written changes nothing.
         let as_written = ProjectConfig::from_toml(CONFIG_TEMPLATE).unwrap();
         assert_eq!(as_written, ProjectConfig::default());
@@ -839,6 +901,29 @@ mod tests {
     }
 
     #[test]
+    fn handoff_at_is_a_token_count_for_every_long_lived_role() {
+        let config = ProjectConfig::from_toml(
+            "[roles.main]\nhandoff_at = \"600k\"\n[roles.area_lead]\nhandoff_at = \"1m\"\n[roles.review_lead]\nhandoff_at = \"150000\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.role(Role::Main).handoff_at,
+            Some(HandoffAt::Tokens(600_000))
+        );
+        assert_eq!(
+            config.role(Role::AreaLead).handoff_at,
+            Some(HandoffAt::Tokens(1_000_000))
+        );
+        assert_eq!(
+            config.role(Role::ReviewLead).handoff_at,
+            Some(HandoffAt::Tokens(150_000))
+        );
+        let written = toml::to_string(&config).unwrap();
+        assert_eq!(ProjectConfig::from_toml(&written).unwrap(), config);
+        assert!(written.contains("handoff_at = \"600000\""), "{written}");
+    }
+
+    #[test]
     fn handoff_at_is_a_percent_for_the_long_lived_roles() {
         let config = ProjectConfig::from_toml("[roles.review_lead]\nhandoff_at = 45\n").unwrap();
         assert_eq!(
@@ -867,6 +952,19 @@ mod tests {
             (
                 "[roles.area_lead]\nhandoff_at = \"60%\"",
                 "roles.area_lead.handoff_at",
+            ),
+            (
+                "[roles.main]\nhandoff_at = \"600\"",
+                "roles.main.handoff_at",
+            ),
+            (
+                "[roles.main]\nhandoff_at = \"1.5m\"",
+                "roles.main.handoff_at",
+            ),
+            ("[roles.main]\nhandoff_at = 60.5", "roles.main.handoff_at"),
+            (
+                "[roles.task_worker]\nhandoff_at = \"600k\"",
+                "roles.task_worker.handoff_at",
             ),
         ] {
             let error = ProjectConfig::from_toml(text).unwrap_err();
@@ -966,6 +1064,35 @@ mod tests {
             ProjectConfig::from_toml("= nope").unwrap_err().code(),
             "invalid_config"
         );
+    }
+
+    #[test]
+    fn permission_wait_minutes_defaults_to_2_and_refuses_0() {
+        assert_eq!(ProjectConfig::default().permission_wait_minutes, 2);
+        assert_eq!(
+            ProjectConfig::from_toml("")
+                .unwrap()
+                .permission_wait_minutes,
+            2
+        );
+        assert_eq!(
+            ProjectConfig::from_toml("permission_wait_minutes = 7")
+                .unwrap()
+                .permission_wait_minutes,
+            7
+        );
+        for bad in [
+            "permission_wait_minutes = 0",
+            "permission_wait_minutes = -2",
+            "permission_wait_minutes = \"2\"",
+        ] {
+            let error = ProjectConfig::from_toml(bad).unwrap_err();
+            assert_eq!(error.code(), "invalid_config");
+            assert_eq!(
+                error.details().cloned().map(serde_json::Value::Object),
+                Some(serde_json::json!({"key": "permission_wait_minutes"}))
+            );
+        }
     }
 
     #[test]

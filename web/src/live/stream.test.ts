@@ -70,6 +70,26 @@ const pushed = () =>
     thread: "m-208",
     agent: "backend",
   })}\n\n`;
+/** A `checks_output` frame is live as well. */
+const output = () =>
+  `data: ${JSON.stringify({
+    kind: "checks_output",
+    run: "cr-4",
+    position: 0,
+    name: "test",
+    setup: false,
+    log_bytes: 12,
+    running: true,
+  })}\n\n`;
+/** A `direct_change_queue_changed` frame is live as well. */
+const queued = () =>
+  `data: ${JSON.stringify({
+    kind: "direct_change_queue_changed",
+    changeset: "C-40",
+  })}\n\n`;
+/** A `needs_you_changed` frame is live as well. */
+const waited = () =>
+  `data: ${JSON.stringify({ kind: "needs_you_changed", project: "demo" })}\n\n`;
 const snap = (seq: number) =>
   `data: ${JSON.stringify({ kind: "snapshot", seq, workspaces: [] })}\n\n`;
 const label = (e: EventEnvelope) => {
@@ -84,6 +104,15 @@ const label = (e: EventEnvelope) => {
   }
   if (e.kind === "message_pushed") {
     return `pushed ${e.message} ${e.agent}`;
+  }
+  if (e.kind === "checks_output") {
+    return `output ${e.run} ${String(e.log_bytes)}`;
+  }
+  if (e.kind === "direct_change_queue_changed") {
+    return `queued ${e.changeset}`;
+  }
+  if (e.kind === "needs_you_changed") {
+    return `needs you ${e.project}`;
   }
   return `event ${String(e.seq)}`;
 };
@@ -429,6 +458,54 @@ describe("startStream", () => {
       "event 4",
       "pushed m-210 backend",
       "event 5",
+    ]);
+    h.pipes[0]?.end();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.cursors).toEqual([null, 5]);
+    h.handle.stop();
+  });
+
+  it("delivers a checks_output frame without moving the cursor", async () => {
+    const h = harness();
+    await vi.advanceTimersByTimeAsync(0);
+    h.pipes[0]?.push(frame(4) + output() + frame(5));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.log).toEqual(["open", "event 4", "output cr-4 12", "event 5"]);
+    h.pipes[0]?.end();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.cursors).toEqual([null, 5]);
+    h.handle.stop();
+  });
+
+  it("delivers a direct_change_queue_changed frame without moving the cursor", async () => {
+    const h = harness();
+    await vi.advanceTimersByTimeAsync(0);
+    h.pipes[0]?.push(frame(4) + queued() + frame(5) + queued());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.log).toEqual([
+      "open",
+      "event 4",
+      "queued C-40",
+      "event 5",
+      "queued C-40",
+    ]);
+    h.pipes[0]?.end();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.cursors).toEqual([null, 5]);
+    h.handle.stop();
+  });
+
+  it("delivers a needs_you_changed frame without moving the cursor", async () => {
+    const h = harness();
+    await vi.advanceTimersByTimeAsync(0);
+    h.pipes[0]?.push(frame(4) + waited() + frame(5) + waited());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.log).toEqual([
+      "open",
+      "event 4",
+      "needs you demo",
+      "event 5",
+      "needs you demo",
     ]);
     h.pipes[0]?.end();
     await vi.advanceTimersByTimeAsync(1000);

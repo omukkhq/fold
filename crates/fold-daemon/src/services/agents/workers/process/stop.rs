@@ -1,11 +1,16 @@
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fold_core::events::types;
-use fold_core::{AgentName, EventActor, FoldError, NewEvent, Role, WorkerState, codes};
-use fold_store::StoreError;
+use fold_core::{
+    AgentName, EventActor, FoldError, MessageId, NewEvent, Role, TaskId, TaskStatus, WorkerState,
+    codes,
+};
 use fold_store::agents::{self, ProcessEnd, WorkerProcessRow};
+use fold_store::messages::{self, AskScope};
+use fold_store::{SqliteConnection, StoreError, tasks};
 use serde_json::json;
 use tokio::sync::watch;
 
@@ -38,7 +43,21 @@ impl Supervisor {
         &self,
         agent: &AgentName,
     ) -> Result<bool, AgentError> {
-        self.stop_when(agent, |_| true, false, None).await
+        Ok(self
+            .stop_when(agent, |_| true, false, ParkStep::Keep)
+            .await?
+            .stopped)
+    }
+
+    /// [`Supervisor::stop`] for a caller of `stop_worker` that names no park: it also ends the park of a parked worker, running or ended, with its waits, in the transaction that marks it `stopping`. The stop of a parked worker that has ended appends `worker.stopped` with `park_ended` as `actor` and starts no process; the stop of a parked worker that still stops gives `park_ended` to the `worker.stopped` of its exit. With `hold`, a supervised main is also held, for a human who wants it to stay stopped: the row is held in the transaction that marks it `stopping`, or at once when it has ended already, so no notice, message or catch-up starts it until a human starts it again.
+    pub(in crate::services::agents::workers) async fn stop_plain(
+        &self,
+        agent: &AgentName,
+        hold: bool,
+        actor: EventActor,
+    ) -> Result<Stop, AgentError> {
+        self.stop_when(agent, |_| true, hold, ParkStep::End(actor))
+            .await
     }
 
     /// [`Supervisor::stop`] that parks the worker for `park`: in the transaction that marks it `stopping`, or at once when it has ended already, the row records the agent that parked it and what it waits for, with `worker.parked`. The worker keeps its session and claims, and only the parking agent's message or a person's resumes it; another agent's message waits for that go. Returns whether it stopped a running worker.
@@ -47,7 +66,10 @@ impl Supervisor {
         agent: &AgentName,
         park: &Park,
     ) -> Result<bool, AgentError> {
-        self.stop_when(agent, |_| true, false, Some(park)).await
+        Ok(self
+            .stop_when(agent, |_| true, false, ParkStep::Park(park))
+            .await?
+            .stopped)
     }
 
     /// [`Supervisor::stop_and_park`] of a worker that `still` holds for, read in the transaction that marks it `stopping`, so a row that changed since the caller read it is left running.
@@ -57,68 +79,102 @@ impl Supervisor {
         park: &Park,
         still: impl Fn(&WorkerProcessRow) -> bool,
     ) -> Result<bool, AgentError> {
-        self.stop_when(agent, still, false, Some(park)).await
+        Ok(self
+            .stop_when(agent, still, false, ParkStep::Park(park))
+            .await?
+            .stopped)
     }
 
-    /// [`Supervisor::stop`] of the supervised main for a human, who wants it to stay stopped: the row is held in the transaction that marks it `stopping`, or at once when it has ended already, so no notice, message or catch-up starts it until a human starts it again. Returns whether it stopped a running worker.
-    pub(in crate::services::agents::workers) async fn stop_and_hold(
-        &self,
-        agent: &AgentName,
-    ) -> Result<bool, AgentError> {
-        self.stop_when(agent, |_| true, true, None).await
-    }
-
-    /// [`Supervisor::stop`] of a worker that `still` holds for, read in the transaction that marks it `stopping`; with `hold`, a supervised main is also held (see [`Supervisor::stop_and_hold`]); with `park`, the worker is parked (see [`Supervisor::stop_and_park`]). Returns whether it stopped the worker.
+    /// [`Supervisor::stop`] of a worker that `still` holds for, read in the transaction that marks it `stopping`; with `hold`, a supervised main is also held (see [`Supervisor::stop_plain`]); `park` parks the worker (see [`Supervisor::stop_and_park`]), ends its park (see [`Supervisor::stop_plain`]) or keeps it as it is.
     async fn stop_when(
         &self,
         agent: &AgentName,
         still: impl Fn(&WorkerProcessRow) -> bool,
         hold: bool,
-        park: Option<&Park>,
-    ) -> Result<bool, AgentError> {
+        park: ParkStep<'_>,
+    ) -> Result<Stop, AgentError> {
         let now = self.inner.clock.now();
         let mut buffer = EventBuffer::new();
-        let started = self
+        // Set before the commit, so the exit's `worker.stopped`, whose write comes after this one, says the park ended.
+        let mut flagged: Option<Arc<AtomicBool>> = None;
+        let written = self
             .inner
             .store
             .write(async |tx| {
                 let Some(row) = agents::find_worker_process(tx.conn(), agent).await? else {
-                    return Ok::<_, AgentError>(None);
+                    return Ok::<_, AgentError>((None, false));
                 };
                 let hold = hold && row.role == Role::Main;
                 if !row.state.is_running() {
                     if hold && row.state != WorkerState::Starting {
                         agents::hold_worker(tx, row.id, now).await?;
                     }
-                    if let Some(park) = park {
-                        park_row(tx, &mut buffer, &row, park, now).await?;
-                    }
-                    return Ok(None);
+                    let ended = match &park {
+                        ParkStep::Keep => false,
+                        ParkStep::Park(park) => {
+                            park_row(tx, &mut buffer, &row, park, now).await?;
+                            false
+                        }
+                        ParkStep::End(actor) => {
+                            let ended = agents::end_park(tx, row.id).await?;
+                            if ended {
+                                let event = NewEvent::new(types::WORKER_STOPPED, actor.clone())?
+                                    .data(stopped_data(&row, None, true))?;
+                                buffer.append(tx, &event, now).await?;
+                            }
+                            ended
+                        }
+                    };
+                    return Ok((None, ended));
                 }
                 if !still(&row) {
-                    return Ok(None);
+                    return Ok((None, false));
                 }
                 let working = row.state == WorkerState::Working;
                 agents::set_worker_state(tx, row.id, WorkerState::Stopping, now).await?;
                 if hold {
                     agents::hold_worker(tx, row.id, now).await?;
                 }
-                if let Some(park) = park {
-                    park_row(tx, &mut buffer, &row, park, now).await?;
+                let ended = match &park {
+                    ParkStep::Keep => false,
+                    ParkStep::Park(park) => {
+                        park_row(tx, &mut buffer, &row, park, now).await?;
+                        false
+                    }
+                    ParkStep::End(_) => agents::end_park(tx, row.id).await?,
+                };
+                if ended && let Some(run) = lock(&self.inner.running).get(agent) {
+                    run.park_ended.store(true, Ordering::SeqCst);
+                    flagged = Some(Arc::clone(&run.park_ended));
                 }
-                Ok(Some((row, working)))
+                Ok((Some((row, working)), ended))
             })
-            .await?;
+            .await;
+        let (started, park_ended) = match written {
+            Ok(written) => written,
+            Err(error) => {
+                if let Some(flag) = flagged {
+                    flag.store(false, Ordering::SeqCst);
+                }
+                return Err(error);
+            }
+        };
         self.inner.bus.publish(buffer);
         let Some((row, working)) = started else {
-            return Ok(false);
+            return Ok(Stop {
+                stopped: false,
+                park_ended,
+            });
         };
         let running = lock(&self.inner.running).get(agent).cloned();
         match running {
             Some(run) => self.terminate(&run, working).await,
-            None => self.stopped_without_process(&row).await?,
+            None => self.stopped_without_process(&row, park_ended).await?,
         }
-        Ok(true)
+        Ok(Stop {
+            stopped: true,
+            park_ended,
+        })
     }
 
     /// Stops `agent` in a task of its own, as a worker whose work is done, once its turn has settled (see [`Supervisor::until_turn_settled`]).
@@ -132,8 +188,16 @@ impl Supervisor {
         });
         let supervisor = self.clone();
         tokio::spawn(async move {
-            let stop = match supervisor.until_turn_settled(&agent).await {
-                Settled::AtOnce => true,
+            // A worker that answers beyond the limits stops by the rule of its answer, whatever its owed work waits for.
+            let held = !supervisor.tells_owed_work(&agent);
+            let settled = supervisor.until_turn_settled(&agent).await;
+            #[cfg(feature = "failpoints")]
+            fail::fail_point!("worker_finishing_settled");
+            let stop = match settled {
+                Settled::AtOnce => !supervisor.keeps_place_for_own_wait(&agent).await,
+                Settled::TurnEnded | Settled::InTurn if held => {
+                    supervisor.answered(&agent).await.unwrap_or(false)
+                }
                 Settled::TurnEnded => supervisor.still_done(&agent, false).await,
                 Settled::InTurn => supervisor.still_done(&agent, true).await,
             };
@@ -144,6 +208,73 @@ impl Supervisor {
                 set.remove(&agent);
             });
         });
+    }
+
+    /// Stops a task worker that fold kept running only for a check run, an ask or a permission question of its own (see [`Supervisor::done_among`]), or for a turn that waited in its stdin when its stop came, once its work is still done by the rule of [`Supervisor::stop_done_workers`]; one that still waits is kept again.
+    pub(super) async fn stop_if_done(&self, agent: &AgentName) {
+        if self.inner.finishing.borrow().contains(agent)
+            || !lock(&self.inner.kept_waiting).contains(agent)
+        {
+            return;
+        }
+        let done = async {
+            let mut conn = self.inner.store.read().acquire().await?;
+            let task_worker = agents::find_worker_process(&mut conn, agent)
+                .await?
+                .is_some_and(|row| row.role == Role::TaskWorker);
+            drop(conn);
+            Ok::<_, StoreError>(task_worker && self.done_among(Some(agent)).await?.contains(agent))
+        };
+        match done.await {
+            Ok(true) => self.spawn_stop(agent.clone()),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%agent, code = error.log_code(), "could not check whether a task worker is done");
+            }
+        }
+    }
+
+    /// [`Supervisor::stop_if_done`] for every running task worker, after the end of something a task worker may wait on: a check run, an ask or a permission question.
+    pub(super) async fn stop_done_task_workers(self) {
+        let rows = async {
+            let mut conn = self.inner.store.read().acquire().await?;
+            agents::list_running_worker_processes(&mut conn).await
+        };
+        match rows.await {
+            Ok(rows) => {
+                for row in rows.into_iter().filter(|row| row.role == Role::TaskWorker) {
+                    self.stop_if_done(&row.agent).await;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    code = error.log_code(),
+                    "could not check for finished task workers"
+                );
+            }
+        }
+    }
+
+    /// Whether `agent` is a task worker that waits on a check run, an ask or a permission question of its own, so its stop waits for that wait's end (see [`Supervisor::stop_if_done`]). A failed read keeps the place too.
+    async fn keeps_place_for_own_wait(&self, agent: &AgentName) -> bool {
+        let waits = async {
+            let mut conn = self.inner.store.read().acquire().await?;
+            let Some(row) = agents::find_worker_process(&mut conn, agent).await? else {
+                return Ok(false);
+            };
+            Ok::<_, StoreError>(!waits_on_own(&mut conn, &[row]).await?.is_empty())
+        };
+        match waits.await {
+            Ok(false) => false,
+            Ok(true) => {
+                lock(&self.inner.kept_waiting).insert(agent.clone());
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%agent, code = error.log_code(), "could not check whether a task worker waits on its own work");
+                true
+            }
+        }
     }
 
     /// Whether fold waits to stop `agent` as a finished worker, or stops it now.
@@ -182,6 +313,8 @@ impl Supervisor {
             .get(agent)
             .is_some_and(|run| run.open_turns.load(Ordering::SeqCst) > u64::from(in_turn));
         if queued {
+            // The waiting turn, such as fold's message about a check run's end, may leave the work done: its end looks again.
+            lock(&self.inner.kept_waiting).insert(agent.clone());
             return false;
         }
         match self.done_among(Some(agent)).await {
@@ -244,6 +377,7 @@ impl Supervisor {
     pub(super) async fn stopped_without_process(
         &self,
         row: &WorkerProcessRow,
+        park_ended: bool,
     ) -> Result<(), AgentError> {
         let now = self.inner.clock.now();
         let mut buffer = EventBuffer::new();
@@ -260,7 +394,9 @@ impl Supervisor {
                 }
                 agents::record_exit(tx, row.id, ProcessEnd::Stopped, None, now).await?;
                 agents::close_open_questions(tx, row.id, now).await?;
-                buffer.append(tx, &stopped_event(row, None)?, now).await?;
+                buffer
+                    .append(tx, &stopped_event(row, None, park_ended)?, now)
+                    .await?;
                 Ok::<_, AgentError>(())
             })
             .await?;
@@ -554,9 +690,12 @@ impl Supervisor {
                     && current.state == WorkerState::Idle
                     && current.idle_since == Some(since)
             };
-            match self.stop_when(&row.agent, still_idle, false, None).await {
-                Ok(true) => stopped.push(row.agent),
-                Ok(false) => {}
+            match self
+                .stop_when(&row.agent, still_idle, false, ParkStep::Keep)
+                .await
+            {
+                Ok(stop) if stop.stopped => stopped.push(row.agent),
+                Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(agent = %row.agent, code = code_of(&error), "could not stop an idle worker");
                 }
@@ -580,7 +719,7 @@ impl Supervisor {
         }
     }
 
-    /// The working or idle short-lived workers, of every agent or of `only`, whose work is done by the stored state, as the events of [`Supervisor::done_workers`] decide it.
+    /// The working or idle short-lived workers, of every agent or of `only`, whose work is done by the stored state, as the events of [`Supervisor::done_workers`] decide it. A done task worker that waits on a check run, an ask or a permission question of its own keeps its place: it is left out and remembered, so the end of its turn or of that wait looks again (see [`Supervisor::stop_if_done`]).
     async fn done_among(&self, only: Option<&AgentName>) -> Result<Vec<AgentName>, StoreError> {
         let read = self.inner.store.read();
         let mut conn = read.acquire().await.map_err(StoreError::from)?;
@@ -604,6 +743,7 @@ impl Supervisor {
                 }
             }
         }
+        let waits_on_own = waits_on_own(&mut conn, &rows).await?;
         drop(conn);
         let of_role = |role| -> Vec<i64> {
             rows.iter()
@@ -621,7 +761,9 @@ impl Supervisor {
         drop(conn);
         let holds_batch =
             |agent: &AgentName| batches.iter().any(|batch| batch.holder.belongs_to(agent));
-        Ok(rows
+        let mut kept = Vec::new();
+        let looked: Vec<AgentName> = rows.iter().map(|row| row.agent.clone()).collect();
+        let done = rows
             .into_iter()
             .filter(|row| {
                 let open = match row.role {
@@ -637,11 +779,56 @@ impl Supervisor {
                     | fold_core::Role::ReviewLead
                     | fold_core::Role::Main => None,
                 };
+                if open == Some(&0) && waits_on_own.contains(&row.id) {
+                    kept.push(row.agent.clone());
+                    return false;
+                }
                 open == Some(&0)
             })
             .map(|row| row.agent)
-            .collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        let mut kept_waiting = lock(&self.inner.kept_waiting);
+        for agent in looked {
+            kept_waiting.remove(&agent);
+        }
+        kept_waiting.extend(kept);
+        drop(kept_waiting);
+        Ok(done)
     }
+}
+
+/// The row ids of the task workers in `rows` that wait on something of their own: a running check run they started, an open ask to the humans about a bound task, or an open permission question.
+async fn waits_on_own(
+    conn: &mut fold_store::SqliteConnection,
+    rows: &[WorkerProcessRow],
+) -> Result<HashSet<i64>, StoreError> {
+    let task_workers: Vec<&WorkerProcessRow> = rows
+        .iter()
+        .filter(|row| row.role == fold_core::Role::TaskWorker)
+        .collect();
+    if task_workers.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let checking: HashSet<AgentName> = fold_store::reviews::checks::running_runs(&mut *conn)
+        .await?
+        .into_iter()
+        .filter_map(|run| run.worker.map(|worker| worker.agent()))
+        .collect();
+    let asked = fold_store::messages::tasks_awaiting_human(&mut *conn).await?;
+    let questioned: HashSet<AgentName> = agents::open_questions(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|question| question.agent)
+        .collect();
+    Ok(task_workers
+        .into_iter()
+        .filter(|row| {
+            checking.contains(&row.agent)
+                || questioned.contains(&row.agent)
+                || row.tasks.iter().any(|task| asked.contains_key(task))
+        })
+        .map(|row| row.id)
+        .collect())
 }
 
 /// How the wait of [`Supervisor::until_turn_settled`] ended.
@@ -691,15 +878,67 @@ impl Drop for KillLeft<'_> {
     }
 }
 
-/// Who parks a worker and what the worker waits for: the parking agent's event actor and agent, and its words.
+/// What a stop does with the worker's park.
+enum ParkStep<'a> {
+    /// Leaves the park as it is, such as fold's stop of a finished worker.
+    Keep,
+    /// Parks the worker.
+    Park(&'a Park),
+    /// Ends the park with its waits, as the given actor: the plain stop of `stop_worker`.
+    End(EventActor),
+}
+
+/// What [`Supervisor::stop_plain`] did.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::services::agents::workers) struct Stop {
+    /// It stopped a running worker.
+    pub stopped: bool,
+    /// It ended the worker's park.
+    pub park_ended: bool,
+}
+
+/// Who parks a worker and what the worker waits for: the parking agent's event actor and agent, its words, and the tasks and the ask whose end fold tells the parking agent of (see [`crate::services::agents::follow_park_waits`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Park {
     pub actor: EventActor,
     pub by: AgentName,
     pub wait_for: String,
+    /// Distinct tasks, in number order.
+    pub tasks: Vec<TaskId>,
+    pub ask: Option<MessageId>,
 }
 
-/// Parks the stopping or ended `row` for `park` and appends `worker.parked`.
+/// Refuses a park on a task that does not exist (`task_not_found`) or that is archived without being Done (`task_closed`, as it never becomes Done), and on an ask that does not exist (`message_not_found`) or is not open by the rule of the `open_human_questions` view (`ask_not_open`). A task that is Done already counts as met at once.
+async fn check_park_waits(conn: &mut SqliteConnection, park: &Park) -> Result<(), AgentError> {
+    for task in &park.tasks {
+        let row = tasks::fetch(conn, *task)
+            .await?
+            .ok_or_else(|| crate::services::tasks::task_missing(*task))?;
+        if row.archived_at.is_some() && row.status != TaskStatus::Done {
+            return Err(
+                FoldError::new(codes::TASK_CLOSED, format!("{task} is archived"))
+                    .with_details([("reason", json!("archived")), ("task", json!(task))])
+                    .with_hint(
+                        "an archived task never becomes Done; leave it out of wait_for_tasks",
+                    )
+                    .into(),
+            );
+        }
+    }
+    if let Some(ask) = park.ask
+        && messages::open_asks(conn, AskScope::Message(ask))
+            .await?
+            .is_empty()
+    {
+        if messages::find(conn, ask).await?.is_none() {
+            return Err(crate::services::messages::message_not_found(ask).into());
+        }
+        return Err(crate::services::messages::ask_not_open(ask).into());
+    }
+    Ok(())
+}
+
+/// Parks the stopping or ended `row` for `park` and appends `worker.parked`, whose data names the waited tasks and ask when the park has them.
 async fn park_row(
     tx: &mut fold_store::WriteTx,
     buffer: &mut EventBuffer,
@@ -707,27 +946,52 @@ async fn park_row(
     park: &Park,
     now: fold_core::Timestamp,
 ) -> Result<(), AgentError> {
+    check_park_waits(tx.conn(), park).await?;
     let by = agents::find_agent(tx.conn(), &park.by)
         .await?
         .ok_or(StoreError::Invalid("the parking agent is not registered"))?;
-    agents::park_worker(tx, row.id, by.id, &park.wait_for, now).await?;
+    agents::park_worker(
+        tx,
+        row.id,
+        by.id,
+        &park.wait_for,
+        &park.tasks,
+        park.ask,
+        now,
+    )
+    .await?;
     // A full lease from the park, so no reader sees the claims lapse before the sweeper renews them while the parker runs.
     let renewal = fold_store::tasks::claims::renew_of_agent(tx, row.agent_id, now).await?;
     crate::services::tasks::append_renewed::<AgentError>(tx, buffer, &renewal, now).await?;
-    let event = NewEvent::new(types::WORKER_PARKED, park.actor.clone())?.data(json!({
+    let mut data = json!({
         "agent": row.agent.as_str(),
         "by": park.by.as_str(),
         "wait_for": park.wait_for,
-    }))?;
+    });
+    if !park.tasks.is_empty() {
+        data["wait_for_tasks"] = json!(park.tasks);
+    }
+    if let Some(ask) = park.ask {
+        data["wait_for_ask"] = json!(ask);
+    }
+    let event = NewEvent::new(types::WORKER_PARKED, park.actor.clone())?.data(data)?;
     buffer.append(tx, &event, now).await?;
     Ok(())
 }
 
+/// The `worker.stopped` of `row` as fold appends it; `park_ended` says that a plain stop ended the row's park.
 pub(super) fn stopped_event(
     row: &WorkerProcessRow,
     code: Option<i32>,
+    park_ended: bool,
 ) -> Result<NewEvent, fold_core::EventError> {
-    NewEvent::new(types::WORKER_STOPPED, EventActor::fold())?.data(json!({
+    NewEvent::new(types::WORKER_STOPPED, EventActor::fold())?
+        .data(stopped_data(row, code, park_ended))
+}
+
+/// The data of `worker.stopped`; `park_ended` is there, as true, only when the stop ended a park.
+fn stopped_data(row: &WorkerProcessRow, code: Option<i32>, park_ended: bool) -> serde_json::Value {
+    let mut data = json!({
         "agent": row.agent.as_str(),
         "role": row.role.as_str(),
         "area": row.area.as_ref().map(fold_core::AreaName::as_str),
@@ -736,5 +1000,9 @@ pub(super) fn stopped_event(
         "cost_micro_usd": row.cost_micro_usd,
         "cache_read_tokens": row.cache_read_tokens,
         "cache_write_tokens": row.cache_write_tokens,
-    }))
+    });
+    if park_ended {
+        data["park_ended"] = json!(true);
+    }
+    data
 }

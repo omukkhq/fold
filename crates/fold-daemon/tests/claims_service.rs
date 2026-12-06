@@ -260,7 +260,10 @@ async fn only_the_holder_releases_and_the_claim_frees_the_task() {
         .await
         .unwrap_err();
     assert_eq!(unclaimed.code(), Some("claim_not_found"));
-    assert!(refusal(unclaimed).hint().unwrap().contains("claim_task"));
+    assert_eq!(
+        refusal(unclaimed).hint(),
+        Some("the task has no claim, so nothing is released: call get_task to see its state")
+    );
 
     fixture
         .tasks

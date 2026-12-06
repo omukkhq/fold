@@ -1,12 +1,12 @@
 import type { BoardCard, BoardLabel } from "@/api/board";
+import { parseTypedTaskId } from "@/format/ids";
 import { ownsCard, type Owners } from "./owners";
 import type { BoardSearch } from "./search";
 
 function matchesText(card: BoardCard, q: string): boolean {
-  const needle = q.toLowerCase();
   return (
-    card.task.toLowerCase() === needle ||
-    card.title.toLowerCase().includes(needle)
+    card.task === parseTypedTaskId(q) ||
+    card.title.toLowerCase().includes(q.toLowerCase())
   );
 }
 

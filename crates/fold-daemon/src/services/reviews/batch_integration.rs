@@ -11,9 +11,8 @@ use fold_core::reviews::checks::RunReason;
 use fold_core::reviews::lanes::{LanePlace, group_held};
 use fold_core::revision::{Revision, StoredRevision};
 use fold_core::{
-    Actor, AddressedAs, CheckRunId, EventActor, FoldError, IdKind, IntegrationId, MessageBody,
-    NewEvent, ProposalId, Recipient, ReviewBatchId, RevisionId, Target, TaskId, Timestamp,
-    WorkspaceId, codes, policy,
+    Actor, CheckRunId, EventActor, FoldError, IdKind, IntegrationId, NewEvent, ProposalId,
+    ReviewBatchId, RevisionId, TaskId, Timestamp, WorkspaceId, codes, policy,
 };
 use fold_store::reviews::batches::{self, BatchRevisionRow, BatchState, MemberRelease};
 use fold_store::reviews::{self, IntegrationFacts, ProposalState, checks};
@@ -24,20 +23,19 @@ use serde_json::{Value, json};
 use super::batches::batch_not_found;
 use super::checks::{
     Checked, Integrating, IntegrationChecks, PassedRun, VersionRun, fold_failed_refusal,
-    next_version_run,
+    next_version_run, setup_failed_refusal,
 };
 use super::integrate::{
     ATTEMPTS, Commit, HumanResolution, Integrated, IntegrationOutcome, IntegrationRequest, Plan,
-    Step, Subject, caller_facts, decide, queued_actor,
+    Step, Subject, caller_facts, decide, held_refusal, queued_actor, refusal_of, refusal_text,
 };
 use super::lanes::lane_held_refusal;
 use super::verdicts::update_refusal;
+use super::views::integration_conflicted;
 use super::{ReviewError, ReviewService};
 use crate::services::events::EventBuffer;
 #[cfg(feature = "failpoints")]
 use crate::services::fired;
-use crate::services::messages::send_from_fold_in_tx;
-use crate::services::tasks::TaskError;
 
 /// What one member's integration did in a batch's turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,19 +44,52 @@ pub struct MemberIntegration {
     pub outcome: IntegrationOutcome,
 }
 
+/// A member that integrates on its own in a batch's turn and that fold refused to integrate: it stays open for its own rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberRefusal {
+    pub proposal: ProposalId,
+    /// The refusal's stable code, or `internal_error` for a fault of fold's own without one.
+    pub code: &'static str,
+    /// The refusal's `details.reason`, when it has one.
+    pub reason: Option<String>,
+    /// What a queued caller reads: the refusal and what to do about it.
+    text: String,
+}
+
+impl MemberRefusal {
+    pub(crate) fn new(proposal: ProposalId, error: &ReviewError) -> Self {
+        Self {
+            proposal,
+            code: error.log_code(),
+            reason: refusal_of(error)
+                .and_then(FoldError::details)
+                .and_then(|details| details.get("reason"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            text: refusal_text(error),
+        }
+    }
+}
+
 /// What a batch's integration turn did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchIntegration {
     /// The ready members merged and passed one check run together and were published in one transaction, one revision each, in merge order. A member that conflicted was taken out of the merge and integrated on its own after it, which gave its conflict report to the reviewer that approved it; those follow in `members` with their own outcomes.
-    Together { members: Vec<MemberIntegration> },
+    Together {
+        members: Vec<MemberIntegration>,
+        /// The members taken out of the merge whose own integration fold refused; they are not in `members`.
+        refused: Vec<MemberRefusal>,
+    },
     /// The one check run of the members together failed, so fold integrated them one at a time in merge order, each with its own run; a member whose run failed went back to its author, and a member that needs one that did not integrate was left for its own rules.
     OneAtATime {
         run: CheckRunId,
         members: Vec<MemberIntegration>,
+        /// The members whose own integration fold refused; they are not in `members`.
+        refused: Vec<MemberRefusal>,
     },
     /// No member was ready to integrate with the batch; each integrates on its own rules.
     Nothing,
-    /// The project has integration checks, so the batch waits its turn in the integration queue; fold sends each member's result as a message.
+    /// The project has integration checks, so the batch waits its turn in the integration queue; fold tells how it went by messages.
     Queued,
 }
 
@@ -66,7 +97,7 @@ impl BatchIntegration {
     /// Each member's integration in the order it ran.
     pub fn into_members(self) -> Vec<MemberIntegration> {
         match self {
-            BatchIntegration::Together { members }
+            BatchIntegration::Together { members, .. }
             | BatchIntegration::OneAtATime { members, .. } => members,
             BatchIntegration::Nothing | BatchIntegration::Queued => Vec::new(),
         }
@@ -535,7 +566,7 @@ impl ReviewService {
         Ok(told)
     }
 
-    /// Integrates the approved members of a submitted batch together, by an agent that decides reviews or a named human, once every member has its final state for the batch. A member that went back to its author, was taken out, ended, or waits for a human or for a member that is not in the integration is left out and integrates later on its own rules. The integration is one turn of the project's integration mutex: the members merge onto main in dependency order, the integration checks run once on the whole merge, and on a pass one transaction publishes one revision per member and completes each task. A member that conflicts, or whose `[[serial]]` lane names a `refresh` and moved since its base on main or through an earlier member, integrates on its own after the others, which gives its conflict or the lane's refresh alone to the reviewer that approved it; a failed check run integrates the members one at a time, each with its own run. When the project has integration checks, the batch waits in the integration queue and the answer is `Queued`. Integrating one member alone with `integrate_proposal` stays possible.
+    /// Integrates the approved members of a submitted batch together, by an agent that decides reviews or a named human, once every member has its final state for the batch. A member that went back to its author, was taken out, ended, or waits for a human or for a member that is not in the integration is left out and integrates later on its own rules. The integration is one turn of the project's integration mutex: the members merge onto main in dependency order, the integration checks run once on the whole merge, and on a pass one transaction publishes one revision per member and completes each task. A member that conflicts, or whose `[[serial]]` lane names a `refresh` and moved since its base on main or through an earlier member, integrates on its own after the others, which gives its conflict or the lane's refresh alone to the reviewer that approved it; a failed check run integrates the members one at a time, each with its own run. A member whose own integration fold refuses is named in the answer's `refused`, and the others integrate. When the project has integration checks, the batch waits in the integration queue and the answer is `Queued`; one message from fold then tells the caller every member that was refused or conflicts. Integrating one member alone with `integrate_proposal` stays possible.
     ///
     /// Refusals: `review_batch_not_found`; `invalid_request` with the reason `batch_not_submitted` for an open or closed batch, `batch_waiting` while a member has no final state (details list them), `batch_integrated` once the batch's turn ended, and `integration_queued` while a request of the batch waits; `update_checks_running` while the author's update or a reviewer's fix of a member that integrates runs the checks of its next version; and the caller gates of `integrate_proposal` for each member, such as `author_cannot_integrate` for the agent that wrote a member's current version.
     pub async fn integrate_review_batch(
@@ -792,6 +823,9 @@ impl ReviewService {
             IntegrationChecks::FoldFailed(run) => {
                 return Err(Step::Failed(fold_failed_refusal(at, run).into()));
             }
+            IntegrationChecks::SetupFailed(run) => {
+                return Err(Step::Failed(setup_failed_refusal(at, run).into()));
+            }
             IntegrationChecks::Held => return Ok(Attempted::Held),
         }
         // Allocated in their own write, so a failed attempt never gives its numbers to a later one.
@@ -955,36 +989,41 @@ impl ReviewService {
                 set_aside,
             } => {
                 let together = !revisions.is_empty();
-                let alone = self.one_at_a_time(actor, automatic, set_aside).await?;
+                let (alone, refused) = self.one_at_a_time(actor, automatic, set_aside).await;
                 if !together {
                     self.end_turn(actor, batch, BatchOutcome::Nothing, None, &alone)
                         .await?;
                 }
                 revisions.extend(alone);
-                Ok(Some(BatchIntegration::Together { members: revisions }))
+                Ok(Some(BatchIntegration::Together {
+                    members: revisions,
+                    refused,
+                }))
             }
             Attempted::ChecksFailed { run, members } => {
                 tracing::info!(batch = %batch, run = %run, "the integration checks of a batch failed; its members integrate one at a time");
-                let alone = self.one_at_a_time(actor, automatic, members).await?;
+                let (alone, refused) = self.one_at_a_time(actor, automatic, members).await;
                 self.end_turn(actor, batch, BatchOutcome::OneAtATime, Some(run), &alone)
                     .await?;
                 Ok(Some(BatchIntegration::OneAtATime {
                     run,
                     members: alone,
+                    refused,
                 }))
             }
         }
     }
 
-    /// Integrates each member on its own, in order, under the mutex the caller holds; a member that needs one that did not integrate is left for its own rules.
+    /// Integrates each member on its own, in order, under the mutex the caller holds; a member that needs one that did not integrate is left for its own rules. A member fold refuses is collected, not told: the batch's caller hears of every one together.
     async fn one_at_a_time(
         &self,
         actor: &Actor,
         automatic: bool,
         members: Vec<MemberPlan>,
-    ) -> Result<Vec<MemberIntegration>, ReviewError> {
+    ) -> (Vec<MemberIntegration>, Vec<MemberRefusal>) {
         let mut left: BTreeSet<TaskId> = BTreeSet::new();
         let mut done = Vec::new();
+        let mut refused = Vec::new();
         for member in members {
             if member.waits_for.iter().any(|task| left.contains(task)) {
                 left.insert(member.task);
@@ -995,29 +1034,32 @@ impl ReviewService {
                 expected_version: Some(member.version),
                 automatic,
             };
-            let outcome = match self.integrate_locked(actor, request).await {
-                Ok(Integrated::Succeeded(revision)) => IntegrationOutcome::Succeeded { revision },
-                Ok(Integrated::Conflicted(conflicts)) => IntegrationOutcome::Conflicted(conflicts),
-                Ok(Integrated::ChecksFailed(run)) => IntegrationOutcome::ChecksFailed { run },
-                Ok(Integrated::Held) => {
-                    left.insert(member.task);
-                    continue;
+            let integrated = match self.integrate_locked(actor, request).await {
+                Ok(Integrated::Succeeded(revision)) => {
+                    Ok(IntegrationOutcome::Succeeded { revision })
                 }
-                Err(error) => {
-                    tracing::warn!(proposal = %member.proposal, code = error.log_code(), "a member of a batch did not integrate on its own");
-                    left.insert(member.task);
-                    continue;
+                Ok(Integrated::Conflicted(conflicts)) => {
+                    Ok(IntegrationOutcome::Conflicted(conflicts))
                 }
+                Ok(Integrated::ChecksFailed(run)) => Ok(IntegrationOutcome::ChecksFailed { run }),
+                Ok(Integrated::Held) => Err(held_refusal(member.proposal).into()),
+                Err(error) => Err(error),
             };
-            if !matches!(outcome, IntegrationOutcome::Succeeded { .. }) {
+            if !matches!(integrated, Ok(IntegrationOutcome::Succeeded { .. })) {
                 left.insert(member.task);
             }
-            done.push(MemberIntegration {
-                proposal: member.proposal,
-                outcome,
-            });
+            match integrated {
+                Ok(outcome) => done.push(MemberIntegration {
+                    proposal: member.proposal,
+                    outcome,
+                }),
+                Err(error) => {
+                    tracing::warn!(proposal = %member.proposal, code = error.log_code(), "a member of a batch did not integrate on its own");
+                    refused.push(MemberRefusal::new(member.proposal, &error));
+                }
+            }
         }
-        Ok(done)
+        (done, refused)
     }
 
     /// Records the end of a batch's turn that published nothing together, with `review.batch_integrated` naming the members that integrated on their own.
@@ -1078,7 +1120,7 @@ impl ReviewService {
         Ok(())
     }
 
-    /// Serves one stored batch request in its turn and ends it with `integration.unqueued`. A refusal the turn meets goes to the caller as a message from fold; each member's integration sends its own messages.
+    /// Serves one stored batch request in its turn and ends it with `integration.unqueued`. A refusal the turn meets goes to the caller as a message from fold, and so does one message that names every member that was refused or conflicts; a success and failed checks of a member send their own messages.
     fn serve_batch_request(&self, id: i64, actor: Actor, batch: ReviewBatchId) {
         let service = self.clone();
         let ticket = self.checks.ticket();
@@ -1089,15 +1131,15 @@ impl ReviewService {
                 service.batch_turn_locked(&actor, batch, false).await
             };
             let untold = match turn {
-                Ok(Some(_)) => None,
-                Ok(None) => Some(ReviewError::from(held_batch_refusal(batch))),
+                Ok(Some(done)) => member_refusals_text(batch, done),
+                Ok(None) => Some(batch_refusal_text(batch, &held_batch_refusal(batch).into())),
                 Err(error) => {
                     tracing::info!(batch = %batch, code = error.log_code(), "a queued batch integration was refused");
-                    Some(error)
+                    Some(batch_refusal_text(batch, &error))
                 }
             };
-            if let Some(error) = untold
-                && let Err(failed) = service.tell_batch_refusal(&actor, batch, &error).await
+            if let Some(text) = untold
+                && let Err(failed) = service.tell_batch_caller(&actor, batch, text).await
             {
                 tracing::warn!(batch = %batch, code = failed.log_code(), "the refusal of a queued batch integration could not be told");
             }
@@ -1140,28 +1182,13 @@ impl ReviewService {
         Ok(queued)
     }
 
-    /// Tells the agent or the human that queued a batch's integration why it did not happen.
-    async fn tell_batch_refusal(
+    /// Sends `text` to the agent or the human that queued the batch's integration, linked to the task of the batch's first member.
+    async fn tell_batch_caller(
         &self,
         actor: &Actor,
         batch: ReviewBatchId,
-        error: &ReviewError,
+        text: String,
     ) -> Result<(), ReviewError> {
-        let to = match actor {
-            Actor::Agent(agent) => Recipient {
-                target: Target::Worker(agent.worker.clone()),
-                addressed_as: AddressedAs::Worker,
-            },
-            Actor::Human { name } => Recipient {
-                target: Target::Human(name.clone()),
-                addressed_as: AddressedAs::Human,
-            },
-            Actor::System => return Ok(()),
-        };
-        let (ReviewError::Fold(refusal) | ReviewError::Task(TaskError::Fold(refusal))) = error
-        else {
-            return Ok(());
-        };
         let Some(first) = batches::members(self.store.read(), batch)
             .await?
             .into_iter()
@@ -1169,22 +1196,8 @@ impl ReviewService {
         else {
             return Ok(());
         };
-        let body = MessageBody::parse(format!(
-            "fold did not integrate {batch}: {}. {}",
-            refusal.message(),
-            refusal.hint().unwrap_or_default()
-        ))?;
-        let now = self.clock.now();
-        let mut buffer = EventBuffer::new();
-        self.store
-            .write(async |tx| {
-                send_from_fold_in_tx(tx, &mut buffer, vec![to], (first.task, None), &body, now)
-                    .await
-                    .map_err(ReviewError::from)
-            })
-            .await?;
-        self.bus.publish(buffer);
-        Ok(())
+        self.tell_queued_caller(actor, (first.task, None), text)
+            .await
     }
 }
 
@@ -1228,4 +1241,46 @@ fn already_queued_batch(batch: ReviewBatchId) -> FoldError {
         ("batch", json!(batch.to_string())),
     ])
     .with_hint("fold integrates it in its turn and sends each member's result as a message")
+}
+
+/// The message of a queued batch integration that did not happen.
+fn batch_refusal_text(batch: ReviewBatchId, error: &ReviewError) -> String {
+    format!("fold did not integrate {batch}: {}", refusal_text(error))
+}
+
+/// The message of a queued batch integration whose turn left members that fold refused or that conflict with main, a line for each; `None` when there is none.
+fn member_refusals_text(batch: ReviewBatchId, done: BatchIntegration) -> Option<String> {
+    let (members, refused) = match done {
+        BatchIntegration::Together { members, refused }
+        | BatchIntegration::OneAtATime {
+            members, refused, ..
+        } => (members, refused),
+        BatchIntegration::Nothing | BatchIntegration::Queued => return None,
+    };
+    let conflicted = members.iter().filter_map(|member| match &member.outcome {
+        IntegrationOutcome::Conflicted(conflicts) => Some(MemberRefusal::new(
+            member.proposal,
+            &integration_conflicted(member.proposal, conflicts).into(),
+        )),
+        _ => None,
+    });
+    let lines: Vec<String> = conflicted
+        .chain(refused)
+        .map(|member| {
+            let reason = member
+                .reason
+                .map(|reason| format!(", {reason}"))
+                .unwrap_or_default();
+            format!(
+                "{} ({}{reason}): {}",
+                member.proposal, member.code, member.text
+            )
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "fold did not integrate every member of {batch}:\n{}",
+            lines.join("\n")
+        )
+    })
 }

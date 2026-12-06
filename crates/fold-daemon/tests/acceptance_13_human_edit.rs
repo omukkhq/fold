@@ -175,7 +175,7 @@ async fn acceptance_13_a_human_edit_in_a_human_review_keeps_the_approval_until_i
         )
         .await;
     assert_eq!(code, StatusCode::CREATED, "{approved}");
-    assert_eq!(approved["summary"]["human_approved"], true);
+    assert_eq!(approved["summary"]["human_approval"], "approved");
     let integrated = harness
         .call(
             "review",

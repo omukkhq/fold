@@ -24,6 +24,7 @@ use thiserror::Error;
 
 use crate::claude_setup::Offer;
 use crate::init::host_paths;
+use crate::platform::Probe;
 use crate::serve::{self, Dirs};
 
 #[derive(Args, Debug)]
@@ -147,7 +148,7 @@ pub fn run_new(args: &NewArgs, dirs: &Dirs) -> Result<(), ClaudeError> {
     }
 }
 
-/// Starts the daemon when it is not running, then replaces this process with the user's own `claude`, an interactive session in the project root that is the main agent. `FOLD_AGENT` and `--name` give the session its agent name and its messaging socket, and `FOLD_AGENT_TAGS` makes `fld mcp` register it with the `main` tag. The main agent prompt is appended to the session's system prompt on every start and resume, because a system prompt flag holds only for the `claude` run that gets it. fold chooses the id of every new session and records it, so that [`Session::Continue`] resumes the session `fld` started and never one the user started without it, which `claude --continue` could pick. It offers once to add fold to the user's Claude Code configuration, and a session of a user without that setup gets fold's server, permission and hooks as flags; every session gets the main agent's own hooks, which repeat the reload note until the session loads its skill, by `--settings` unless the user's own arguments pass one; it writes no project settings, and only the files of fold's skills that differ from this binary's. It returns only when it could not start `claude`.
+/// Starts the daemon when it is not running, then replaces this process with the user's own `claude`, an interactive session in the project root that is the main agent. `FOLD_AGENT` and `--name` give the session its agent name and its messaging socket, and `FOLD_AGENT_TAGS` makes `fld mcp` register it with the `main` tag. The main agent prompt is appended to the session's system prompt on every start and resume, because a system prompt flag holds only for the `claude` run that gets it. fold chooses the id of every new session and records it, so that [`Session::Continue`] resumes the session `fld` started and never one the user started without it, which `claude --continue` could pick. It offers once to add fold to the user's Claude Code configuration, and a session of a user without that setup gets fold's server, permission and hooks as flags; every session gets the main agent's own hooks, which repeat the reload note until the session loads its skill, by `--settings` unless the user's own arguments pass one; it writes no project settings, and only the files of fold's skills that differ from this binary's. Before it resumes a session, it warns for each live process that still has that session open. It returns only when it could not start `claude`.
 pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeError> {
     let agent = AgentName::parse(&args.name).map_err(FoldError::from)?;
     let host = host_paths(dirs)?;
@@ -213,10 +214,10 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
     } else {
         Some(prompt_file(&paths).map_err(ClaudeError::Prompt)?)
     };
+    let config_dir = local_config_dir(&root);
     let start = if picks_session(&args.claude_args) {
         None
     } else {
-        let config_dir = local_config_dir(&root);
         Some(start(
             &paths,
             &agent,
@@ -225,6 +226,11 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
             || Ok(new_session_id()?),
         )?)
     };
+    if let (Some(Start::Resume(id)), Some(dir)) = (&start, config_dir.as_deref()) {
+        for pid in open_session_pids(dir, &Probe::new("/"), id) {
+            let _ = crate::output::line(&mut io::stdout(), &open_session_line(&agent, pid));
+        }
+    }
     let fingerprint_record = paths.main_session_fingerprint(&agent);
     let previous = std::fs::read_to_string(&fingerprint_record)
         .ok()
@@ -433,6 +439,60 @@ pub(crate) fn local_config_dir(root: &Path) -> Option<PathBuf> {
 /// Whether Claude Code still has the session `id` of the project at `root`. An interactive `claude --resume` of a session it does not have stops at "No conversation found", and an `exec` cannot recover from that, so fold checks first that the session's transcript file exists. It tests only that the file is there and never opens it, because the transcript holds the user's conversation. Where the file lives is Claude Code's own layout, not a documented interface (see [`transcript_path`]): when the layout changes, the file is not found and a new session starts, which loses the old conversation but never stops the user at an error. A transcript appears only after the first message, so a session the user left empty starts again as a new one.
 fn transcript_exists(config_dir: &Path, root: &Path, id: &str) -> bool {
     transcript_path(config_dir, root, id).is_some_and(|path| path.is_file())
+}
+
+/// What fold reads of the record that Claude Code keeps in `sessions/<pid>.json` of its folder for each of its running processes. Claude Code rewrites `sessionId` when the process goes to another session, as on `/clear` or `/resume`, which the process's arguments do not show. Like the place of a transcript, this layout is not a documented interface: when it changes, fold finds no process and gives no warning.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionProcess {
+    pid: u32,
+    session_id: String,
+    /// The start time of the process as `/proc/<pid>/stat` gives it, which tells it from a later process with the same pid.
+    proc_start: String,
+}
+
+/// The pids of the live processes that have the session `id` open by Claude Code's records in `config_dir`, lowest first. Only Linux has the `/proc` that `probe` reads, so other systems give none.
+fn open_session_pids(config_dir: &Path, probe: &Probe, id: &str) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(config_dir.join("sessions")) else {
+        return Vec::new();
+    };
+    let mut pids: Vec<u32> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        // The folder also holds key files, which fold never opens.
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .filter_map(|path| {
+            serde_json::from_slice::<SessionProcess>(&std::fs::read(path).ok()?).ok()
+        })
+        .filter(|record| record.session_id == id && runs(probe, record.pid, &record.proc_start))
+        .map(|record| record.pid)
+        .collect();
+    pids.sort_unstable();
+    pids
+}
+
+/// Whether the process `pid` that started at `start` still runs, by `/proc/<pid>/stat`: its third field is the state, `Z` or `X` once the process has ended, and its 22nd the start time. The second field, the command name, may hold spaces and parentheses, so the fields are counted after its last `)`.
+fn runs(probe: &Probe, pid: u32, start: &str) -> bool {
+    let Some(stat) = probe.read(&format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let mut fields = rest.split_whitespace();
+    fields
+        .next()
+        .is_some_and(|state| state != "Z" && state != "X")
+        && fields.nth(18) == Some(start)
+}
+
+fn open_session_line(agent: &AgentName, pid: u32) -> String {
+    format!(
+        "warning: the last session of {agent} is still open in process {pid}; close that window, because two windows on one session split its conversation"
+    )
 }
 
 /// The `claude` run of `fld claude`: `--name`, the session and the main agent prompt, each `None` when they choose it themselves, then `first_turn`, the prompt that the session takes as its first message, and the user's own arguments last. `first_turn` comes before them so that a flag of the user's that takes several values never takes it. `socket` is the socket the user chose with `--socket` or `FOLD_SOCKET`; the session's `fld mcp` and hooks read it from `FOLD_SOCKET`, as they have no flag of their own to carry it.
@@ -685,6 +745,51 @@ mod tests {
             .find(|arg| arg.get_id() == "socket")
             .unwrap();
         assert_eq!(socket.get_env(), Some(std::ffi::OsStr::new("FOLD_SOCKET")));
+    }
+
+    #[test]
+    fn only_a_live_process_of_the_session_counts_as_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, root) = (dir.path().join("claude"), dir.path().join("root"));
+        let probe = Probe::new(&root);
+        assert!(
+            open_session_pids(&config, &probe, ID).is_empty(),
+            "no folder"
+        );
+        let sessions = config.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let record = |pid: u32, session: &str| {
+            let record = json!({"pid": pid, "sessionId": session, "procStart": "900", "kind": "interactive"});
+            std::fs::write(sessions.join(format!("{pid}.json")), record.to_string()).unwrap();
+        };
+        // The fields after the command name: the state, 18 others and the start time.
+        let process = |pid: u32, state: &str, start: &str| {
+            let folder = root.join(format!("proc/{pid}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let others = vec!["0"; 18].join(" ");
+            let stat = format!("{pid} (claude ) x) {state} {others} {start} 0\n");
+            std::fs::write(folder.join("stat"), stat).unwrap();
+        };
+        for (pid, session, state, start) in [
+            (41, ID, "S", "900"),
+            (7, ID, "R", "900"),
+            (42, "another-session", "S", "900"),
+            (43, ID, "S", "901"),
+            (44, ID, "Z", "900"),
+            (45, ID, "X", "900"),
+        ] {
+            record(pid, session);
+            process(pid, state, start);
+        }
+        record(46, ID);
+        std::fs::write(sessions.join("47.json"), "not json").unwrap();
+        process(48, "S", "900");
+        std::fs::write(
+            sessions.join("48.abc.key"),
+            json!({"pid": 48, "sessionId": ID, "procStart": "900"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(open_session_pids(&config, &probe, ID), [7, 41]);
     }
 
     #[test]

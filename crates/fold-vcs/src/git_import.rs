@@ -180,7 +180,7 @@ fn read_blobs(
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    let mut child = Git::spawn(&mut command, "cat-file")?;
+    let (mut child, stderr) = Git::spawn(&mut command, "cat-file")?;
     let read = match (child.stdin.take(), child.stdout.take()) {
         (Some(stdin), Some(stdout)) => read_each(objects, stdin, stdout, wanted, collected),
         _ => Err(Failure::Stream),
@@ -191,7 +191,7 @@ fn read_blobs(
         .map_err(|error| wait_error(&error, "cat-file"))?;
     match read {
         Err(Failure::Fold(error)) => Err(error),
-        _ if !status.success() => Err(failed("cat-file", status)),
+        _ if !status.success() => Err(failed("cat-file", status, &stderr)),
         Err(Failure::Stream) => Err(unexpected_output("cat-file")),
         Ok(()) => Ok(()),
     }

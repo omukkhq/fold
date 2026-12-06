@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::PathBuf;
 
 use fold_core::object::ObjectHash;
@@ -5,8 +7,9 @@ use fold_core::tree::{EntryKind, FlatTree};
 use fold_core::{ProposalId, ReviewBatchId, RevisionId, TaskId, Timestamp, WorkspaceId};
 use fold_store::workspaces::{self, IntegrationKind, RevisionRow};
 use fold_vcs::browse::{self, DirEntry, FileContent, FlatDirEntry};
-use fold_vcs::compare::{self as vcs, FileChange, State, Totals};
+use fold_vcs::compare::{self as vcs, Comparison, FileChange, State, Totals};
 use fold_vcs::diff::line_count;
+use fold_vcs::objects::ObjectStore;
 use fold_vcs::paths::RepoPath;
 
 use super::{WorkspaceError, WorkspaceService, blocking, open_objects};
@@ -54,6 +57,8 @@ pub struct RevisionSummary {
     pub proposal: Option<ProposalId>,
     /// The title of the integrated proposal, the first line of a direct change's commit message, or the title of a change of the project folder that has one, such as the one `fld untrack` gives; null for the changes `fld record` reads.
     pub title: Option<String>,
+    /// The commit message without fold's trailers, as [`crate::services::projects::authored_message`] gives it: `None` when nobody wrote one.
+    pub message: Option<String>,
     /// The agent whose proposal was integrated, the human who pulled, or the main agent that made a direct change.
     pub author: Option<String>,
     /// The remote commit a pull brought in.
@@ -66,6 +71,7 @@ pub struct RevisionSummary {
 
 impl From<RevisionRow> for RevisionSummary {
     fn from(row: RevisionRow) -> Self {
+        let message = crate::services::projects::authored_message(&row);
         let integration = row.integration;
         let origin = match integration.as_ref().map(|info| info.kind) {
             None => RevisionOrigin::Initial,
@@ -106,6 +112,7 @@ impl From<RevisionRow> for RevisionSummary {
                     })
                     .map(str::to_owned),
             },
+            message,
             author,
             batch: integration.as_ref().and_then(|info| info.batch),
             pull: integration
@@ -149,9 +156,25 @@ pub struct RepositoryRemote {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevisionPage {
-    pub revisions: Vec<RevisionSummary>,
+    pub revisions: Vec<ListedRevision>,
     /// Pass it as `before` for the next page; `None` once the page reaches the first revision, which has no parent.
     pub before: Option<RevisionId>,
+}
+
+/// One revision of a page with the totals of what it changed against its parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedRevision {
+    pub summary: RevisionSummary,
+    /// `None` unless the caller asked for totals.
+    pub totals: Option<Totals>,
+}
+
+/// A file or a symlink of a revision, as [`WorkspaceService::list_paths`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionPath {
+    /// Relative to the revision's root; a name that is not UTF-8 is read lossily, as the tree routes read it.
+    pub path: String,
+    pub kind: EntryKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,24 +230,90 @@ impl WorkspaceService {
         })
     }
 
-    /// Newest first, at most `limit` (50 when `None`, at least 1, at most 1000), below `before` when it is given.
+    /// Newest first, at most `limit` (50 when `None`, at least 1, at most 1000), below `before` when it is given. With `with_totals` each revision gets the totals of what it changed against its parent, which costs a tree compare per revision.
     pub async fn list_revisions(
         &self,
         limit: Option<usize>,
         before: Option<RevisionId>,
+        with_totals: bool,
     ) -> Result<RevisionPage, WorkspaceError> {
         // A page of none would end the paging with a null `before` while older revisions remain.
         let limit = limit
             .unwrap_or(DEFAULT_REVISION_PAGE)
             .clamp(1, workspaces::MAX_PAGE);
-        let rows = workspaces::list_recent(self.store.read(), limit, before).await?;
-        let revisions: Vec<RevisionSummary> = rows.into_iter().map(RevisionSummary::from).collect();
+        let read = self.store.read();
+        let rows = workspaces::list_recent(read, limit, before).await?;
+        let summaries: Vec<RevisionSummary> = rows.into_iter().map(RevisionSummary::from).collect();
+        let totals = if with_totals {
+            self.page_totals(&summaries)
+                .await?
+                .into_iter()
+                .map(Some)
+                .collect()
+        } else {
+            vec![None; summaries.len()]
+        };
         // Only the first revision of the history has no parent: the genesis `r0`, or `r1` in a project made before the genesis existed.
-        let before = revisions
+        let before = summaries
             .last()
             .filter(|last| last.parent.is_some())
             .map(|last| last.number);
+        let revisions = summaries
+            .into_iter()
+            .zip(totals)
+            .map(|(summary, totals)| ListedRevision { summary, totals })
+            .collect();
         Ok(RevisionPage { revisions, before })
+    }
+
+    /// The totals of each revision of a page against its parent, in one blocking task that loads each tree once and holds at most two at a time: the parent of one revision is the revision listed after it.
+    async fn page_totals(
+        &self,
+        summaries: &[RevisionSummary],
+    ) -> Result<Vec<Totals>, WorkspaceError> {
+        let read = self.store.read();
+        let mut trees: BTreeMap<RevisionId, ObjectHash> = summaries
+            .iter()
+            .map(|summary| (summary.number, summary.tree))
+            .collect();
+        for parent in summaries.iter().filter_map(|summary| summary.parent) {
+            if let Entry::Vacant(slot) = trees.entry(parent) {
+                slot.insert(workspaces::get_by_number(read, parent).await?.tree_hash);
+            }
+        }
+        let pairs: Vec<(Option<ObjectHash>, ObjectHash)> = summaries
+            .iter()
+            .map(|summary| {
+                let parent = summary
+                    .parent
+                    .and_then(|parent| trees.get(&parent).copied());
+                (parent, summary.tree)
+            })
+            .collect();
+        let paths = self.paths.clone();
+        blocking(move || {
+            let objects = open_objects(&paths)?;
+            let load = |tree: Option<&ObjectHash>| -> Result<State, fold_core::FoldError> {
+                Ok(State::recorded(match tree {
+                    Some(tree) => vcs::load_flat(&objects, tree)?,
+                    None => FlatTree::new(),
+                }))
+            };
+            // The page is newest first, so the parent side of one revision is the tree of the next: it is the only tree kept.
+            let mut kept: Option<(ObjectHash, State)> = None;
+            let mut totals = Vec::with_capacity(pairs.len());
+            for (parent, tree) in &pairs {
+                let to = match kept.take() {
+                    Some((hash, state)) if hash == *tree => state,
+                    _ => load(Some(tree))?,
+                };
+                let from = load(parent.as_ref())?;
+                totals.push(vcs::compare(&objects, &from, &to)?.totals);
+                kept = parent.map(|parent| (parent, from));
+            }
+            Ok(totals)
+        })
+        .await
     }
 
     pub async fn get_revision(&self, number: RevisionId) -> Result<RevisionDetail, WorkspaceError> {
@@ -237,21 +326,35 @@ impl WorkspaceService {
         let summary = RevisionSummary::from(row);
         let tree = summary.tree;
         let paths = self.paths.clone();
-        let comparison = blocking(move || {
-            let objects = open_objects(&paths)?;
-            let from = match parent_tree {
-                Some(parent) => vcs::load_flat(&objects, &parent)?,
-                None => FlatTree::new(),
-            };
-            let to = vcs::load_flat(&objects, &tree)?;
-            vcs::compare(&objects, &State::recorded(from), &State::recorded(to))
-        })
-        .await?;
+        let comparison =
+            blocking(move || revision_changes(&open_objects(&paths)?, parent_tree.as_ref(), &tree))
+                .await?;
         Ok(RevisionDetail {
             summary,
             files: comparison.files,
             totals: comparison.totals,
         })
+    }
+
+    /// Every file and symlink of a revision in path order, the byte order of the whole path, so `a-b` comes before `a/b`.
+    pub async fn list_paths(
+        &self,
+        number: RevisionId,
+    ) -> Result<Vec<RevisionPath>, WorkspaceError> {
+        let tree = workspaces::get_by_number(self.store.read(), number)
+            .await?
+            .tree_hash;
+        let paths = self.paths.clone();
+        blocking(move || {
+            Ok(vcs::load_flat(&open_objects(&paths)?, &tree)?
+                .into_iter()
+                .map(|(path, entry)| RevisionPath {
+                    path: String::from_utf8_lossy(&path).into_owned(),
+                    kind: entry.kind,
+                })
+                .collect::<Vec<_>>())
+        })
+        .await
     }
 
     /// The entries of one directory of a revision; an empty `path` lists the root.
@@ -351,6 +454,20 @@ impl WorkspaceService {
         })
         .await
     }
+}
+
+/// The files `tree` changed against `parent`, or every file as added when there is no parent, without hunks.
+fn revision_changes(
+    objects: &ObjectStore,
+    parent: Option<&ObjectHash>,
+    tree: &ObjectHash,
+) -> Result<Comparison, fold_core::FoldError> {
+    let from = match parent {
+        Some(parent) => vcs::load_flat(objects, parent)?,
+        None => FlatTree::new(),
+    };
+    let to = vcs::load_flat(objects, tree)?;
+    vcs::compare(objects, &State::recorded(from), &State::recorded(to))
 }
 
 /// A file path as a caller writes it: relative, normalised and not empty, so the root is refused with `invalid_path`.

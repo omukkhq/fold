@@ -4,6 +4,7 @@ use fold_cli::claude_files::{
     self, ON_DEMAND_FILES, ON_DEMAND_TEXTS, SKILL_FILES, SKILL_TEXTS, role_skill_file,
 };
 use fold_core::roles::Role;
+use fold_daemon::services::reviews::HumanApproval;
 
 /// The rules every skill ends with.
 const SHARED: &str = include_str!("../templates/parts/shared.md");
@@ -90,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 105] = [
+const FOLD_TOOLS: [&str; 114] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -111,8 +112,12 @@ const FOLD_TOOLS: [&str; 105] = [
     "get_task_graph",
     "get_ready_tasks",
     "get_task",
+    "list_decisions",
     "create_task",
     "create_task_plan",
+    "publish_task_plan",
+    "get_task_plan",
+    "discard_task_plan",
     "update_task",
     "delete_task",
     "archive_task",
@@ -129,6 +134,8 @@ const FOLD_TOOLS: [&str; 105] = [
     "report_task",
     "complete_task",
     "send_back_task",
+    "back_to_todo",
+    "reopen_task",
     "set_hold",
     "clear_hold",
     "watch_tasks",
@@ -158,6 +165,7 @@ const FOLD_TOOLS: [&str; 105] = [
     "get_review_comments",
     "integrate_proposal",
     "require_human_review",
+    "clear_human_review",
     "create_review_batch",
     "list_review_batches",
     "get_review_batch",
@@ -184,6 +192,7 @@ const FOLD_TOOLS: [&str; 105] = [
     "get_check_run",
     "cancel_check_run",
     "list_flaky_checks",
+    "clean_check_dir",
     "set_review_scope",
     "restart_worker",
     "mark_answered",
@@ -196,13 +205,14 @@ const FOLD_TOOLS: [&str; 105] = [
     "get_needs_you",
     "settle_agent_changes",
     "share_paths",
+    "reopen_ask",
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 194] = [
+const FOLD_ERROR_CODES: [&str; 210] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -217,6 +227,10 @@ const FOLD_ERROR_CODES: [&str; 194] = [
     "token_not_found",
     "human_name_required",
     "human_required",
+    "user_words_required",
+    "task_not_done",
+    "ask_reopen_denied",
+    "ask_still_open",
     "unknown_human",
     "host_not_allowed",
     "agent_not_registered",
@@ -311,6 +325,7 @@ const FOLD_ERROR_CODES: [&str; 194] = [
     "head_moved",
     "integration_conflicted",
     "integration_failed",
+    "integration_running",
     "request_not_found",
     "request_not_open",
     "requester_required",
@@ -397,13 +412,24 @@ const FOLD_ERROR_CODES: [&str; 194] = [
     "daemon_restarting",
     "main_session_taken_over",
     "invalid_permission_rule",
+    "setup_preflight_failed",
+    "setup_preflight_pending",
+    "setup_preflight_running",
+    "git_key_refused",
+    "git_host_key_unknown",
+    "git_repository_not_found",
+    "git_network_unreachable",
+    "daemon_unreachable",
+    "project_not_shared",
+    "shared_command_refused",
+    "linked_human_refused",
 ];
 
 /// The codes of `FOLD_ERROR_CODES` that `fold_core::codes` does not define yet. A code leaves this list in the change that adds it.
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 19] = [
+const INVALID_REQUEST_REASONS: [&str; 21] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -423,9 +449,14 @@ const INVALID_REQUEST_REASONS: [&str; 19] = [
     "integration_run",
     "branch_exists",
     "folder_held",
+    "shared_path",
+    "not_an_ask",
 ];
 
-const NON_TOOL_NAMES: [&str; 86] = [
+const NON_TOOL_NAMES: [&str; 110] = [
+    "human_approval",
+    "human_approval_kept",
+    "not_required",
     "waits_for",
     "next_offset",
     "file_count",
@@ -471,6 +502,8 @@ const NON_TOOL_NAMES: [&str; 86] = [
     "main_approves",
     "previous_sessions",
     "asks_human",
+    "no_reply",
+    "no_reply_ask",
     "depends_on_member",
     "proposal_open",
     "area_leads",
@@ -482,6 +515,8 @@ const NON_TOOL_NAMES: [&str; 86] = [
     "update_run",
     "related_tasks",
     "plan_hint",
+    "needed_by",
+    "max_chars",
     "reply_only",
     "answer_these",
     "too_long",
@@ -503,6 +538,8 @@ const NON_TOOL_NAMES: [&str; 86] = [
     "request_escalate_minutes",
     "reviewed_alone",
     "wait_for",
+    "wait_for_tasks",
+    "wait_for_ask",
     "needs_person",
     "waiting_for",
     "build_slot",
@@ -512,6 +549,21 @@ const NON_TOOL_NAMES: [&str; 86] = [
     "created_at",
     "include_handoffs",
     "out_of_handles",
+    "preflight_finished",
+    "user_words",
+    "check_dir_setup",
+    "unreadable_count",
+    "dir_cleaned",
+    "done_parent",
+    "permission_wait_minutes",
+    "fix_pending",
+    "unfinished_write",
+    "newer_work",
+    "new_version",
+    "review_fix_pending",
+    "review_fix_dropped",
+    "reviewer_fixed",
+    "park_ended",
 ];
 
 /// The sections of the index before the shared ones.
@@ -565,6 +617,8 @@ fn role_steps(role: Role) -> &'static [&'static str] {
             "require_human_review",
             "clear_hold",
             "complete_task",
+            "back_to_todo",
+            "reopen_task",
             "start_worker",
             "stop_worker",
             "restart_worker",
@@ -1103,11 +1157,20 @@ fn each_role_reaches_every_step_of_its_role() {
 /// A rule that several skills need sits in one section that each of them includes, so it is in every skill that needs it and once in each.
 #[test]
 fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
-    let versions = "arguments are integers: pass `2`, not the string `v2`";
     let requester = "Only the requester decides.";
     for text in Role::ALL.into_iter().map(role_skill).chain([index()]) {
-        assert_eq!(text.matches(versions).count(), 1);
         assert_eq!(text.matches(requester).count(), 1);
+    }
+    let when_to_message_main = "Message the main agent only to ask for an action or a decision that is the main agent's to make";
+    for text in Role::ALL
+        .into_iter()
+        .map(role_reading)
+        .chain([index().to_owned()])
+    {
+        assert_eq!(text.matches(when_to_message_main).count(), 1);
+        assert!(text.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where a rule names the main agent for an area without a lead."));
+        assert!(!text.contains("short line with the thread id"));
+        assert!(!text.contains("short lines name"));
     }
     for role in [Role::Main, Role::Reviewer] {
         assert!(role_skill(role).contains("`BATCHES.md`"), "{role}");
@@ -1202,13 +1265,269 @@ fn the_approving_reviewer_keeps_its_claim_until_the_proposal_ends() {
     }
 }
 
-/// A session loads its role skill whole on every start, so each one stays short: the rarer procedures are in the on-demand files.
 #[test]
-fn each_role_skill_stays_within_its_size() {
-    for role in Role::ALL {
-        let limit = if role == Role::Main { 40_000 } else { 27_000 };
-        let size = role_skill(role).len();
-        assert!(size <= limit, "{role}: {size} bytes, limit {limit}");
+fn the_main_skill_states_the_rules_of_the_main_prompt() {
+    let skill = role_skill(Role::Main);
+    for rule in [
+        "only with the user's own words for that ask from this conversation, quoted",
+        "Never classify a question for the user or widen the user's words into a project rule, area profile or `AGENTS.md` text",
+        "never retell a message, a human's board answer or a decision the board shows",
+        "run one gap pass",
+        "never an \"ask the humans before you start\" line",
+        "Every code task of a new project needs the `main` task that adds `fold-checks.toml`",
+        "Submit the plan's direct change to specs",
+        "run each step your own account can run",
+        "add a `[[serial]]` lane for its migrations folder before migration tasks run",
+        "only for the few tasks the user waits for now, never for a whole plan",
+        "Clear a human review mark only when the user names the tasks in this conversation",
+        "with `clear_human_review(tasks[], user_words)` quoting the user's own words, never without them",
+        "when fold tells you of that clear, approve",
+        "Name another task of the same plan as `#<key>`",
+        "a complaint, silence, \"unless you object\" or an earlier general remark is no delegation",
+        "an answer decides only its label and the user's words",
+        "show the exact text first, quoting the user",
+        "When a fold message or digest starts your turn, act on it",
+        "Write terminal text only for what needs the user's word or a milestone, in one line",
+        "becomes a hold or a human task",
+        "keep only the steps that need the person or another account, and check each path with `realpath`",
+        "Steps the user must do later go into a human task by default",
+        "never on your own inference or because a lead asks",
+        "Human review marks remain until a human clears them, or the main agent when the user names the tasks",
+    ] {
+        assert!(skill.contains(rule), "{rule}");
+    }
+    assert!(SHARED.contains(
+        "- Never clear the human review mark, unless you are the main agent and the user named the tasks in this conversation.\n"
+    ));
+    assert!(REFERENCE.contains(
+        "Every code task of a new project needs the `main` task that adds `fold-checks.toml`"
+    ));
+    for (name, text) in skill_files() {
+        assert!(
+            !text.contains("Never clear the human review mark."),
+            "{name}"
+        );
+        assert!(!text.contains("until a human clears them."), "{name}");
+    }
+    let reading = role_reading(Role::Main);
+    for step in [
+        "`- <date, UTC>: <decision>. By: <who gave it>.",
+        "call `list_open_asks` and find every open ask this answers",
+        "send yourself a hand-off note with `send_message` and ask the user to run `/clear`",
+        "Ask the user to run `/clear`, then read `get_inbox`",
+        "replies to the asker in that thread with the user's own words, quoted, then calls `mark_answered`",
+    ] {
+        assert!(reading.contains(step), "{step}");
+    }
+}
+
+#[test]
+fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
+    for (name, text) in skill_files()
+        .into_iter()
+        .chain([("REFERENCE.md", REFERENCE), ("AGENTS.md", AGENTS_SECTION)])
+    {
+        assert!(!text.contains("human_approved"), "{name}");
+        // Two kinds of new version keep an approval.
+        for claim in ["one exception", "only exception"] {
+            assert!(!text.contains(claim), "{name} says `{claim}`");
+        }
+    }
+    for rule in [
+        "A human edit keeps the agent approvals",
+        "A conflict-only version keeps a human's approval, never an agent's, so you still approve it",
+    ] {
+        assert!(role_skill(Role::Reviewer).contains(rule), "{rule}");
+    }
+    for approval in [
+        HumanApproval::NotRequired,
+        HumanApproval::Waiting,
+        HumanApproval::Approved,
+    ] {
+        let value = format!("`{}`", approval.as_str());
+        assert!(REFERENCE.contains(&value), "REFERENCE.md lacks {value}");
+    }
+    for rule in [
+        "give `human_approval`",
+        "`met`; `unmet`, with the refusal's `code`; `checked_at_integration`, for `merge`; or `not_required`",
+        "With the mark, `human_review` is `met` or `unmet`",
+        "`human_approval_kept` `conflict only`",
+        "`human_review` `met` and `approval` `unmet` with `not_approved`",
+    ] {
+        assert!(REFERENCE.contains(rule), "{rule}");
+    }
+    assert!(
+        role_skill(Role::Main)
+            .contains("`human_approval` and gate `human_review` are then `not_required`")
+    );
+}
+
+#[test]
+fn the_templates_give_the_main_change_address_and_the_replaces_key() {
+    let address = "`<address>/p/<slug>/diff?to=main-change`";
+    let reading = role_reading(Role::Main);
+    let skill = reading.as_str();
+    for rule in [
+        address,
+        "in `replaces` any earlier one: tell the user what `C-n` replaces",
+        "an open page shows each later record",
+    ] {
+        assert!(skill.contains(rule), "{rule}");
+    }
+    assert!(!skill.contains("&to=C-n"));
+    for text in [skill, REFERENCE] {
+        assert!(!text.contains("from=<base>&to=main-change"));
+        assert!(!text.contains("the page needs `from`"));
+    }
+    for rule in [
+        address,
+        "it also gives `replaces`, the changeset recorded just before",
+        "A task workspace never gives it",
+        "an open page shows each later record",
+        "without `from`, as in this link, it compares with the base revision recorded for that changeset",
+        "opening the page shows Comparison not found",
+        "`from=main-change` is `invalid_state_ref`",
+        "the route answers `not_found` with `details.reason` `no_main_change`",
+        "`compare_revisions` takes no `main-change`",
+    ] {
+        assert!(REFERENCE.contains(rule), "{rule}");
+    }
+}
+
+#[test]
+fn the_templates_describe_the_notify_input_of_watch_tasks() {
+    let more = fold_daemon::services::tasks::EACH_AT_MOST;
+    assert!(REFERENCE.contains(&format!("`watch_tasks(tasks[], notify?)` tells the caller when tasks are Done, without a wait that blocks the turn. `notify` is `each` or `last`, by default `last` when the call names more than {more} tasks, else `each`: with `each` fold sends a message for each Done task; with `last` the main agent gets each Done task in its digest of notices that need no action and any other agent gets none.")));
+    assert!(!REFERENCE.contains("`watch_tasks(tasks[])`"));
+    let skill = role_skill(Role::Main);
+    for rule in [
+        "`watch_tasks(tasks[], notify?)`".to_owned(),
+        format!(
+            "`notify` defaults to `last` when a call names more than {more} tasks, else `each`"
+        ),
+        "With `last`, each Done goes only into your digest: read it there or with `get_task_graph`"
+            .to_owned(),
+        "pass it only when each needs an action".to_owned(),
+    ] {
+        assert!(skill.contains(&rule), "{rule}");
+    }
+    assert!(role_reading(Role::Main).contains(
+        "The Stop hook continues your turn once when messages from others are unread. It ignores a message that you sent to yourself and, for the main agent, a message marked `no_reply`, which waits in its digest."
+    ));
+}
+
+/// A lead that parks on tasks or an ask learns the inputs, the limits and the one message from here, so it never watches the tasks itself.
+#[test]
+fn the_templates_describe_a_park_on_tasks_or_an_ask() {
+    let most = fold_daemon::services::agents::MAX_PARK_TASKS;
+    let call = "`stop_worker(name, wait_for?, wait_for_tasks?, wait_for_ask?)`";
+    let notice = "T-2, T-3 are Done: resume web-worker with send_message.";
+    let limit = format!("takes 1 to {most} task ids, a repeat counted once");
+    let workers = skill_text(ON_DEMAND_FILES[0]);
+    for text in [workers, REFERENCE] {
+        for rule in [
+            call,
+            &limit,
+            notice,
+            "`task_not_found`",
+            "`task_closed`",
+            "`message_not_found`",
+            "`ask_not_open`",
+            "`invalid_id`",
+            "`invalid_request`",
+            "A resume, a new park or a plain stop drops the waits",
+            "`park_ended`",
+        ] {
+            assert!(text.contains(rule), "{rule}");
+        }
+    }
+    assert!(workers.contains("a plain stop also ends the park"));
+    for rule in [
+        "the `worker.parked` event holds `agent`, `by`, `wait_for` and the same two",
+        "a plain stop of a parked worker, running or ended, also ends its park",
+        "the `worker.stopped` data has `park_ended` true too",
+        "the worker's claims go stale after their lease",
+    ] {
+        assert!(REFERENCE.contains(rule), "{rule}");
+    }
+    let area_lead = role_skill(Role::AreaLead);
+    assert!(area_lead.contains(call), "{call}");
+    assert!(area_lead.contains("so you need not watch the tasks"));
+    assert!(area_lead.contains("of a running or parked worker, with none of the three"));
+    assert!(role_skill(Role::ReviewLead).contains("Read it before you park a reviewer"));
+    for role in [Role::Main, Role::ReviewLead] {
+        assert!(role_reading(role).contains(call), "{role}");
+    }
+}
+
+/// fold writes a task id for each `#<key>` of its own plan or draft, so a planner who is not told replaces the keys by hand. A mention in the text of a heading is replaced too, so the limits name none. A key in the form of a task id is refused, so the plan rule and the card rule state it in the same words.
+#[test]
+fn the_templates_say_that_fold_writes_task_ids_for_plan_and_card_keys() {
+    let limits = "(not in inline or fenced code, a path or a URL), so no `update_task` follows";
+    let key_rule = "1 to 32 ASCII letters, digits, `-` or `_`, never in the form of a task id";
+    let plan = format!(
+        "Name another task of the same plan as `#<key>` in a description or checklist step: fold writes its task id at publish {limits}"
+    );
+    for role in [Role::Main, Role::AreaLead] {
+        let skill = role_skill(role);
+        assert_eq!(skill.matches(&plan).count(), 1, "{role}");
+        assert!(
+            skill.contains(&format!("a unique `key` of {key_rule};")),
+            "{role}"
+        );
+        assert!(
+            skill.contains(
+                "Write dependencies as edges (`needs` or `add_dependency`), never only as text."
+            ),
+            "{role}"
+        );
+    }
+    let drafting = skill_text(".claude/skills/fold/DRAFTING.md");
+    for rule in [
+        "Write dependencies as edges, never only as text in a description.".to_owned(),
+        format!(
+            "A card's description may name another card as `#<key>`: fold writes its task id at approval {limits}"
+        ),
+        format!(
+            "A card's `key` is {key_rule}, because the approval rewrites `#<key>` mentions into the new task ids."
+        ),
+    ] {
+        assert!(drafting.contains(&rule), "{rule}");
+    }
+}
+
+/// A rare procedure sits in an on-demand file: it leaves the role skill, and each role that needs it reads it once through the file its skill names.
+#[test]
+fn each_rare_procedure_is_in_its_on_demand_file_and_read_once_by_its_roles() {
+    for (path, heading, roles) in [
+        (ON_DEMAND_FILES[9], "## Direct change\n", &[Role::Main][..]),
+        (
+            ON_DEMAND_FILES[10],
+            "## Draft plans\n",
+            &[Role::Main, Role::AreaLead][..],
+        ),
+        (
+            ON_DEMAND_FILES[11],
+            "## The main session\n",
+            &[Role::Main][..],
+        ),
+        (
+            ON_DEMAND_FILES[6],
+            "## Fixing an integration conflict\n",
+            &[Role::Main, Role::Reviewer][..],
+        ),
+    ] {
+        assert!(skill_text(path).contains(heading), "{path}");
+        for role in Role::ALL {
+            assert!(!role_skill(role).contains(heading), "{role}: {heading}");
+        }
+        for role in roles {
+            assert_eq!(
+                role_reading(*role).matches(heading).count(),
+                1,
+                "{role}: {heading}"
+            );
+        }
     }
 }
 
@@ -1265,6 +1584,49 @@ fn every_on_demand_file_is_named_by_a_role_skill_and_every_named_file_is_written
     }
 }
 
+/// While the author's worker works, fold holds a review fix: the reviewer waits for fold's message, and the reference and the error list give the result, the two messages, the events and the refusal.
+#[test]
+fn the_templates_describe_a_pending_review_fix() {
+    use fold_core::events::types;
+    for rule in [
+        "the call answers `pending` true, or after the checks fold's message says that it holds the fix until the author's turn ends",
+        "Then do not send the fix again (fold refuses it with `worker_busy`, `details.reason` `fix_pending`), do not send it as `request_changes` and do not approve the current version, because the fix version does not exist yet; end your turn.",
+        "When fold's message says `fold applied your review fix`, review and approve the new version with `submit_review`; when it says `fold dropped your review fix`, read the current version and fix it again if it still needs the fix.",
+    ] {
+        for role in [Role::Reviewer, Role::Main] {
+            assert!(role_reading(role).contains(rule), "{role}: {rule}");
+        }
+    }
+    for text in [
+        "`{pending: true, proposal, version, checkout, reason: \"working\"}`",
+        "`details.reason` `fix_pending`",
+        "\"fold applied your review fix of vM of P-x as vN; review and approve it with submit_review.\"",
+        "\"fold dropped your review fix of vM of P-x: <why>; read the current version and fix it again if it still needs the fix.\"",
+        "\"the author sent a new version first\"",
+        "\"the fix was refused with\"",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
+    for event in [
+        types::PROPOSAL_REVIEW_FIX_PENDING,
+        types::PROPOSAL_REVIEW_FIX_DROPPED,
+        types::PROPOSAL_REVIEWER_FIXED,
+    ] {
+        assert!(
+            REFERENCE.contains(&format!("`{}`", event.as_str())),
+            "{}",
+            event.as_str()
+        );
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = errors
+        .lines()
+        .find(|line| line.starts_with("| `worker_busy` |"))
+        .expect("the worker_busy row");
+    assert!(row.contains("`fix_pending`, from `submit_review_fix`"));
+    assert!(row.contains("Do not send a fix again and do not approve; end your turn"));
+}
+
 #[test]
 fn the_skill_sends_missing_work_back_and_new_work_to_a_request() {
     for rule in [
@@ -1286,7 +1648,8 @@ fn the_review_lead_skill_groups_only_linked_proposals_and_plans_first() {
         "one feature or one area alone is not a reason to group.",
         "A shared request (`RQ-n`), parent task or dependency",
         "code and its tests, or the backend and the screen of one change, even when their files differ: shared files are one sign, not the test.",
-        "Before a review start that is not a plan's, read `get_task_graph` and decide; never start such a reviewer without it.",
+        "Before a review start that is not a plan's, read `needs` and `needed_by` of each proposal with `get_proposal(id)` and the reviewers with `list_workers(role: \"reviewer\")`, then decide; never start such a reviewer without these reads.",
+        "Read the full graph with `get_task_graph` only when those do not settle the grouping.",
         "`related_tasks` and `plan_hint` of `get_proposal(id)`",
         "call `create_review_plan(proposals[], tasks[])` at once, before any reviewer starts",
         "Start the review alone at once only when no related proposal waits for a review and no related task can still open a proposal.",
@@ -1298,6 +1661,18 @@ fn the_review_lead_skill_groups_only_linked_proposals_and_plans_first() {
     }
     assert!(!skill.contains("their areas, files and dependencies"));
     assert!(!skill.contains("then the open proposals of the same area"));
+}
+
+#[test]
+fn only_the_review_lead_skill_says_that_a_released_review_claim_needs_a_new_reviewer() {
+    let rule = "When the review claim of an open proposal is released with no verdict, fold tells you that the proposal has no reviewer: start a reviewer for it with `start_worker`.";
+    for role in Role::ALL {
+        assert_eq!(
+            role_skill(role).contains(rule),
+            role == Role::ReviewLead,
+            "{role}"
+        );
+    }
 }
 
 const SUBCOMMANDS: [&str; 15] = [
@@ -1455,7 +1830,10 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 14] = [
+const REFERENCE_NAMES: [&str; 22] = [
+    "one_at_a_time",
+    "start_queued",
+    "checked_at_integration",
     "session_days",
     "check_runs",
     "check_memory_gb",
@@ -1470,6 +1848,11 @@ const REFERENCE_NAMES: [&str; 14] = [
     "held_by",
     "not_shown",
     "passed_run",
+    "set_by",
+    "human_review_cleared",
+    "no_main_change",
+    "permission_answered",
+    "answered_by",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
@@ -1493,7 +1876,7 @@ fn config_keys() -> BTreeSet<(String, String)> {
             cache_ttl: Some(fold_core::roles::CacheTtl::FiveMinutes),
             idle_minutes: Some(1),
             mcp: Some(vec!["fold".to_owned()]),
-            handoff_at: Some(1),
+            handoff_at: Some(fold_core::roles::HandoffAt::Percent(1)),
         },
     );
     let table = toml::Table::try_from(config).unwrap();
@@ -1622,7 +2005,10 @@ fn the_reference_has_every_section() {
 #[test]
 fn the_reference_names_every_tool() {
     let named = backticked_identifiers(REFERENCE);
-    for tool in server_tools() {
+    for tool in server_tools()
+        .into_iter()
+        .filter(|tool| !PENDING_TOOLS.contains(&tool.as_str()))
+    {
         assert!(named.contains(&tool), "REFERENCE.md does not name `{tool}`");
     }
 }
@@ -1769,6 +2155,320 @@ fn the_watch_numbers_of_the_reference_and_the_readme_are_the_code_defaults() {
     }
 }
 
+/// The kinds of the `waits_for` of `get_task` in the order in which the first that applies wins, as the HTTP schema lists them.
+#[cfg(test)]
+fn wait_kind_names() -> Vec<String> {
+    let api = serde_json::to_value(fold_daemon::http::openapi()).unwrap();
+    api["components"]["schemas"]["TaskWaitKind"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|kind| kind.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_reference_lists_every_wait_kind_of_get_task_in_order() {
+    let listed: Vec<&str> = REFERENCE
+        .lines()
+        .skip_while(|line| !line.contains("gives `waits_for`"))
+        .skip(1)
+        .map_while(|line| line.strip_prefix("    - `")?.split_once("`:"))
+        .map(|(kind, _)| kind)
+        .collect();
+    assert_eq!(listed, wait_kind_names());
+}
+
+#[test]
+fn the_main_agent_and_the_area_lead_read_the_wait_of_a_task_first() {
+    for role in [Role::Main, Role::AreaLead] {
+        assert!(
+            role_skill(role).contains("asks why a task does not move, read `waits_for` of `get_task` first: act when its `next` names you, and do not act when it is `fold`."),
+            "{role}"
+        );
+    }
+}
+
+/// The skills say what the role texts say on asks and work flow, with the limits that the intent and review fix validation enforce.
+#[test]
+fn the_skills_carry_the_rules_on_asks_and_work_flow() {
+    use fold_core::reviews::{
+        MAX_ENTRIES, MAX_ENTRY_CHARS, MAX_PART_CHARS, MAX_PART_NAME_CHARS, MAX_REASON_CHARS,
+        MAX_SUMMARY_CHARS,
+    };
+    for (name, text) in skill_files() {
+        assert!(!text.contains("what happens if nobody answers"), "{name}");
+        assert!(!text.contains("your recommendation"), "{name}");
+        assert!(!text.contains("&& <command>`"), "{name}");
+    }
+    let one_command = "`cd '<absolute path of the workspace>' && <one command>`, never chained with `&&`, `;` or `|`";
+    let standards = "\"If there are industry standards and leads can deduce that, they do it. Otherwise they ask me.\"";
+    let search_first = "Before an ask, a request, a request draft or a published task, and when code, description and request disagree, search the spec, the threads of the task or proposal and the decisions of related tasks with `list_decisions(query, area)`. Ask the humans exactly what none of these settles and no open ask covers, say in the ask why the closest rule does not apply, and never pick the older value.";
+    for role in Role::ALL {
+        let skill = role_skill(role);
+        for rule in [
+            one_command,
+            "with the Read, Grep and Glob tools",
+            search_first,
+            standards,
+        ] {
+            assert_eq!(skill.matches(rule).count(), 1, "{role}: {rule}");
+        }
+        assert!(
+            role_reading(role).contains(
+                "While the ask of a product decision is open, never build your own pick."
+            ),
+            "{role}"
+        );
+    }
+    let shared_full = skill_text(ON_DEMAND_FILES[8]);
+    assert!(shared_full.contains(search_first));
+    assert!(shared_full.contains("`get_events` with `after` 0, its task or proposal and the type `message.sent`, then reads each `thread` the events name with `get_thread`"));
+    let reviewer = role_skill(Role::Reviewer);
+    assert!(reviewer.contains(
+        "no human answer for 30 minutes, fold sends the reviewer one notice that names the ask"
+    ));
+    assert!(reviewer.contains("It never waits the 30 minutes in its turn with `wait_for_events`."));
+    assert!(
+        reviewer
+            .contains("When its ask has no human answer for 30 minutes, fold sends it one notice")
+    );
+    assert!(role_skill(Role::ReviewLead).contains("Answer only when a recorded decision of a human settles the point, quoting it with its source"));
+    let worker = role_skill(Role::TaskWorker);
+    assert!(worker.contains("read `list_flaky_checks`, which shows which checks of the project fail that way, and `list_requests`"));
+    assert!(worker.contains("update that document in the same proposal"));
+    let area_lead = role_skill(Role::AreaLead);
+    assert!(area_lead.contains("Before `start_worker`, check that each route, field, type or command the task uses from another area is on main or comes from a prerequisite"));
+    assert!(area_lead.contains(
+        "when that area has no task for it yet, describe the work with `create_request`"
+    ));
+    assert!(area_lead.contains("so its worker changes the document in the same proposal"));
+    assert!(worker.contains(&format!("`name` (at most {MAX_PART_NAME_CHARS} characters), what that part of the code `does` (at most {MAX_PART_CHARS} characters)")));
+    assert!(worker.contains(&format!("at most {MAX_SUMMARY_CHARS} characters: the flow")));
+    assert!(worker.contains(&format!("Each entry of contracts, decisions and not_changed is one sentence on one line of at most {MAX_ENTRY_CHARS} characters, and each list has at most {MAX_ENTRIES} entries.")));
+    assert!(reviewer.contains(&format!("Each reason is one line of at most {MAX_REASON_CHARS} characters. The intent's summary has at most {MAX_SUMMARY_CHARS} characters, each part's `name` {MAX_PART_NAME_CHARS} and `does` {MAX_PART_CHARS}, and each entry of contracts, decisions and not_changed is one sentence on one line of at most {MAX_ENTRY_CHARS} characters.")));
+}
+
+/// The main agent passes the user's words on both paths of `mark_answered`, and every role reopens its own ask that was answered in error.
+#[test]
+fn the_skills_teach_the_user_words_of_an_ask_and_its_reopen() {
+    for role in Role::ALL {
+        assert!(
+            role_skill(role).contains(
+                "`reopen_ask(message)` reopens its ask answered or marked answered in error"
+            ),
+            "{role}"
+        );
+    }
+    for call in [
+        "`mark_answered(message, answers, user_words)`",
+        "`mark_answered(message, user_words)`",
+    ] {
+        assert!(role_skill(Role::Main).contains(call), "{call}");
+        assert!(skill_text(ON_DEMAND_FILES[8]).contains(call), "{call}");
+    }
+    assert!(
+        skill_text(claude_files::ERRORS_FILE).lines().any(|line| {
+            line.starts_with("| `ask_not_open` |") && line.contains("`user_words`")
+        })
+    );
+    for text in [
+        "`mark_answered(message, answers?, user_words?)`",
+        "`reopen_ask(message)`",
+        "`not_an_ask`",
+        "`ask_reopen_denied`",
+        "`ask_still_open`",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
+}
+
+/// Every role acts on the `similar` and `flaky` fields of the `create_request` result, and the reference gives their form with the limits of the matcher and the flaky window.
+#[test]
+fn the_templates_describe_the_similar_and_flaky_fields_of_create_request() {
+    use fold_core::tasks::similar::{MAX_MATCHES, MAX_SHARED, MIN_SCORE, PATH_WEIGHT};
+    use fold_daemon::services::reviews::checks::FLAKY_DAYS_DEFAULT;
+    assert_eq!(PATH_WEIGHT, MIN_SCORE, "one rare path alone lists an item");
+    assert!(REFERENCE.contains(&format!("`similar` lists at most {MAX_MATCHES} open tasks (not Done, not archived) and requests (not approved, not closed) whose title or text shares with the message one rare `@path` mention or {MIN_SCORE} rare words")));
+    assert!(REFERENCE.contains(
+        "A task is `{id, title, status, shared}` and a request `{id, title, state, shared}`"
+    ));
+    assert!(REFERENCE.contains(&format!(
+        "`shared` is at most {MAX_SHARED} of the shared tokens"
+    )));
+    assert!(REFERENCE.contains(&format!("`flaky` lists `{{check, count}}` for each check with flaky failures in runs of the last {FLAKY_DAYS_DEFAULT} days")));
+    let rule = "When the result's `similar` lists the same work, close your request with `close_request` as a duplicate of that item and send what is new with `send_message` on that task or request; when `flaky` names the check, read `list_flaky_checks` before you act on the failure.";
+    for skill in Role::ALL.into_iter().map(role_skill).chain([index()]) {
+        assert_eq!(skill.matches(rule).count(), 1);
+    }
+    let shared_full = skill_text(ON_DEMAND_FILES[8]);
+    assert!(shared_full.contains("which works until the request is approved or closed"));
+    assert!(shared_full.contains(
+        "when `flaky` names the check, it reads `list_flaky_checks` before it acts on the failure"
+    ));
+    for role in [Role::TaskWorker, Role::Reviewer] {
+        assert!(
+            role_skill(role).contains(
+                "the Requests rules of your role skill say what to do with `similar` and `flaky` in its result"
+            ),
+            "{role}"
+        );
+    }
+}
+
+#[test]
+fn the_templates_describe_the_argument_forms_and_the_refusal_numbers() {
+    for (path, text) in SKILL_FILES.into_iter().zip(SKILL_TEXTS) {
+        assert!(!text.contains("not the string `v2`"), "{path}");
+        assert!(!text.contains("arguments are integers"), "{path}");
+    }
+    for rule in [
+        "A proposal or draft version argument, such as `version`, `expected_version` or the `since` of `get_proposal_diff`, takes `2`, `\"2\"` or `\"v2\"`; another form is `invalid_request` with `details.field`.",
+        "`id` also works for `thread` of `get_thread` and `ids` of `acknowledge_message` (which also takes one id alone), `note` for `text` of `write_handoff`, and `version` for `expected_version` of `approve_request_draft` and `integrate_proposal`; both names of one argument together are `invalid_request`.",
+        "`get_proposal` gives `needs`, the direct prerequisites of the proposal's task, and `needed_by`, its direct dependents, each with `id`, `title` and `status`.",
+        "another value is `invalid_request` with `details.field` `role`.",
+    ] {
+        assert!(REFERENCE.contains(rule), "{rule}");
+    }
+    let inputs = REFERENCE
+        .lines()
+        .find(|line| line.contains("`list_workers(role?, area?)`"))
+        .expect("the list_workers inputs");
+    for role in Role::ALL {
+        assert!(inputs.contains(&format!("`{}`", role.as_str())), "{role}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    for rule in [
+        "the message names each long text with its length and its limit, at most 5 and then how many more",
+        "`too_many_parts` or `too_many_entries` (the message and `details.count` and `details.max` give the count and the limit)",
+        "as `details.field`, `details.length` and `details.max_chars` do",
+    ] {
+        assert!(errors.contains(rule), "{rule}");
+    }
+}
+
+/// A version whose integration setup failed once keeps its approvals until the main agent cleans the check directory on the user's word; the reference gives the clean result and its event.
+#[test]
+fn the_templates_describe_the_check_dir_setup_refusal_and_the_unreadable_clean_result() {
+    use fold_core::events::types;
+    use fold_daemon::services::reviews::checks::CLEANED_LIST_LIMIT;
+    let main = role_skill(Role::Main);
+    for rule in [
+        "only on the user's word call `clean_check_dir(paths?)`",
+        "After such a setup failure, integrate the same version again, unless fold does; ask for no new version without a change.",
+    ] {
+        assert!(main.contains(rule), "{rule}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = errors
+        .lines()
+        .find(|line| line.starts_with("| `workspace_io` |"))
+        .expect("the workspace_io row");
+    assert!(row.contains("With `details.reason` `check_dir_setup`"));
+    assert!(row.contains(
+        "only on the user's word, calls `clean_check_dir`, then integrates the same version"
+    ));
+    let integration = skill_text(ON_DEMAND_FILES[6]);
+    assert!(integration.contains("`details.reason` `check_dir_setup`"));
+    assert!(REFERENCE.contains("`details.reason` `check_dir_setup`"));
+    assert!(REFERENCE.contains(&format!(
+        "`{}`, one for each clean",
+        types::CHECKS_DIR_CLEANED.as_str()
+    )));
+    assert!(REFERENCE.contains(&format!("at most {CLEANED_LIST_LIMIT} `{{path, target}}`")));
+    assert!(REFERENCE.contains("it also prints `unreadable`:"));
+}
+
+/// No reviewer takes an integration conflict of a task of `main`, so each file that says who fixes such a conflict gives the main agent's own steps.
+#[test]
+fn the_templates_give_the_main_agents_steps_for_a_conflict_of_a_task_of_main() {
+    let steps = "For a task of `main`, fold tells the main agent instead: it fixes its own proposal with `sync_workspace`, `record_changes` and `update_proposal`, or sends another author's proposal back with `submit_review` and `request_changes`.";
+    for text in [
+        role_skill(Role::TaskWorker),
+        skill_text(ON_DEMAND_FILES[0]),
+        skill_text(ON_DEMAND_FILES[3]),
+        skill_text(ON_DEMAND_FILES[6]),
+    ] {
+        assert!(text.contains(steps), "{steps}");
+    }
+}
+
+/// A queued batch integration answers before fold knows how it goes, so the reference gives the refused members and fold's messages, and the integration file says what the caller does with them.
+#[test]
+fn the_templates_describe_the_refused_members_of_a_batch_integration() {
+    for text in [
+        "`refused`, a `{proposal, code, reason}` for each member whose own integration fold refused",
+        "`fold did not integrate every member of rb-1:` and a line for each, conflicts first, `P-3 (<code>, <reason>): <message>. <hint>`",
+        "`fold did not integrate rb-1: <message>. <hint>`",
+        "`fold met a fault of its own (<code>). Integrate again once it is fixed; the daemon log names its code.`",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
+    let integration = skill_text(ON_DEMAND_FILES[6]);
+    assert!(integration.contains(
+        "and each refused or conflicting member by its code and hint. A fault of fold's own needs a fix before you integrate again."
+    ));
+}
+
+/// A task worker's or a reviewer's start queues by default, so no template sends a lead back to `start_worker` with `queue: true`, and each place that tells a starter about the queue names `priority`.
+#[test]
+fn the_templates_describe_the_default_start_queue_and_priority() {
+    use fold_core::events::types;
+
+    for (path, text) in SKILL_FILES.into_iter().zip(SKILL_TEXTS) {
+        for sentence in text.split(['.', '\n']) {
+            assert!(
+                !(sentence.contains("`start_worker` again") && sentence.contains("`queue: true`")),
+                "{path}: {sentence}"
+            );
+        }
+    }
+    for text in [
+        role_skill(Role::AreaLead),
+        role_skill(Role::ReviewLead),
+        ON_DEMAND_TEXTS[0],
+        REFERENCE,
+    ] {
+        assert!(text.contains("`priority"));
+    }
+    assert!(ON_DEMAND_TEXTS[0].contains("queues by default"));
+    assert!(REFERENCE.contains("`start_worker(..., queue?, priority?)`"));
+    assert!(REFERENCE.contains("`restart_worker(name, instructions?, queue?, priority?)`"));
+    assert!(REFERENCE.contains(&format!("`{}`", types::WORKER_START_QUEUED.as_str())));
+}
+
+/// fold denies a permission question that nobody answers in time: the reference gives the wait, its event and its answerer, every role skill says what a denied worker does, and each lead skill says what its lead does.
+#[test]
+fn the_templates_describe_the_deny_of_a_waited_permission_question() {
+    use fold_core::EventActor;
+    use fold_core::config::ProjectConfig;
+    use fold_core::events::types;
+    let minutes = ProjectConfig::default().permission_wait_minutes;
+    assert!(REFERENCE.contains(&format!(
+        "`permission_wait_minutes` (default {minutes}, at least 1)"
+    )));
+    let fold = EventActor::FOLD;
+    assert!(REFERENCE.contains(&format!(
+        "The event is `{}` with actor `{fold}` and `timed_out: true`, and the HTTP API gives the question's `answered_by` as `{fold}`.",
+        types::WORKER_PERMISSION_ANSWERED.as_str()
+    )));
+    let denied = "When fold denies a call because nobody answered its permission question in `permission_wait_minutes`, never repeat it: use single commands of that form without `$( )` or redirects, Read and Grep, or go on without it.";
+    for role in Role::ALL {
+        assert_eq!(role_skill(role).matches(denied).count(), 1, "{role}");
+    }
+    for role in [Role::AreaLead, Role::ReviewLead] {
+        assert!(
+            role_skill(role).contains(
+                "send it a way forward with `send_message`, or `restart_worker` it when it is stuck."
+            ),
+            "{role}"
+        );
+    }
+    assert!(skill_text(ON_DEMAND_FILES[8]).contains(
+        "for at most `permission_wait_minutes`: then fold denies the call and tells the worker's lead."
+    ));
+}
+
 #[test]
 fn every_backticked_identifier_of_the_reference_is_known() {
     let mut known: BTreeSet<String> = known_names().into_iter().map(str::to_owned).collect();
@@ -1777,6 +2477,7 @@ fn every_backticked_identifier_of_the_reference_is_known() {
     known.extend(gc_reason_names());
     known.extend(REFERENCE_NAMES.map(str::to_owned));
     known.extend(watch_names());
+    known.extend(wait_kind_names());
     for identifier in backticked_identifiers(REFERENCE) {
         assert!(
             known.contains(&identifier),

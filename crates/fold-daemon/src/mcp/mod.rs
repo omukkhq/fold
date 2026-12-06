@@ -1,4 +1,5 @@
 pub mod agents;
+mod args;
 pub mod error;
 pub mod events;
 pub mod footer;
@@ -252,6 +253,7 @@ impl FoldServer {
             (messages::GET_THREAD, Some(_)) => messages::get_thread(self, arguments).await?,
             (messages::SEND_MESSAGE, Some(_)) => messages::send_message(self, arguments).await?,
             (messages::MARK_ANSWERED, Some(_)) => messages::mark_answered(self, arguments).await?,
+            (messages::REOPEN_ASK, Some(_)) => messages::reopen_ask(self, arguments).await?,
             (messages::LIST_OPEN_ASKS, Some(_)) => {
                 messages::list_open_asks(self, arguments).await?
             }

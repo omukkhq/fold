@@ -69,12 +69,19 @@ async fn finished_of(harness: &Harness, run: &str) -> Value {
     .await
 }
 
-/// Asserts that `run` ended as `cancelled` by `by`, that its later check never started and that fold told the task worker who cancelled it.
-async fn cancelled_by(harness: &Harness, run: &str, by: &str, marks: &Path) {
+/// Asserts that `run` ended as `cancelled` by `by` with `cause`, that its later check never started and that fold told the task worker `told`, the cause and who cancelled it.
+async fn cancelled_by(
+    harness: &Harness,
+    run: &str,
+    (by, cause): (&str, &str),
+    told: &str,
+    marks: &Path,
+) {
     let data = finished_of(harness, run).await;
     assert_eq!(data["state"], "failed", "{data}");
     assert_eq!(data["reason"], "cancelled", "{data}");
     assert_eq!(data["by"], by, "{data}");
+    assert_eq!(data["cause"], cause, "{data}");
     let read = harness
         .call(MAIN, "get_check_run", json!({"run": run}))
         .await;
@@ -84,12 +91,12 @@ async fn cancelled_by(harness: &Harness, run: &str, by: &str, marks: &Path) {
     assert!(
         messages
             .iter()
-            .any(|message| message.contains(&format!("({run}) were cancelled by {by}"))),
+            .any(|message| message.contains(&format!("({run}) were cancelled by {told}:"))),
         "{messages:?}"
     );
 }
 
-/// Acceptance 63, a park cancels the worker's run: while the first check of the task worker's run goes, the web lead parks the worker with stop_worker and wait_for. The run ends as `cancelled` with the lead as `by`, its later check never starts, and fold's message, which the worker reads when it resumes, says who cancelled it.
+/// Acceptance 63, a park cancels the worker's run: while the first check of the task worker's run goes, the web lead parks the worker with stop_worker and wait_for. The run ends as `cancelled` with the lead as `by` and the stop of the worker as its cause, its later check never starts, and fold's message, which the worker reads when it resumes, names the stop and who made it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn acceptance_63_a_park_cancels_the_running_check_run() {
     let fake = FakeClaude::new("result");
@@ -108,7 +115,15 @@ async fn acceptance_63_a_park_cancels_the_running_check_run() {
         "my go after the T-288 migration"
     );
     until_state(&harness, TASK_WORKER, WorkerState::Stopped).await;
-    cancelled_by(&harness, &run, "web-lead", marks.path()).await;
+    let told = format!("the stop of {TASK_WORKER} by web-lead");
+    cancelled_by(
+        &harness,
+        &run,
+        ("web-lead", "worker_stop"),
+        &told,
+        marks.path(),
+    )
+    .await;
 }
 
 /// Acceptance 63, a stop without a running run: the web lead stops a task worker that never ran checks. The stop works as before, and no check run starts or ends.
@@ -130,7 +145,7 @@ async fn acceptance_63_a_stop_without_a_running_run_changes_no_run() {
     );
 }
 
-/// Acceptance 63, a pause cancels every run: while the task worker's run goes, the main agent pauses the project. The run ends as `cancelled` with the main agent as `by`, and its later check never starts.
+/// Acceptance 63, a pause cancels every run: while the task worker's run goes, the main agent pauses the project. The run ends as `cancelled` with the main agent as `by` and the pause as its cause, and its later check never starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn acceptance_63_a_pause_cancels_every_running_check_run() {
     let fake = FakeClaude::new("result");
@@ -139,7 +154,8 @@ async fn acceptance_63_a_pause_cancels_every_running_check_run() {
 
     let paused = harness.call(MAIN, "pause_project", json!({})).await;
     assert_eq!(paused["paused"], true, "{paused}");
-    cancelled_by(&harness, &run, MAIN, marks.path()).await;
+    let told = format!("the pause of the project by {MAIN}");
+    cancelled_by(&harness, &run, (MAIN, "project_pause"), &told, marks.path()).await;
 }
 
 /// Acceptance 63, a stop of a worker that has ended keeps its run: the task worker has stopped, as fold stops it once its proposal is sent, and its run goes on for the result fold resumes it with. The web lead's stop and park of the ended worker stop nothing, so the run still runs.

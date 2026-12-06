@@ -18,9 +18,9 @@ use super::checks::SetupState;
 use super::proposals::require_open;
 use super::verdicts::require_version;
 use super::{ReviewError, ReviewService};
-use crate::services::agents::{actor_worker, worker_not_found};
+use crate::services::agents::{actor_worker, worker_actor, worker_not_found};
 use crate::services::events::EventBuffer;
-use crate::services::tasks::worker_row;
+use crate::services::tasks::{task_in_main_area, worker_row};
 use crate::services::workspaces::{
     ArchiveReason, WorkspaceError, WorkspaceRef, WorkspaceView, archive_in_tx,
     is_out_of_handles_error,
@@ -214,12 +214,12 @@ impl ReviewService {
             .collect())
     }
 
-    /// Why a Claude Code session of `agent` may not edit files in the workspace directory `path`, relative to the project root, or `None` when it may: `path` is an active review checkout of one proposal that a worker of `agent` owns, and `agent` holds that proposal's review claim, so the edit is a fix `submit_review_fix` can make a version. A batch checkout mixes every member's work and is never edited. It reads only.
+    /// Why a Claude Code session of `agent` may not edit files in the workspace directory `path`, relative to the project root, or `None` when it may: `path` is an active review checkout of one proposal that a worker of `agent` owns, and `agent` holds that proposal's review claim, so the edit is a fix `submit_review_fix` can make a version. A batch checkout mixes every member's work and is never edited. When the claim has ended, the reason names a step the agent can take: an agent that tells instead of claiming tells the review lead, and the main agent claims the review again where `claim_review` admits it, or reads that rule's own step. It reads only.
     pub async fn checkout_edit_refusal(
         &self,
         agent: &AgentName,
         path: &str,
-    ) -> Result<Option<&'static str>, ReviewError> {
+    ) -> Result<Option<String>, ReviewError> {
         let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
         let found = workspaces::list_active_review_checkouts(&mut tx)
             .await?
@@ -227,35 +227,48 @@ impl ReviewService {
             .find(|row| row.workspace.path == path);
         let Some(row) = found else {
             return Ok(Some(
-                "this is no active review checkout; edit only in the review checkout create_review_checkout gave you",
+                "this is no active review checkout; edit only in the review checkout create_review_checkout gave you".to_owned(),
             ));
         };
         let proposal = match row.target {
             CheckoutTarget::Proposal { proposal, .. } => proposal,
             CheckoutTarget::Batch { .. } => {
                 return Ok(Some(
-                    "a batch checkout mixes every member and never becomes a version; call create_review_checkout for the member and fix it there",
+                    "a batch checkout mixes every member and never becomes a version; call create_review_checkout for the member and fix it there".to_owned(),
                 ));
             }
         };
-        let owned = row
+        let Some(owner) = row
             .workspace
             .worker
-            .as_ref()
-            .is_some_and(|worker| worker.belongs_to(agent));
-        if !owned {
+            .filter(|worker| worker.belongs_to(agent))
+        else {
             return Ok(Some(
-                "this review checkout belongs to another reviewer; edit only in your own review checkout",
+                "this review checkout belongs to another reviewer; edit only in your own review checkout".to_owned(),
             ));
-        }
+        };
         let holder = reviews::unreleased_review_claim(&mut *tx, proposal).await?;
-        tx.commit().await.map_err(StoreError::from)?;
-        if !holder.is_some_and(|claim| claim.worker.belongs_to(agent)) {
-            return Ok(Some(
-                "your agent does not hold the review claim of this proposal; call claim_review, then create_review_checkout",
-            ));
+        if holder.is_some_and(|claim| claim.worker.belongs_to(agent)) {
+            return Ok(None);
         }
-        Ok(None)
+        let actor = worker_actor(&owner);
+        let standing = agents::standing(&mut *tx, agent).await?;
+        let step = if policy::tells_instead_of_claims(&actor, standing) {
+            "tell the review lead with send_message, then end your turn"
+        } else {
+            let row = reviews::get_proposal(&mut *tx, proposal)
+                .await?
+                .ok_or(StoreError::Corrupt("review_checkouts.proposal"))?;
+            let main_task = task_in_main_area(&mut tx, row.task).await?;
+            match policy::can_claim_review(&actor, standing, &row.author, main_task) {
+                Ok(_) => "call claim_review, then create_review_checkout",
+                Err(denied) => denied.hint(),
+            }
+        };
+        tx.commit().await.map_err(StoreError::from)?;
+        Ok(Some(format!(
+            "your agent holds no review claim of this proposal, so it edits no file of this checkout: {step}"
+        )))
     }
 
     async fn checkout(

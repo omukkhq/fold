@@ -324,6 +324,33 @@ async fn edit_refusals_carry_their_declared_status() {
     assert_declared("/file", "get", got);
 }
 
+#[tokio::test]
+async fn a_closed_proposal_sends_the_human_to_its_state() {
+    let fx = marked().await;
+    let frontend = fx.agent("frontend").await;
+    fx.reviews()
+        .close_proposal(&frontend, ProposalId::from_number(1).unwrap(), "done")
+        .await
+        .unwrap();
+    for (path, body) in [
+        ("/edits", edit(1, EDITED)),
+        ("/review-again", Some(json!({"version": 1}))),
+    ] {
+        let url = format!("/proposals/P-1{path}");
+        let (got, answer) = send(&fx, Method::POST, &url, body, Some(TANIM)).await;
+        assert_eq!(
+            (got, code(&answer)),
+            (StatusCode::CONFLICT, "proposal_not_open"),
+            "{answer}"
+        );
+        assert_eq!(
+            answer["error"]["details"]["hint"],
+            "call get_proposal to see its state"
+        );
+        assert_declared(path, "post", got);
+    }
+}
+
 #[test]
 fn openapi_declares_the_edit_routes() {
     let doc = serde_json::to_value(openapi()).unwrap();

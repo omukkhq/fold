@@ -116,11 +116,7 @@ fn write_exclude(fold_dir: &Path, text: &str) -> io::Result<()> {
 pub fn exclude_claude_files(fold_dir: &Path) -> Result<Vec<String>, FoldError> {
     let io = |error: io::Error| repository_io(&error);
     let _writing = crate::lock(&EXCLUDE_WRITES);
-    let current = match fs::read_to_string(fold_dir.join("exclude")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(io(error)),
-    };
+    let current = read_exclude(fold_dir).map_err(io)?.unwrap_or_default();
     let mut lines: Vec<String> = current.lines().map(str::to_owned).collect();
     if !lines.iter().any(|line| line == crate::ignore::EXCLUDE_NOTE) {
         lines.insert(0, crate::ignore::EXCLUDE_NOTE.to_owned());
@@ -140,11 +136,7 @@ pub fn add_exclude_patterns(
 ) -> Result<Vec<String>, FoldError> {
     let io = |error: io::Error| repository_io(&error);
     let _writing = crate::lock(&EXCLUDE_WRITES);
-    let current = match fs::read_to_string(fold_dir.join("exclude")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(io(error)),
-    };
+    let current = read_exclude(fold_dir).map_err(io)?.unwrap_or_default();
     let mut lines: Vec<String> = current.lines().map(str::to_owned).collect();
     let added = push_missing(&mut lines, patterns);
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
@@ -154,17 +146,15 @@ pub fn add_exclude_patterns(
     Ok(added)
 }
 
-/// Removes each line of `patterns` from the project's `.fold/exclude`, except fold's own `/.fold/` line, and returns the lines it removed. A caller removes only lines it added itself, never one of the user's.
+/// Removes each line of `patterns` from the project's `.fold/exclude`, except fold's own `/.fold/` line, and returns the lines it removed. An agent's caller removes only lines it added itself, never one of the user's; a human removes any.
 pub fn remove_exclude_patterns(
     fold_dir: &Path,
     patterns: &[String],
 ) -> Result<Vec<String>, FoldError> {
     let io = |error: io::Error| repository_io(&error);
     let _writing = crate::lock(&EXCLUDE_WRITES);
-    let current = match fs::read_to_string(fold_dir.join("exclude")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(io(error)),
+    let Some(current) = read_exclude(fold_dir).map_err(io)? else {
+        return Ok(Vec::new());
     };
     let mut removed = Vec::new();
     let mut text = String::new();
@@ -180,6 +170,27 @@ pub fn remove_exclude_patterns(
         write_exclude(fold_dir, &text).map_err(io)?;
     }
     Ok(removed)
+}
+
+/// The patterns of the project's `.fold/exclude` in `fold_dir`, in file order: every line but fold's own [`EXCLUDE_LINE`], blank lines and `#` comments, so each one listed is a line [`remove_exclude_patterns`] takes out. A missing file lists none. Blocking.
+pub fn read_exclude_patterns(fold_dir: &Path) -> Result<Vec<String>, FoldError> {
+    let text = read_exclude(fold_dir)
+        .map_err(|error| repository_io(&error))?
+        .unwrap_or_default();
+    Ok(text
+        .lines()
+        .filter(|line| *line != EXCLUDE_LINE && !line.trim().is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The text of `.fold/exclude` in `fold_dir`; `None` when the file is missing.
+fn read_exclude(fold_dir: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(fold_dir.join("exclude")) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Pushes [`EXCLUDE_LINE`] and each of `patterns` that `lines` does not hold yet, and returns the patterns it pushed.
@@ -233,7 +244,7 @@ pub fn index_to(git: &Git, paths: &ProjectPaths, commit: &CommitId) -> Result<()
         &in_folder(paths, &["read-tree", commit.as_str()]),
         "read-tree",
     )?;
-    let refreshed = git.status(
+    let (refreshed, stderr) = git.status(
         root,
         &in_folder(paths, &["update-index", "-q", "--refresh"]),
         "update-index",
@@ -241,7 +252,7 @@ pub fn index_to(git: &Git, paths: &ProjectPaths, commit: &CommitId) -> Result<()
     // 1 names a path whose file differs from the index, such as one the import skipped.
     match refreshed.code() {
         Some(0 | 1) => Ok(()),
-        _ => Err(failed("update-index", refreshed)),
+        _ => Err(failed("update-index", refreshed, &stderr)),
     }
 }
 
@@ -249,11 +260,11 @@ pub fn index_to(git: &Git, paths: &ProjectPaths, commit: &CommitId) -> Result<()
 pub fn rename_branch(git: &Git, repo: &Path, from: &str, to: &str) -> Result<(), FoldError> {
     check_branch(from)?;
     check_branch(to)?;
-    let status = git.status(repo, &["branch", "-m", "--", from, to], "branch -m")?;
+    let (status, stderr) = git.status(repo, &["branch", "-m", "--", from, to], "branch -m")?;
     if status.success() {
         Ok(())
     } else {
-        Err(failed("branch -m", status))
+        Err(failed("branch -m", status, &stderr))
     }
 }
 
@@ -708,7 +719,7 @@ fn write_index_info(git: &Git, paths: &ProjectPaths, info: &[u8]) -> Result<(), 
     command
         .args(in_folder(paths, &["update-index", "-z", "--index-info"]))
         .stdin(Stdio::piped());
-    let mut child = Git::spawn(&mut command, "update-index")?;
+    let (mut child, stderr) = Git::spawn(&mut command, "update-index")?;
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write as _;
         stdin
@@ -721,20 +732,20 @@ fn write_index_info(git: &Git, paths: &ProjectPaths, info: &[u8]) -> Result<(), 
     if status.success() {
         Ok(())
     } else {
-        Err(failed("update-index", status))
+        Err(failed("update-index", status, &stderr))
     }
 }
 
 /// Refreshes the file stats of the folder's index; a path whose file differs from its entry is no failure. Blocking.
 fn refresh_index(git: &Git, paths: &ProjectPaths) -> Result<(), FoldError> {
-    let refreshed = git.status(
+    let (refreshed, stderr) = git.status(
         paths.root(),
         &in_folder(paths, &["update-index", "-q", "--refresh"]),
         "update-index",
     )?;
     match refreshed.code() {
         Some(0 | 1) => Ok(()),
-        _ => Err(failed("update-index", refreshed)),
+        _ => Err(failed("update-index", refreshed, &stderr)),
     }
 }
 
@@ -786,7 +797,7 @@ pub fn fetch_branch(
     check_branch(branch)?;
     let head = format!("refs/heads/{branch}");
     let tracking = remote_ref(name, branch);
-    let listed = git.network_status(
+    let (listed, stderr) = git.network_status(
         mirror,
         &["ls-remote", "--exit-code", "--heads", name, &head],
         "ls-remote",
@@ -798,7 +809,7 @@ pub fn fetch_branch(
             git.output(mirror, &["update-ref", "-d", &tracking], "update-ref")?;
             return Ok(None);
         }
-        _ => return Err(failed("ls-remote", listed)),
+        _ => return Err(failed("ls-remote", listed, &stderr)),
     }
     let refspec = format!("+{head}:{tracking}");
     git.network_output(
@@ -878,7 +889,7 @@ pub fn set_ref(
     Ok(())
 }
 
-/// Pushes `commit` of the project's repository `mirror` to the `branch` of the remote `name`, never with force. A push the remote rejects because its branch moved is `remote_ahead`; any other failure is `git_failed`. Blocking.
+/// Pushes `commit` of the project's repository `mirror` to the `branch` of the remote `name`, never with force. A push the remote rejects because its branch moved is `remote_ahead`. When Git exits with an error whose cause fold names, it is `git_key_refused`, `git_host_key_unknown`, `git_repository_not_found` or `git_network_unreachable`; any other push that Git starts and that does not succeed is `git_failed`. Blocking.
 pub fn push_branch(
     git: &Git,
     mirror: &Path,
@@ -893,7 +904,7 @@ pub fn push_branch(
     command
         .args(["push", "--porcelain", name, &refspec])
         .stdout(Stdio::piped());
-    let (status, stdout) = git.network_run(command, "push")?;
+    let (status, stdout, stderr) = git.network_run(command, "push")?;
     if status.success() {
         return Ok(());
     }
@@ -901,7 +912,7 @@ pub fn push_branch(
     if rejected(&stdout) {
         return Err(remote_ahead(branch, None));
     }
-    Err(failed("push", status))
+    Err(failed("push", status, &stderr))
 }
 
 /// Whether a porcelain ref line reports a push the remote refused because it is not a fast-forward of its branch.

@@ -11,7 +11,7 @@ use fold_daemon::services::projects::row_for_dir_on_host;
 use crate::doctor::run_briefly;
 use crate::platform::{Host, LAUNCH_AGENT_LABEL};
 use crate::serve::{self, Dirs};
-use crate::{init, output};
+use crate::{init, output, shared_project};
 use serde::Deserialize;
 
 /// How long the probe of the daemon and each query of the service manager may take, so a bare `fld` answers at once even when the daemon or the manager hangs.
@@ -80,6 +80,19 @@ pub(crate) enum Registered {
     Unlisted,
     /// The registry is missing, locked, of another schema version or unreadable, so the status names no project.
     Unknown,
+    /// A project of another user: what its socket says, or why fld does not reach it there.
+    Shared(Result<Shared, String>),
+}
+
+/// A project of another user that its owner's daemon serves through the project's socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shared {
+    pub(crate) name: String,
+    pub(crate) slug: String,
+    pub(crate) owner: String,
+    pub(crate) socket: PathBuf,
+    /// The human the caller acts as.
+    pub(crate) human: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,6 +220,24 @@ fn launchd_running(answer: &str) -> bool {
 /// The project at or above `cwd`, named as the host registry names it. The registry is only read: a missing one is not created, one of another schema version is not migrated, and a lock is waited for briefly.
 fn project(dirs: &Dirs, cwd: &Path) -> Option<Project> {
     let cwd = std::fs::canonicalize(cwd).ok()?;
+    if let Some((shared, view)) =
+        shared_project::served_at(&cwd, shared_project::caller_uid(), PROBE_TIMEOUT)
+    {
+        let registered = Registered::Shared(
+            view.map(|view| Shared {
+                name: view.name,
+                slug: view.slug,
+                owner: view.owner,
+                socket: shared.socket,
+                human: view.human,
+            })
+            .map_err(|error| error.to_string()),
+        );
+        return Some(Project {
+            root: shared.root,
+            registered,
+        });
+    }
     let root = init::project_root_at_or_above(&cwd)?;
     let registered = init::host_paths(dirs)
         .ok()
@@ -358,6 +389,26 @@ pub(crate) fn lines(status: &Status, fld: &str) -> Vec<String> {
             output::escape_control(&root.to_string_lossy())
         )),
         Some(Project {
+            root,
+            registered: Registered::Shared(Ok(shared)),
+        }) => lines.push(format!(
+            "project: {} ({}) in {}, shared by {}, whose daemon serves it through {}; you act as {}",
+            output::escape_control(&shared.name),
+            shared.slug,
+            output::escape_control(&root.to_string_lossy()),
+            shared.owner,
+            output::escape_control(&shared.socket.to_string_lossy()),
+            shared.human
+        )),
+        Some(Project {
+            root,
+            registered: Registered::Shared(Err(reason)),
+        }) => lines.push(format!(
+            "project: {}, which another user owns; {}",
+            output::escape_control(&root.to_string_lossy()),
+            output::escape_control(reason)
+        )),
+        Some(Project {
             registered: Registered::Unknown,
             ..
         }) => {}
@@ -419,6 +470,35 @@ mod tests {
                 "project: App (app) in /home/ana/app",
                 "Run fld --help for commands",
             ]
+        );
+    }
+
+    #[test]
+    fn a_project_of_another_user_names_its_owner_socket_and_human_or_the_refusal() {
+        let shared = Some(Project {
+            root: PathBuf::from("/srv/app"),
+            registered: Registered::Shared(Ok(Shared {
+                name: "App".to_owned(),
+                slug: "app".to_owned(),
+                owner: "omukk".to_owned(),
+                socket: PathBuf::from("/srv/app/.fold/fold.sock"),
+                human: "pptx704".to_owned(),
+            })),
+        });
+        assert_eq!(
+            lines(&status(Daemon::NotRunning, None, shared), "0.3.0")[3],
+            "project: App (app) in /srv/app, shared by omukk, whose daemon serves it through /srv/app/.fold/fold.sock; you act as pptx704"
+        );
+        let refused = Some(Project {
+            root: PathBuf::from("/srv/app"),
+            registered: Registered::Shared(Err(
+                "omukk does not share the project in /srv/app: its folder is not group-writable"
+                    .to_owned(),
+            )),
+        });
+        assert_eq!(
+            lines(&status(Daemon::NotRunning, None, refused), "0.3.0")[3],
+            "project: /srv/app, which another user owns; omukk does not share the project in /srv/app: its folder is not group-writable"
         );
     }
 

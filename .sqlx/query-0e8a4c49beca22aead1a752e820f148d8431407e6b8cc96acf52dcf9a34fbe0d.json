@@ -50,7 +50,7 @@
       {
         "name": "worker_question!: bool",
         "ordinal": 4,
-        "type_info": "Integer",
+        "type_info": "Null",
         "origin": "Expression"
       }
     ],
@@ -60,9 +60,9 @@
     "nullable": [
       false,
       false,
-      true,
       false,
-      false
+      false,
+      null
     ]
   },
   "hash": "0e8a4c49beca22aead1a752e820f148d8431407e6b8cc96acf52dcf9a34fbe0d"

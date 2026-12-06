@@ -205,8 +205,12 @@ async fn acceptance_19_asks_wait_for_the_human_until_answered_and_every_view_agr
         .await;
     assert_eq!(answered, json!({"answered": port}));
     agree(&h, &[(&size, &second)]).await;
-    h.call(MAIN, "mark_answered", json!({"message": size}))
-        .await;
+    h.call(
+        MAIN,
+        "mark_answered",
+        json!({"message": size, "user_words": "200 lines is fine"}),
+    )
+    .await;
     agree(&h, &[]).await;
     assert_eq!(
         refused_code(&h, MAIN, "mark_answered", json!({"message": size})).await,
@@ -311,4 +315,17 @@ async fn acceptance_19_asks_wait_for_the_human_until_answered_and_every_view_agr
     let after = waiting(&h).await;
     assert!(after.needs_you.is_empty(), "{after:?}");
     assert_eq!(after.count, 0);
+
+    // The worker took the human's reply as its tool's result, so its AskUserQuestion never reopens.
+    let (status, refused) = h
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/demo/asks/{question}/reopen"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"]["details"]["reason"], "reply_only");
+    assert_eq!(waiting(&h).await.count, 0);
 }

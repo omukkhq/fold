@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO message_ask_closures (message_id, round, reason, closed_by, relayed_by, user_words, created_at)\n         VALUES ((SELECT id FROM messages WHERE number = ?1),\n                 (SELECT COUNT(*) FROM message_ask_reopens o JOIN messages k ON k.id = o.message_id\n                  WHERE k.number = ?1), ?2, ?3, ?4, ?5, ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "ecf0301355e97f32cc61c6f3bf74550faf99ed60bdff24a4dfb22bd40b7ffb4c"
+}

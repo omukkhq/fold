@@ -5,8 +5,8 @@ use fold_core::{
     Actor, AgentName, CheckRunId, EventActor, FoldError, LabelName, TaskId, codes, policy,
 };
 use fold_store::reviews::checks::{self, CheckRunRow};
-use fold_store::tasks::claims::{self, ClaimTarget};
-use fold_store::{StoreError, WriteTx, agents, tasks};
+use fold_store::workspaces::{self, WorkspaceKind};
+use fold_store::{StoreError, WriteTx, tasks};
 use serde_json::json;
 
 use super::runner::CancelRequest;
@@ -26,27 +26,88 @@ pub enum CancelTarget {
     Task(TaskId),
     /// Every running proposal-stage run of the project; only a human names them all.
     All,
-    /// Every running proposal-stage run that the worker of the agent asked for or that checks a task the agent claims: the runs a stop or a park of that worker leaves without a reader.
+    /// Every running proposal-stage run that a worker of the agent asked for or that runs in a task workspace the agent owns: the runs a stop or a park of that worker leaves without a reader. A run of another agent's workspace or review checkout of the same task is not one of them.
     Worker(AgentName),
     /// Every running proposal-stage run of the project when the project is paused; the pause's own policy decides who pauses, and each run's cancel right is checked as for the other targets.
     Pause,
 }
 
+impl CancelTarget {
+    /// What a cancel of this target records as its cause next to its actor: the stop of the worker, or the pause of the project.
+    fn cause(&self) -> Option<CancelCause> {
+        match self {
+            Self::Worker(agent) => Some(CancelCause::WorkerStop(agent.clone())),
+            Self::Pause => Some(CancelCause::ProjectPause),
+            Self::Run(_) | Self::Task(_) | Self::All => None,
+        }
+    }
+}
+
+/// Why fold cancelled a run when the actor did not cancel the run itself: `checks.finished` stores it as `cause` (and `stopped_worker`) next to `by`, and the notice to the run's owner names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelCause {
+    /// The actor stopped or parked this worker, or sent its task back, and the run lost its reader.
+    WorkerStop(AgentName),
+    /// The actor paused the project.
+    ProjectPause,
+}
+
+impl CancelCause {
+    /// The `cause` value of `checks.finished`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::WorkerStop(_) => "worker_stop",
+            Self::ProjectPause => "project_pause",
+        }
+    }
+
+    /// The cause and the actor in words, such as `the stop of core-worker-42 by core-lead`.
+    pub(super) fn describe(&self, by: &EventActor) -> String {
+        match self {
+            Self::WorkerStop(agent) => format!("the stop of {agent} by {}", by.as_str()),
+            Self::ProjectPause => format!("the pause of the project by {}", by.as_str()),
+        }
+    }
+
+    /// The keys that `checks.finished` adds for the cause.
+    pub(super) fn event_data(&self) -> serde_json::Value {
+        match self {
+            Self::WorkerStop(agent) => {
+                json!({ "cause": self.as_str(), "stopped_worker": agent.as_str() })
+            }
+            Self::ProjectPause => json!({ "cause": self.as_str() }),
+        }
+    }
+
+    /// The cause that `checks.finished` data holds, if any.
+    pub(super) fn from_event_data(data: &serde_json::Value) -> Option<Self> {
+        match data.get("cause")?.as_str()? {
+            "worker_stop" => {
+                let agent = data.get("stopped_worker")?.as_str()?;
+                AgentName::parse(agent).ok().map(Self::WorkerStop)
+            }
+            "project_pause" => Some(Self::ProjectPause),
+            _ => None,
+        }
+    }
+}
+
 impl ReviewService {
-    /// Cancels the running proposal-stage runs that `target` names, and returns the runs this call ended as `cancelled`. Each run drops its commands, which kills the process group of the running command or ends its wait for a permit, starts no later command, and ends as failed with reason `cancelled`, the actor in `checks.finished` and a message to the worker that asked for it. The actor needs the right of `policy::can_cancel_check_run` for every run the target names, or nothing is cancelled. A run that ended first is `check_run_ended`, an integration run is refused with `invalid_request`, and a task or project without running runs gives an empty list.
+    /// Cancels the running proposal-stage runs that `target` names, and returns the runs this call ended as `cancelled`. Each run drops its commands, which kills the process group of the running command or ends its wait for a permit, starts no later command, and ends as failed with reason `cancelled`, the actor in `checks.finished` and a message to the worker that asked for it; a stop of a worker or a pause of the project adds its [`CancelCause`] to both. The actor needs the right of `policy::can_cancel_check_run` for every run the target names, or nothing is cancelled. A run that ended first is `check_run_ended`, an integration run is refused with `invalid_request`, and a task or project without running runs gives an empty list.
     pub async fn cancel_check_runs(
         &self,
         actor: &Actor,
         target: CancelTarget,
     ) -> Result<Vec<CheckRunId>, ReviewError> {
         let by = actor.event_actor();
+        let cause = target.cause();
         let runs = self
             .store
             .write(async |tx| cancellable_runs(tx, actor, &target).await)
             .await?;
         let mut cancelled = Vec::with_capacity(runs.len());
         for run in runs {
-            if self.cancel_one(&run, &by).await? {
+            if self.cancel_one(&run, &by, cause.as_ref()).await? {
                 tracing::info!(run = %run.id, "check run cancelled");
                 cancelled.push(run.id);
             } else if let CancelTarget::Run(id) = target {
@@ -57,17 +118,23 @@ impl ReviewService {
     }
 
     /// Whether `run` ended as `cancelled` after the cancel: its own task ends it when a cancel reaches it, and this call ends a running row that no task runs any more.
-    async fn cancel_one(&self, run: &CheckRunRow, by: &EventActor) -> Result<bool, ReviewError> {
+    async fn cancel_one(
+        &self,
+        run: &CheckRunRow,
+        by: &EventActor,
+        cause: Option<&CancelCause>,
+    ) -> Result<bool, ReviewError> {
         let (ended, answer) = tokio::sync::oneshot::channel();
         let request = CancelRequest {
             by: by.clone(),
+            cause: cause.cloned(),
             ended,
         };
         match self.checks.cancel(run.id, request) {
             Ok(()) => {
                 let _ = tokio::time::timeout(CANCEL_WAIT, answer).await;
             }
-            Err(_) => self.end_cancelled_run(run, by).await?,
+            Err(_) => self.end_cancelled_run(run, by, cause).await?,
         }
         let row = checks::get_run(self.store.read(), run.id).await?;
         Ok(row.is_some_and(|row| row.reason == Some(RunReason::Cancelled)))
@@ -137,29 +204,31 @@ async fn cancellable_runs(
     Ok(runs)
 }
 
-/// The running proposal-stage runs that a worker of `agent` asked for or whose task `agent` holds the implementation claim of, oldest first.
+/// The running proposal-stage runs that a worker of `agent` asked for, or that run in a task workspace a worker of `agent` owns now, such as a run of an adopted workspace that an earlier worker asked for, oldest first.
 async fn worker_runs(tx: &mut WriteTx, agent: &AgentName) -> Result<Vec<CheckRunRow>, StoreError> {
-    let Some(row) = agents::find_agent(tx.conn(), agent).await? else {
-        return Ok(Vec::new());
-    };
-    let claimed: Vec<TaskId> = claims::unreleased_of_agent(tx.conn(), row.id)
-        .await?
-        .into_iter()
-        .filter_map(|claim| match claim.target {
-            ClaimTarget::Task(task) => Some(task),
-            ClaimTarget::Review { .. } => None,
-        })
-        .collect();
-    Ok(running_proposal_runs(tx, None)
-        .await?
-        .into_iter()
-        .filter(|run| {
-            run.worker
-                .as_ref()
-                .is_some_and(|worker| worker.belongs_to(agent))
-                || run.task.is_some_and(|task| claimed.contains(&task))
-        })
-        .collect())
+    let mut runs = Vec::new();
+    for run in running_proposal_runs(tx, None).await? {
+        let asked = run
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.belongs_to(agent));
+        let owned = match run.workspace {
+            Some(workspace) if !asked => workspaces::get_workspace(tx.conn(), workspace)
+                .await?
+                .is_some_and(|row| {
+                    row.kind == WorkspaceKind::Task
+                        && row
+                            .worker
+                            .as_ref()
+                            .is_some_and(|worker| worker.belongs_to(agent))
+                }),
+            _ => false,
+        };
+        if asked || owned {
+            runs.push(run);
+        }
+    }
+    Ok(runs)
 }
 
 /// The running proposal-stage runs of `task`, or of the project for `None`, oldest first.

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fold_core::{
-    Clock, EventError, FoldError, ProjectConfig, ProjectPaths, ProposalId, RevisionId, WorkspaceId,
-    codes,
+    ChangesetId, Clock, EventError, FoldError, ProjectConfig, ProjectPaths, ProposalId, RevisionId,
+    WorkspaceId, codes,
 };
 use fold_store::{Store, StoreError, reviews};
 use fold_vcs::objects::ObjectStore;
@@ -43,6 +43,7 @@ mod shared;
 mod stalls;
 mod sync;
 mod sync_task;
+mod waiting;
 
 pub use adoption::AdoptReason;
 pub(crate) use adoption::{adopt_if_orphaned, hand_over_proposal};
@@ -53,6 +54,7 @@ pub use changes::{ChangesView, CheckoutChanges, WorkspaceChanges, WorkspaceEntry
 pub(crate) use changesets::ProposalSnapshot;
 pub use changesets::RecordedChanges;
 pub use checkpoints::{CheckpointView, Restored};
+pub use checks::UnreadablePath;
 pub use cleanup::{ClosedDirectory, DirectoryRemoval, follow_closed_workspaces};
 pub(crate) use compare::CARRY_CACHE_ENTRIES;
 pub use compare::{
@@ -66,19 +68,20 @@ pub use fold_core::removal::{ClosedDecision, KeepReason, RemovalReason};
 pub use human_change::TouchedTask;
 pub use lifecycle::{
     Abandoned, ArchiveReason, CreatedWorkspace, WorkspaceDetails, WorkspaceRef, WorkspaceView,
-    archive_in_tx,
+    abandon_live_in_tx, archive_in_tx,
 };
 pub use reconcile::{Reconciled, Reconciliation};
 pub(crate) use repository::file_path;
 pub use repository::{
-    DEFAULT_REVISION_PAGE, RECENT_REVISIONS, RepositoryGit, RepositoryRemote, RepositoryState,
-    RevisionDetail, RevisionOrigin, RevisionPage, RevisionSummary,
+    DEFAULT_REVISION_PAGE, ListedRevision, RECENT_REVISIONS, RepositoryGit, RepositoryRemote,
+    RepositoryState, RevisionDetail, RevisionOrigin, RevisionPage, RevisionPath, RevisionSummary,
 };
 pub(crate) use review_fix::ReviewFixTree;
 pub use shared::{LISTED_UNSEEN, SharedFileKind, SharedFileState, SharedState};
 pub use stalls::{check_stalls, follow_stall_turns};
 pub use sync::Synced;
 pub use sync_task::{SyncTaskCreated, SyncWorkspace, short_commit};
+pub use waiting::{DirectIntegration, WaitingWorkspace};
 
 #[derive(Debug, Error)]
 pub enum WorkspaceError {
@@ -284,6 +287,11 @@ impl WorkspaceService {
     /// A watch on the edits of the tracked files of `workspace`; `None` for a service without live state.
     pub(crate) fn watch_edits(&self, workspace: WorkspaceId) -> Option<crate::live::EditWatch> {
         self.live.as_ref().map(|live| live.watch_edits(workspace))
+    }
+
+    /// The queued mark of one submit of the direct change `changeset`; `None` for a service without live state, whose submits show no queued state.
+    pub(crate) fn queue_direct(&self, changeset: ChangesetId) -> Option<crate::live::QueuedDirect> {
+        self.live.as_ref().map(|live| live.queue_direct(changeset))
     }
 
     /// After the commit that started or ended a check run: decides the running checks and the stalled flags of the live workspaces at once instead of on the stall job's next tick. A failed decision leaves them to that tick.

@@ -64,11 +64,13 @@ mod folder_status;
 mod gc;
 mod git_status;
 pub mod notify;
+mod project_reset;
 mod pull;
 mod record;
 mod remote;
 mod reset;
 mod shared_watch;
+pub mod sharing;
 mod stash;
 mod untrack;
 mod web_auth;
@@ -79,7 +81,7 @@ pub use agent_changes::{
 pub(crate) use agent_changes::{file_clock_now, note_agent_changes};
 pub use branch::{BranchRenamed, RENAME_COMMAND, rename_branch};
 pub(crate) use commits::error_code;
-pub use commits::{Committed, commit_main, commit_message};
+pub use commits::{Committed, authored_message, commit_main, commit_message};
 pub use enable_git::{GitEnabled, GitIdentity, enable_git};
 pub use folder::{FolderFollowed, FolderSync, sync_folder};
 pub(crate) use folder::{append_alone, note_attention};
@@ -88,10 +90,13 @@ pub use folder_status::{
 };
 pub use gc::{GcReport, gc};
 pub use git_status::{GitStatus, PushFailed, Pushed, RemoteStatus, git_status, public_location};
+pub use project_reset::{ProjectReset, recover_reset, reset_project, resetting};
 pub use pull::{PullOutcome, PulledConflict, pull};
 pub use record::{RecordOutcome, TouchedTask, folder_sides, record};
 pub(crate) use remote::push_with;
-pub use remote::{PushOutcome, RemoteContext, push};
+pub use remote::{
+    PushOutcome, RemoteCheck, RemoteContext, RemoteTarget, check_remote_access, push,
+};
 pub use reset::{DroppedChange, ResetOutcome, ResetScope, reset};
 pub(crate) use shared_watch::SharedWatch;
 pub use stash::{
@@ -574,7 +579,8 @@ impl Init<'_> {
             };
             write_config(paths, branch).await?;
             let config = load_config(paths).await?;
-            self.create_first_revisions(&project_store, paths, start, &config, created, now)
+            self.founder()
+                .create_first_revisions(&project_store, paths, start, &config, created, now)
                 .await
         }
         .await;
@@ -594,7 +600,9 @@ impl Init<'_> {
         if replaced {
             self.notify.forget_project(&row.slug).await;
         }
-        self.commit_registered(paths, first.newest()).await;
+        self.founder()
+            .commit_registered(paths, first.newest())
+            .await;
         Ok(InitializedProject {
             slug: row.slug,
             name: row.name,
@@ -610,28 +618,6 @@ impl Init<'_> {
             replaced,
             restored: false,
         })
-    }
-
-    /// Writes the Git commits of main once the project is registered, as the folder holds `at`. Nothing after this can fail the init, so a failed init never has to move the checked-out branch and the index of a person's repository back. A failure only delays the commits: the daemon writes the missing ones when it opens the project.
-    async fn commit_registered(&self, paths: &ProjectPaths, at: RevisionId) {
-        let store = match Store::open_project(paths).await {
-            Ok(store) => store,
-            Err(error) => {
-                tracing::warn!(
-                    code = error.code().unwrap_or(codes::INTERNAL_ERROR),
-                    "the Git commits of main were not written; the daemon writes them when it opens the project"
-                );
-                return;
-            }
-        };
-        if let Err(error) = commit_main(&store, paths, self.git, Some(at), self.clock).await {
-            tracing::warn!(
-                code = error.code().unwrap_or(codes::INTERNAL_ERROR),
-                "the Git commits of main were not written; the daemon writes them when it opens the project"
-            );
-        }
-        // The project is registered, so a failed close only delays the WAL checkpoint.
-        let _ = store.close().await;
     }
 
     /// Finishes an init that stopped after it made `.fold/` and before it registered the project, or with `restores`, the slug of the folder's registration that a person removed, brings that project back into fold under its slug and name. A migrated database whose `main` names a revision with every object below it in the store is a project the stopped run completed, except perhaps for the repository of a project whose Git sync is on, which is then created, and the registry row, which is then inserted; the daemon writes the missing commits when it opens the project. Anything less is refused with `project_incomplete`, and so is a `.fold/` that a running init holds. Nothing is removed in either case, and no database is created in a `.fold/` that has none.
@@ -715,6 +701,46 @@ impl Init<'_> {
             replaced: false,
             restored: restores.is_some(),
         })
+    }
+
+    /// The steps of the first revisions, which take only the human, `git` and the clock, so the project reset makes a new project's start with them too.
+    fn founder(&self) -> Founder<'_> {
+        Founder {
+            human: self.human,
+            git: self.git,
+            clock: self.clock,
+        }
+    }
+}
+
+/// The inputs of the steps that make a new project's first revisions and its Git commits.
+struct Founder<'a> {
+    human: &'a HumanName,
+    git: &'a Git,
+    clock: &'a dyn Clock,
+}
+
+impl Founder<'_> {
+    /// Writes the Git commits of main once the project is registered, as the folder holds `at`. Nothing after this can fail the init, so a failed init never has to move the checked-out branch and the index of a person's repository back. A failure only delays the commits: the daemon writes the missing ones when it opens the project.
+    async fn commit_registered(&self, paths: &ProjectPaths, at: RevisionId) {
+        let store = match Store::open_project(paths).await {
+            Ok(store) => store,
+            Err(error) => {
+                tracing::warn!(
+                    code = error.code().unwrap_or(codes::INTERNAL_ERROR),
+                    "the Git commits of main were not written; the daemon writes them when it opens the project"
+                );
+                return;
+            }
+        };
+        if let Err(error) = commit_main(&store, paths, self.git, Some(at), self.clock).await {
+            tracing::warn!(
+                code = error.code().unwrap_or(codes::INTERNAL_ERROR),
+                "the Git commits of main were not written; the daemon writes them when it opens the project"
+            );
+        }
+        // The project is registered, so a failed close only delays the WAL checkpoint.
+        let _ = store.close().await;
     }
 
     /// A new project's revisions, as [`Start`] describes them. Every file init writes into the folder and every object is in place before the one transaction that inserts the revisions, moves `main` by compare-and-swap from each to the next and appends their events, so a database that holds `main` holds the whole start; the sync map line of a Git genesis comes before that transaction too. A new repository comes after it, so an init that stops before its database is complete leaves no repository; one that stops after has it created when the init runs again. Both kinds of repository get `info/exclude` as the link to `.fold/exclude`, with `/.fold/` in it.
@@ -951,7 +977,7 @@ impl Init<'_> {
     }
 }
 
-/// What [`Init::create_first_revisions`] made.
+/// What [`Founder::create_first_revisions`] made.
 struct FirstRevisions {
     revision: RevisionId,
     imported: ImportResult,
@@ -1241,6 +1267,9 @@ async fn register(
     now: Timestamp,
 ) -> Result<(ProjectRow, bool), ProjectError> {
     let base = slugify(&name);
+    let paths = ProjectPaths::new(root_text);
+    let own = rustix::process::getuid().as_raw();
+    crate::support::blocking(move || sharing::check_database_owner(&paths, own)).await?;
     registry
         .write(async |tx| -> Result<(ProjectRow, bool), ProjectError> {
             let replaced = match replaces {
@@ -2219,6 +2248,9 @@ fn last_use(used: Timestamp, overview: Option<&ProjectOverview>) -> Timestamp {
 
 /// The open handle of `slug` for a request. A handle whose database was replaced or is missing, or whose folder is missing, is closed and the project is unavailable, with what to do for its folder; a project whose folder is there without `.fold/`, open or not, is removed from fold and is `project_not_found`, like a slug the registry does not hold, and so is a project a person removed, with the way to bring it back.
 pub async fn handle(state: &DaemonState, slug: &str) -> Result<Arc<ProjectHandle>, ProjectError> {
+    if state.projects.is_resetting(slug) {
+        return Err(resetting(slug).into());
+    }
     let root = match state.projects.slot(slug) {
         Some(Slot::Open(handle)) if !handle.database_replaced().await => return Ok(handle),
         Some(Slot::Open(handle)) => {
@@ -2236,7 +2268,12 @@ pub async fn handle(state: &DaemonState, slug: &str) -> Result<Arc<ProjectHandle
         None => None,
     };
     match (state.projects.slot(slug), root) {
-        (Some(_), Some(root)) => Err(unopened(slug, &root).await.into()),
+        (Some(_), Some(root)) => {
+            let paths = ProjectPaths::new(&root);
+            let owner = state.projects.sharing().owner_uid();
+            crate::support::blocking(move || sharing::check_database_owner(&paths, owner)).await?;
+            Err(unopened(slug, &root).await.into())
+        }
         (Some(_), None) => Err(FoldError::new(
             codes::PROJECT_UNAVAILABLE,
             format!("project {slug} is unavailable"),

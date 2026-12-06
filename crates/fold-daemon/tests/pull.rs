@@ -7,8 +7,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use fold_core::git_failure::GitCause;
 use fold_core::revision::Revision;
 use fold_core::tree::{EntryKind, FlatEntry, FlatTree};
 use fold_core::{
@@ -24,7 +26,7 @@ use fold_daemon::services::projects::{PullOutcome, PushOutcome, git_status, pull
 use fold_daemon::services::reviews::{IntegrationOutcome, ReviewService};
 use fold_daemon::services::tasks::CreateTask;
 use fold_daemon::services::workspaces::{WorkspaceError, WorkspaceRef, WorkspaceService};
-use fold_daemon::{Daemon, DaemonConfig};
+use fold_daemon::{Daemon, DaemonConfig, RunningDaemon};
 use fold_store::projects::ProjectRow;
 use fold_store::workspaces::{self, advance_main, insert_revision};
 use fold_vcs::git::Git;
@@ -56,6 +58,21 @@ impl Host {
 
     fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
+    }
+
+    /// A daemon that serves this host's projects.
+    async fn daemon(&self) -> RunningDaemon {
+        let config = DaemonConfig {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            socket: self.path("run").join("fold.sock"),
+            data_dir: self.paths.registry_db().parent().unwrap().to_owned(),
+            runtime_dir: self.path("run"),
+            web_dir: None,
+            session_lifetime: fold_daemon::services::projects::DEFAULT_SESSION_LIFETIME,
+        };
+        Daemon::start(config, Arc::new(self.clock.clone()))
+            .await
+            .unwrap()
     }
 
     /// An empty bare repository standing in for the remote.
@@ -291,6 +308,24 @@ impl Project {
 
 fn ana() -> Actor {
     Actor::human(HumanName::parse("ana").unwrap())
+}
+
+/// A `POST` without a body, for the human `human` when one is named.
+async fn post(router: Router, path: &str, human: Option<&str>) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .header(CLIENT_HEADER, "test")
+        .method(Method::POST)
+        .uri(path);
+    if let Some(human) = human {
+        request = request.header("x-fold-human", human);
+    }
+    let response = router
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
 }
 
 fn integrated(outcome: IntegrationOutcome) -> RevisionId {
@@ -813,6 +848,53 @@ async fn push_on_integrate_pushes_after_an_integration_and_records_a_failure() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_failure_with_its_own_cause_keeps_its_code_and_hint() {
+    let host = Host::new();
+    let project = host.project().await;
+    // A folder that holds no repository. A push creates a repository only at a missing path, so Git reports that this one is none.
+    let remote = host.path("not-a-repository");
+    fs::create_dir(&remote).unwrap();
+    project.set_remote(&remote, true);
+    let mut bus = project.handle.bus.subscribe();
+
+    project.integrate_task(&[("a.txt", "one\n")]).await;
+
+    let failed = next_event(&mut bus, types::REMOTE_PUSH_FAILED).await;
+    assert_eq!(
+        failed.data,
+        json!({"remote": "origin", "branch": "main", "code": codes::GIT_REPOSITORY_NOT_FOUND})
+    );
+    let status = git_status(&project.handle).await.unwrap();
+    assert_eq!(
+        status.remotes[0]
+            .failed
+            .as_ref()
+            .map(|failed| failed.code.as_str()),
+        Some(codes::GIT_REPOSITORY_NOT_FOUND)
+    );
+
+    let daemon = host.daemon().await;
+    for command in ["push", "pull"] {
+        let path = format!("/api/v1/projects/{}/{command}", project.slug);
+        let (status, body) = post(socket_router(daemon.state().clone()), &path, Some("ana")).await;
+        assert_eq!(
+            (status, &body["error"]["code"]),
+            (
+                StatusCode::BAD_GATEWAY,
+                &Value::from(codes::GIT_REPOSITORY_NOT_FOUND)
+            ),
+            "{command}: {body}"
+        );
+        assert_eq!(
+            body["error"]["details"]["hint"],
+            GitCause::RepositoryNotFound.hint(None),
+            "{command}"
+        );
+    }
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn push_on_integrate_still_pushes_while_the_agents_are_paused() {
     let host = Host::new();
     let project = host.project().await;
@@ -835,35 +917,10 @@ async fn the_socket_route_pulls_for_the_named_human() {
     let host = Host::new();
     let project = host.project().await;
     let remote = host.remote();
-    let daemon_config = DaemonConfig {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        socket: host.path("run").join("fold.sock"),
-        data_dir: host.paths.registry_db().parent().unwrap().to_owned(),
-        runtime_dir: host.path("run"),
-        web_dir: None,
-        session_lifetime: fold_daemon::services::projects::DEFAULT_SESSION_LIFETIME,
-    };
-    let daemon = Daemon::start(daemon_config, Arc::new(host.clock.clone()))
-        .await
-        .unwrap();
+    let daemon = host.daemon().await;
     let state = daemon.state().clone();
     let path = format!("/api/v1/projects/{}/pull", project.slug);
-    let call = |router: axum::Router, human: Option<&str>| {
-        let mut request = Request::builder()
-            .header(CLIENT_HEADER, "test")
-            .method(Method::POST)
-            .uri(&path);
-        if let Some(human) = human {
-            request = request.header("x-fold-human", human);
-        }
-        let request = request.body(Body::empty()).unwrap();
-        async move {
-            let response = router.oneshot(request).await.unwrap();
-            let status = response.status();
-            let bytes = response.into_body().collect().await.unwrap().to_bytes();
-            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
-        }
-    };
+    let call = |router, human| post(router, &path, human);
     let (status, body) = call(
         crate::common::signed_in_router(&state, "ana").await,
         Some("ana"),

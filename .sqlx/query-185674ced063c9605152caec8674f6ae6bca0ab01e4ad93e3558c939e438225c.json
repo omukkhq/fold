@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worker_permission_answers (question_id, behavior, answered_by, message, created_at)\n         VALUES (?1, ?2, ?3, ?4, ?5)\n         ON CONFLICT (question_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "185674ced063c9605152caec8674f6ae6bca0ab01e4ad93e3558c939e438225c"
+}

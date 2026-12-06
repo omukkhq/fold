@@ -18,7 +18,9 @@ use fold_store::tasks::requests::{self, RequestFilter};
 use fold_store::{Store, StoreError, messages};
 
 use crate::live::{LiveActivity, LiveState};
-use crate::services::reviews::awaiting_human_review;
+use crate::services::reviews::{
+    awaiting_human_review, awaiting_main_approval, next_main_approval_due,
+};
 use crate::services::tasks::PersonAction;
 use fold_store::tasks::claims::{self, ClaimForPerson, ClaimTarget};
 
@@ -29,7 +31,7 @@ pub enum NeedsYouKind {
     Question,
     /// A worker's tool call that auto mode would not decide.
     Permission,
-    /// A proposal of a marked task that waits for a human approval.
+    /// A proposal of a marked task that waits for a human approval, or an open proposal of a task of Main without the mark that no counted approval stands on: `reason` then says that the main agent approves it, or any human.
     HumanReview,
     /// A card draft that waits for its human requester.
     RequestDraft,
@@ -47,6 +49,8 @@ pub enum NeedsYouKind {
     UnstashConflicted,
     /// The checks file on main is not valid, so fold holds the integrations of proposals until a revision of main fixes it; `title` states the file, the line and the problem, and `paths` names the file.
     ChecksFileInvalidOnMain,
+    /// The newest setup preflight of main failed and no human let task workers start anyway, so fold refuses task worker starts: `title` names the revision and the exit code, `log` holds the end of the setup's log, `paths` names the checks file, `reason` what the human does and `actions` the run again and the override. A preflight that passes, a checks file without `[setup]` on main or the override ends the item.
+    SetupPreflightFailed,
     /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker.
     WorkerUnreachable,
     /// A worker's turns failed [`fold_core::turn_errors::MODEL_UNREACHABLE_TURNS`] times in a row before any token reached the model, so it does no work until a human fixes what Claude Code needs, such as its sign-in: `title` holds Claude Code's error and `reason` what to check. The same kind without an `agent` is the project's one item for the turns that could not reach the model at all: `agents` names the workers whose turn waits, `title` holds Claude Code's newest error and `reason` says that fold runs each turn again once the model answers, which ends the item. The item ends when a turn of the worker reaches the model, with or without an error, or when the worker is stopped. A worker whose process failed cannot be stopped, so it keeps the item until `resume_worker` runs it again and a turn reaches the model; a start that runs a stopped worker again shows the item again until then.
@@ -76,6 +80,10 @@ pub enum NeedsYouAction {
     Pause,
     /// Make another of the host's accounts the project's, which runs the waiting turns again on it.
     SwitchAccount(fold_core::accounts::AccountName),
+    /// Run the setup preflight of main again.
+    RunSetupAgain,
+    /// Let task workers start despite the failed setup preflight.
+    LetStartsContinue,
 }
 
 /// The screen on which a human answers an item.
@@ -106,6 +114,7 @@ impl NeedsYouKind {
             NeedsYouKind::FolderHeld => "folder_held",
             NeedsYouKind::UnstashConflicted => "unstash_conflicted",
             NeedsYouKind::ChecksFileInvalidOnMain => "checks_file_invalid_on_main",
+            NeedsYouKind::SetupPreflightFailed => "setup_preflight_failed",
             NeedsYouKind::WorkerUnreachable => "worker_unreachable",
             NeedsYouKind::WorkerModelUnreachable => "worker_model_unreachable",
             NeedsYouKind::ClaudeNotFound => "claude_not_found",
@@ -134,6 +143,7 @@ impl NeedsYouKind {
             | NeedsYouKind::FolderHeld
             | NeedsYouKind::UnstashConflicted
             | NeedsYouKind::ChecksFileInvalidOnMain
+            | NeedsYouKind::SetupPreflightFailed
             | NeedsYouKind::AgentChange
             | NeedsYouKind::SharedChanged => Screen::Repository,
             NeedsYouKind::WorkerUnreachable
@@ -168,6 +178,7 @@ impl NeedsYouKind {
             | NeedsYouKind::FolderHeld
             | NeedsYouKind::UnstashConflicted
             | NeedsYouKind::ChecksFileInvalidOnMain
+            | NeedsYouKind::SetupPreflightFailed
             | NeedsYouKind::WorkerUnreachable
             | NeedsYouKind::WorkerModelUnreachable
             | NeedsYouKind::ClaudeNotFound
@@ -227,6 +238,28 @@ fn row_key(item: &NeedsYouItem) -> Vec<Option<String>> {
     ]
 }
 
+/// The most characters of a permission question's call that its Needs you line and its lead's message show.
+const PERMISSION_COMMAND_LEN: usize = 200;
+
+/// What a permission question asks to run, on one line: the `command` of a Bash call, else the call's compact input. Each line break shows as `↵`, and a long text is shortened.
+pub(crate) fn permission_command(tool: &str, input: &serde_json::Value) -> String {
+    let text = match input.get("command").and_then(serde_json::Value::as_str) {
+        Some(command) if tool == "Bash" => command.to_owned(),
+        _ => input.to_string(),
+    };
+    let line = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ↵ ");
+    fold_core::text::shorten(&line, PERMISSION_COMMAND_LEN)
+}
+
+/// The reason of a `HumanReview` item of a task of Main without the human review mark.
+pub const MAIN_APPROVAL_REASON: &str =
+    "no human review mark: the main agent approves it, or any human approves it";
+
 /// What a human does about a `SharedChanged` item.
 pub const SHARED_CHANGED_NEXT: &str =
     "check the shared files in the project folder, then run `fld share --dismiss`";
@@ -257,15 +290,15 @@ pub struct NeedsYouItem {
     pub questions: usize,
     /// The first line of a `Question`'s body, for the main agent's list; `None` for every other kind.
     pub first_line: Option<String>,
-    /// The proposal title of a `HumanReview`; the request title of a `RequestDraft`, which the claim gave it before any draft; the task title of a `HumanTask` or a `Hold`; Claude Code's error of a `WorkerModelUnreachable`; what fold saw of a `WorkerStalled` at the read, in the words of the board's chip.
+    /// The call of a `Permission` (the Bash command, else the tool's input), on one line and shortened; the proposal title of a `HumanReview`; the request title of a `RequestDraft`, which the claim gave it before any draft; the task title of a `HumanTask` or a `Hold`; Claude Code's error of a `WorkerModelUnreachable`; what fold saw of a `WorkerStalled` at the read, in the words of the board's chip.
     pub title: Option<String>,
-    /// The reason of a `Hold`; the command that brings the branch back for `HeadMoved`, records the folder's changes for `FolderHeld`, ends the conflict for `UnstashConflicted`, or lets a `WorkerUnreachable` worker reach fold again; what to check for a `WorkerModelUnreachable`.
+    /// The reason of a `Hold`; the command that brings the branch back for `HeadMoved`, records the folder's changes for `FolderHeld`, ends the conflict for `UnstashConflicted`, or lets a `WorkerUnreachable` worker reach fold again; what to check for a `WorkerModelUnreachable`; who approves a `HumanReview` of a task of Main without the mark.
     pub reason: Option<String>,
     /// The human's Git commit of a `HumanChange`.
     pub commit: Option<String>,
     /// The paths of a `HumanChange` that conflict with main, those of a `FolderHeld` that keep the folder where it is, or those of an `UnstashConflicted` that hold the conflict, in path order.
     pub paths: Vec<String>,
-    /// What a project folder item is about, the same for as long as it is the same item and across a daemon restart: the tree of a `HumanChange` or of an `UnstashConflicted` stash entry, the time main's checks file started to hold integrations for a `ChecksFileInvalidOnMain`, or a digest of the hint of a `HeadMoved`, which names the commit fold left or the branch to go back to. `None` for every other kind: the project folder waits as one `FolderHeld` item whatever paths hold it.
+    /// What a project folder item is about, the same for as long as it is the same item and across a daemon restart: the tree of a `HumanChange` or of an `UnstashConflicted` stash entry, the time main's checks file started to hold integrations for a `ChecksFileInvalidOnMain`, the end of the failed preflight of a `SetupPreflightFailed`, or a digest of the hint of a `HeadMoved`, which names the commit fold left or the branch to go back to. `None` for every other kind: the project folder waits as one `FolderHeld` item whatever paths hold it.
     pub about: Option<String>,
     /// The notice target of a `NotifyTargetOff`.
     pub target: Option<fold_core::NotifyTargetId>,
@@ -285,6 +318,8 @@ pub struct NeedsYouItem {
     pub action: Option<PersonAction>,
     /// The project's account of a `UsageLimit` when fold lists the item, and the account whose login the API refused in the newest turn of a `LoginRefused`; `default` for Claude Code's own login.
     pub account: Option<fold_core::accounts::AccountName>,
+    /// The end of the setup's log of a `SetupPreflightFailed`.
+    pub log: Option<String>,
 }
 
 impl NeedsYouItem {
@@ -335,7 +370,29 @@ impl NeedsYouItem {
             actions: Vec::new(),
             action: None,
             account: None,
+            log: None,
         }
+    }
+
+    /// The `SetupPreflightFailed` item of the failed preflight `row`.
+    pub fn setup_preflight_failed(row: fold_store::reviews::preflight::PreflightRow) -> Self {
+        let mut item = Self::new(NeedsYouKind::SetupPreflightFailed, row.finished_at);
+        item.about = Some(row.finished_at.as_millis().to_string());
+        let exit = row
+            .exit_code
+            .map_or_else(String::new, |code| format!(" (exit {code})"));
+        item.title = Some(format!(
+            "The [setup] of {CHECKS_FILE} failed on main {}{exit}",
+            row.revision
+        ));
+        item.reason = Some(crate::services::reviews::checks::SETUP_PREFLIGHT_NEXT.to_owned());
+        item.paths = vec![CHECKS_FILE.to_owned()];
+        item.actions = vec![
+            NeedsYouAction::RunSetupAgain,
+            NeedsYouAction::LetStartsContinue,
+        ];
+        item.log = Some(row.log);
+        item
     }
 
     /// The `WorkerStalled` item of the worker `agent` on `task`, whose stall `activity` shows, titled with what fold saw at `now` and with the command that starts it again in a new session.
@@ -480,8 +537,16 @@ pub fn with_folder_attention(
     items
 }
 
-/// Every item that waits for a human, oldest first. The daemon decides each item, so no client derives one.
-pub async fn needs_you(store: &Store) -> Result<Vec<NeedsYouItem>, StoreError> {
+/// The earliest time after `after` at which an item appears only because time passed, as the stored state stands now: today the end of the grace of a proposal of Main ([`next_main_approval_due`]). Each time-gated kind adds its own time here, so the notifier and the live `needs_you.changed` signal follow it with no path of their own. `None` when no such item comes.
+pub async fn next_timed_item(
+    store: &Store,
+    after: Timestamp,
+) -> Result<Option<Timestamp>, StoreError> {
+    next_main_approval_due(store, after).await
+}
+
+/// Every item that waits for a human at `now`, oldest first. The daemon decides each item, so no client derives one.
+pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem>, StoreError> {
     let mut items = Vec::new();
     let mut conn = store.read().acquire().await?;
     for row in messages::awaiting_human(&mut conn).await? {
@@ -560,6 +625,7 @@ pub async fn needs_you(store: &Store) -> Result<Vec<NeedsYouItem>, StoreError> {
         }
         let mut item = NeedsYouItem::new(NeedsYouKind::Permission, question.created_at);
         item.question = question.number;
+        item.title = Some(permission_command(&question.tool, &question.input));
         item.agent = Some(question.agent);
         item.tool = Some(question.tool);
         items.push(item);
@@ -633,6 +699,11 @@ pub async fn needs_you(store: &Store) -> Result<Vec<NeedsYouItem>, StoreError> {
         item.paths = vec![CHECKS_FILE.to_owned()];
         items.push(item);
     }
+    if let Some(row) = reviews::preflight::latest_preflight(&mut *conn).await?
+        && row.refuses_starts()
+    {
+        items.push(NeedsYouItem::setup_preflight_failed(row));
+    }
     let human_tasks = tasks::ready_human_tasks(&mut *conn).await?;
     let held = tasks::held_tasks(&mut *conn).await?;
     drop(conn);
@@ -658,12 +729,22 @@ pub async fn needs_you(store: &Store) -> Result<Vec<NeedsYouItem>, StoreError> {
         items.push(item);
     }
     let waiting_reviews = awaiting_human_review(store).await?;
+    let waiting_main = awaiting_main_approval(store, now).await?;
     let mut conn = store.read().acquire().await?;
-    for waiting in waiting_reviews {
+    let reviews = waiting_reviews
+        .into_iter()
+        .map(|waiting| (waiting, None))
+        .chain(
+            waiting_main
+                .into_iter()
+                .map(|waiting| (waiting, Some(MAIN_APPROVAL_REASON))),
+        );
+    for (waiting, reason) in reviews {
         let mut item = NeedsYouItem::new(NeedsYouKind::HumanReview, waiting.since);
         item.task = Some(waiting.task);
         item.proposal = Some(waiting.proposal);
         item.human = waiting.reviewer;
+        item.reason = reason.map(str::to_owned);
         item.title = reviews::get_proposal(&mut *conn, waiting.proposal)
             .await?
             .map(|proposal| proposal.title);
@@ -772,6 +853,30 @@ mod tests {
 
     fn kinds(items: &[NeedsYouItem]) -> Vec<NeedsYouKind> {
         items.iter().map(|item| item.kind).collect()
+    }
+
+    #[test]
+    fn a_permission_call_shows_on_one_shortened_line() {
+        use serde_json::json;
+        assert_eq!(
+            permission_command(
+                "Bash",
+                &json!({"command": "cargo test\n  && echo ✓ fertig\n"})
+            ),
+            "cargo test ↵ && echo ✓ fertig"
+        );
+        assert_eq!(
+            permission_command("Read", &json!({"command": "x"})),
+            r#"{"command":"x"}"#,
+            "only a Bash call shows its command alone"
+        );
+        assert_eq!(
+            permission_command("Bash", &json!({"description": "no command"})),
+            r#"{"description":"no command"}"#
+        );
+        let long = permission_command("Bash", &json!({"command": "é".repeat(500)}));
+        assert_eq!(long.chars().count(), PERMISSION_COMMAND_LEN);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

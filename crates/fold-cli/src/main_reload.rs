@@ -4,7 +4,7 @@ use fold_core::roles::{Role, needs_update_note, reload_note};
 use fold_core::tool_schemas::changed_tools;
 use serde_json::Value;
 
-/// The Claude Code event of the hook that repeats the reload note at each turn of the main agent's session.
+/// The Claude Code event of the main agent's prompt hook, which refuses a prompt in a window that lost the main role and repeats the reload note at each turn.
 pub const PROMPT_HOOK_EVENT: &str = "UserPromptSubmit";
 /// The command of [`PROMPT_HOOK_EVENT`].
 pub const PROMPT_HOOK_COMMAND: &str = "fld hook user-prompt-submit";

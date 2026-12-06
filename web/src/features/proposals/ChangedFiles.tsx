@@ -90,6 +90,7 @@ export function ChangedFiles({
           groups={groups}
           selectedPath={viewer.selectedPath ?? null}
           viewed={state.viewed}
+          changedSince={state.changedSince}
           viewedText={viewedText(state.viewed, paths)}
           closed={state.closed}
           filter={state.filter}

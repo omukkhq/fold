@@ -8,7 +8,7 @@ use fold_core::policy::SessionPeer;
 use fold_core::reviews::Verdict;
 use fold_core::reviews::checks::{RunState, Stage};
 use fold_core::roles::Role;
-use fold_core::{TaskDescription, TaskStatus, TaskTitle};
+use fold_core::{FoldError, TaskDescription, TaskStatus, TaskTitle, codes};
 use fold_daemon::services::agents::peers;
 use fold_daemon::services::reviews::{IntegrationOutcome, Turn};
 use fold_daemon::services::tasks::{CreateTask, TaskPatch};
@@ -770,7 +770,7 @@ async fn checks_file_on_main(fx: &Fixture, actor: &fold_core::Actor, text: &str)
 }
 
 async fn held_items(fx: &Fixture) -> Vec<fold_daemon::services::agents::NeedsYouItem> {
-    fold_daemon::services::agents::needs_you(fx.project.store())
+    fold_daemon::services::agents::needs_you(fx.project.store(), fx.project.now())
         .await
         .unwrap()
         .into_iter()
@@ -983,4 +983,708 @@ async fn an_integration_run_names_its_task_proposal_and_stage_and_shows_on_the_c
         assert_eq!(event.proposal, Some(p(proposal)), "{name}");
         assert_eq!(event.data["run"], going.run.to_string(), "{name}");
     }
+}
+
+/// Adds `lines` to the project's `.fold/exclude`, whose rules fold's check directory follows.
+#[cfg(test)]
+fn exclude(fx: &Fixture, lines: &str) {
+    let path = fx.project.paths().fold_dir().join("exclude");
+    let mut rules = std::fs::read_to_string(&path).unwrap_or_default();
+    rules.push_str(lines);
+    std::fs::write(&path, rules).unwrap();
+}
+
+/// Writes `files` into fold's check directory, as a check run leaves them.
+#[cfg(test)]
+fn leave_in_check_dir(fx: &Fixture, files: &[&str]) {
+    let dir = fx.project.paths().checks_dir();
+    for file in files {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "left").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_clean_removes_the_ignored_files_of_the_check_directory_and_keeps_main() {
+    let fx = Fixture::new().await;
+    exclude(&fx, "node_modules/\n*.log\n");
+    let dir = fx.project.paths().checks_dir();
+    let none = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(none.count, 0);
+    assert!(!dir.exists(), "a clean makes no check directory");
+    leave_in_check_dir(
+        &fx,
+        &["node_modules/react/index.js", "build.log", "src/out.log"],
+    );
+    std::fs::write(dir.join("README.md"), "changed by a check").unwrap();
+    let cleaned = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(
+        cleaned.removed,
+        ["build.log", "node_modules/", "src/out.log"]
+    );
+    assert_eq!(cleaned.count, 3);
+    assert!(!dir.join("node_modules").exists());
+    assert!(dir.join("src/lib.rs").is_file(), "tracked files stay");
+    assert_ne!(
+        std::fs::read_to_string(dir.join("README.md")).unwrap(),
+        "changed by a check",
+        "the directory holds main's tracked files"
+    );
+    let again = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(again.count, 0);
+}
+
+#[tokio::test]
+async fn a_clean_of_named_paths_removes_only_those_and_refuses_a_tracked_one() {
+    let fx = Fixture::new().await;
+    exclude(&fx, "node_modules/\n*.log\n");
+    leave_in_check_dir(&fx, &["node_modules/react/index.js", "build.log"]);
+    let dir = fx.project.paths().checks_dir();
+    for paths in [
+        vec!["src/lib.rs"],
+        vec!["node_modules", "src"],
+        vec!["../x"],
+        vec!["/etc"],
+        vec![".fold/x"],
+    ] {
+        let refused = fx
+            .reviews
+            .clean_check_dir(
+                &human(),
+                Some(paths.iter().map(|path| (*path).to_owned()).collect()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            FoldError::from(refused).code(),
+            codes::INVALID_REQUEST,
+            "{paths:?}"
+        );
+        assert!(
+            dir.join("node_modules/react/index.js").is_file(),
+            "{paths:?}"
+        );
+    }
+    let refused = fx
+        .reviews
+        .clean_check_dir(&human(), Some(Vec::new()))
+        .await
+        .unwrap_err();
+    assert_eq!(FoldError::from(refused).code(), codes::INVALID_REQUEST);
+    let cleaned = fx
+        .reviews
+        .clean_check_dir(
+            &human(),
+            Some(vec![
+                "node_modules/".to_owned(),
+                "node_modules/react".to_owned(),
+                "gone.log".to_owned(),
+            ]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cleaned.removed, ["node_modules/"]);
+    assert!(
+        dir.join("build.log").is_file(),
+        "an ignored file not named stays"
+    );
+}
+
+#[tokio::test]
+async fn only_a_human_or_the_main_agent_cleans_the_check_directory() {
+    let fx = Fixture::new().await;
+    let refused = fx
+        .reviews
+        .clean_check_dir(&by(&fx.frontend.worker), None)
+        .await
+        .unwrap_err();
+    assert_eq!(FoldError::from(refused).code(), codes::MAIN_AGENT_REQUIRED);
+}
+
+#[tokio::test]
+async fn a_clean_is_refused_while_an_integration_checks_in_the_directory_and_the_next_run_installs_again()
+ {
+    let fx = Fixture::new().await;
+    give_role(fx.project.store(), "review", Role::Reviewer, None).await;
+    second_task_to_frontend(&fx).await;
+    exclude(&fx, "node_modules/\ngo\n");
+    let go = fx.project.paths().fold_dir().join("go");
+    let first = approved(&fx, 1, |dir| {
+        std::fs::write(
+            dir.join("fold-checks.toml"),
+            "[setup]\nrun = \"mkdir -p node_modules && touch node_modules/installed\"\n\n[[check]]\nname = \"e2e\"\nrun = \"test -f node_modules/installed && until [ -f ../../go ]; do sleep 0.05; done\"\nstage = \"integration\"\n",
+        )
+        .unwrap();
+    })
+    .await;
+    fx.reviews
+        .integrate_proposal(&human(), p(first), Some(1))
+        .await
+        .unwrap();
+    let dir = fx.project.paths().checks_dir();
+    let installed = dir.join("node_modules/installed");
+    eventually(
+        WAIT,
+        async || if installed.is_file() { Ok(()) } else { Err(()) },
+    )
+    .await;
+    let busy = fx
+        .reviews
+        .clean_check_dir(&human(), None)
+        .await
+        .unwrap_err();
+    let busy = FoldError::from(busy);
+    assert_eq!(busy.code(), codes::CHECKS_RUNNING);
+    assert_eq!(busy.details().unwrap()["reason"], "check_dir_busy");
+    assert!(installed.is_file(), "a refused clean removes nothing");
+    std::fs::write(&go, "").unwrap();
+    integrated(&fx, first).await;
+    // After the integration the directory follows main in the background, which holds it too.
+    fx.checks.wait_idle().await;
+    let cleaned = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(cleaned.removed, ["node_modules/"]);
+    let second = approved(&fx, 2, |dir| {
+        std::fs::write(dir.join("README.md"), "second").unwrap();
+    })
+    .await;
+    fx.reviews
+        .integrate_proposal(&human(), p(second), Some(1))
+        .await
+        .unwrap();
+    integrated(&fx, second).await;
+    assert!(
+        dir.join("node_modules/installed").is_file(),
+        "the setup installed again"
+    );
+}
+
+#[tokio::test]
+async fn a_clean_removes_an_ignored_symlink_as_a_link_and_refuses_a_path_below_it() {
+    let fx = Fixture::new().await;
+    exclude(&fx, "linked\n");
+    let outside = fx.project.paths().fold_dir().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("keep"), "keep").unwrap();
+    let dir = fx.project.paths().checks_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("linked")).unwrap();
+    let below = fx
+        .reviews
+        .clean_check_dir(&human(), Some(vec!["linked/keep".to_owned()]))
+        .await
+        .unwrap_err();
+    let below = FoldError::from(below);
+    assert_eq!(below.code(), codes::INVALID_REQUEST);
+    assert_eq!(below.details().unwrap()["reason"], "not_ignored");
+    let cleaned = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(cleaned.removed, ["linked"]);
+    assert!(std::fs::symlink_metadata(dir.join("linked")).is_err());
+    assert!(outside.join("keep").is_file(), "the link's target stays");
+}
+
+#[tokio::test]
+async fn a_clean_keeps_the_links_of_the_shared_paths_and_refuses_to_name_them() {
+    let fx = Fixture::new().await;
+    exclude(&fx, "design\n");
+    let root = fx.project.paths().root();
+    std::fs::create_dir_all(root.join("design")).unwrap();
+    std::fs::write(root.join("design/logo.svg"), "logo").unwrap();
+    fold_vcs::shared::write_shared(
+        &fx.project.paths().fold_dir(),
+        &[fold_vcs::paths::RepoPath::parse(b"design").unwrap()],
+    )
+    .unwrap();
+    let dir = fx.project.paths().checks_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for named in ["design", "design/logo.svg"] {
+        let refused = fx
+            .reviews
+            .clean_check_dir(&human(), Some(vec![named.to_owned()]))
+            .await
+            .unwrap_err();
+        let refused = FoldError::from(refused);
+        assert_eq!(
+            refused.details().unwrap()["reason"],
+            "not_ignored",
+            "{named}"
+        );
+    }
+    let cleaned = fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(cleaned.count, 0);
+    assert!(
+        std::fs::symlink_metadata(dir.join("design"))
+            .unwrap()
+            .is_symlink(),
+        "the shared path keeps its link"
+    );
+    assert!(root.join("design/logo.svg").is_file());
+}
+
+#[tokio::test]
+async fn a_clean_that_cannot_remove_a_path_names_it_and_the_paths_removed_before_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new().await;
+    exclude(&fx, "node_modules/\n");
+    leave_in_check_dir(&fx, &["node_modules/react/index.js"]);
+    let react = fx.project.paths().checks_dir().join("node_modules/react");
+    let mode = |bits| std::fs::Permissions::from_mode(bits);
+    std::fs::set_permissions(&react, mode(0o555)).unwrap();
+    // A root user writes in the folder anyway, and the check has nothing to prove then.
+    let denied = std::fs::write(react.join("probe"), "").is_err();
+    let _ = std::fs::remove_file(react.join("probe"));
+    let result = fx.reviews.clean_check_dir(&human(), None).await;
+    std::fs::set_permissions(&react, mode(0o755)).unwrap();
+    if denied {
+        let failed = FoldError::from(result.unwrap_err());
+        assert_eq!(failed.code(), codes::WORKSPACE_IO);
+        let details = failed.details().unwrap();
+        assert_eq!(details["path"], "node_modules");
+        assert_eq!(details["removed"], 0);
+        assert!(react.join("index.js").is_file());
+    }
+}
+
+/// Makes `backend` the main agent and integrates a first proposal whose checks file has a setup that fails while `.fold/broken` exists, as a check directory the daemon's user cannot write makes it fail, and one integration check that passes. Then `frontend` opens a plain change of `T-2`, which `review` approves; returns its number. A plain change gets no human review mark, so the reviewer integrates it.
+#[cfg(test)]
+async fn plain_change_on_a_breakable_setup(fx: &Fixture) -> u32 {
+    give_role(fx.project.store(), "review", Role::Reviewer, None).await;
+    crate::common::roles::give_main_tag(fx.project.store(), "backend").await;
+    let first = approved(fx, 1, |dir| {
+        std::fs::write(
+            dir.join("fold-checks.toml"),
+            "[setup]\nrun = \"echo setup ran; test ! -f ../../broken\"\n\n[[check]]\nname = \"e2e\"\nrun = \"true\"\nstage = \"integration\"\n",
+        )
+        .unwrap();
+    })
+    .await;
+    fx.reviews
+        .integrate_proposal(&human(), p(first), Some(1))
+        .await
+        .unwrap();
+    integrated(fx, first).await;
+    second_task_to_frontend(fx).await;
+    approved(fx, 2, |dir| {
+        std::fs::write(dir.join("two.txt"), "2\n").unwrap();
+    })
+    .await
+}
+
+/// Makes the setup of [`plain_change_on_a_breakable_setup`] fail, or pass again.
+#[cfg(test)]
+fn break_setup(fx: &Fixture, broken: bool) {
+    let path = fx.project.paths().fold_dir().join("broken");
+    if broken {
+        std::fs::write(path, "").unwrap();
+    } else {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+/// The state and reason of the newest integration run of `proposal`, once `runs` of them ended.
+#[cfg(test)]
+async fn integration_run_ended(fx: &Fixture, proposal: u32, runs: i64) -> String {
+    let of = format!(
+        "FROM check_runs c JOIN proposals p ON p.id = c.proposal_id
+         WHERE c.stage = 'integration' AND c.state <> 'running' AND p.number = {proposal}"
+    );
+    eventually(WAIT, async || {
+        let ended = fx.count(&format!("SELECT COUNT(*) {of}")).await;
+        if ended >= runs { Ok(()) } else { Err(ended) }
+    })
+    .await;
+    fx.text(&format!(
+        "SELECT c.state || ' ' || COALESCE(c.reason, '') {of} ORDER BY c.id DESC LIMIT 1"
+    ))
+    .await
+    .unwrap()
+}
+
+/// The bodies of fold's messages to the main agent `backend` about the setup failure of `proposal`, linked to the proposal.
+#[cfg(test)]
+async fn main_told_of_setup(fx: &Fixture, proposal: u32) -> Vec<String> {
+    let bodies = fx
+        .text(&format!(
+            "SELECT COALESCE(json_group_array(m.body), '[]') FROM messages m
+             JOIN message_recipients r ON r.message_id = m.id
+             JOIN workers w ON w.id = r.worker_id
+             JOIN proposals p ON p.id = m.proposal_id
+             WHERE m.sender_kind = 'fold' AND w.name = 'backend' AND p.number = {proposal}
+               AND m.body LIKE 'The setup of the integration checks of P-{proposal} %'"
+        ))
+        .await
+        .unwrap();
+    serde_json::from_str(&bodies).unwrap()
+}
+
+/// Waits until the queued integration of `proposal` left the queue.
+#[cfg(test)]
+async fn unqueued(fx: &Fixture, proposal: u32) {
+    eventually(WAIT, async || {
+        let summary = fx
+            .reviews
+            .get_proposal(p(proposal), None)
+            .await
+            .unwrap()
+            .summary;
+        if summary.integration_queued {
+            Err(())
+        } else {
+            Ok(())
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_setup_failure_keeps_the_version_and_after_a_clean_the_same_version_integrates() {
+    let fx = Fixture::new().await;
+    let proposal = plain_change_on_a_breakable_setup(&fx).await;
+    break_setup(&fx, true);
+    let review = by(&fx.review.worker);
+    assert_eq!(
+        fx.reviews
+            .integrate_proposal(&review, p(proposal), Some(1))
+            .await
+            .unwrap(),
+        IntegrationOutcome::Queued
+    );
+    assert_eq!(
+        integration_run_ended(&fx, proposal, 1).await,
+        "failed setup_failed"
+    );
+    unqueued(&fx, proposal).await;
+    let summary = fx
+        .reviews
+        .get_proposal(p(proposal), None)
+        .await
+        .unwrap()
+        .summary;
+    assert!(!summary.checks_failed, "the version is not sent back");
+    assert_eq!(summary.turn, Some(Turn::WithReviewer));
+    assert_eq!(summary.state, ProposalState::Open);
+    let told = fx
+        .text(&format!(
+            "SELECT m.body FROM messages m
+             JOIN message_recipients r ON r.message_id = m.id
+             JOIN workers w ON w.id = r.worker_id
+             WHERE m.sender_kind = 'fold' AND w.name = 'review' AND m.body LIKE 'fold did not integrate P-{proposal}:%'"
+        ))
+        .await
+        .unwrap();
+    assert!(told.contains("clean_check_dir"), "{told}");
+    let to_main = main_told_of_setup(&fx, proposal).await;
+    assert_eq!(
+        to_main.len(),
+        1,
+        "a reviewer's call tells the main agent too"
+    );
+    assert!(
+        to_main[0].contains("on the user's word, call clean_check_dir, and fold integrates the same version once more"),
+        "{to_main:?}"
+    );
+    assert_eq!(
+        fx.count(&format!(
+            "SELECT COUNT(*) FROM messages m
+             JOIN message_recipients r ON r.message_id = m.id
+             JOIN workers w ON w.id = r.worker_id
+             WHERE m.sender_kind = 'fold' AND w.name = 'frontend' AND m.body LIKE '%P-{proposal}%'"
+        ))
+        .await,
+        0,
+        "the author is not told"
+    );
+
+    let runs = "SELECT COUNT(*) FROM check_runs WHERE stage = 'integration'";
+    let before = fx.count(runs).await;
+    fx.reviews.integrate_ready().await.unwrap();
+    assert_eq!(
+        fx.count(runs).await,
+        before,
+        "without a clean fold does not run it again on its own"
+    );
+
+    break_setup(&fx, false);
+    fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    assert_eq!(
+        fx.text("SELECT data FROM events WHERE type = 'checks.dir_cleaned'")
+            .await
+            .map(|data| serde_json::from_str::<serde_json::Value>(&data).unwrap()),
+        Some(serde_json::json!({"count": 0, "unreadable": 0, "named": false}))
+    );
+    fx.reviews.integrate_ready().await.unwrap();
+    integrated(&fx, proposal).await;
+    assert_eq!(
+        fx.count(&format!(
+            "SELECT COUNT(*) FROM proposal_versions v JOIN proposals p ON p.id = v.proposal_id WHERE p.number = {proposal}"
+        ))
+        .await,
+        1,
+        "the same version integrated"
+    );
+}
+
+#[tokio::test]
+async fn the_automatic_integration_holds_a_setup_failure_and_takes_it_after_a_clean_across_a_restart()
+ {
+    let mut fx = Fixture::new().await;
+    let proposal = plain_change_on_a_breakable_setup(&fx).await;
+    // A clean from before the failure does not let the version go again.
+    fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    fx.project.clock().advance(Duration::from_secs(1)).unwrap();
+    break_setup(&fx, true);
+    fx.reviews.integrate_ready().await.unwrap();
+    assert_eq!(
+        integration_run_ended(&fx, proposal, 1).await,
+        "failed setup_failed"
+    );
+    break_setup(&fx, false);
+
+    let runs = "SELECT COUNT(*) FROM check_runs WHERE stage = 'integration'";
+    let before = fx.count(runs).await;
+    fx.restart().await;
+    fx.reviews.integrate_ready().await.unwrap();
+    assert_eq!(
+        fx.count(runs).await,
+        before,
+        "a restart without a clean after the failure does not run it again"
+    );
+
+    fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    fx.restart().await;
+    fx.reviews.integrate_ready().await.unwrap();
+    integrated(&fx, proposal).await;
+    assert_eq!(
+        fx.count(&format!(
+            "SELECT COUNT(*) FROM proposal_versions v JOIN proposals p ON p.id = v.proposal_id WHERE p.number = {proposal}"
+        ))
+        .await,
+        1,
+        "the same version integrated after the restart"
+    );
+}
+
+#[tokio::test]
+async fn a_setup_failure_of_the_automatic_integration_tells_the_main_agent() {
+    let fx = Fixture::new().await;
+    let proposal = plain_change_on_a_breakable_setup(&fx).await;
+    break_setup(&fx, true);
+    fx.reviews.integrate_ready().await.unwrap();
+    assert_eq!(
+        integration_run_ended(&fx, proposal, 1).await,
+        "failed setup_failed"
+    );
+    let to_main = main_told_of_setup(&fx, proposal).await;
+    assert_eq!(to_main.len(), 1, "{to_main:?}");
+    assert!(to_main[0].contains("(cr-"), "{to_main:?}");
+    let summary = fx
+        .reviews
+        .get_proposal(p(proposal), None)
+        .await
+        .unwrap()
+        .summary;
+    assert!(!summary.checks_failed);
+}
+
+#[tokio::test]
+async fn the_main_agent_that_integrates_gets_only_the_refusal_of_a_setup_failure() {
+    let fx = Fixture::new().await;
+    let proposal = plain_change_on_a_breakable_setup(&fx).await;
+    break_setup(&fx, true);
+    let main = main_actor(&fx.backend.worker);
+    assert_eq!(
+        fx.reviews
+            .integrate_proposal(&main, p(proposal), Some(1))
+            .await
+            .unwrap(),
+        IntegrationOutcome::Queued
+    );
+    assert_eq!(
+        integration_run_ended(&fx, proposal, 1).await,
+        "failed setup_failed"
+    );
+    unqueued(&fx, proposal).await;
+    let refused = fx
+        .text(&format!(
+            "SELECT m.body FROM messages m
+             JOIN message_recipients r ON r.message_id = m.id
+             JOIN workers w ON w.id = r.worker_id
+             WHERE m.sender_kind = 'fold' AND w.name = 'backend' AND m.body LIKE 'fold did not integrate P-{proposal}:%'"
+        ))
+        .await
+        .unwrap();
+    assert!(refused.contains("clean_check_dir"), "{refused}");
+    assert!(
+        main_told_of_setup(&fx, proposal).await.is_empty(),
+        "no second message to the main agent"
+    );
+}
+
+#[tokio::test]
+async fn a_second_setup_failure_of_the_same_version_sends_it_back() {
+    let fx = Fixture::new().await;
+    let proposal = plain_change_on_a_breakable_setup(&fx).await;
+    break_setup(&fx, true);
+    let review = by(&fx.review.worker);
+    for runs in 1..=2 {
+        fx.reviews
+            .integrate_proposal(&review, p(proposal), Some(1))
+            .await
+            .unwrap();
+        assert_eq!(
+            integration_run_ended(&fx, proposal, runs).await,
+            "failed setup_failed"
+        );
+        unqueued(&fx, proposal).await;
+    }
+    let summary = fx
+        .reviews
+        .get_proposal(p(proposal), None)
+        .await
+        .unwrap()
+        .summary;
+    assert!(
+        summary.checks_failed,
+        "the second setup failure sends it back"
+    );
+    assert_eq!(summary.turn, Some(Turn::WithAuthor));
+    let refused = fx
+        .reviews
+        .integrate_proposal(&review, p(proposal), Some(1))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        FoldError::from(refused).details().unwrap()["reason"],
+        "checks_failed",
+        "only a new version runs again"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_check_step_after_a_passed_setup_still_needs_a_new_version() {
+    let fx = Fixture::new().await;
+    give_role(fx.project.store(), "review", Role::Reviewer, None).await;
+    let proposal = approved(&fx, 1, |dir| {
+        std::fs::write(
+            dir.join("fold-checks.toml"),
+            "[setup]\nrun = \"true\"\n\n[[check]]\nname = \"e2e\"\nrun = \"exit 3\"\nstage = \"integration\"\n",
+        )
+        .unwrap();
+    })
+    .await;
+    fx.reviews
+        .integrate_proposal(&human(), p(proposal), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        integration_run_ended(&fx, proposal, 1).await,
+        "failed check_failed"
+    );
+    eventually(WAIT, async || {
+        let summary = fx
+            .reviews
+            .get_proposal(p(proposal), None)
+            .await
+            .unwrap()
+            .summary;
+        if summary.checks_failed {
+            Ok(())
+        } else {
+            Err(())
+        }
+    })
+    .await;
+    fx.reviews.clean_check_dir(&human(), None).await.unwrap();
+    let refused = fx
+        .reviews
+        .integrate_proposal(&human(), p(proposal), Some(1))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        FoldError::from(refused).details().unwrap()["reason"],
+        "checks_failed",
+        "a clean does not forgive a failed check"
+    );
+}
+
+#[tokio::test]
+async fn a_clean_reports_the_venvs_and_links_left_that_the_daemon_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new().await;
+    give_role(fx.project.store(), "review", Role::Reviewer, None).await;
+    exclude(&fx, "node_modules/\n");
+    let dir = fx.project.paths().checks_dir();
+    let outside = fx.project.paths().fold_dir().join("outside");
+    let locked = outside.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("python"), "").unwrap();
+    std::fs::write(outside.join("open"), "").unwrap();
+    // Main tracks the links, so the clean brings them back and they stay; an untracked one would be removed.
+    let links = approved(&fx, 1, |ws| {
+        std::os::unix::fs::symlink(locked.join("python"), ws.join("py")).unwrap();
+        std::os::unix::fs::symlink(outside.join("open"), ws.join("fine")).unwrap();
+        std::os::unix::fs::symlink(outside.join("gone"), ws.join("dangling")).unwrap();
+    })
+    .await;
+    fx.reviews
+        .integrate_proposal(&human(), p(links), Some(1))
+        .await
+        .unwrap();
+    integrated(&fx, links).await;
+    leave_in_check_dir(&fx, &["node_modules/react/index.js"]);
+    let venv = dir.join("tools/.venv");
+    std::fs::create_dir_all(&venv).unwrap();
+    let readable_venv = dir.join("api/env");
+    std::fs::create_dir_all(&readable_venv).unwrap();
+    std::fs::write(readable_venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+    let mode = |bits| std::fs::Permissions::from_mode(bits);
+    std::fs::set_permissions(&locked, mode(0o000)).unwrap();
+    std::fs::set_permissions(&venv, mode(0o000)).unwrap();
+    std::fs::set_permissions(readable_venv.join("pyvenv.cfg"), mode(0o000)).unwrap();
+    // A root user reads them anyway, and the report has nothing to show then.
+    let denied = std::fs::read_dir(&venv).is_err();
+    let named = fx
+        .reviews
+        .clean_check_dir(&human(), Some(vec!["node_modules".to_owned()]))
+        .await;
+    let every = fx.reviews.clean_check_dir(&human(), None).await;
+    std::fs::set_permissions(&locked, mode(0o755)).unwrap();
+    std::fs::set_permissions(&venv, mode(0o755)).unwrap();
+    std::fs::set_permissions(readable_venv.join("pyvenv.cfg"), mode(0o644)).unwrap();
+    let named = named.unwrap();
+    assert_eq!(named.removed, ["node_modules/"]);
+    assert!(
+        named.unreadable.is_empty(),
+        "a clean of named paths reports none"
+    );
+    let every = every.unwrap();
+    if denied {
+        let found: Vec<(&str, Option<&str>)> = every
+            .unreadable
+            .iter()
+            .map(|found| (found.path.as_str(), found.target.as_deref()))
+            .collect();
+        let target = locked.join("python");
+        assert_eq!(
+            found,
+            [
+                ("api/env/pyvenv.cfg", None),
+                ("py", Some(target.to_str().unwrap())),
+                ("tools/.venv/", None),
+            ]
+        );
+        assert_eq!(every.unreadable_count, 3);
+        assert_eq!(
+            fx.text("SELECT data FROM events WHERE type = 'checks.dir_cleaned' ORDER BY seq DESC LIMIT 1")
+                .await
+                .map(|data| serde_json::from_str::<serde_json::Value>(&data).unwrap()),
+            Some(serde_json::json!({"count": 0, "unreadable": 3, "named": false}))
+        );
+    }
+    assert_eq!(
+        fx.count("SELECT COUNT(*) FROM events WHERE type = 'checks.dir_cleaned'")
+            .await,
+        2,
+        "each clean appends its event"
+    );
 }

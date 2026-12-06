@@ -4,10 +4,10 @@ use fold_core::events::types;
 use fold_core::policy::Starter;
 use fold_core::reviews::{HumanReviewMark, human_review_reason};
 use fold_core::tasks::areas::in_main_area;
-use fold_core::tasks::{PlanRef, PlannedTask, check_task_plan};
+use fold_core::tasks::{PlanRef, PlannedTask, check_task_plan, replace_plan_keys};
 use fold_core::{
     Actor, ChecklistName, DependencyOrigin, FoldError, HoldMark, HoldReason, HumanName, NewEvent,
-    StepText, TaskId, TaskKind, Timestamp, codes, policy,
+    StepText, TaskDescription, TaskId, TaskKind, Timestamp, codes, policy,
 };
 use fold_store::{Store, StoreError, WriteTx, projects, tasks};
 use serde_json::json;
@@ -28,20 +28,8 @@ impl TaskService {
         registry: Option<&Store>,
     ) -> Result<Vec<(String, TaskView)>, TaskError> {
         check_task_plan(&plan)?;
-        for task in &plan {
-            if let Some(review) = &task.human_review
-                && let Some(name) = &review.reviewer
-            {
-                let known = match registry {
-                    Some(registry) => projects::find_human(registry.read(), name).await?.is_some(),
-                    None => false,
-                };
-                if !known {
-                    return Err(FoldError::new(codes::UNKNOWN_HUMAN, format!("{name} is not a known human"))
-                        .with_details([("reviewer", json!(name.as_str()))])
-                        .with_hint("use a registered human as reviewer or omit reviewer, then call create_task_plan again").into());
-                }
-            }
+        if let Some((_, refusal)) = unknown_reviewers(&plan, registry).await?.into_iter().next() {
+            return Err(refusal.into());
         }
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
@@ -69,6 +57,30 @@ impl TaskService {
     }
 }
 
+/// The `unknown_human` refusal of each task, by its position from 1, whose review mark names a human the registry does not know. Without a registry no human is known.
+pub(crate) async fn unknown_reviewers(
+    plan: &[PlannedTask],
+    registry: Option<&Store>,
+) -> Result<Vec<(usize, FoldError)>, TaskError> {
+    let mut refusals = Vec::new();
+    for (index, task) in plan.iter().enumerate() {
+        if let Some(review) = &task.human_review
+            && let Some(name) = &review.reviewer
+        {
+            let known = match registry {
+                Some(registry) => projects::find_human(registry.read(), name).await?.is_some(),
+                None => false,
+            };
+            if !known {
+                refusals.push((index + 1, FoldError::new(codes::UNKNOWN_HUMAN, format!("{name} is not a known human"))
+                    .with_details([("reviewer", json!(name.as_str()))])
+                    .with_hint("use a registered human as reviewer or omit reviewer, then call create_task_plan again")));
+            }
+        }
+    }
+    Ok(refusals)
+}
+
 /// Who admitted a plan's tasks before they are inserted.
 #[derive(Clone, Copy)]
 pub(crate) enum PlanGate<'a> {
@@ -78,7 +90,7 @@ pub(crate) enum PlanGate<'a> {
     ApprovedDraft,
 }
 
-/// Inserts a plan's tasks, checklist items, review marks, holds, parent links and edges inside the caller's transaction, then recomputes the new tasks and their parents. An existing task that a need or parent names must exist, else `task_not_found`; every edge goes through the DAG rules of `add_dependency`.
+/// Inserts a plan's tasks, checklist items, review marks, holds, parent links and edges inside the caller's transaction, then recomputes the new tasks and their parents. A `#<key>` of another task of the plan in a description or a checklist step becomes that task's `#T-n`, so a plan can name its own tasks before they have ids. An existing task that a need or parent names must exist, else `task_not_found`; every edge goes through the DAG rules of `add_dependency`.
 pub(crate) async fn insert_plan_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -125,20 +137,6 @@ pub(crate) async fn insert_plan_in_tx(
         let id = insert_in_tx(tx, buffer, actor, &input, task.kind, now).await?;
         by_key.insert(task.key.as_str(), id);
         created.push((task.key.clone(), id));
-        for planned in &task.checklist {
-            let item = NewChecklistItem {
-                content: ItemContent::Step(
-                    StepText::parse(&planned.text).map_err(FoldError::from)?,
-                ),
-                checklist: planned
-                    .checklist
-                    .as_deref()
-                    .map(ChecklistName::parse)
-                    .transpose()
-                    .map_err(FoldError::from)?,
-            };
-            checklists::add_item_in_tx(tx, buffer, actor, id, &item, now).await?;
-        }
         if let Some(review) = &task.human_review {
             let reason = human_review_reason(&review.reason)?;
             policy::can_set_human_review(actor, None, review.reviewer.as_ref(), &reason)
@@ -171,6 +169,26 @@ pub(crate) async fn insert_plan_in_tx(
                 .task(id)
                 .data(json!({"reason": mark.reason.as_str()}))?;
             buffer.append(tx, &event, now).await?;
+        }
+    }
+    for (task, (_, id)) in plan.iter().zip(&created) {
+        if let Some(description) = replace_plan_keys(task.description.as_str(), &by_key) {
+            let description = TaskDescription::new(description);
+            tasks::update_text(tx, *id, &task.title, &description, now).await?;
+        }
+        for planned in &task.checklist {
+            let text = replace_plan_keys(&planned.text, &by_key);
+            let text = text.as_deref().unwrap_or(&planned.text);
+            let item = NewChecklistItem {
+                content: ItemContent::Step(StepText::parse(text).map_err(FoldError::from)?),
+                checklist: planned
+                    .checklist
+                    .as_deref()
+                    .map(ChecklistName::parse)
+                    .transpose()
+                    .map_err(FoldError::from)?,
+            };
+            checklists::add_item_in_tx(tx, buffer, actor, *id, &item, now).await?;
         }
     }
     #[cfg(feature = "failpoints")]

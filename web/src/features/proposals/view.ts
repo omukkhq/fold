@@ -99,16 +99,24 @@ export interface DetailView {
   label: string;
 }
 
-/** A version the proposal does not have falls back to the current one; a change since another version needs an earlier version than the one shown. */
+/**
+ * The address names the version when it can; an address that names none shows `held`, the version the screen showed before, and then the current one.
+ * A version the proposal does not have falls back the same way; a change since another version needs an earlier version than the one shown.
+ */
 export function resolveView(
   p: ProposalDetail,
   search: DetailSearch,
+  held: number | null = null,
 ): DetailView {
   const current = p.summary.current_version;
   const find = (n: number | undefined) =>
     n === undefined ? undefined : p.versions.find((v) => v.version === n);
   const shown =
-    find(search.version) ?? find(current) ?? p.versions.at(-1) ?? p.selected;
+    find(search.version) ??
+    find(held ?? undefined) ??
+    find(current) ??
+    p.versions.at(-1) ??
+    p.selected;
   const earlier = find(search.since);
   const since =
     earlier && earlier.version < shown.version ? earlier.version : null;
@@ -146,9 +154,7 @@ export function changeOptions(
 ): ChangeOption[] | null {
   const since = view.range.since ?? defaultSince(p, view.version);
   if (since === null) return null;
-  const version: DetailSearch = view.current
-    ? { tab: "changes" }
-    : { tab: "changes", version: view.version };
+  const version: DetailSearch = { tab: "changes", version: view.version };
   return [
     {
       key: "full",
@@ -189,16 +195,12 @@ export interface VersionTab {
 
 /** The newest version first, each with its latest verdict, as the version menu of the Changes tab lists them. */
 export function versionTabs(p: ProposalDetail, view: DetailView): VersionTab[] {
-  const current = p.summary.current_version;
   return [...p.versions]
     .sort((a, b) => b.version - a.version)
     .map((v) => ({
       key: `v${String(v.version)}`,
       label: `v${String(v.version)} · ${versionVerdict(v.version, p.reviews)}`,
-      search:
-        v.version === current
-          ? { tab: "changes" }
-          : { tab: "changes", version: v.version },
+      search: { tab: "changes", version: v.version },
       selected: view.version === v.version,
     }));
 }

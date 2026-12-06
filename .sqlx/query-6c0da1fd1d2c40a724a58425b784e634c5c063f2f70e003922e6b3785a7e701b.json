@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO message_answers (reply_id, ask_id, round, question, answer, relayed_by, user_words)\n             VALUES ((SELECT id FROM messages WHERE number = ?1),\n                     (SELECT id FROM messages WHERE number = ?2),\n                     (SELECT COUNT(*) FROM message_ask_reopens o JOIN messages k ON k.id = o.message_id\n                      WHERE k.number = ?2), ?3, ?4, ?5, ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "6c0da1fd1d2c40a724a58425b784e634c5c063f2f70e003922e6b3785a7e701b"
+}

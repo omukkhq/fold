@@ -11,6 +11,26 @@ describe("missingState", () => {
     });
   });
 
+  it("names a missing check run by its id and leads back to the board", () => {
+    expect(missingState("demo", { kind: "checkrun", id: "cr-9" })).toEqual({
+      title: "Check run cr-9 not found",
+      text: expect.stringContaining("no check run with this id") as string,
+      href: "/p/demo/board",
+      linkText: "Back to board",
+    });
+  });
+
+  it("names a missing plan by its name and leads back to the board", () => {
+    expect(missingState("demo", { kind: "plan", name: "billing-v9" })).toEqual({
+      title: "Plan billing-v9 not found",
+      text: expect.stringContaining(
+        "no published plan with this name",
+      ) as string,
+      href: "/p/demo/board",
+      linkText: "Back to board",
+    });
+  });
+
   it("leads a missing proposal or request back to its own list", () => {
     expect(missingState("demo", { kind: "proposal", id: "P-77" })).toEqual({
       title: "Proposal P-77 not found",
@@ -43,6 +63,15 @@ describe("missingState", () => {
     expect(missingState("demo", { kind: "page" })).toEqual({
       title: "Page not found",
       text: expect.stringContaining("no page at this address") as string,
+      href: "/p/demo/board",
+      linkText: "Back to board",
+    });
+  });
+
+  it("names a comparison with a state the project lacks", () => {
+    expect(missingState("demo", { kind: "comparison" })).toEqual({
+      title: "Comparison not found",
+      text: expect.stringContaining("changeset, a checkpoint") as string,
       href: "/p/demo/board",
       linkText: "Back to board",
     });

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(started_at) AS \"newest: i64\" FROM worker_processes",
+  "describe": {
+    "columns": [
+      {
+        "name": "newest: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "66186eb8544644585ffbf9a8c6228603ce76da3a205b4b3ae5900b87e5eeed28"
+}

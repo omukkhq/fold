@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use fold_core::events::{EventFilter, types};
+use fold_core::events::types;
 use fold_core::object::ObjectHash;
 use fold_core::reviews::ProposalIntent;
 use fold_core::reviews::checks::{
@@ -19,6 +19,7 @@ use fold_store::{SqliteConnection, Store, StoreError, WriteTx, counters, events,
 use serde_json::json;
 use tracing::Instrument as _;
 
+use super::human_edits::current_version;
 use super::proposals::{
     Proposed, VersionInput, add_version_in_tx, no_task_workspace, open_in_tx, same_workspace,
     usable_workspace,
@@ -30,24 +31,32 @@ use crate::services::tasks::{TaskError, closed_refusal, proposal_kind_refusal, t
 use crate::services::workspaces::ProposalSnapshot;
 
 mod cancel;
+mod clean;
 mod integration;
+mod logs;
 pub mod memory;
 mod runner;
 mod setup;
 
-pub use cancel::CancelTarget;
+pub use cancel::{CancelCause, CancelTarget};
+pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS, UnreadablePath};
 pub(crate) use integration::{
     Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
-    direct_fold_failed_refusal, fold_failed_refusal,
+    direct_fold_failed_refusal, fold_failed_refusal, setup_failed_refusal,
+};
+pub use logs::{
+    LINES_CHARS, LOG_FILE_LIMIT, LogLines, LogQuery, MATCH_LINES, RANGE_LINES, RunningOutput,
+    Selected, log_file, logs_dir, select_lines, sweep_logs,
 };
 pub(crate) use runner::HeldRequest;
 pub(super) use runner::{CancelRequest, CancelWatch};
 pub use runner::{
-    CheckPermits, CheckRunner, CheckSettings, CommandResult, CommandSpec, LOG_LIMIT, MEMORY_TICK,
-    RunGate, RunLimits, SlotTicket, commands, run_commands, run_commands_for, run_gated_commands,
-    run_gated_commands_for,
+    CheckPermits, CheckRunner, CheckSettings, CommandResult, CommandSpec, DEFAULT_NICE, LOG_LIMIT,
+    MEMORY_TICK, RunGate, RunLimits, SlotTicket, commands, run_commands, run_commands_for,
+    run_gated_commands, run_gated_commands_for,
 };
-pub use setup::SetupState;
+pub use setup::{SETUP_PREFLIGHT_NEXT, SetupState};
+pub(crate) use setup::{setup_preflight_pending, setup_preflight_refusal};
 
 /// The most lines of a failed command's log a result message carries.
 const TAIL_LINES: usize = 30;
@@ -79,6 +88,10 @@ pub struct CheckRunView {
     pub waiting_for_build_slot: Option<Timestamp>,
     /// The public name of the actor that cancelled the run, from its `checks.finished` event; `None` unless the run ended as `cancelled`.
     pub cancelled_by: Option<String>,
+    /// Why fold cancelled the run when `cancelled_by` did not cancel the run itself, from the same event: the stop of a worker or the pause of the project.
+    pub cancel_cause: Option<CancelCause>,
+    /// The command that runs now and the end of its output so far; `None` unless the run is running and one of its commands runs.
+    pub running: Option<RunningOutput>,
 }
 
 /// What a request for checks started.
@@ -135,6 +148,18 @@ impl Verdict {
         }
         Self::passed()
     }
+}
+
+/// Whether `verdict` failed a run only because its setup command ran and exited with an error: not a time-out, a kill, a wait for a build slot or a command fold could not start, which have reasons or a fault of their own. Such a failure can come from fold's check directory, such as a folder the daemon's user cannot write, as much as from the change.
+pub(super) fn setup_failed_alone(results: &[CommandResult], verdict: Verdict) -> bool {
+    verdict == Verdict::failed(RunReason::SetupFailed)
+        && results.iter().any(|result| {
+            result.check.is_none()
+                && result.outcome == Outcome::Failed
+                && !result.fault
+                && result.killed.is_none()
+                && !result.no_build_slot
+        })
 }
 
 /// What a run carries to its end: the commands, whether the checked tree changes the checks file, and the actor whose command waits.
@@ -210,6 +235,53 @@ impl ReviewService {
         let view = view_of(&mut read, &self.checks, row, logs).await?;
         read.commit().await.map_err(StoreError::from)?;
         Ok(view)
+    }
+
+    /// The lines of the log of the command `check` (a check's name, or `setup`) of the run `view` shows that `query` selects. The log is the output so far of a running command, the command's log file, or the stored end of its log when it has no file, such as after gc removed it. A name that is no command of the run is `invalid_request` with `details.reason` `unknown_check`.
+    pub async fn check_log(
+        &self,
+        view: &CheckRunView,
+        check: &str,
+        query: &LogQuery,
+    ) -> Result<LogLines, ReviewError> {
+        query.check()?;
+        let named = |name: &Option<String>| match name {
+            None => check == "setup",
+            Some(name) => name == check,
+        };
+        let live = self.checks.run_output(view.run.id);
+        let stored = view.results.iter().find(|result| named(&result.check));
+        let (position, name) = match (stored, &live) {
+            (Some(result), _) => (result.position, result.check.clone()),
+            (None, Some(live)) => {
+                let found = (0_u32..)
+                    .zip(&live.commands)
+                    .find(|(_, name)| named(name))
+                    .map(|(position, name)| (position, name.clone()));
+                found.ok_or_else(|| unknown_check(view.run.id))?
+            }
+            (None, None) => return Err(unknown_check(view.run.id)),
+        };
+        let running = live
+            .as_ref()
+            .and_then(|live| live.running.as_ref())
+            .filter(|(at, _)| *at == position)
+            .map(|(_, output)| crate::support::lock(output).file());
+        let file = match (running, self.checks.logs()) {
+            (Some(bytes), _) => Some(bytes),
+            (None, Some(logs)) => logs::read_log(logs, view.run.id, position).await?,
+            (None, None) => None,
+        };
+        let whole = file.is_some();
+        let bytes = file
+            .or_else(|| stored.map(|result| result.log.clone()))
+            .unwrap_or_default();
+        Ok(LogLines {
+            check: name,
+            position,
+            whole,
+            selected: select_lines(&bytes, query),
+        })
     }
 
     /// The checks with flaky failures in the runs of the last `days` days, the most flaky first, then by name. `days` is 1 to [`FLAKY_DAYS_MAX`]; a window that reaches before the clock's start counts every run.
@@ -439,7 +511,10 @@ impl ReviewService {
         let commands = async {
             ticket.ready().await;
             self.checks.setup_finished(workspace).await;
-            let permit = self.checks.start_permit(run.id, &*self.clock).await;
+            let permit = self
+                .checks
+                .start_permit(run.id, run.stage, &*self.clock)
+                .await;
             let dir = self.workspaces.workspace_dir(&row);
             let owner = self
                 .checks
@@ -546,13 +621,19 @@ impl ReviewService {
         &self,
         run: &CheckRunRow,
         by: &EventActor,
+        cause: Option<&CancelCause>,
     ) -> Result<(), ReviewError> {
-        let extra = json!({ "by": by.as_str() });
+        let mut extra = json!({ "by": by.as_str() });
+        if let (Some(extra), Some(cause)) = (extra.as_object_mut(), cause)
+            && let Some(keys) = cause.event_data().as_object()
+        {
+            extra.extend(keys.clone());
+        }
         self.end_cut_run(
             run,
             RunReason::Cancelled,
             &extra,
-            &cancelled_message(run, by),
+            &cancelled_message(run, by, cause),
         )
         .await
     }
@@ -563,7 +644,9 @@ impl ReviewService {
         run: &CheckRunRow,
         request: CancelRequest,
     ) -> Result<(), ReviewError> {
-        let ended = self.end_cancelled_run(run, &request.by).await;
+        let ended = self
+            .end_cancelled_run(run, &request.by, request.cause.as_ref())
+            .await;
         let _ = request.ended.send(());
         ended
     }
@@ -577,11 +660,12 @@ impl ReviewService {
         body: &str,
     ) -> Result<(), ReviewError> {
         let verdict = Verdict::failed(reason);
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let ended = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_with_in_tx(tx, &mut buffer, run, &[], verdict, extra, now).await? {
                     return Ok(false);
                 }
@@ -649,6 +733,23 @@ impl ReviewService {
             actor,
             snapped,
         } = gated;
+        let conflict_only = match (run.purpose, run.proposal) {
+            (Purpose::UpdateProposal, Some(proposal)) => {
+                let mut conn = self
+                    .store
+                    .read()
+                    .acquire()
+                    .await
+                    .map_err(StoreError::from)?;
+                let current = current_version(&mut conn, proposal).await?;
+                drop(conn);
+                Some(
+                    self.conflict_only_version(proposal, &current, snapped.base, snapshot.tree)
+                        .await?,
+                )
+            }
+            _ => None,
+        };
         let input = VersionInput {
             actor,
             snapped,
@@ -656,13 +757,16 @@ impl ReviewService {
             evidence: run.evidence.as_deref(),
             intent: run.intent.as_ref(),
             checks_changed: job.checks_changed,
+            conflict_only,
             now: snapshot.taken_at,
         };
         let now = input.now;
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let made = self
             .store
             .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, run, results, Verdict::passed(), now).await? {
                     return Ok(None);
                 }
@@ -673,7 +777,7 @@ impl ReviewService {
                 let (proposal, version) = match (run.purpose, run.proposal) {
                     (Purpose::UpdateProposal, Some(proposal)) => (
                         proposal,
-                        add_version_in_tx(tx, &mut buffer, proposal, &input).await?,
+                        add_version_in_tx(tx, &mut buffer, proposal, &input, version_at).await?,
                     ),
                     _ => {
                         let title = run
@@ -681,7 +785,8 @@ impl ReviewService {
                             .as_deref()
                             .ok_or(StoreError::Corrupt("check_runs.title"))?;
                         (
-                            open_in_tx(tx, &mut buffer, run.task_run()?, title, &input).await?,
+                            open_in_tx(tx, &mut buffer, run.task_run()?, title, &input, version_at)
+                                .await?,
                             1,
                         )
                     }
@@ -716,11 +821,12 @@ impl ReviewService {
         verdict: Verdict,
         refused: Option<&ReviewError>,
     ) -> Result<(), ReviewError> {
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let ended = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, run, results, verdict, now).await? {
                     return Ok(false);
                 }
@@ -766,8 +872,12 @@ async fn view_of(
 ) -> Result<CheckRunView, ReviewError> {
     let results = checks::list_results(&mut *conn, run.id, logs).await?;
     let flaky = checks::flaky_positions(&mut *conn, run.id).await?;
-    let cancelled_by = cancelled_by(&mut *conn, &run).await?;
+    let (cancelled_by, cancel_cause) = cancelled_by(&mut *conn, &run).await?;
+    let running = (run.state == RunState::Running)
+        .then(|| runner.running_output(run.id))
+        .flatten();
     Ok(CheckRunView {
+        running,
         waiting_for_memory: runner.waiting_for_memory(run.id),
         waiting_for_check: runner.waiting_for_check(run.id),
         waiting_for_run_slot: runner.waiting_for_run_slot(run.id),
@@ -776,39 +886,43 @@ async fn view_of(
         results,
         flaky,
         cancelled_by,
+        cancel_cause,
     })
 }
 
-/// The `by` of the `checks.finished` event of `run` when it ended as `cancelled`, read in pages of the task's `checks.finished` events, as the cancel stores no column for it.
+/// The `by` and the [`CancelCause`] of the `checks.finished` event of `run` when it ended as `cancelled`, read newest first in pages of its task's `checks.finished` events, as the cancel stores no column for them. A run without a task, a direct change's, has no stored cancel to read: no command cancels it.
 async fn cancelled_by(
     conn: &mut SqliteConnection,
     run: &CheckRunRow,
-) -> Result<Option<String>, ReviewError> {
-    if run.reason != Some(RunReason::Cancelled) {
-        return Ok(None);
-    }
-    let filter = EventFilter {
-        types: vec![types::CHECKS_FINISHED],
-        task: run.task,
-        proposal: None,
+) -> Result<(Option<String>, Option<CancelCause>), ReviewError> {
+    let (Some(RunReason::Cancelled), Some(task)) = (run.reason, run.task) else {
+        return Ok((None, None));
     };
     let id = run.id.to_string();
-    let mut after = 0;
+    let mut before = None;
     loop {
-        let page = events::read_after(&mut *conn, after, &filter, events::MAX_PAGE).await?;
+        let page = events::newest_for_task_of_types(
+            &mut *conn,
+            task,
+            &[types::CHECKS_FINISHED],
+            before,
+            events::MAX_PAGE,
+        )
+        .await?;
         let finished = page
             .iter()
             .find(|event| event.data.get("run").and_then(serde_json::Value::as_str) == Some(&id));
         if let Some(event) = finished {
-            return Ok(event
+            let by = event
                 .data
                 .get("by")
                 .and_then(serde_json::Value::as_str)
-                .map(str::to_owned));
+                .map(str::to_owned);
+            return Ok((by, CancelCause::from_event_data(&event.data)));
         }
         match page.last() {
-            Some(last) if page.len() == events::MAX_PAGE => after = last.seq,
-            _ => return Ok(None),
+            Some(last) if page.len() == events::MAX_PAGE => before = Some(last.seq),
+            _ => return Ok((None, None)),
         }
     }
 }
@@ -1207,12 +1321,12 @@ fn no_slot_names(results: &[CommandResult]) -> Vec<&str> {
 }
 
 /// The result message of a run that `by` cancelled before its commands ended.
-fn cancelled_message(run: &CheckRunRow, by: &EventActor) -> String {
+fn cancelled_message(run: &CheckRunRow, by: &EventActor, cause: Option<&CancelCause>) -> String {
+    let who = cause.map_or_else(|| by.as_str().to_owned(), |cause| cause.describe(by));
     let mut text = format!(
-        "The checks of {} ({}) were cancelled by {}: fold stopped the running command and started no later check.",
+        "The checks of {} ({}) were cancelled by {who}: fold stopped the running command and started no later check.",
         run.subject(),
         run.id,
-        by.as_str()
     );
     if let Some(gate) = gate_sentence(run) {
         text.push(' ');
@@ -1318,7 +1432,6 @@ pub async fn recover_check_runs(
     let running = checks::running_runs(store.read()).await?;
     let mut ended = 0;
     for run in running {
-        let now = clock.now();
         let verdict = Verdict {
             state: RunState::Stopped,
             reason: Some(RunReason::DaemonStopped),
@@ -1326,6 +1439,7 @@ pub async fn recover_check_runs(
         let mut buffer = EventBuffer::new();
         let done = store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 if !end_run_in_tx(tx, &mut buffer, &run, &[], verdict, now).await? {
                     return Ok(false);
                 }
@@ -1345,6 +1459,21 @@ pub async fn recover_check_runs(
         }
     }
     Ok(ended)
+}
+
+fn unknown_check(run: CheckRunId) -> ReviewError {
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        format!("no command of check run {run} has that name"),
+    )
+    .with_details([
+        ("field", json!("check")),
+        ("reason", json!("unknown_check")),
+    ])
+    .with_hint(
+        "pass the name of a check of the run, or setup; get_check_run with detail full lists them",
+    )
+    .into()
 }
 
 pub(super) fn run_not_found(run: CheckRunId) -> ReviewError {
@@ -1416,6 +1545,33 @@ mod tests {
     }
 
     #[test]
+    fn only_a_setup_that_ran_and_exited_with_an_error_fails_alone() {
+        let not_run = result(Some("test"), Outcome::NotRun, true);
+        let failed = [result(None, Outcome::Failed, true), not_run.clone()];
+        assert!(setup_failed_alone(&failed, Verdict::of(&failed)));
+        let timed_out = [result(None, Outcome::TimedOut, true), not_run.clone()];
+        assert!(!setup_failed_alone(&timed_out, Verdict::of(&timed_out)));
+        let killed = [
+            CommandResult {
+                killed: Some(9),
+                ..result(None, Outcome::Failed, true)
+            },
+            not_run.clone(),
+        ];
+        assert!(!setup_failed_alone(&killed, Verdict::of(&killed)));
+        let no_slot = [CommandResult {
+            no_build_slot: true,
+            ..result(None, Outcome::TimedOut, true)
+        }];
+        assert!(!setup_failed_alone(&no_slot, Verdict::of(&no_slot)));
+        let check = [
+            result(None, Outcome::Passed, true),
+            result(Some("test"), Outcome::Failed, true),
+        ];
+        assert!(!setup_failed_alone(&check, Verdict::of(&check)));
+    }
+
+    #[test]
     fn the_verdict_follows_the_blocking_results() {
         let ok = result(Some("test"), Outcome::Passed, true);
         let lint = result(Some("lint"), Outcome::Failed, false);
@@ -1482,9 +1638,9 @@ mod tests {
     #[test]
     fn a_cancel_message_names_who_cancelled_and_how_to_ask_again() {
         let by = EventActor::human(&fold_core::HumanName::parse("ana").unwrap());
-        let text = cancelled_message(&run(), &by);
+        let text = cancelled_message(&run(), &by, None);
         assert!(
-            text.starts_with("The checks of T-12 (cr-4) were cancelled by human:ana"),
+            text.starts_with("The checks of T-12 (cr-4) were cancelled by human:ana:"),
             "{text}"
         );
         assert!(
@@ -1495,7 +1651,46 @@ mod tests {
             purpose: Purpose::CreateProposal,
             ..run()
         };
-        assert!(cancelled_message(&gated, &by).contains("call create_proposal again"));
+        assert!(cancelled_message(&gated, &by, None).contains("call create_proposal again"));
+    }
+
+    #[test]
+    fn a_cancel_message_names_the_stop_or_the_pause_that_caused_it() {
+        let lead = EventActor::parse("core-lead").unwrap();
+        let stop = CancelCause::WorkerStop(fold_core::AgentName::parse("core-worker-42").unwrap());
+        let text = cancelled_message(&run(), &lead, Some(&stop));
+        assert!(
+            text.starts_with(
+                "The checks of T-12 (cr-4) were cancelled by the stop of core-worker-42 by core-lead:"
+            ),
+            "{text}"
+        );
+        let text = cancelled_message(&run(), &lead, Some(&CancelCause::ProjectPause));
+        assert!(
+            text.starts_with(
+                "The checks of T-12 (cr-4) were cancelled by the pause of the project by core-lead:"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cancel_cause_reads_back_from_its_event_data() {
+        let stop = CancelCause::WorkerStop(fold_core::AgentName::parse("core-worker-42").unwrap());
+        for cause in [stop, CancelCause::ProjectPause] {
+            assert_eq!(
+                CancelCause::from_event_data(&cause.event_data()),
+                Some(cause)
+            );
+        }
+        for data in [
+            serde_json::json!({ "by": "core-lead" }),
+            serde_json::json!({ "cause": "worker_stop" }),
+            serde_json::json!({ "cause": "worker_stop", "stopped_worker": "not a name" }),
+            serde_json::json!({ "cause": "unknown" }),
+        ] {
+            assert_eq!(CancelCause::from_event_data(&data), None, "{data}");
+        }
     }
 
     #[test]

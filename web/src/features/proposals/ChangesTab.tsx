@@ -17,6 +17,7 @@ import {
 } from "@/components/segments/segmentStyles";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
+import { NewerNote } from "@/components/note/NewerNote";
 import { Skeleton } from "@/components/states/Skeleton";
 import {
   needsFileText,
@@ -38,13 +39,19 @@ import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import { ActorText } from "@/people/ActorText";
 import { AskAuthorBox } from "./AskAuthorBox";
-import { canEdit, editableFile } from "./edit";
+import { canEdit, editableFile, inHumanReview } from "./edit";
 import { describeFailure } from "./errors";
 import { FileEditor } from "./FileEditor";
+import {
+  type CommentDraft,
+  draftBody,
+  keptText,
+  olderVersionBlock,
+} from "./newerVersion";
 import { versionIntent } from "./intent";
 import { groupFiles, partGroups } from "./partGroups";
 import { ChangedFiles } from "./ChangedFiles";
-import { useChangedFiles } from "./changedFilesState";
+import { useProposalFiles } from "./changedFilesState";
 import {
   lineMenu,
   questionHref,
@@ -67,7 +74,7 @@ import {
   type DetailView,
   commentsOnSide,
 } from "./view";
-import { shownPath, viewedKey } from "./viewed";
+import { shownPath } from "./viewed";
 
 function failureText(error: unknown): string {
   return describeFailure(error).text;
@@ -169,6 +176,8 @@ export interface ChangesTabProps {
   comments: readonly ReviewComment[];
   questions: readonly LineQuestion[];
   view: DetailView;
+  /** The current version when the tab keeps an older one by default; the note and its link show then. */
+  newer: number | null;
   search: DetailSearch;
   human: string | null;
   now: number;
@@ -194,7 +203,13 @@ function ChangeBody({
   onComment,
   onAsk,
   onEdited,
-}: Omit<ChangesTabProps, "runs">) {
+  commentDraft,
+  onCommentDraft,
+}: Omit<ChangesTabProps, "runs" | "newer"> & {
+  /** What the person typed in a comment box, with its lines; it outlives the box and the shown version. */
+  commentDraft: CommentDraft | null;
+  onCommentDraft: (draft: CommentDraft | null) => void;
+}) {
   const id = proposal.summary.id;
   const comparison = useQuery(proposalChangesQuery(slug, id, view.range));
   const [selection, setSelection] = useState<DiffSelection | null>(null);
@@ -216,8 +231,11 @@ function ChangeBody({
     groups === null ? files : groupFiles(groups),
     search.path,
   );
-  const tree = useChangedFiles(
-    viewedKey(slug, id, view.range),
+  const tree = useProposalFiles(
+    slug,
+    id,
+    proposal.versions.map((v) => v.version),
+    view.range,
     comparison.data ? shownPath(comparison.data, file?.path) : null,
   );
   const fileDiff = useFileDiff(
@@ -246,6 +264,24 @@ function ChangeBody({
     held,
   );
   const editable = canEdit(proposal, human, view) && editableFile(file);
+  // A box already open stays open when a newer version arrives, so the text typed in it is not lost.
+  const keepsEditor = inHumanReview(proposal, human) && editableFile(file);
+  const editBlock = olderVersionBlock(
+    proposal,
+    view,
+    "edit",
+    file?.path ?? null,
+  );
+  const blockProps = (
+    block: ReturnType<typeof olderVersionBlock>,
+  ): { text: string; href: string; label: string } | null =>
+    block === null
+      ? null
+      : {
+          text: keptText(block),
+          href: detailHref(slug, id, block.link.search),
+          label: block.link.label,
+        };
   const questionById = new Map(questions.map((q) => [q.id, q]));
   const requests = useQuery(requestsQuery(slug));
   const makeRequest = useCodeRequest(slug);
@@ -272,7 +308,7 @@ function ChangeBody({
     );
   }
   const data = comparison.data;
-  if (editable && editing === file.path) {
+  if (keepsEditor && editing === file.path) {
     return (
       <div className="px-16 py-16 md:px-24">
         <FileEditor
@@ -281,6 +317,7 @@ function ChangeBody({
           proposal={proposal}
           view={view}
           path={file.path}
+          blocked={blockProps(editBlock)}
           files={(proposal.selected.version === version
             ? proposal.files
             : files
@@ -289,6 +326,7 @@ function ChangeBody({
             setEditing(null);
           }}
           onSaved={async () => {
+            setEditing(null);
             await onEdited(file.path);
           }}
         />
@@ -377,19 +415,35 @@ function ChangeBody({
                 />
               );
             }
-            if (mode === "comment" && menu.comment !== null) {
+            const commentBlock = olderVersionBlock(
+              proposal,
+              view,
+              "comment",
+              sel.path,
+            );
+            // A comment box already open stays when a newer version arrives; Add to review waits for the person to open the current version.
+            const writer =
+              menu.comment ?? (commentBlock === null ? null : human);
+            if (mode === "comment" && writer !== null) {
               return (
                 <CommentComposer
                   slug={slug}
                   key={key}
                   selection={sel}
-                  human={menu.comment}
+                  human={writer}
                   failureText={failureText}
+                  initialBody={draftBody(commentDraft, `${id}:${key}`)}
+                  onBodyChange={(body) => {
+                    onCommentDraft({ key: `${id}:${key}`, body });
+                  }}
+                  blocked={blockProps(commentBlock)}
                   onCancel={() => {
+                    onCommentDraft(null);
                     setMode("menu");
                   }}
                   onSubmit={async (body) => {
                     await onComment({ ...sel, body });
+                    onCommentDraft(null);
                     select(null);
                   }}
                 />
@@ -451,9 +505,22 @@ function ChangeBody({
   );
 }
 
-export function ChangesTab({ runs, ...body }: ChangesTabProps) {
+export function ChangesTab({ runs, newer, ...body }: ChangesTabProps) {
+  const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null);
   return (
     <div className="flex min-w-0 flex-col">
+      {newer === null ? null : (
+        <div className="px-16 pt-16 md:px-24">
+          <NewerNote
+            label="A newer version is here:"
+            id={`v${String(newer)}`}
+            href={detailHref(body.slug, body.proposal.summary.id, {
+              tab: "changes",
+              version: newer,
+            })}
+          />
+        </div>
+      )}
       <Toolbar
         slug={body.slug}
         proposal={body.proposal}
@@ -464,6 +531,8 @@ export function ChangesTab({ runs, ...body }: ChangesTabProps) {
       <ChangeBody
         key={`${String(body.view.range.version)}:${String(body.view.range.since)}`}
         {...body}
+        commentDraft={commentDraft}
+        onCommentDraft={setCommentDraft}
       />
     </div>
   );

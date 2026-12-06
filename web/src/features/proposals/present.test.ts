@@ -63,7 +63,7 @@ describe("reviewPill", () => {
     current_version: 2,
     human_review: mark,
     latest_verdict: "approve",
-    human_approved: false,
+    human_approval: "waiting",
   });
 
   it("states the review state for the list and the header", () => {
@@ -116,7 +116,7 @@ describe("reviewPill", () => {
   });
 
   it("tells an approval with the human approval from one without it", () => {
-    expect(reviewPill({ ...p4, human_approved: true })).toEqual({
+    expect(reviewPill({ ...p4, human_approval: "approved" })).toEqual({
       tone: "approved",
       icon: "approved",
       text: "Approved",
@@ -125,7 +125,8 @@ describe("reviewPill", () => {
       reviewPill({ ...p4, human_review: { ...mark, reviewer: null } }).text,
     ).toBe("Agent approved · needs a human");
     expect(
-      reviewPill({ ...p4, human_review: null, human_approved: true }).text,
+      reviewPill({ ...p4, human_review: null, human_approval: "not_required" })
+        .text,
     ).toBe("Approved");
     expect(reviewPill({ ...p4, latest_verdict: "request_changes" }).text).toBe(
       "Changes requested",
@@ -193,7 +194,7 @@ describe("listPill", () => {
     const marked = {
       turn: "with_reviewer" as const,
       latest_verdict: "approve" as const,
-      human_approved: false,
+      human_approval: "waiting" as const,
     };
     expect(
       text(proposalSummary("P-7", { ...marked, human_review: mark }), true),
@@ -274,7 +275,7 @@ describe("names and versions", () => {
         human_review: { ...mark, reviewer: null },
       }),
     ).toEqual({ actor: null });
-    expect(waitingOn({ ...needsHuman, human_approved: true })).toEqual({
+    expect(waitingOn({ ...needsHuman, human_approval: "approved" })).toEqual({
       actor: "review/quality",
     });
     expect(

@@ -21,6 +21,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(send_feedback))
         .routes(routes!(mark_asks_answered))
         .routes(routes!(answer_ask))
+        .routes(routes!(reopen_ask))
         .routes(routes!(mark_thread_read))
 }
 
@@ -92,6 +93,53 @@ pub struct MessageView {
     pub answers_ask: Option<String>,
     /// The message stands for a worker's `AskUserQuestion` call: only a human's reply in its thread ends it, never Mark answered.
     pub worker_question: bool,
+    /// Where a worker's ask to a human stands in its current answer round, the one after its newest reopen. Null for any other message.
+    #[schema(required = true)]
+    pub ask: Option<MessageAsk>,
+}
+
+/// Where a worker's ask to a human stands, read for the human who made the request.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MessageAsk {
+    pub state: AskState,
+    /// Whether the human who made the request may reopen the ask with the reopen route: false without a named human, while the ask is `open`, and for a worker's `AskUserQuestion`.
+    pub can_reopen: bool,
+    /// The main agent that relayed the user's answers or closure of the current round, as events name it. Null when a human or the asking agent gave them, and while the ask is `open`.
+    #[schema(required = true, example = "main")]
+    pub relayed_by: Option<String>,
+    /// The user's own words that the main agent relayed with the answers or the closure; null when `relayed_by` is null.
+    #[schema(required = true, example = "Use SQLite, it is only a demo")]
+    pub user_words: Option<String>,
+}
+
+/// `open`: the ask waits for a human. `answered`: a reply ended it, a human's message in its thread or a reply with its answers. `closed`: the asking agent, the main agent or a human marked it answered without a reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AskState {
+    Open,
+    Answered,
+    Closed,
+}
+
+impl From<fold_store::messages::AskState> for AskState {
+    fn from(state: fold_store::messages::AskState) -> Self {
+        match state {
+            fold_store::messages::AskState::Open => Self::Open,
+            fold_store::messages::AskState::Answered => Self::Answered,
+            fold_store::messages::AskState::Closed => Self::Closed,
+        }
+    }
+}
+
+impl From<service::AskStatus> for MessageAsk {
+    fn from(ask: service::AskStatus) -> Self {
+        Self {
+            state: ask.state.into(),
+            can_reopen: ask.can_reopen,
+            relayed_by: ask.relayed_by,
+            user_words: ask.user_words,
+        }
+    }
 }
 
 /// One question of a set.
@@ -205,6 +253,7 @@ impl From<service::MessageView> for MessageView {
             answers: message.answers,
             answers_ask: message.answers_ask.map(|id| id.to_string()),
             worker_question: message.worker_question,
+            ask: message.ask.map(Into::into),
         }
     }
 }
@@ -295,7 +344,7 @@ pub struct FeedbackRequest {
     /// The message to answer, such as `m-31`. The reply joins its thread and takes its task and request.
     #[serde(default)]
     pub reply_to: Option<String>,
-    /// The recipients, as an agent, `tag:<tag>`, `all`, `human:<name>` or `humans`. Feedback on a task takes only the task's readers, and left out it goes to the first of them; left out, a request message to the request's drafter and a reply to the parent's sender.
+    /// The recipients, as an agent, the name of an area for its lead, `tag:<tag>`, `all`, `human:<name>` or `humans`. Feedback on a task takes only the task's readers, and left out it goes to the first of them; left out, a request message to the request's drafter and a reply to the parent's sender.
     #[serde(default)]
     pub to: Option<Vec<String>>,
 }
@@ -325,6 +374,7 @@ pub async fn list_messages(
     project: Project,
     ApiQuery(params): ApiQuery<ListMessagesParams>,
 ) -> Result<Json<ThreadList>, ApiError> {
+    let reader = human.as_ref().map(Human::actor);
     let human = match (params.mine.unwrap_or(false), human) {
         (false, _) => None,
         (true, Some(Human(name))) => Some(name),
@@ -340,15 +390,18 @@ pub async fn list_messages(
     let page = project
         .0
         .messages(&state.registry)
-        .threads(&ThreadQuery {
-            agent: params.agent,
-            task: params.task,
-            proposal: params.proposal,
-            human,
-            awaiting_human: params.awaiting_human.unwrap_or(false),
-            before: params.before,
-            limit: params.limit,
-        })
+        .threads(
+            &ThreadQuery {
+                agent: params.agent,
+                task: params.task,
+                proposal: params.proposal,
+                human,
+                awaiting_human: params.awaiting_human.unwrap_or(false),
+                before: params.before,
+                limit: params.limit,
+            },
+            reader.as_ref(),
+        )
         .await?;
     Ok(Json(ThreadList {
         items: page.items.into_iter().map(Into::into).collect(),
@@ -357,11 +410,12 @@ pub async fn list_messages(
     }))
 }
 
-/// The thread that a message belongs to, every message in number order.
+/// The thread that a message belongs to, every message in number order. Each worker's ask to a human carries its `ask` status, with `can_reopen` read for the signed-in human.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/threads/{id}",
     operation_id = "show_thread",
+    extensions(("x-fold-takes-human" = json!("optional"))),
     params(
         ("slug" = String, Path, description = "The project slug"),
         ("id" = String, Path, description = "The id of the thread's first message, or of any message of the thread"),
@@ -375,12 +429,18 @@ pub async fn list_messages(
     )
 )]
 pub async fn show_thread(
+    human: Option<Human>,
     State(state): State<AppState>,
     project: Project,
     Path((_slug, id)): Path<(String, String)>,
 ) -> Result<Json<ThreadView>, ApiError> {
     let id = id.parse::<MessageId>().map_err(FoldError::from)?;
-    let thread = project.0.messages(&state.registry).thread_view(id).await?;
+    let reader = human.as_ref().map(Human::actor);
+    let thread = project
+        .0
+        .messages(&state.registry)
+        .thread_view(id, reader.as_ref())
+        .await?;
     Ok(Json(thread.into()))
 }
 
@@ -562,9 +622,52 @@ pub async fn answer_ask(
     let reply = project
         .0
         .messages(&state.registry)
-        .answer(&human.actor(), ask, &request.answers)
+        .answer(&human.actor(), ask, &request.answers, None)
         .await?;
     Ok((StatusCode::CREATED, Json(reply.into())))
+}
+
+/// The ask a reopen made wait again.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReopenedAsk {
+    #[schema(example = "m-31")]
+    pub reopened: String,
+}
+
+/// A named human reopens an ask that was answered or marked answered in error, so it waits for a human again. Its earlier closures, answers and the human replies of its thread count no more, so the next answer is the one the asker gets. It appends `message.ask_reopened`, and fold tells the asking worker with a message in the same transaction. A worker's `AskUserQuestion` never reopens, because its worker took the answer as its tool's result.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/asks/{id}/reopen",
+    operation_id = "reopen_ask",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The ask, such as `m-31`"),
+    ),
+    responses(
+        (status = 200, description = "The ask waits again", body = ReopenedAsk),
+        (status = 400, description = "`invalid_request`: no worker's ask to a human (`details.reason` `not_an_ask`) or a worker's `AskUserQuestion` (`details.reason` `reply_only`); `invalid_id`: the id is malformed", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`: the request names no human", body = ErrorEnvelope),
+        (status = 404, description = "`message_not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`ask_still_open`: the ask still waits for an answer", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn reopen_ask(
+    human: Human,
+    State(state): State<AppState>,
+    project: Project,
+    Path((_slug, id)): Path<(String, String)>,
+) -> Result<Json<ReopenedAsk>, ApiError> {
+    let ask = id.parse::<MessageId>().map_err(FoldError::from)?;
+    let reopened = project
+        .0
+        .messages(&state.registry)
+        .reopen_ask(&human.actor(), ask)
+        .await?;
+    Ok(Json(ReopenedAsk {
+        reopened: reopened.to_string(),
+    }))
 }
 
 /// The messages a mark-read call acknowledged.

@@ -1,4 +1,5 @@
 import type { Board, BoardCard, TaskStatus } from "@/api/board";
+import type { TaskPlan } from "@/api/plans";
 import type { LiveWorkspace, TaskDetail } from "@/api/tasks";
 import type { WorkspaceEntry } from "@/api/workspaces";
 
@@ -93,6 +94,7 @@ export function taskView(
     human_review_set_at: null,
     status_reason:
       "Calculated: no workspace yet and every prerequisite is Done",
+    waits_for: null,
     workspace_info: null,
     activity: null,
     edits_after_version: null,
@@ -108,6 +110,21 @@ export function taskView(
     can_set_hold: false,
     can_clear_hold: false,
     can_mark_done: false,
+    can_send_back: false,
+    can_reopen: false,
+    ...over,
+  };
+}
+
+/** A published plan as the daemon sends it. */
+export function taskPlan(name: string, over: Partial<TaskPlan> = {}): TaskPlan {
+  return {
+    name,
+    author: "main",
+    published_at: 1_000,
+    summary: `Summary of ${name}`,
+    approval: "Yes, publish it.",
+    tasks: [],
     ...over,
   };
 }

@@ -8,6 +8,7 @@ import { focusRing } from "@/lib/focus";
 import { idHref } from "@/routes/paths";
 import { ActorText } from "@/people/ActorText";
 import { bareName } from "@/people/names";
+import { AskStatus } from "./AskStatus";
 import type { MessageContext } from "./chats";
 import { MessageBody } from "./MessageBody";
 import { initial, messageSide, recipientsPhrase } from "./messageLayout";
@@ -226,6 +227,7 @@ export function MessageItem({
           )}
         </div>
         {docked === null ? <AskedQuestions message={message} /> : null}
+        <AskStatus slug={slug} id={message.id} ask={message.ask} />
         {docked === "shown" ? (
           <button
             type="button"

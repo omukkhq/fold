@@ -189,14 +189,14 @@ fn a_missing_git_program_is_git_not_found() {
 }
 
 #[test]
-fn a_failing_listing_is_git_failed_with_its_status_only() {
+fn a_failing_listing_is_git_failed_with_its_status_and_the_end_of_stderr() {
     let (dir, store) = store();
     let error = import_commit(&store, &Git::default(), dir.path(), "HEAD", &OPTS).unwrap_err();
     assert_eq!(error.code(), codes::GIT_FAILED);
     let details = error.details().unwrap();
     assert_eq!(details["command"], "ls-tree");
     assert_eq!(details["status"], 128);
-    assert!(!error.message().contains("fatal"));
+    assert!(error.message().contains("fatal"), "{error}");
     let refused = import_commit(&store, &Git::default(), dir.path(), "--output=x", &OPTS);
     assert_eq!(refused.unwrap_err().code(), codes::INVALID_REQUEST);
 }

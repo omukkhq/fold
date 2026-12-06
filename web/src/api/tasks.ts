@@ -35,6 +35,7 @@ export type TaskReport = Schemas["TaskReport"];
 export type Hold = Schemas["HoldMark"];
 
 export type TaskDetail = Schemas["TaskView"];
+export type TaskSummary = Schemas["TaskSummary"];
 
 export type TaskReader = Schemas["TaskReader"];
 export type TaskReaders = Schemas["TaskReaders"];
@@ -64,6 +65,16 @@ export function getTask(slug: string, task: string): Promise<TaskDetail> {
       params: { path: { slug, id: task } },
     }),
   );
+}
+
+/** Every task that is not archived, in number order. */
+export async function listTasks(slug: string): Promise<TaskSummary[]> {
+  const { tasks } = await unwrap(
+    api.GET("/api/v1/projects/{slug}/tasks", {
+      params: { path: { slug } },
+    }),
+  );
+  return tasks;
 }
 
 /** Who the task's feedback box offers as readers, the default first. */
@@ -124,6 +135,24 @@ export async function sendBackTask(
     api.POST("/api/v1/projects/{slug}/tasks/{id}/send-back", {
       params: { path: { slug, id: task } },
       body: { note },
+    }),
+  );
+}
+
+/** Sends claimed work back to To-do: fold stops the holder's task worker, closes the open proposal, abandons the workspace and releases the claim. Refused with `not_claimed`, `task_closed` or, while a report waits for a lead check, `invalid_request` with `details.reason` `reported`. */
+export async function backToTodo(slug: string, task: string): Promise<void> {
+  await unwrap(
+    api.POST("/api/v1/projects/{slug}/tasks/{id}/back-to-todo", {
+      params: { path: { slug, id: task } },
+    }),
+  );
+}
+
+/** Reverses the completion of a Done human task. Refused with `task_kind_mismatch`, `task_not_done` or `task_closed`. */
+export async function reopenTask(slug: string, task: string): Promise<void> {
+  await unwrap(
+    api.POST("/api/v1/projects/{slug}/tasks/{id}/reopen", {
+      params: { path: { slug, id: task } },
     }),
   );
 }
@@ -386,6 +415,14 @@ export const taskQuery = (slug: string, task: string) =>
   queryOptions({
     queryKey: keys.task(slug, task),
     queryFn: () => getTask(slug, task),
+    staleTime: Infinity,
+  });
+
+/** The event stream patches each task's status and blocked flag in it, and reads it again for the other task events. */
+export const taskListQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.taskList(slug),
+    queryFn: () => listTasks(slug),
     staleTime: Infinity,
   });
 

@@ -18,6 +18,7 @@ use crate::socket::SocketPeer;
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(session_start))
+        .routes(routes!(main_role))
         .routes(routes!(stop))
         .routes(routes!(stop_delivered))
         .routes(routes!(edit))
@@ -52,7 +53,7 @@ pub struct StopHook {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct StopUnread {
-    /// The unacknowledged messages of the agent's worker.
+    /// The unacknowledged messages of the agent's worker, without those it sent itself.
     pub unread: u64,
     /// The hook's reason to keep the turn going: the messages that no inbox, notice or wait has shown the agent yet, oldest first, up to 16 KB of text, then how many more there are. `null` when there is none.
     #[schema(required = true)]
@@ -112,7 +113,63 @@ pub async fn session_start(
     Ok(Json(SessionStartContext { context }))
 }
 
-/// The Claude Code stop hook of an agent: how many messages the agent has not acknowledged, and the text that carries those it has not seen yet. Nothing is marked here, because the hook may give up on the answer; the hook reports what it used to `/api/v1/hooks/stop/delivered`. Socket only. A process under a worker names only that worker's own agent.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MainRoleHook {
+    /// The session's canonical working directory.
+    pub cwd: String,
+    /// `FOLD_AGENT` of the session.
+    pub agent: String,
+    /// `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the window's inbox socket. Claude Code names it after its process, so it tells two windows of one resumed session apart.
+    pub socket: String,
+    /// The Claude Code session id of the hook. fold does not use it to decide: after a resume the old and the new window share it.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MainRole {
+    /// A newer main session took the main role over from the window with this inbox socket, and its process still holds the socket. `false` for a socket fold does not know.
+    pub lost: bool,
+    /// UTC milliseconds of the takeover; `null` when `lost` is `false`.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub lost_at: Option<fold_core::Timestamp>,
+}
+
+/// Whether the window with the inbox `socket` lost the main role of `agent` to a newer main session, and when. fold keeps a lost window while its process holds the socket, for at most seven days, across daemon restarts. It reads only memory and a small file of the daemon's own, so a prompt hook may ask it before each prompt. Socket only. A process under a worker names only that worker's own agent.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hooks/main-role",
+    operation_id = "hook_main_role",
+    request_body = MainRoleHook,
+    responses(
+        (status = 200, description = "Whether the window lost the main role", body = MainRole),
+        (status = 400, description = "The body, the agent name or the socket path is not valid", body = ErrorEnvelope),
+        (status = 403, description = "`worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as", body = ErrorEnvelope),
+        (status = 404, description = "Not on the socket, or no registered project holds `cwd`", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn main_role(
+    _socket: SocketOnly,
+    State(state): State<AppState>,
+    peer: Option<Extension<SocketPeer>>,
+    ApiJson(request): ApiJson<MainRoleHook>,
+) -> Result<Json<MainRole>, ApiError> {
+    let agent = AgentName::parse(&request.agent).map_err(FoldError::from)?;
+    let handle = projects::open_for_dir(&state, Path::new(&request.cwd)).await?;
+    peers::require_peer_agent(&state.projects, pid(peer), &handle.slug, &agent).await?;
+    let lost_at = handle
+        .agents()
+        .main_role_lost_at(&agent, Path::new(&request.socket))
+        .await?;
+    Ok(Json(MainRole {
+        lost: lost_at.is_some(),
+        lost_at,
+    }))
+}
+
+/// The Claude Code stop hook of an agent: how many messages from other senders the agent has not acknowledged, and the text that carries those it has not seen yet. A message the agent sent itself is in neither, so it never keeps a turn going. Nothing is marked here, because the hook may give up on the answer; the hook reports what it used to `/api/v1/hooks/stop/delivered`. Socket only. A process under a worker names only that worker's own agent.
 #[utoipa::path(
     post,
     path = "/api/v1/hooks/stop",
@@ -136,26 +193,14 @@ pub async fn stop(
     let agent = AgentName::parse(&request.agent).map_err(FoldError::from)?;
     let handle = projects::open_for_dir(&state, Path::new(&request.cwd)).await?;
     peers::require_peer_agent(&state.projects, pid(peer), &handle.slug, &agent).await?;
-    let unread = handle.agents().unread_of(&agent).await?;
-    let carried = if unread == 0 {
-        None
-    } else {
-        handle
-            .messages(&state.registry)
-            .carry_for_stop(&agent)
-            .await?
-    };
-    Ok(Json(match carried {
-        Some(carried) => StopUnread {
-            unread,
-            reason: Some(carried.text),
-            messages: carried.messages.iter().map(ToString::to_string).collect(),
-        },
-        None => StopUnread {
-            unread,
-            reason: None,
-            messages: Vec::new(),
-        },
+    let carried = handle
+        .messages(&state.registry)
+        .carry_for_stop(&agent)
+        .await?;
+    Ok(Json(StopUnread {
+        unread: carried.unread,
+        reason: carried.text,
+        messages: carried.messages.iter().map(ToString::to_string).collect(),
     }))
 }
 
@@ -244,7 +289,7 @@ pub async fn edit(
         .await?;
     Ok(Json(EditDecision {
         allowed: refusal.is_none(),
-        reason: refusal.map(str::to_owned),
+        reason: refusal,
     }))
 }
 

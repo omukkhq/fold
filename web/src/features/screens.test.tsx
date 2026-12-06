@@ -16,6 +16,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Suspense, useState } from "react";
+import { keys } from "@/api/keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectsQuery } from "../api/queries";
 import { createAppRouter } from "../app/router";
@@ -28,21 +29,33 @@ import {
   type StubReply,
   type StubRequest,
 } from "../test/stubFetch";
-import { workerList } from "../test/workers";
+import { needsItem, workerList } from "../test/workers";
+import {
+  add,
+  comparedFile,
+  comparison,
+  del,
+  fileDiff,
+  hunk,
+} from "../test/diff";
 import { requestDetail, requestSummary } from "../test/requests";
 import type { RequestSummary } from "../api/requests";
 import { ProjectsScreen } from "./projects/ProjectsScreen";
 import { RepositoryScreen } from "./repository/RepositoryScreen";
+import { NO_FILTER, type HistoryStep } from "./repository/history";
+import type { RepositoryView } from "./repository/search";
 
 beforeEach(() => {
   // jsdom has no scrolling; the router restores the scroll position on every navigation.
   vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+  Element.prototype.scrollIntoView = () => undefined;
 });
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   sharedReply = NOTHING_SHARED;
+  extraRoutes = {};
 });
 
 function renderAt(path: string) {
@@ -401,6 +414,8 @@ const NOTHING_SHARED: StubReply = {
   body: { shared: [], unseen: [], unseen_count: 0 },
 };
 let sharedReply: StubReply = NOTHING_SHARED;
+/** Routes a repository test adds to, or puts in place of, those of `stubRepository`. */
+let extraRoutes: Parameters<typeof stubFetch>[0] = {};
 
 function stubRepository(
   revisions = REVISIONS,
@@ -440,6 +455,10 @@ function stubRepository(
       body: { revisions, before: null },
     },
     "GET /api/v1/projects/demo/shared": () => sharedReply,
+    "GET /api/v1/projects/demo/waiting-changes": { body: { workspaces: [] } },
+    "GET /api/v1/projects/demo/folder/diff": {
+      body: { view: "files", ...comparison([]) },
+    },
     "GET /api/v1/projects/demo/repository": {
       body: {
         head: revisions[0]?.id ?? null,
@@ -469,6 +488,7 @@ function stubRepository(
         body: { path, size: 3, hash: "b3c1d2e4f5a60718", ...FILES[path] },
       };
     },
+    ...extraRoutes,
   });
 }
 
@@ -482,16 +502,27 @@ function renderRepository(
 ) {
   const calls = stubRepository(revisions, requests);
   const queryClient = createQueryClient();
+  repositoryClient = queryClient;
   const root = createRootRoute();
   function Harness() {
     const [revision, setRevision] = useState(initial);
+    const [view, setView] = useState<RepositoryView>("files");
+    const [filter, setFilter] = useState(NO_FILTER);
+    const [step, setStep] = useState<HistoryStep | null>(null);
     return (
       <RepositoryScreen
         slug="demo"
         revision={revision}
         path={path}
         line={line}
+        view={view}
+        onOpenPath={() => undefined}
         onSelectRevision={setRevision}
+        onSelectView={setView}
+        historyFilter={filter}
+        onHistoryFilter={setFilter}
+        historyStep={step}
+        onHistoryStep={setStep}
       />
     );
   }
@@ -519,6 +550,19 @@ function renderRepository(
 }
 
 let repositoryCalls: StubRequest[] = [];
+let repositoryClient = createQueryClient();
+
+/** Opens the History tab, where the revision list is. */
+async function openHistory() {
+  await userEvent.click(await screen.findByRole("tab", { name: "History" }));
+  return screen.findByRole("list", { name: "Main revisions" });
+}
+
+/** Opens a header panel by its button and gives the panel. */
+async function openPanel(name: string | RegExp) {
+  await userEvent.click(await screen.findByRole("button", { name }));
+  return screen.findByRole("dialog");
+}
 
 describe("A project fold removed", () => {
   it("shows the project not-found state, never the load failure, and leads back to a list without it", async () => {
@@ -740,7 +784,66 @@ describe("The avatar menu", () => {
   });
 });
 
+/** Main gains r6, as a `proposal.integrated` event makes the screen read the revisions again. */
+async function integrateR6(): Promise<void> {
+  await repositoryClient.invalidateQueries({
+    queryKey: keys.repository("demo"),
+  });
+}
+
 describe("Repository screen", () => {
+  it("keeps the shown revision, the open file and the Files view when main gains a revision, and says so with a link", async () => {
+    let live = REVISIONS;
+    extraRoutes = {
+      "GET /api/v1/projects/demo/revisions": () => ({
+        body: { revisions: live, before: null },
+      }),
+    };
+    renderRepository(undefined, REVISIONS, "README.md");
+    expect(
+      await screen.findByRole("region", { name: "File README.md" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/A newer revision is in main/)).toBeNull();
+    live = [revision(6), ...REVISIONS];
+    await integrateR6();
+    const note = await screen.findByText(/A newer revision is in main/);
+    expect(within(note).getByRole("link", { name: "r6" })).toBeTruthy();
+    expect(
+      within(note).getByRole("link", { name: "r6" }).getAttribute("href"),
+    ).toBe("/p/demo/repository?revision=r6");
+    expect(screen.getByRole("region", { name: "File README.md" })).toBeTruthy();
+    expect(
+      repositoryCalls.some((call) => call.path.includes("/revisions/r6/")),
+    ).toBe(false);
+    const revisions = await openHistory();
+    const rows = within(revisions).getAllByRole("button");
+    expect(rows[0]?.textContent.slice(0, 2)).toBe("r6");
+    expect(
+      rows.find((r) => r.getAttribute("aria-current") === "true")?.textContent,
+    ).toContain("r5");
+  });
+
+  it("gives no note when the address names the revision", async () => {
+    let live = REVISIONS;
+    extraRoutes = {
+      "GET /api/v1/projects/demo/revisions": () => ({
+        body: { revisions: live, before: null },
+      }),
+    };
+    renderRepository("r5");
+    await screen.findByRole("tab", { name: "History" });
+    live = [revision(6), ...REVISIONS];
+    await integrateR6();
+    await waitFor(() => {
+      expect(
+        repositoryCalls.filter(
+          (call) => call.path === "/api/v1/projects/demo/revisions",
+        ).length,
+      ).toBeGreaterThan(1);
+    });
+    expect(screen.queryByText(/A newer revision is in main/)).toBeNull();
+  });
+
   it("opens a mentioned folder as the tree at that folder and a mentioned file as a file", async () => {
     renderRepository(undefined, REVISIONS, "assets");
     expect(await screen.findByText("logo.png")).toBeTruthy();
@@ -756,9 +859,7 @@ describe("Repository screen", () => {
 
   it("lists the main revisions newest first with their source and task", async () => {
     renderRepository();
-    const revisions = await screen.findByRole("list", {
-      name: "Main revisions",
-    });
+    const revisions = await openHistory();
     const rows = within(revisions).getAllByRole("button");
     expect(rows.map((r) => r.textContent.slice(0, 2))).toEqual([
       "r5",
@@ -776,8 +877,157 @@ describe("Repository screen", () => {
     expect(within(revisions).getAllByText("head of main")).toHaveLength(1);
   });
 
-  it("names main's head from the repository route under the tree", async () => {
+  it("shows no Not in main yet group when nothing waits for main", async () => {
+    renderRepository();
+    await openHistory();
+    await waitFor(() => {
+      expect(
+        repositoryCalls.some(
+          (call) => call.path === "/api/v1/projects/demo/waiting-changes",
+        ),
+      ).toBe(true);
+    });
+    expect(
+      screen.queryByRole("heading", { name: "Not in main yet" }),
+    ).toBeNull();
+  });
+
+  it("lists main's direct change, each workspace and the project folder above the revisions, each opening its diff", async () => {
+    const at = REVISIONS[0]?.created_at ?? 0;
+    extraRoutes = {
+      "GET /api/v1/projects/demo/waiting-changes": {
+        body: {
+          workspaces: [
+            {
+              id: "ws-1",
+              base: "r5",
+              kind: "main",
+              owner: "main",
+              state: "active",
+              task: null,
+              task_title: null,
+              checkpoint: null,
+              direct_integration: null,
+              changesets: [
+                { id: "C-41", created_at: at, message: "Fix the README\nBody" },
+              ],
+            },
+            {
+              id: "ws-9",
+              base: "r4",
+              kind: "task",
+              owner: "web-worker",
+              state: "active",
+              task: "T-12",
+              task_title: "Add the board filter",
+              direct_integration: null,
+              checkpoint: {
+                id: "ck-88",
+                automatic: true,
+                created_at: at,
+                label: null,
+              },
+              changesets: [
+                { id: "C-18", created_at: at, message: "Add the filter" },
+              ],
+            },
+          ],
+        },
+      },
+      "GET /api/v1/projects/demo/folder/diff": {
+        body: {
+          view: "files",
+          ...comparison([comparedFile("NOTES.md", "modified")]),
+        },
+      },
+    };
+    renderRepository();
+    await openHistory();
+    const group = await screen.findByRole("region", {
+      name: "Not in main yet",
+    });
+    const hrefs = within(group)
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href"));
+    expect(hrefs).toEqual([
+      "/p/demo/diff?to=C-41",
+      "/p/demo/diff?to=ws-9",
+      "/p/demo/diff?to=ck-88",
+      "/p/demo/diff?to=C-18",
+    ]);
+    expect(within(group).getByText("Fix the README")).toBeTruthy();
+    expect(within(group).getByText("waits for the user's OK")).toBeTruthy();
+    expect(within(group).getByText("Automatic checkpoint")).toBeTruthy();
+    const folder = within(group).getByRole("button", {
+      name: /Project folder/,
+    });
+    expect(folder.textContent).toContain("1 changed file not recorded");
+    await userEvent.click(folder);
+    expect(await within(group).findByText("NOTES.md")).toBeTruthy();
+    await userEvent.click(within(group).getByRole("link", { name: /C-41/ }));
+    expect(await screen.findByText("Diff")).toBeTruthy();
+  });
+
+  it("shows main's direct change without gold while its checks fail, with a link to the check run", async () => {
+    const at = REVISIONS[0]?.created_at ?? 0;
+    extraRoutes = {
+      "GET /api/v1/projects/demo/waiting-changes": {
+        body: {
+          workspaces: [
+            {
+              id: "ws-1",
+              base: "r5",
+              kind: "main",
+              owner: "main",
+              state: "active",
+              task: null,
+              task_title: null,
+              checkpoint: null,
+              direct_integration: {
+                state: "failed",
+                reason: "checks_failed",
+                check_run: "cr-6",
+              },
+              changesets: [
+                { id: "C-41", created_at: at, message: "Fix the README" },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    renderRepository();
+    await openHistory();
+    const group = await screen.findByRole("region", {
+      name: "Not in main yet",
+    });
+    expect(within(group).getByText("checks failed")).toBeTruthy();
+    expect(within(group).queryByText("waits for the user's OK")).toBeNull();
+    expect(group.textContent).toContain("waits for the main agent");
+    expect(
+      within(group)
+        .getByRole("link", { name: "Check run cr-6" })
+        .getAttribute("href"),
+    ).toBe("/p/demo/runs/cr-6");
+  });
+
+  it("says when the work not in main yet could not load", async () => {
+    extraRoutes = {
+      "GET /api/v1/projects/demo/waiting-changes": errorReply(
+        500,
+        "internal_error",
+      ),
+    };
+    renderRepository();
+    await openHistory();
+    expect(
+      await screen.findByText("The waiting work could not load."),
+    ).toBeTruthy();
+  });
+
+  it("names main's head from the repository route in the folder panel", async () => {
     renderRepository("r3");
+    await openPanel(/^Project folder/);
     expect(
       await screen.findByText(
         /The project folder \/srv\/demo shows r5, apart from your changes that are not recorded/,
@@ -976,7 +1226,7 @@ describe("Repository screen", () => {
   it("rejects comparing a revision with itself", async () => {
     const router = renderRepository();
     const user = userEvent.setup();
-    await screen.findByRole("list", { name: "Main revisions" });
+    await screen.findByRole("button", { name: "Compare r4 → r5" });
     await user.selectOptions(screen.getByLabelText("From"), "r5");
     await user.click(screen.getByRole("button", { name: "Compare" }));
     expect(screen.getByText("Choose two different revisions.")).toBeTruthy();
@@ -995,6 +1245,7 @@ describe("Repository screen", () => {
       },
     };
     renderRepository();
+    await openPanel("Shared paths");
     const path = await screen.findByText(
       "design/a-very-long-folder-name-without-any-break/",
     );
@@ -1015,6 +1266,7 @@ describe("Repository screen", () => {
   it("says by its code why the shared paths could not load and reads them again on Retry", async () => {
     sharedReply = errorReply(500, "workspace_io");
     renderRepository();
+    await openPanel("Shared paths");
     const banner = await screen.findByText("The shared paths could not load.");
     const alert = banner.closest<HTMLElement>("[role=alert]");
     if (alert === null) throw new Error("the banner is no alert");
@@ -1034,16 +1286,57 @@ describe("Repository screen", () => {
     expect(screen.queryByText("The shared paths could not load.")).toBeNull();
   });
 
-  it("has nothing to compare with only r1", async () => {
+  it("has nothing to compare with only r1, lists r1's files with no diff, and opens a file in the Files view", async () => {
+    extraRoutes = {
+      "GET /api/v1/projects/demo/revisions/r1": {
+        body: {
+          revision: revision(1, { origin: "initial" }),
+          message: null,
+          files: [comparedFile("README.md", "added", { removed_lines: 0 })],
+          totals: { files: 1, added_lines: 1, removed_lines: 0 },
+        },
+      },
+      "GET /api/v1/projects/demo/revisions/r1/file": (request) => {
+        const path = request.search.get("path") ?? "";
+        return {
+          body: { path, size: 3, hash: "b3c1d2e4f5a60718", ...FILES[path] },
+        };
+      },
+    };
     renderRepository(undefined, [revision(1, { origin: "initial" })]);
-    await screen.findByRole("list", { name: "Main revisions" });
+    await openHistory();
+    const change = await screen.findByRole("region", { name: "Change r1" });
+    expect(
+      await within(change).findByText(
+        "r1 starts main's history, so it has no parent to compare with. Pick a file to read it in the Files view.",
+      ),
+    ).toBeTruthy();
+    expect(within(change).getByText("1 file changed · +1")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Compare/ })).toBeNull();
-    expect(screen.getByText(/Only r1 exists/)).toBeTruthy();
+    expect(
+      within(change).getByRole("button", { name: "Older" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      repositoryCalls.some((c) => c.path === "/api/v1/projects/demo/diff"),
+    ).toBe(false);
+    await userEvent.click(
+      within(change).getByRole("button", { name: /README\.md/ }),
+    );
+    expect(
+      screen.getByRole("tab", { name: "Files" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      await screen.findByRole("region", { name: "File README.md" }),
+    ).toBeTruthy();
+    const read = repositoryCalls.find((c) =>
+      c.path.endsWith("/revisions/r1/file"),
+    );
+    expect(read?.search.get("path")).toBe("README.md");
   });
 
   it("opens the revision named in the address and says an unknown one does not exist", async () => {
     renderRepository("r3");
-    const list = await screen.findByRole("list", { name: "Main revisions" });
+    const list = await openHistory();
     const current = within(list)
       .getAllByRole("button")
       .find((b) => b.getAttribute("aria-current") === "true");
@@ -1058,7 +1351,7 @@ describe("Repository screen", () => {
     renderRepository("r1", REVISIONS.slice(0, 3));
     expect(await screen.findByText("OLD.md")).toBeTruthy();
     expect(screen.queryByText("README.md")).toBeNull();
-    const list = screen.getByRole("list", { name: "Main revisions" });
+    const list = await openHistory();
     expect(
       within(list)
         .getAllByRole("button")
@@ -1069,7 +1362,7 @@ describe("Repository screen", () => {
   it("compares the chosen revision with the one before it", async () => {
     renderRepository();
     const user = userEvent.setup();
-    const list = await screen.findByRole("list", { name: "Main revisions" });
+    const list = await openHistory();
     const r3 = within(list)
       .getAllByRole("button")
       .find((b) => b.textContent.startsWith("r3"));
@@ -1084,5 +1377,739 @@ describe("Repository screen", () => {
       .getAllByRole("button")
       .find((b) => b.getAttribute("aria-current") === "true");
     expect(current?.textContent.startsWith("r3")).toBe(true);
+  });
+});
+
+describe("Repository History", () => {
+  const DIRECT = revision(6, {
+    origin: "direct",
+    author: "main",
+    title: "Fix the release build",
+    proposal: null,
+    task: null,
+    commit: "4be1c0ffee",
+  });
+  const WITH_DIRECT = [DIRECT, ...REVISIONS];
+  const MAKEFILE = comparedFile("Makefile", "modified", {
+    added_lines: 1,
+    removed_lines: 1,
+  });
+
+  function detail(id: string, fields: Record<string, unknown> = {}) {
+    const found = WITH_DIRECT.find((r) => r.id === id);
+    return {
+      body: {
+        revision: found,
+        message: `Change of ${id}`,
+        files: [MAKEFILE],
+        totals: { files: 1, added_lines: 1, removed_lines: 1 },
+        ...fields,
+      },
+    };
+  }
+
+  function stubHistory() {
+    extraRoutes = {
+      ...Object.fromEntries(
+        WITH_DIRECT.map((r) => [
+          `GET /api/v1/projects/demo/revisions/${r.id}`,
+          detail(r.id),
+        ]),
+      ),
+      "GET /api/v1/projects/demo/revisions/r6": detail("r6", {
+        message:
+          "Fix the release build\n\nThe musl target needs the static flag.",
+      }),
+      "GET /api/v1/projects/demo/diff": (request) => ({
+        body: {
+          view: "file",
+          ...fileDiff(MAKEFILE, [
+            hunk(1, 1, [del("release: build"), add("release: build-static")]),
+          ]),
+          path: request.search.get("path") ?? "",
+        },
+      }),
+    };
+  }
+
+  function rows(list: HTMLElement) {
+    return within(list)
+      .getAllByRole("button")
+      .map((b) => b.textContent.slice(0, 2));
+  }
+
+  function shownRevision() {
+    return within(screen.getByRole("list", { name: "Main revisions" }))
+      .getAllByRole("button")
+      .find((b) => b.getAttribute("aria-current") === "true")
+      ?.textContent.slice(0, 2);
+  }
+
+  it("shows a direct change with what it is, its full message, its files and its diff from the parent", async () => {
+    stubHistory();
+    renderRepository(undefined, WITH_DIRECT);
+    await openHistory();
+    const change = await screen.findByRole("region", { name: "Change r6" });
+    expect(
+      await within(change).findByRole("heading", {
+        name: "r6 Fix the release build",
+      }),
+    ).toBeTruthy();
+    expect(
+      (await within(change).findByText(/a direct change on main by/))
+        .textContent,
+    ).toMatch(
+      /^a direct change on main by .+, approved by the user\. It has no proposal and no review on the board\.$/,
+    );
+    expect(within(change).getByText(/parent r5/)).toBeTruthy();
+    expect(within(change).getByText("4be1c0f")).toBeTruthy();
+    expect(
+      within(change).getByText(/The musl target needs the static flag\./)
+        .textContent,
+    ).toBe("Fix the release build\n\nThe musl target needs the static flag.");
+    expect(within(change).getByText("1 file changed · +1 −1")).toBeTruthy();
+    const file = await within(change).findByRole("region", {
+      name: "Makefile",
+    });
+    expect(await within(file).findByText("release: build-static")).toBeTruthy();
+    const diff = repositoryCalls.find(
+      (c) => c.path === "/api/v1/projects/demo/diff",
+    );
+    expect(diff?.search.get("from")).toBe("r5");
+    expect(diff?.search.get("to")).toBe("r6");
+    expect(diff?.search.get("path")).toBe("Makefile");
+  });
+
+  it("shows no message block for a revision whose message nobody wrote", async () => {
+    stubHistory();
+    extraRoutes["GET /api/v1/projects/demo/revisions/r4"] = detail("r4", {
+      message: null,
+    });
+    renderRepository("r4", WITH_DIRECT);
+    await openHistory();
+    const change = await screen.findByRole("region", { name: "Change r4" });
+    expect(
+      await within(change).findByText("1 file changed · +1 −1"),
+    ).toBeTruthy();
+    expect(within(change).queryByText(/Change of/)).toBeNull();
+  });
+
+  it("walks to newer and older revisions and stops at both ends", async () => {
+    stubHistory();
+    renderRepository(undefined, WITH_DIRECT);
+    const user = userEvent.setup();
+    await openHistory();
+    let change = await screen.findByRole("region", { name: "Change r6" });
+    const newer = await within(change).findByRole("button", { name: "Newer" });
+    expect(newer).toHaveProperty("disabled", true);
+    await user.click(within(change).getByRole("button", { name: "Older" }));
+    change = await screen.findByRole("region", { name: "Change r5" });
+    expect(shownRevision()).toBe("r5");
+    await user.click(
+      await within(change).findByRole("button", { name: "Newer" }),
+    );
+    expect(
+      await screen.findByRole("region", { name: "Change r6" }),
+    ).toBeTruthy();
+    for (const id of ["r5", "r4", "r3", "r2", "r1"]) {
+      await user.click(
+        await within(
+          screen.getByRole("region", { name: /^Change r/ }),
+        ).findByRole("button", { name: "Older" }),
+      );
+      await screen.findByRole("region", { name: `Change ${id}` });
+    }
+    change = screen.getByRole("region", { name: "Change r1" });
+    expect(
+      await within(change).findByRole("button", { name: "Older" }),
+    ).toHaveProperty("disabled", true);
+    expect(shownRevision()).toBe("r1");
+  });
+
+  it("says why Newer is off for a revision older than the listed ones", async () => {
+    stubHistory();
+    renderRepository("r2", WITH_DIRECT.slice(0, 3));
+    await openHistory();
+    const change = await screen.findByRole("region", { name: "Change r2" });
+    expect(
+      await within(change).findByRole("button", { name: "Newer" }),
+    ).toHaveProperty("disabled", true);
+    expect(
+      within(change).getByText(
+        "Newer is off: r2 is older than every listed revision. Pick a newer one in the list.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("filters the list by kind with each kind's count, and by text, and keeps both across a pick", async () => {
+    stubHistory();
+    renderRepository(undefined, WITH_DIRECT);
+    const user = userEvent.setup();
+    const list = await openHistory();
+    const kinds = screen.getByRole("group", { name: "Revision kind" });
+    expect(
+      within(kinds)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual([
+      "All 6",
+      "Proposals 3",
+      "Direct changes 1",
+      "Folder records 0",
+      "Pulls 1",
+    ]);
+    await user.click(
+      within(kinds).getByRole("button", { name: "Proposals 3" }),
+    );
+    expect(rows(list)).toEqual(["r5", "r3", "r2"]);
+    await user.type(
+      screen.getByRole("searchbox", { name: "Filter revisions" }),
+      "t-3",
+    );
+    expect(rows(screen.getByRole("list", { name: "Main revisions" }))).toEqual([
+      "r3",
+    ]);
+    expect(
+      within(kinds)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual([
+      "All 1",
+      "Proposals 1",
+      "Direct changes 0",
+      "Folder records 0",
+      "Pulls 0",
+    ]);
+    await user.click(
+      within(screen.getByRole("list", { name: "Main revisions" })).getByRole(
+        "button",
+        { name: /^r3/ },
+      ),
+    );
+    expect(
+      await screen.findByRole("region", { name: "Change r3" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Proposals 1" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    await user.clear(
+      screen.getByRole("searchbox", { name: "Filter revisions" }),
+    );
+    await user.type(
+      screen.getByRole("searchbox", { name: "Filter revisions" }),
+      "nothing like it",
+    );
+    expect(
+      screen.getByText("No listed revision matches the filter."),
+    ).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Change r3" })).toBeTruthy();
+  });
+
+  it("opens the Files view at the revision, focuses the comparison and copies the revision's link", async () => {
+    stubHistory();
+    renderRepository("r3", WITH_DIRECT);
+    const user = userEvent.setup();
+    await openHistory();
+    const change = await screen.findByRole("region", { name: "Change r3" });
+    await user.click(
+      await within(change).findByRole("button", {
+        name: "Compare with another revision",
+      }),
+    );
+    expect(document.activeElement).toBe(screen.getByLabelText("From"));
+    await user.click(within(change).getByRole("button", { name: /Copy link/ }));
+    expect(await navigator.clipboard.readText()).toBe(
+      `${location.origin}/p/demo/repository?revision=r3&view=history`,
+    );
+    expect(await within(change).findByText("Copied")).toBeTruthy();
+    await user.click(
+      within(change).getByRole("button", { name: "Browse files" }),
+    );
+    expect(
+      await screen.findByRole("tab", { name: "Files", selected: true }),
+    ).toBeTruthy();
+  });
+
+  it("says so when the revision's change could not load", async () => {
+    stubHistory();
+    extraRoutes["GET /api/v1/projects/demo/revisions/r3"] = errorReply(
+      500,
+      "internal_error",
+    );
+    renderRepository("r3", WITH_DIRECT);
+    await openHistory();
+    const change = await screen.findByRole("region", { name: "Change r3" });
+    expect(
+      await within(change).findByText("The revision could not load."),
+    ).toBeTruthy();
+  });
+});
+
+describe("Repository header and Files view", () => {
+  /** The repository screen at an address of the app, under the project's shell. */
+  function renderRoute(href: string) {
+    extraRoutes = {
+      ...extraRoutes,
+      ...shellRoutes(["demo"]),
+      "GET /api/v1/projects/demo/revisions/r5/paths": {
+        body: {
+          paths: [
+            { path: "README.md", kind: "file" },
+            { path: "assets/logo.png", kind: "file" },
+            { path: "docs/latest", kind: "symlink" },
+          ],
+        },
+      },
+      "GET /api/v1/projects/demo/workers": { body: workerList() },
+      "GET /api/v1/projects/demo/events": () =>
+        new Promise<StubReply>(() => undefined),
+    };
+    repositoryCalls = stubRepository();
+    return renderAt(href);
+  }
+
+  it("keeps the revision, the file and its line in the address across a tab switch", async () => {
+    const router = renderRoute(
+      "/p/demo/repository?revision=r5&path=README.md&line=1",
+    );
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "File README.md" });
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    await screen.findByRole("list", { name: "Main revisions" });
+    expect(router.state.location.search).toEqual({
+      revision: "r5",
+      path: "README.md",
+      line: 1,
+      view: "history",
+    });
+    await user.click(screen.getByRole("tab", { name: "Files" }));
+    expect(
+      await screen.findByRole("region", { name: "File README.md" }),
+    ).toBeTruthy();
+    expect(router.state.location.search).toEqual({
+      revision: "r5",
+      path: "README.md",
+      line: 1,
+    });
+  });
+
+  it("opens a file picked in Go to file at the shown revision, sets path in the address and keeps the open folders", async () => {
+    // jsdom draws no layout, so it has no scrollIntoView.
+    Element.prototype.scrollIntoView = () => {};
+    const router = renderRoute(
+      "/p/demo/repository?revision=r5&path=README.md&line=1",
+    );
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "File README.md" });
+    await user.click(await screen.findByRole("button", { name: "assets" }));
+    await screen.findByRole("button", { name: /logo\.png/ });
+    const field = screen.getByRole("combobox", { name: "Go to file" });
+    await user.type(field, "latest");
+    await user.keyboard("{Enter}");
+    expect(
+      await screen.findByRole("region", { name: "File docs/latest" }),
+    ).toBeTruthy();
+    expect(router.state.location.search).toEqual({
+      revision: "r5",
+      path: "docs/latest",
+    });
+    expect(
+      screen
+        .getByRole("button", { name: "docs" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("button", { name: "assets" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      repositoryCalls.filter((c) => c.path.endsWith("/r5/paths")),
+    ).toHaveLength(1);
+    expect(
+      repositoryCalls.find(
+        (c) =>
+          c.path.endsWith("/r5/file") && c.search.get("path") === "docs/latest",
+      ),
+    ).toBeTruthy();
+    router.history.back();
+    expect(
+      await screen.findByRole("region", { name: "File README.md" }),
+    ).toBeTruthy();
+  });
+
+  it("opens History at a revision from its address, and a pick there stays in History", async () => {
+    const router = renderRoute("/p/demo/repository?view=history&revision=r3");
+    const user = userEvent.setup();
+    const list = await screen.findByRole("list", { name: "Main revisions" });
+    const current = within(list)
+      .getAllByRole("button")
+      .find((b) => b.getAttribute("aria-current") === "true");
+    expect(current?.textContent.startsWith("r3")).toBe(true);
+    const r2 = within(list)
+      .getAllByRole("button")
+      .find((b) => b.textContent.startsWith("r2"));
+    if (!r2) throw new Error("no r2 row");
+    await user.click(r2);
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({
+        revision: "r2",
+        view: "history",
+      });
+    });
+  });
+
+  it("keeps the History filters across a pick, and focus on Older after each step by key", async () => {
+    extraRoutes = Object.fromEntries(
+      REVISIONS.map((r) => [
+        `GET /api/v1/projects/demo/revisions/${r.id}`,
+        {
+          body: {
+            revision: r,
+            message: null,
+            files: [],
+            totals: { files: 0, added_lines: 0, removed_lines: 0 },
+          },
+        },
+      ]),
+    );
+    const router = renderRoute("/p/demo/repository?view=history&revision=r5");
+    const user = userEvent.setup();
+    await screen.findByRole("list", { name: "Main revisions" });
+    await user.click(screen.getByRole("button", { name: "Proposals 3" }));
+    await user.click(
+      within(screen.getByRole("list", { name: "Main revisions" })).getByRole(
+        "button",
+        { name: /^r3/ },
+      ),
+    );
+    await screen.findByRole("region", { name: "Change r3" });
+    expect(
+      screen
+        .getByRole("button", { name: "Proposals 3" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    const older = await within(
+      screen.getByRole("region", { name: "Change r3" }),
+    ).findByRole("button", { name: "Older" });
+    older.focus();
+    await user.keyboard("{Enter}");
+    const r2 = await screen.findByRole("region", { name: "Change r2" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        within(r2).getByRole("button", { name: "Older" }),
+      );
+    });
+    await user.keyboard("{Enter}");
+    const r1 = await screen.findByRole("region", { name: "Change r1" });
+    // Older is off at r1, so focus stays on the step buttons through Newer.
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        within(r1).getByRole("button", { name: "Newer" }),
+      );
+    });
+    expect(router.state.location.search).toEqual({
+      revision: "r1",
+      view: "history",
+    });
+  });
+
+  it("starts another project's History without this project's filters", async () => {
+    const detail = (r: (typeof REVISIONS)[number]) => ({
+      body: {
+        revision: r,
+        message: null,
+        files: [],
+        totals: { files: 0, added_lines: 0, removed_lines: 0 },
+      },
+    });
+    extraRoutes = {
+      ...shellRoutes(["demo", "other"]),
+      ...Object.fromEntries(
+        ["demo", "other"].flatMap((slug) =>
+          REVISIONS.map((r) => [
+            `GET /api/v1/projects/${slug}/revisions/${r.id}`,
+            detail(r),
+          ]),
+        ),
+      ),
+      "GET /api/v1/projects/other/revisions": {
+        body: { revisions: REVISIONS, before: null },
+      },
+      "GET /api/v1/projects/other/repository": {
+        body: { head: "r5", main_path: "/srv/other", recent: REVISIONS },
+      },
+      "GET /api/v1/projects/other/shared": () => sharedReply,
+      "GET /api/v1/projects/other/requests": { body: { items: [] } },
+      "GET /api/v1/projects/other/workers": { body: workerList() },
+      "GET /api/v1/projects/other/events": () =>
+        new Promise<StubReply>(() => undefined),
+    };
+    const router = renderRoute("/p/demo/repository?view=history");
+    const user = userEvent.setup();
+    await screen.findByRole("list", { name: "Main revisions" });
+    await user.click(screen.getByRole("button", { name: "Proposals 3" }));
+    await user.type(
+      screen.getByRole("searchbox", { name: "Filter revisions" }),
+      "r3",
+    );
+    await screen.findByRole("button", { name: "Proposals 1" });
+    await router.navigate({ href: "/p/other/repository?view=history" });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: /^All / })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+    });
+    expect(
+      screen.getByRole<HTMLInputElement>("searchbox", {
+        name: "Filter revisions",
+      }).value,
+    ).toBe("");
+  });
+
+  it("keeps the open file across a switch to History and back", async () => {
+    renderRepository(undefined, REVISIONS, "README.md");
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "File README.md" });
+    await openHistory();
+    expect(screen.queryByRole("region", { name: "File README.md" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Files" }));
+    expect(
+      await screen.findByRole("region", { name: "File README.md" }),
+    ).toBeTruthy();
+  });
+
+  it("shows the shown revision with its title and head of main, and picks another from its list", async () => {
+    renderRepository();
+    const user = userEvent.setup();
+    const picker = await screen.findByRole("button", {
+      name: "Revision r5: Change 5. Pick a revision",
+    });
+    expect(within(picker).getByText("head of main")).toBeTruthy();
+    await user.click(picker);
+    const panel = await screen.findByRole("dialog", {
+      name: "Pick a revision",
+    });
+    const r3 = within(panel)
+      .getAllByRole("button")
+      .find((b) => b.textContent.startsWith("r3"));
+    if (!r3) throw new Error("no r3 row");
+    await user.click(r3);
+    const shown = await screen.findByRole("button", {
+      name: "Revision r3: Change 3. Pick a revision",
+    });
+    expect(within(shown).queryByText("head of main")).toBeNull();
+    expect(
+      screen.queryByRole("dialog", { name: "Pick a revision" }),
+    ).toBeNull();
+  });
+
+  it("heads a file with its path as a breadcrumb, its line count and size, and copies its path", async () => {
+    renderRepository();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "docs" }));
+    await user.click(await screen.findByRole("button", { name: /latest/ }));
+    const file = await screen.findByRole("region", {
+      name: "File docs/latest",
+    });
+    const header = within(file).getByRole("banner");
+    expect(within(header).getByTitle("docs/latest").textContent).toBe(
+      "docs / latest",
+    );
+    expect(await within(header).findByText("3 B")).toBeTruthy();
+    await user.click(
+      await screen.findByRole("button", { name: /^README\.md/ }),
+    );
+    const readme = await screen.findByRole("region", {
+      name: "File README.md",
+    });
+    expect(await within(readme).findByText("1 line · 3 B")).toBeTruthy();
+    await user.click(within(readme).getByRole("button", { name: /Copy path/ }));
+    expect(await navigator.clipboard.readText()).toBe("README.md");
+    expect(within(readme).getByRole("status").textContent).toBe("Copied");
+  });
+
+  it("marks the folder button while the folder waits, and shows the note in its panel", async () => {
+    extraRoutes = {
+      "GET /api/v1/projects/demo/repository": {
+        body: {
+          head: "r5",
+          folder: "r4",
+          main_path: "/srv/demo",
+          recent: REVISIONS,
+        },
+      },
+    };
+    renderRepository();
+    const button = await screen.findByRole("button", {
+      name: "Project folder, waits for you",
+    });
+    expect(button.className).toContain("bg-warn-soft");
+    const panel = await openPanel(/^Project folder/);
+    expect(
+      within(panel).getByText(/shows r4, apart from your changes/),
+    ).toBeTruthy();
+  });
+
+  it("marks the Git button after a failed push, and keeps the folder button plain", async () => {
+    extraRoutes = {
+      "GET /api/v1/projects/demo/git": {
+        body: {
+          repository: "/srv/demo",
+          branch: "main",
+          remotes: [
+            {
+              name: "origin",
+              location: "git@example.com:ana/demo.git",
+              branch: "main",
+              push_on_integrate: true,
+              pushed: null,
+              failed: { code: "remote_ahead", at: 2 },
+            },
+          ],
+        },
+      },
+    };
+    renderRepository();
+    const git = await screen.findByRole("button", {
+      name: "Git, waits for you",
+    });
+    expect(git.className).toContain("bg-warn-soft");
+    expect(
+      screen.getByRole("button", { name: "Project folder" }).className,
+    ).not.toContain("warn");
+    const panel = await openPanel(/^Git/);
+    expect(
+      within(panel).getByText("push failed: remote has newer commits"),
+    ).toBeTruthy();
+  });
+
+  it("marks the Git button while the branch moved under fold", async () => {
+    extraRoutes = {
+      "GET /api/v1/projects/demo/git": {
+        body: { repository: "/srv/demo", branch: "main", remotes: [] },
+      },
+      "GET /api/v1/projects/demo/needs-you": {
+        body: { items: [needsItem({ kind: "head_moved" })] },
+      },
+    };
+    renderRepository();
+    expect(
+      await screen.findByRole("button", { name: "Git, waits for you" }),
+    ).toBeTruthy();
+  });
+
+  it("shows the stash button only while the stash holds an entry, and the stash in the folder panel", async () => {
+    extraRoutes = {
+      "GET /api/v1/projects/demo/stash": {
+        body: {
+          entries: [
+            {
+              stash: "stash@{0}",
+              number: 100,
+              created_at: TIME,
+              base: "r4",
+              actor: "human:ana",
+              files: ["a.txt"],
+              conflicted: [],
+            },
+          ],
+        },
+      },
+    };
+    renderRepository();
+    const stash = await openPanel("Stash");
+    expect(
+      within(stash).getByRole("button", { name: "Drop stash@{0}" }),
+    ).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    const folder = await openPanel("Project folder");
+    expect(within(folder).getByRole("heading", { name: "Stash" })).toBeTruthy();
+    cleanup();
+    extraRoutes = {
+      "GET /api/v1/projects/demo/stash": { body: { entries: [] } },
+    };
+    renderRepository();
+    await screen.findByRole("button", { name: "Project folder" });
+    expect(screen.queryByRole("button", { name: "Stash" })).toBeNull();
+  });
+
+  it("resets the folder from its panel and puts focus on the stash heading in the same panel", async () => {
+    let items = [needsItem({ kind: "folder_held", paths: ["plan.md"] })];
+    let entries: unknown[] = [];
+    extraRoutes = {
+      "GET /api/v1/projects/demo/needs-you": () => ({ body: { items } }),
+      "GET /api/v1/projects/demo/stash": () => ({ body: { entries } }),
+      "POST /api/v1/projects/demo/folder/reset": () => {
+        items = [];
+        entries = [
+          {
+            stash: "stash@{0}",
+            number: 100,
+            created_at: TIME,
+            base: "r5",
+            actor: "human:tanim",
+            files: ["plan.md"],
+            conflicted: [],
+          },
+        ];
+        return {
+          body: {
+            revision: "r5",
+            at_head: true,
+            files: ["plan.md"],
+            stashed: true,
+            entries: 1,
+            unchanged: [],
+            dropped_unstash: [],
+            dropped_change: null,
+          },
+        };
+      },
+    };
+    renderRepository();
+    const user = userEvent.setup();
+    const panel = await openPanel("Project folder, waits for you");
+    await user.click(
+      await within(panel).findByRole("button", { name: "Reset folder" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Reset the project folder?",
+    });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Reset folder" }),
+    );
+    await waitFor(() => {
+      expect(document.activeElement?.textContent).toBe("Stash");
+    });
+    expect(screen.getByRole("dialog", { name: "Project folder" })).toBeTruthy();
+    expect(
+      screen.queryByRole("dialog", { name: "Reset the project folder?" }),
+    ).toBeNull();
+  });
+
+  it("gives a phone the open file with a button back to the tree", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 47.99rem)",
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    renderRepository(undefined, REVISIONS, "README.md");
+    const user = userEvent.setup();
+    await screen.findByRole("region", { name: "File README.md" });
+    expect(screen.queryByRole("list", { name: "Files at r5" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Files" }));
+    expect(
+      await screen.findByRole("list", { name: "Files at r5" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "File README.md" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^README\.md/ }));
+    expect(
+      await screen.findByRole("region", { name: "File README.md" }),
+    ).toBeTruthy();
   });
 });

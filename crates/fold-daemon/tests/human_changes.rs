@@ -431,7 +431,9 @@ async fn a_conflict_waits_in_needs_you_and_the_main_agent_resolves_it_in_its_mai
     assert_eq!(h.head().await.number, head);
     assert_eq!(read(&h, "README.md"), "# mine\n");
     assert_eq!(human_change_states(&h).await, ["conflicted"]);
-    let items = needs_you(&h.handle.store).await.unwrap();
+    let items = needs_you(&h.handle.store, h.handle.clock.now())
+        .await
+        .unwrap();
     let item = items
         .iter()
         .find(|item| item.kind == NeedsYouKind::HumanChange)
@@ -500,7 +502,7 @@ async fn a_conflict_waits_in_needs_you_and_the_main_agent_resolves_it_in_its_mai
     let resolved_at = submitted["revision"].as_str().unwrap().to_owned();
     assert_eq!(human_change_states(&h).await, ["resolved"]);
     assert!(
-        needs_you(&h.handle.store)
+        needs_you(&h.handle.store, h.handle.clock.now())
             .await
             .unwrap()
             .iter()
@@ -652,7 +654,7 @@ async fn an_integration_that_holds_a_waiting_human_change_resolves_it() {
     let revision = integrate(&h, "backend", &[("README.md", "# mine\n")]).await;
     assert_eq!(human_change_states(&h).await, ["resolved"]);
     assert!(
-        needs_you(&h.handle.store)
+        needs_you(&h.handle.store, h.handle.clock.now())
             .await
             .unwrap()
             .iter()
@@ -957,7 +959,9 @@ async fn a_record_that_finds_the_change_taken_back_closes_the_waiting_conflict()
     assert_eq!(human_change_states(&h).await, ["superseded"]);
     assert_eq!(read(&h, "README.md"), "# fold\n");
     assert_eq!(changed(&h), "");
-    let items = needs_you(&h.handle.store).await.unwrap();
+    let items = needs_you(&h.handle.store, h.handle.clock.now())
+        .await
+        .unwrap();
     assert!(
         items
             .iter()

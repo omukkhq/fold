@@ -10,13 +10,14 @@ import {
 } from "lucide-react";
 import type { BoardLabel } from "@/api/board";
 import { Button, IconButton } from "@/components/button/Button";
+import { AddressInput } from "@/components/form/AddressInput";
 import { COUNT_CLASSES } from "@/components/badge/chips";
 import { Menu, type MenuItem } from "@/components/overlay/Menu";
 import { Popover } from "@/components/overlay/Popover";
 import { cn } from "@/lib/cn";
 import { choiceTitle } from "./filters";
 import type { OwnerOption } from "./owners";
-import { toggleName, type BoardSearch } from "./search";
+import { MAX_TEXT_LENGTH, toggleName, type BoardSearch } from "./search";
 import { needsYouPill } from "./view";
 
 /** Toolbar controls sit on the page ground as surface blocks; a set filter takes the accent tint. */
@@ -168,13 +169,14 @@ export function BoardToolbar({
             size={16}
             className="shrink-0 text-text-2"
           />
-          <input
+          <AddressInput
             type="search"
             aria-label="Search tasks"
             placeholder="Search tasks"
+            maxLength={MAX_TEXT_LENGTH}
             value={search.q ?? ""}
-            onChange={(event) => {
-              set({ q: event.target.value });
+            onText={(q) => {
+              set({ q });
             }}
             className="min-w-0 flex-1 bg-transparent text-14 leading-tight text-text outline-none placeholder:text-text-2"
           />

@@ -500,7 +500,11 @@ fn place_once(
         }
     };
     let staging = staging_dir(&ws_dir).map_err(Failed::plain)?;
-    let opts = MaterialiseOptions { read_only, caps };
+    let opts = MaterialiseOptions {
+        read_only,
+        group_write: false,
+        caps,
+    };
     let index = match materialise(&objects, &tree, &staging, &opts) {
         Ok(done) => done.index,
         Err(error) => {
@@ -543,6 +547,29 @@ pub async fn archive_in_tx<E: From<StoreError> + From<EventError>>(
         .task(row.task)
         .workspace(workspace)
         .data(json!({"reason": reason.as_str()}))?;
+    buffer.append(tx, &event, now).await?;
+    Ok(true)
+}
+
+/// Moves a live workspace to `abandoned` and stamps `closed_at`, inside the caller's transaction, and appends `workspace.abandoned` with `reason`. The caller checks who may abandon it and runs `recompute` for the task; fold takes the final checkpoint and removes the directory after the commit (see `WorkspaceService::remove_closed_directory`). False, with nothing changed, when the workspace is not live.
+pub async fn abandon_live_in_tx<E: From<StoreError> + From<EventError>>(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    actor: &EventActor,
+    workspace: WorkspaceId,
+    reason: &str,
+    now: Timestamp,
+) -> Result<bool, E> {
+    let Some(row) = workspaces::get_workspace(tx.conn(), workspace).await? else {
+        return Ok(false);
+    };
+    if !workspaces::close(tx, workspace, ClosedState::Abandoned, now).await? {
+        return Ok(false);
+    }
+    let event = NewEvent::new(types::WORKSPACE_ABANDONED, actor.clone())?
+        .task(row.task)
+        .workspace(workspace)
+        .data(json!({"reason": reason}))?;
     buffer.append(tx, &event, now).await?;
     Ok(true)
 }
@@ -649,12 +676,8 @@ async fn abandon_in_tx(
             .into());
         }
     }
-    workspaces::close(tx, workspace, ClosedState::Abandoned, now).await?;
-    let event = NewEvent::new(types::WORKSPACE_ABANDONED, actor.event_actor())?
-        .task(row.task)
-        .workspace(workspace)
-        .data(json!({"reason": reason}))?;
-    buffer.append(tx, &event, now).await?;
+    abandon_live_in_tx::<WorkspaceError>(tx, buffer, &actor.event_actor(), workspace, reason, now)
+        .await?;
     let status = match row.task {
         Some(task) => {
             buffer.extend(recompute(tx, &[task], now).await?.events);

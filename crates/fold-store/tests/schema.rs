@@ -34,6 +34,8 @@ INSERT INTO review_again_requests (version_id, requested_by_human, created_at) V
 INSERT INTO messages (id, number, thread_id, sender_kind, sender_worker_id, body, created_at, asks_human) VALUES (9, 9, 9, 'worker', 1, 'b', 0, 1);
 INSERT INTO message_recipients (message_id, human, addressed_as) VALUES (9, 'ana', 'human');
 INSERT INTO message_ask_closures (message_id, reason, closed_by, created_at) VALUES (9, 'dismissed', 'human:ana', 0);
+INSERT INTO message_ask_notices (ask_id, notice_id, created_at) VALUES (9, 1, 0);
+INSERT INTO message_ask_reopens (message_id, reopened_by, after_number, created_at) VALUES (9, 'human:ana', 9, 0);
 INSERT INTO messages (id, number, thread_id, sender_kind, sender_human, proposal_id, body, created_at) VALUES (10, 10, 10, 'human', 'ana', 1, 'why', 0);
 INSERT INTO message_line_refs (message_id, version_id, path, side, start_line, end_line, excerpt, excerpt_cut) VALUES (10, 1, 'a.rs', 'new', 1, 2, 'a', 0);
 INSERT INTO messages (id, number, thread_id, sender_kind, sender_worker_id, body, created_at) VALUES (11, 11, 11, 'worker', 1, 'two questions', 0);
@@ -51,9 +53,14 @@ INSERT INTO proposal_intent_files (part_id, version_id, position, path) VALUES (
 INSERT INTO proposal_intent_entries (version_id, section, position, text) VALUES (2, 'decisions', 1, 'e');
 INSERT INTO folder_stashes (id, number, base_tree_hash, tree_hash, revision_id, actor, state, created_at) VALUES (1, 1, 'b1', 't1', 1, 'human:ana', 'stashed', 0);
 INSERT INTO folder_stash_drops (stash_id, actor, created_at) VALUES (1, 'human:ana', 0);
+INSERT INTO task_plans (id, name, author_human, summary, approval, approved_at, state, created_at, updated_at, published_at) VALUES (1, 'plan', 'ana', 's', 'ok', 0, 'published', 0, 0, 0);
+INSERT INTO task_plan_tasks (plan_id, task_number, key, created_at) VALUES (1, 2, 'two', 0);
+INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, kind) VALUES (3, 3, 'three', 'ana', 0, 0, 'human');
+INSERT INTO completions (task_id, kind, created_at) VALUES (3, 'human', 0);
+INSERT INTO task_reopens (task_id, completion_id, reopened_by_human, created_at) VALUES (3, (SELECT id FROM completions WHERE task_id = 3), 'ana', 0);
 ";
 
-const APPEND_ONLY: [&str; 29] = [
+const APPEND_ONLY: [&str; 33] = [
     "completions",
     "revisions",
     "changesets",
@@ -73,6 +80,8 @@ const APPEND_ONLY: [&str; 29] = [
     "message_choices",
     "review_again_requests",
     "message_ask_closures",
+    "message_ask_notices",
+    "message_ask_reopens",
     "message_line_refs",
     "worker_turns",
     "request_code_refs",
@@ -83,6 +92,8 @@ const APPEND_ONLY: [&str; 29] = [
     "message_question_choices",
     "message_answers",
     "folder_stash_drops",
+    "task_plan_tasks",
+    "task_reopens",
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
@@ -157,6 +168,8 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "labels",
         "message_answers",
         "message_ask_closures",
+        "message_ask_notices",
+        "message_ask_reopens",
         "message_choices",
         "message_line_refs",
         "message_question_choices",
@@ -168,6 +181,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "notify_outbox",
         "notify_sends",
         "notify_state",
+        "pending_review_fixes",
         "project_pause",
         "proposal_intent_entries",
         "proposal_intent_files",
@@ -203,12 +217,21 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "revision_commits",
         "revisions",
         "sessions",
+        "setup_preflights",
         "shared_changes",
         "task_labels",
+        "task_plan_draft_checklist_items",
+        "task_plan_draft_labels",
+        "task_plan_draft_needs",
+        "task_plan_draft_tasks",
+        "task_plan_tasks",
+        "task_plans",
+        "task_reopens",
         "task_reports",
         "tasks",
         "tool_schema_hashes",
         "worker_cursors",
+        "worker_park_waits",
         "worker_permission_answers",
         "worker_permission_closures",
         "worker_permission_questions",
@@ -611,7 +634,10 @@ async fn completion_integration_matches_its_kind() {
         "INSERT INTO completions (task_id, kind, integration_id, created_at) VALUES (2, 'children', NULL, 0)",
     )
     .await;
-    assert!(again.unique_violation());
+    assert!(
+        again.to_string().contains("completions_task_open"),
+        "{again}"
+    );
 }
 
 #[tokio::test]

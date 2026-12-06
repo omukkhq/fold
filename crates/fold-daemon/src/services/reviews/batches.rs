@@ -6,7 +6,7 @@ use fold_core::policy::AgentStanding;
 use fold_core::reviews::{ScopeChoice, Side, Verdict, last_verdict_version};
 use fold_core::{
     Actor, AgentActor, CommentId, EventActor, FoldError, IdKind, NewEvent, ProposalId,
-    ReviewBatchId, TaskId, Timestamp, WorkerName, WorkspaceId, codes, policy,
+    ReviewBatchId, Role, TaskId, Timestamp, WorkerName, WorkspaceId, codes, policy,
 };
 use fold_store::agents::WorkerRow;
 use fold_store::reviews::batches::{
@@ -36,17 +36,18 @@ use crate::services::workspaces::{
     is_out_of_handles_error,
 };
 
-/// Makes a batch of the open proposals `rows` for `worker` inside the caller's write and takes the review claim of each, by the rules of `create_review_batch` after its policy check: a proposal whose task has the human review mark is refused, members are in dependency order, a claim another worker holds refuses the batch, a stale one is taken over, and a proposal in another open batch is `already_in_batch`.
+/// Makes a batch of the open proposals `rows` for `worker` inside the caller's write and takes the review claim of each, by the rules of `create_review_batch` after its policy check: a proposal whose task has the human review mark is refused with a step for `maker`, members are in dependency order, a claim another worker holds refuses the batch, a stale one is taken over, and a proposal in another open batch is `already_in_batch`.
 pub(crate) async fn batch_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     worker: &WorkerRow,
     rows: Vec<ProposalRow>,
+    maker: BatchMaker,
     lease_minutes: u64,
     now: Timestamp,
 ) -> Result<ReviewBatchId, ReviewError> {
     for row in &rows {
-        refuse_marked_member(tx, row).await?;
+        refuse_marked_member(tx, row, maker).await?;
     }
     let rows = dependency_order(tx, rows).await?;
     let number = counters::allocate(tx, IdKind::ReviewBatch).await?;
@@ -83,7 +84,11 @@ pub(crate) async fn batch_in_tx(
 }
 
 /// A proposal whose task has the human review mark waits for a human after its agent approval, so it is reviewed on its own and never holds back the other proposals of a batch.
-async fn refuse_marked_member(tx: &mut WriteTx, row: &ProposalRow) -> Result<(), ReviewError> {
+async fn refuse_marked_member(
+    tx: &mut WriteTx,
+    row: &ProposalRow,
+    maker: BatchMaker,
+) -> Result<(), ReviewError> {
     let marked = tasks::fetch(tx.conn(), row.task)
         .await?
         .is_some_and(|task| task.human_review.is_some());
@@ -102,9 +107,67 @@ async fn refuse_marked_member(tx: &mut WriteTx, row: &ProposalRow) -> Result<(),
         ("proposal", json!(row.id.to_string())),
         ("task", json!(row.task.to_string())),
     ])
-    .with_hint("leave the proposal out of the group, and give it to a reviewer alone with start_worker or review it with claim_review")
+    .with_hint(maker.marked_hint())
     .into())
 }
+
+/// Who asks for a batch, which chooses the step that a refusal of its members names, since each of them makes a batch with a tool of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BatchMaker {
+    /// The main agent, with `create_review_batch`; it reviews a single proposal with `claim_review`.
+    MainAgent,
+    /// The starter of a reviewer, with `start_worker`, which gives the reviewer one proposal or a batch of a group.
+    Starter,
+    /// An agent that makes no batch and tells the review lead instead.
+    Asker,
+}
+
+impl BatchMaker {
+    /// The maker of a `create_review_batch` call by `actor` with `standing`: the review lead gives reviews only with `start_worker`, and every other agent but the main agent tells the review lead.
+    fn of(actor: &Actor, standing: AgentStanding) -> Self {
+        if standing.role == Some(Role::ReviewLead) {
+            BatchMaker::Starter
+        } else if policy::tells_instead_of_claims(actor, standing) {
+            BatchMaker::Asker
+        } else {
+            BatchMaker::MainAgent
+        }
+    }
+
+    fn repeated_hint(self) -> &'static str {
+        match self {
+            BatchMaker::MainAgent => "call create_review_batch again without the repeated proposal",
+            BatchMaker::Starter => "call start_worker again without the repeated proposal",
+            BatchMaker::Asker => ASKER_HINT,
+        }
+    }
+
+    fn size_hint(self) -> String {
+        match self {
+            BatchMaker::MainAgent => format!(
+                "review one proposal with claim_review and submit_review, or split a large group into batches of {MIN_MEMBERS} to {MAX_MEMBERS} with create_review_batch"
+            ),
+            BatchMaker::Starter => format!(
+                "start a reviewer with start_worker for one proposal alone, or for each group of {MIN_MEMBERS} to {MAX_MEMBERS} proposals"
+            ),
+            BatchMaker::Asker => ASKER_HINT.to_owned(),
+        }
+    }
+
+    fn marked_hint(self) -> &'static str {
+        match self {
+            BatchMaker::MainAgent => {
+                "leave the proposal out of the group, and review it alone with claim_review"
+            }
+            BatchMaker::Starter => {
+                "leave the proposal out of the group, and start a reviewer for it alone with start_worker"
+            }
+            BatchMaker::Asker => ASKER_HINT,
+        }
+    }
+}
+
+const ASKER_HINT: &str = "only the main agent makes a review batch: tell the review lead with send_message, then end your turn";
 
 /// Closes every open batch that a worker of `agent` holds inside the caller's write, with its checkout archived and `review.batch_closed`, so its members can be reviewed again: for a reviewer that ended before its first turn.
 pub(crate) async fn close_batches_of(
@@ -489,7 +552,7 @@ enum Inserted {
 
 /// Review batches: related open proposals one reviewer reviews together, with one checkout of all of them merged onto main and one verdict per member.
 impl ReviewService {
-    /// Makes a batch of two or more open proposals for the actor's worker and takes the review claim of each, all in one transaction, by the rules of `claim_review`: the author's agent and every agent that does not decide reviews are refused, a claim another worker holds refuses the whole batch, and a stale one is taken over. Members are placed in dependency order of their tasks, ties by task number. A proposal in another open batch is `already_in_batch`, and one that waits in a review plan `already_in_plan`; the partial unique index on open members decides a race.
+    /// Makes a batch of two or more open proposals for the actor's worker and takes the review claim of each, all in one transaction, by the rules of `claim_review`: the author's agent and every agent that does not decide reviews are refused, a claim another worker holds refuses the whole batch, and a stale one is taken over. Members are placed in dependency order of their tasks, ties by task number. A proposal in another open batch is `already_in_batch`, and one that waits in a review plan `already_in_plan`; the partial unique index on open members decides a race. The count of the group is checked after the policy check of each member, so only an agent that may make a batch reads the steps of the main agent's refusal.
     pub async fn create_review_batch(
         &self,
         actor: &Actor,
@@ -506,7 +569,6 @@ impl ReviewService {
         proposals: Vec<ProposalId>,
         scopes: Vec<ScopeChoice>,
     ) -> Result<ReviewBatchView, ReviewError> {
-        check_members(&proposals)?;
         check_choices(&proposals, &scopes)?;
         let lease_minutes = self.lease_minutes().await?;
         let now = self.clock.now();
@@ -517,6 +579,7 @@ impl ReviewService {
                 let mut rows = Vec::with_capacity(proposals.len());
                 let mut reviewer = None;
                 let standing = agents::standing_of(tx.conn(), actor).await?;
+                let maker = BatchMaker::of(actor, standing);
                 for &proposal in &proposals {
                     let row =
                         require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
@@ -532,10 +595,19 @@ impl ReviewService {
                     reviewer = Some(agent);
                     rows.push(row);
                 }
+                check_members(&proposals, maker)?;
                 let reviewer = reviewer.ok_or(StoreError::Invalid("a batch has members"))?;
                 let worker = worker_row(tx, reviewer).await?;
-                let batch =
-                    batch_in_tx(tx, &mut buffer, &worker, rows.clone(), lease_minutes, now).await?;
+                let batch = batch_in_tx(
+                    tx,
+                    &mut buffer,
+                    &worker,
+                    rows.clone(),
+                    maker,
+                    lease_minutes,
+                    now,
+                )
+                .await?;
                 let by = EventActor::worker(&worker.name);
                 for choice in &scopes {
                     if let Some(row) = rows.iter().find(|row| row.id == choice.proposal) {
@@ -815,11 +887,12 @@ impl ReviewService {
                 .count();
             check_verdict_body(verdict, lines + named)?;
         }
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let submitted = self
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let row = open_batch(batches::get_batch(tx.conn(), batch).await?, batch)?;
                 batch_gate(actor, &row)?;
                 let members = open_members(batches::members(tx.conn(), batch).await?);
@@ -1140,14 +1213,17 @@ impl ReviewService {
     }
 }
 
-/// A batch names two or more distinct proposals, at most `MAX_MEMBERS`.
-pub(super) fn check_members(proposals: &[ProposalId]) -> Result<(), ReviewError> {
+/// A batch names two or more distinct proposals, at most `MAX_MEMBERS`; a refusal names a step for `maker`.
+pub(super) fn check_members(
+    proposals: &[ProposalId],
+    maker: BatchMaker,
+) -> Result<(), ReviewError> {
     let distinct: BTreeSet<ProposalId> = proposals.iter().copied().collect();
     if distinct.len() != proposals.len() {
         return Err(
             FoldError::new(codes::INVALID_REQUEST, "a batch names each proposal once")
                 .with_details([("field", json!("proposals"))])
-                .with_hint("call create_review_batch again without the repeated proposal")
+                .with_hint(maker.repeated_hint())
                 .into(),
         );
     }
@@ -1157,7 +1233,7 @@ pub(super) fn check_members(proposals: &[ProposalId]) -> Result<(), ReviewError>
             format!("a batch has {MIN_MEMBERS} to {MAX_MEMBERS} proposals"),
         )
         .with_details([("field", json!("proposals"))])
-        .with_hint("review one proposal with claim_review and submit_review, or split a large group into several batches")
+        .with_hint(maker.size_hint())
         .into());
     }
     Ok(())
@@ -1529,10 +1605,46 @@ mod tests {
     #[test]
     fn a_batch_names_two_to_twenty_distinct_proposals() {
         let p = |n| ProposalId::from_number(n).unwrap();
-        assert!(check_members(&[p(1), p(2)]).is_ok());
-        assert!(check_members(&[p(1)]).is_err());
-        assert!(check_members(&[p(1), p(1)]).is_err());
+        let main = BatchMaker::MainAgent;
+        assert!(check_members(&[p(1), p(2)], main).is_ok());
+        assert!(check_members(&[p(1)], main).is_err());
+        assert!(check_members(&[p(1), p(1)], main).is_err());
         let many: Vec<_> = (1..=21).map(p).collect();
-        assert!(check_members(&many).is_err());
+        assert!(check_members(&many, main).is_err());
+    }
+
+    fn hint(result: Result<(), ReviewError>) -> String {
+        match result {
+            Err(ReviewError::Fold(error)) => error.hint().unwrap_or_default().to_owned(),
+            other => panic!("expected a refusal: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_batch_of_the_wrong_size_names_a_step_of_its_maker() {
+        let p = |n| ProposalId::from_number(n).unwrap();
+        let many: Vec<_> = (1..=21).map(p).collect();
+        for proposals in [&[p(1)][..], &many] {
+            let main = hint(check_members(proposals, BatchMaker::MainAgent));
+            assert!(main.contains("claim_review"), "{main}");
+            assert!(main.contains("create_review_batch"), "{main}");
+            let starter = hint(check_members(proposals, BatchMaker::Starter));
+            assert!(
+                starter.contains("start a reviewer with start_worker"),
+                "{starter}"
+            );
+            assert!(starter.contains("2 to 20"), "{starter}");
+            let asker = hint(check_members(proposals, BatchMaker::Asker));
+            assert!(asker.contains("tell the review lead"), "{asker}");
+            for hint in [&starter, &asker] {
+                assert!(!hint.contains("claim_review"), "{hint}");
+                assert!(!hint.contains("create_review_batch"), "{hint}");
+            }
+        }
+        let repeated = [p(1), p(1)];
+        let starter = hint(check_members(&repeated, BatchMaker::Starter));
+        assert!(starter.contains("call start_worker again"), "{starter}");
+        let main = hint(check_members(&repeated, BatchMaker::MainAgent));
+        assert!(main.contains("call create_review_batch again"), "{main}");
     }
 }

@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   Unplug,
   UserRound,
+  Wrench,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -59,6 +60,7 @@ import {
   useAgentChangeChoices,
 } from "./AgentChangeChoices";
 import { HrefLink } from "./HrefLink";
+import { SetupPreflight } from "./SetupPreflight";
 import { SharedChangeDismiss, SharedFilesDialog } from "./SharedChangeDismiss";
 import { RestartStalled } from "@/features/workers/RestartStalled";
 import { listNote, listState } from "./listNote";
@@ -86,6 +88,7 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   folder_held: FolderClock,
   unstash_conflicted: FileWarning,
   checks_file_invalid_on_main: FileX,
+  setup_preflight_failed: Wrench,
   worker_unreachable: Unplug,
   worker_model_unreachable: CloudOff,
   claude_not_found: SearchX,
@@ -138,7 +141,7 @@ function NeedLine({
         size={16}
         className="mt-2 shrink-0 text-text-2"
       />
-      <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-10 gap-y-2">
+      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-10 gap-y-2">
         <span
           className={cn(
             "min-w-0 grow basis-2/3 text-14 wrap-anywhere text-text",
@@ -207,9 +210,9 @@ function NeedLine({
           </span>
         ) : null}
         {choices && line.href === null ? (
-          <span className="basis-full pt-4">{choices}</span>
+          <div className="min-w-0 basis-full pt-4">{choices}</div>
         ) : null}
-      </span>
+      </div>
     </>
   );
   if (line.href === null) {
@@ -500,6 +503,13 @@ export function Inbox({ slug }: { slug: string }) {
                               />
                             ) : line.restart !== null ? (
                               <RestartStalled slug={slug} name={line.restart} />
+                            ) : line.setup !== null ? (
+                              // A newer failure starts the line's write over, so no result of an older run stays under it.
+                              <SetupPreflight
+                                key={line.since}
+                                slug={slug}
+                                setup={line.setup}
+                              />
                             ) : line.actions.includes("pause") ? (
                               <LimitActions
                                 slug={slug}

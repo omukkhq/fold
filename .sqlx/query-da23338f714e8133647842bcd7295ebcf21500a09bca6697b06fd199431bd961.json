@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT n.draft_task_id, n.needs_key, n.needs_task_number\n         FROM task_plan_draft_needs n\n         JOIN task_plan_draft_tasks t ON t.id = n.draft_task_id\n         WHERE t.plan_id = ?\n         ORDER BY n.draft_task_id, n.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "draft_task_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_needs",
+            "name": "draft_task_id"
+          }
+        }
+      },
+      {
+        "name": "needs_key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_needs",
+            "name": "needs_key"
+          }
+        }
+      },
+      {
+        "name": "needs_task_number",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_needs",
+            "name": "needs_task_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "da23338f714e8133647842bcd7295ebcf21500a09bca6697b06fd199431bd961"
+}

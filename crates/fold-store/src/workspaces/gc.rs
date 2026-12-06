@@ -10,7 +10,7 @@ use crate::store::WriteTx;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Every object hash a row refers to: each revision's own hash and tree, the trees of every changeset, every proposal version and every unpruned checkpoint, the blob of every request attachment, both trees of every human change, of every entry on the stash stack and of an unstash whose journal row is open, and the project folder's checkout record. The bases of workspaces are revisions, so they are covered. One statement reads all of them, so the list is one consistent snapshot.
+/// Every object hash a row refers to: each revision's own hash and tree, the trees of every changeset, every proposal version and every unpruned checkpoint, the blob of every request attachment, both trees of every human change, of every entry on the stash stack and of an unstash whose journal row is open, the tree of every pending review fix, and the project folder's checkout record. The bases of workspaces are revisions, so they are covered. One statement reads all of them, so the list is one consistent snapshot.
 pub async fn gc_roots<'e>(db: impl SqliteExecutor<'e>) -> Result<Vec<ObjectHash>, StoreError> {
     let rows = sqlx::query_scalar!(
         r#"SELECT hash AS "hash!: String" FROM revisions
@@ -25,7 +25,8 @@ pub async fn gc_roots<'e>(db: impl SqliteExecutor<'e>) -> Result<Vec<ObjectHash>
            UNION SELECT base_tree_hash FROM folder_stashes WHERE state IN ('stashed', 'conflicted') AND id NOT IN (SELECT stash_id FROM folder_stash_drops)
            UNION SELECT tree_hash FROM folder_stashes WHERE state IN ('stashed', 'conflicted') AND id NOT IN (SELECT stash_id FROM folder_stash_drops)
            UNION SELECT folder_tree_hash FROM folder_unstashes WHERE state = 'open'
-           UNION SELECT target_tree_hash FROM folder_unstashes WHERE state = 'open'"#
+           UNION SELECT target_tree_hash FROM folder_unstashes WHERE state = 'open'
+           UNION SELECT tree_hash FROM pending_review_fixes"#
     )
     .fetch_all(db)
     .await?;
@@ -83,7 +84,7 @@ impl ClosedWorkspace {
     }
 }
 
-/// The archived or abandoned workspaces whose directory fold has not removed yet, by id, or only `workspace` when it is one of them, each with what of its owning agent holds it back. A worker process of the owning agent that has not ended, or an open session such as the main agent's or one opened by hand, holds the directory, so fold never removes the files a running worker or a connected session can still use. The supervised main is long-lived and works only in its turns, so while its process is idle between turns neither it nor its sessions hold its closed workspaces back; no other session binds as it while it runs. A workspace that closed before `cutoff` is `past_window`: a long-lived lead's process never ends, so without the window the review checkouts it opened would stay for good.
+/// The archived or abandoned workspaces whose directory fold has not removed yet, by id, or only `workspace` when it is one of them, each with what of its owning agent holds it back. A worker process of the owning agent that has not ended, or an open session such as the main agent's or one opened by hand, holds the directory, so fold never removes the files a running worker or a connected session can still use. A review checkout that a pending review fix names is not listed until that fix is applied or dropped. The supervised main is long-lived and works only in its turns, so while its process is idle between turns neither it nor its sessions hold its closed workspaces back; no other session binds as it while it runs. A workspace that closed before `cutoff` is `past_window`: a long-lived lead's process never ends, so without the window the review checkouts it opened would stay for good.
 pub async fn closed_directories<'e>(
     db: impl SqliteExecutor<'e>,
     workspace: Option<WorkspaceId>,
@@ -110,6 +111,7 @@ pub async fn closed_directories<'e>(
            LEFT JOIN workers o ON o.id = w.worker_id
            WHERE w.state IN ('archived', 'abandoned') AND w.closed_at IS NOT NULL
              AND w.directory_removed_at IS NULL
+             AND NOT EXISTS (SELECT 1 FROM pending_review_fixes f WHERE f.checkout_id = w.id)
              AND (?1 IS NULL OR w.number = ?1)
            ORDER BY w.number"#,
         only,

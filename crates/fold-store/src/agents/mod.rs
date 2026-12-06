@@ -34,9 +34,10 @@ pub use previous_sessions::{
     PreviousSessionRow, SessionEnd, previous_sessions, record_previous_session,
 };
 pub use questions::{
-    AnswerRow, NewQuestion, QuestionKind, QuestionRow, asker_answered_by, close_open_questions,
-    find_question, insert_answer, insert_question, insert_question_message, last_answers_by_agent,
-    open_ask_of_thread, open_questions, question_by_id, question_messages, questions_of_worker,
+    AnswerRow, AnswerWrite, NewQuestion, QuestionKind, QuestionRow, asker_answered_by,
+    close_open_questions, find_question, insert_answer, insert_question, insert_question_message,
+    last_answers_by_agent, open_ask_of_thread, open_questions, overdue_tool_questions,
+    question_by_id, question_messages, questions_of_worker,
 };
 pub use start_queue::{
     DropReason, NewQueuedStart, QueueEnd, QueuedStartRow, drop_queued_start, insert_queued_start,
@@ -55,23 +56,26 @@ pub use workers::{
 };
 pub use workers::{EndedWorker, ended_short_lived_workers};
 pub use workers::{
-    OwedReview, OwedStart, PendingResume, owed_starts, pending_resumes,
-    reviews_owed_to_ended_reviewers, unreviewed_claims_of_ended_reviewer,
+    MetPark, clear_park_waits, end_park, met_park_waits, park_worker, parked_holders,
+    turn_waiting_holders,
+};
+pub use workers::{
+    OwedReview, OwedStart, PendingResume, owed_starts, pending_resumes, reviews_owed_to_reviewers,
+    unreviewed_claims_of_ended_reviewer,
 };
 pub use workers::{
     StoredWait, clear_refused_login, clear_turn_wait, record_refused_login, record_turn_wait,
     refused_logins,
 };
 pub use workers::{
-    clear_turn_error, forget_made_up_model, process_starts, record_turn_error, set_exit_error,
-    set_fold_fingerprint,
+    clear_turn_error, forget_made_up_model, newest_process_start, process_starts,
+    record_turn_error, set_exit_error, set_fold_fingerprint,
 };
 pub use workers::{
     list_running_worker_processes, list_unstopped_worker_processes,
     list_worker_processes_of_agents, list_worker_processes_of_role, running_worker_states,
     worker_agents_of_role,
 };
-pub use workers::{park_worker, parked_holders, turn_waiting_holders};
 
 /// Row ids of these tables stay inside the daemon; the public handles are the names.
 #[derive(Debug, Clone, PartialEq, Eq)]

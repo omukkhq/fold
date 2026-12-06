@@ -117,7 +117,7 @@ async fn changesets_checkpoints_and_working_files_compare() {
         StateSummary {
             kind: StateKind::Changeset,
             label: "C-1".into(),
-            base: None,
+            base: Some(RevisionId::from_number(1).unwrap()),
             task: Some("T-3".parse().unwrap()),
             worker: None,
         }

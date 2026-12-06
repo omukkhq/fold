@@ -308,6 +308,10 @@ async fn a_first_version_takes_no_scope_and_a_scope_names_a_proposal_of_the_call
     .await;
     assert_eq!(outside["code"], codes::INVALID_REQUEST);
     assert_eq!(outside["details"]["field"], "scopes");
+    assert_eq!(
+        outside["hint"],
+        "give at most one scope for each proposal of the review, and none for another proposal"
+    );
     let first = err(
         &review,
         "create_review_batch",
@@ -489,6 +493,35 @@ async fn a_reviewer_follows_the_scope_its_review_lead_chose_at_the_start() {
         .map(|event| event.data["scope"].clone())
         .collect();
     assert_eq!(submitted, [Value::Null, json!("full")]);
+}
+
+#[tokio::test]
+async fn the_review_lead_of_a_closed_proposal_is_sent_to_its_state() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let review = connect(&fx, "review").await;
+    let reviewer = connect(&fx, "reviewer").await;
+    give_role(&fx.handle.store, "review", Role::ReviewLead, None).await;
+    give_role(&fx.handle.store, "reviewer", Role::Reviewer, None).await;
+    revised(&fx, &frontend, &reviewer, &["pub fn g() {}\n"]).await;
+    ok(
+        &frontend,
+        "close_proposal",
+        json!({"id": "P-1", "reason": "withdrawn"}),
+    )
+    .await;
+
+    let refused = err(
+        &review,
+        "set_review_scope",
+        json!({"id": "P-1", "version": 2, "scope": "full", "reason": "wide"}),
+    )
+    .await;
+    assert_eq!(refused["code"], codes::PROPOSAL_NOT_OPEN, "{refused}");
+    assert_eq!(
+        refused["hint"], "call get_proposal to see its state",
+        "{refused}"
+    );
 }
 
 /// The review lead chooses the scope of a version after the assignment, as for a reviewer's own fix version; the newest choice applies, and only the review lead or the main agent chooses.

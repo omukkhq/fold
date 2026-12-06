@@ -38,6 +38,7 @@ export function message(
     questions: [],
     answers: [],
     answers_ask: null,
+    ask: null,
     worker_question: false,
     ...fields,
   };

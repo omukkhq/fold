@@ -5,7 +5,8 @@ use fold_core::roles::{
 use fold_core::text::shorten;
 use fold_core::turn_errors;
 use fold_core::{
-    AgentName, AreaName, FoldError, LabelName, ProposalId, ReviewPlanId, Role, Tag, TaskId, codes,
+    AgentName, AreaName, FoldError, LabelName, MessageId, ProposalId, ReviewPlanId, Role, Tag,
+    TaskId, codes,
 };
 use fold_store::agents::{AreaRow, HandoffRow, PreviousSessionRow, WorkerProcessRow};
 use rmcp::handler::server::common::schema_for_type;
@@ -128,9 +129,12 @@ pub struct StartWorkerInput {
     /// What the worker should know beyond its role and its tasks; fold adds it to the worker's first turn.
     #[serde(default)]
     pub instructions: Option<String>,
-    /// True lets a task worker's or a reviewer's start wait for a place when the worker limits are full, instead of failing: fold stores the start and gives queued with its position, starts it when a place frees and the resumes fold owes went first, and sends you a notice when it starts or drops because its tasks were claimed, Done or archived meanwhile. It cannot go with scopes.
+    /// Whether a task worker's or a reviewer's start waits for a place when the worker limits are full, instead of failing: fold stores the start and gives queued with its position, starts it when a place frees and the resumes fold owes went first, and sends you a notice when it starts or drops because its tasks were claimed, Done or archived meanwhile. A task worker's start that the setup of main refuses (setup_preflight_failed or setup_preflight_pending) waits the same way, until the setup passes or a human lets starts continue. Leave it out to queue a task worker's or a reviewer's start without scopes, except under a limit of 0, which refuses; pass false to be refused instead. True cannot go with scopes.
     #[serde(default)]
-    pub queue: bool,
+    pub queue: Option<bool>,
+    /// True puts this start at the head of the queue, before every other waiting start and after the resumes fold owes, for urgent work such as a fix of a red check on main. Only for a start that queues; with queue false or for a lead it is refused with invalid_request.
+    #[serde(default)]
+    pub priority: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -138,9 +142,15 @@ pub struct StartWorkerInput {
 pub struct StopWorkerInput {
     /// The worker's agent name, such as web-worker.
     pub name: String,
-    /// Park the worker instead of a plain stop, when it waits for your go: a few words on one line (at most 200 characters) on what it waits for, such as "my go after the T-288 migration". While you run, fold keeps its claims from going stale and every view shows it waiting for your go, never stalled; your send_message to it is the go, which resumes it in its own session. Leave it out for a plain stop.
+    /// Park the worker instead of a plain stop, when it waits for your go: a few words on one line (at most 200 characters) on what it waits for, such as "my go after the T-288 migration". While you run, fold keeps its claims from going stale and every view shows it waiting for your go, never stalled; your send_message to it is the go, which resumes it in its own session. The stop is plain only when wait_for, wait_for_tasks and wait_for_ask are all left out; a plain stop of a parked worker ends its park and its waits.
     #[serde(default)]
     pub wait_for: Option<String>,
+    /// Park the worker until each of these tasks is Done, such as ["T-12", "T-14"]: 1 to 100 task ids. fold then sends you one message that says so; your send_message to the worker is still the go. A task that is Done already counts at once, and an archived task counts as met. wait_for is optional with it. Leave it out, with wait_for and wait_for_ask, for a plain stop.
+    #[serde(default)]
+    pub wait_for_tasks: Option<Vec<String>>,
+    /// Park the worker until this open ask to the humans is answered or closed, such as "m-50". fold then sends you one message that says so; your send_message to the worker is still the go. With wait_for_tasks, the message comes when both are met. wait_for is optional with it. Leave it out, with wait_for and wait_for_tasks, for a plain stop.
+    #[serde(default)]
+    pub wait_for_ask: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -154,6 +164,9 @@ pub struct RestartWorkerInput {
     /// True lets the restart of a stopped task worker or reviewer wait for a place when the worker limits are full, instead of failing: fold stores it and gives queued with its position, restarts the worker when a place frees and the resumes fold owes went first, and sends you a notice when it restarts, or drops because the worker runs again or its tasks were claimed, Done or archived meanwhile.
     #[serde(default)]
     pub queue: bool,
+    /// True puts a queued restart at the head of the queue, before every other waiting start and after the resumes fold owes. It needs queue true, else invalid_request.
+    #[serde(default)]
+    pub priority: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -171,6 +184,9 @@ pub struct ListWorkersInput {
     /// Only this area and its workers, such as web, with stopped_count counting its stopped workers. Leave it out for every area.
     #[serde(default)]
     pub area: Option<String>,
+    /// Only the workers of this role: main, area_lead, review_lead, task_worker or reviewer, with stopped_count counting its stopped workers. The areas stay listed. Leave it out for every role.
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -206,6 +222,7 @@ pub struct GetActivityInput {
 #[schemars(crate = "rmcp::schemars")]
 pub struct WriteHandoffInput {
     /// The hand-off note for your next session, at most 8000 characters: what you are doing, your open decisions and what comes next. Tasks, proposals, reviews and messages stay in fold, so leave them out.
+    #[serde(alias = "note")]
     pub text: String,
 }
 
@@ -233,12 +250,12 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             START_WORKER,
-            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area, the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names; with queue true a task worker's or reviewer's start waits instead and gives queued with its position, and fold starts it when a place frees and tells you. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, and says resumed with its session.",
+            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area, the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names. A task worker's or reviewer's start waits in the queue instead by default (pass queue false to be refused; a limit of 0 always refuses a start that leaves queue out) and gives queued with its position, and fold starts it when a place frees and tells you; priority true puts it at the head of the queue, after the resumes fold owes. fold runs the [setup] of main's fold-checks.toml before task workers start: while its result is not there yet, a task worker's start with queue false is refused at once with setup_preflight_pending, and while it failed, with setup_preflight_failed until a human runs the setup again with a pass or lets starts continue; a start that queues waits for that instead. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, and says resumed with its session.",
             schema_for_type::<StartWorkerInput>(),
         ),
         Tool::new(
             STOP_WORKER,
-            "Stop a worker that fold runs: its turn is interrupted and its process ends. It keeps its session and its claims, so fold can resume it later. When the worker waits for your go, such as a migration queue you run in order, pass wait_for to park it: fold keeps its claims from going stale while you run, shows it as waiting for your go, and your send_message to it resumes it in its session. wait_for also parks a worker that has stopped already.",
+            "Stop a worker that fold runs: its turn is interrupted and its process ends. It keeps its session and its claims, so fold can resume it later. When the worker waits for your go, such as a migration queue you run in order, pass wait_for to park it: fold keeps its claims from going stale while you run, shows it as waiting for your go, and your send_message to it resumes it in its session. Add wait_for_tasks or wait_for_ask, or pass them alone, and fold sends you one message when every named task is Done (or archived) and the ask is answered or closed: then resume the worker with send_message. A resume, a new park or a plain stop drops the waits, and a plain stop (no wait_for, wait_for_tasks or wait_for_ask) of a parked worker also ends its park: the result then has park_ended true. Refused with task_not_found, task_closed (archived, not Done), message_not_found or ask_not_open. These fields also park a worker that has stopped already.",
             schema_for_type::<StopWorkerInput>(),
         ),
         Tool::new(
@@ -268,7 +285,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             RESTART_WORKER,
-            "Start a worker again in a new Claude Code session, for example when its session is broken or fold says it stalled: the main agent for a worker of any role, when fold tells it that the worker stalled and otherwise only when the user asks, and a lead for a worker it started (an area lead's task workers, the review lead's reviewers); any other caller is refused with main_agent_required. fold stops a running worker first. The worker keeps its name, claims, tasks, proposals and workers; list_workers shows its newest old session ids in previous_sessions with previous_session_count, and the new session gets the role's first turn. Refused with project_paused while paused and over the worker limits, also when the free place goes first to a worker that fold resumes for owed work (worker_limit_reached with details.reason owed_resume_waits); with queue true the restart of a task worker or reviewer waits instead and gives queued with its position, and fold restarts it when a place frees and tells you.",
+            "Start a worker again in a new Claude Code session, for example when its session is broken or fold says it stalled: the main agent for a worker of any role, when fold tells it that the worker stalled and otherwise only when the user asks, and a lead for a worker it started (an area lead's task workers, the review lead's reviewers); any other caller is refused with main_agent_required. fold stops a running worker first. The worker keeps its name, claims, tasks, proposals and workers; list_workers shows its newest old session ids in previous_sessions with previous_session_count, and the new session gets the role's first turn. Refused with project_paused while paused and over the worker limits, also when the free place goes first to a worker that fold resumes for owed work (worker_limit_reached with details.reason owed_resume_waits); with queue true the restart of a task worker or reviewer waits instead and gives queued with its position, and fold restarts it when a place frees and tells you; priority true puts that queued restart at the head of the queue, after the resumes fold owes.",
             schema_for_type::<RestartWorkerInput>(),
         ),
         Tool::new(
@@ -326,6 +343,12 @@ fn worker_process_json(row: &WorkerProcessRow) -> Value {
             "wait_for": park.wait_for,
             "hint": format!("waits for the go of {}: its send_message resumes it in its session", park.by),
         });
+        if !park.tasks.is_empty() {
+            value["parked"]["wait_for_tasks"] = json!(park.tasks);
+        }
+        if let Some(ask) = park.ask {
+            value["parked"]["wait_for_ask"] = json!(ask);
+        }
     }
     value
 }
@@ -407,7 +430,7 @@ pub async fn start_worker(server: &FoldServer, arguments: &JsonObject) -> Result
     let actor = server.actor().await?;
     let outcome = server
         .agents
-        .start_or_queue_worker(&actor, request, input.queue)
+        .start_or_queue_worker(&actor, request, input.queue, input.priority)
         .await
         .map_err(from_agent)?;
     Ok(match outcome {
@@ -424,6 +447,7 @@ fn queued_json(queued: &QueuedWorkerStart) -> Value {
         "role": queued.role.as_str(),
         "area": queued.area.as_ref().map(AreaName::as_str),
         "name": queued.name.as_ref().map(AgentName::as_str),
+        "priority": queued.priority,
         "hint": "fold runs it when a place frees, after the resumes it owes, and sends you a notice when it starts or drops; list_workers shows the queue",
     })
 }
@@ -437,6 +461,7 @@ fn queue_entry_json(entry: &QueueEntry) -> Value {
         "tasks": entry.tasks.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "proposals": entry.proposals.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "plan": entry.plan.map(|plan| plan.to_string()),
+        "priority": entry.priority,
         "queued_by": entry.queued_by,
         "queued_at": entry.queued_at,
     })
@@ -473,7 +498,13 @@ pub async fn restart_worker(
     let actor = server.actor().await?;
     let outcome = server
         .agents
-        .restart_or_queue_worker(&actor, &name, input.instructions.as_deref(), input.queue)
+        .restart_or_queue_worker(
+            &actor,
+            &name,
+            input.instructions.as_deref(),
+            input.queue,
+            input.priority,
+        )
         .await
         .map_err(from_agent)?;
     let worker = match outcome {
@@ -496,11 +527,43 @@ pub async fn stop_worker(server: &FoldServer, arguments: &JsonObject) -> Result<
     let input: StopWorkerInput = parse(arguments)?;
     let name = AgentName::parse(&input.name)?;
     let actor = server.actor().await?;
-    let worker = match input.wait_for.as_deref() {
-        Some(wait_for) => server.agents.park_worker(&actor, &name, wait_for).await,
-        None => server.agents.stop_worker(&actor, &name).await,
+    let tasks: Option<Vec<TaskId>> = input
+        .wait_for_tasks
+        .as_deref()
+        .map(|tasks| ids(tasks, "task"))
+        .transpose()?;
+    let ask: Option<MessageId> = input
+        .wait_for_ask
+        .as_deref()
+        .map(|ask| {
+            ask.parse().map_err(|_| {
+                FoldError::new(codes::INVALID_ID, format!("{ask:?} is not a message id"))
+            })
+        })
+        .transpose()?;
+    if input.wait_for.is_none() && tasks.is_none() && ask.is_none() {
+        let stopped = server
+            .agents
+            .stop_worker(&actor, &name)
+            .await
+            .map_err(from_agent)?;
+        let mut result = json!({ "worker": worker_process_json(&stopped.worker) });
+        if stopped.park_ended {
+            result["park_ended"] = json!(true);
+        }
+        return Ok(result);
     }
-    .map_err(from_agent)?;
+    let worker = server
+        .agents
+        .park_worker(
+            &actor,
+            &name,
+            input.wait_for.as_deref(),
+            tasks.as_deref(),
+            ask,
+        )
+        .await
+        .map_err(from_agent)?;
     Ok(json!({ "worker": worker_process_json(&worker) }))
 }
 
@@ -571,6 +634,17 @@ pub async fn resume_project(
 pub async fn list_workers(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let input: ListWorkersInput = parse(arguments)?;
     let area = input.area.as_deref().map(AreaName::parse).transpose()?;
+    let role = input
+        .role
+        .as_deref()
+        .map(|role| {
+            Role::parse(role).ok_or_else(|| {
+                FoldError::new(codes::INVALID_REQUEST, "role is not a worker role")
+                    .with_details([("field", json!("role"))])
+                    .with_hint("call list_workers with role main, area_lead, review_lead, task_worker or reviewer, or leave role out")
+            })
+        })
+        .transpose()?;
     let areas = server
         .agents
         .list_areas_in(area.as_ref())
@@ -578,7 +652,7 @@ pub async fn list_workers(server: &FoldServer, arguments: &JsonObject) -> Result
         .map_err(from_agent)?;
     let workers = server
         .agents
-        .list_workers_in(area.as_ref())
+        .list_workers_in(area.as_ref(), role)
         .await
         .map_err(from_agent)?;
     let mut notes = server.agents.latest_handoffs().await.map_err(from_agent)?;
@@ -881,7 +955,10 @@ fn needs_you_line(item: &NeedsYouItem) -> Option<String> {
         return Some(line.clone());
     }
     if let Some(tool) = &item.tool {
-        return Some(format!("asks to use {tool}"));
+        return Some(match &item.title {
+            Some(call) => format!("asks to use {tool}: {call}"),
+            None => format!("asks to use {tool}"),
+        });
     }
     match (&item.title, &item.reason) {
         (Some(title), Some(reason)) => Some(format!("{title}: {reason}")),

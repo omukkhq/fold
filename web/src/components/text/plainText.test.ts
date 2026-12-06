@@ -68,9 +68,9 @@ describe("plainPreview", () => {
 
   it("reads only the start of a very long text and still ends the preview with an ellipsis", () => {
     const line = "**a ".repeat(20_000);
-    const started = performance.now();
     const preview = plainPreview(line);
-    expect(performance.now() - started).toBeLessThan(200);
+    // A code span keeps its marks, so one that closes past the read window would bring them back if the tail were read.
+    expect(plainPreview(`\`${line}\``)).toBe(preview);
     expect(preview.endsWith("…")).toBe(true);
     expect(preview.length).toBeLessThanOrEqual(PREVIEW_CHARS + 1);
     expect(preview).not.toContain("*");

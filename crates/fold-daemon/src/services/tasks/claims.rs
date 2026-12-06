@@ -7,6 +7,7 @@ use fold_core::{
 use fold_store::agents::{self, WorkerRow};
 use fold_store::tasks::TaskRow;
 use fold_store::tasks::claims::{self, ClaimRow, ReleaseReason};
+use fold_store::tasks::reports;
 use fold_store::{SqliteConnection, StoreError, WriteTx, tasks, workspaces};
 use serde_json::json;
 use tokio::sync::OwnedMutexGuard;
@@ -124,7 +125,9 @@ impl TaskService {
                         codes::CLAIM_NOT_FOUND,
                         format!("{task} has no claim to release"),
                     )
-                    .with_hint("call claim_task to take the task")
+                    .with_hint(
+                        "the task has no claim, so nothing is released: call get_task to see its state",
+                    )
                     .into());
                 };
                 if claim.worker_id != worker.id {
@@ -429,6 +432,36 @@ pub(crate) fn closed_refusal(row: &TaskRow) -> Option<TaskError> {
             .with_hint("a Done or archived task takes no claim; call get_ready_tasks for open work")
             .into(),
     )
+}
+
+/// The unreleased implementation claim that a send-back to To-do releases, or the refusal of the send-back: `task_not_found`, `task_closed` for a Done or archived task, `invalid_request` with `details.reason` `reported` for a task whose report waits for a lead check, which the open report would keep in Review, and `not_claimed` for a task nobody holds.
+pub(crate) async fn claim_to_send_back(
+    conn: &mut SqliteConnection,
+    task: TaskId,
+) -> Result<ClaimRow, TaskError> {
+    let row = tasks::fetch(&mut *conn, task)
+        .await?
+        .ok_or_else(|| task_not_found(task))?;
+    if let Some(refusal) = closed_refusal(&row) {
+        return Err(refusal);
+    }
+    if reports::open_for_task(&mut *conn, task).await?.is_some() {
+        return Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            format!("{task} has a report that waits for a lead check"),
+        )
+        .with_details([("reason", json!("reported")), ("task", json!(task))])
+        .with_hint("check the report first: complete_task, or send_back_task with a note")
+        .into());
+    }
+    claims::unreleased_for_task(&mut *conn, task)
+        .await?
+        .ok_or_else(|| {
+            FoldError::new(codes::NOT_CLAIMED, format!("{task} has no claim to send back"))
+                .with_details([("task", json!(task))])
+                .with_hint("nobody works on the task, so it is in To-do or Backlog already; call get_task to read its status")
+                .into()
+        })
 }
 
 /// Whether the lease of `holder` ran out at `now`, counted by [`is_lapsed`] with the holder's runs as the lease sweeper sees them ([`super::leases::Holders`]), so a holder that waits for its own run or for others is never taken over, also before the sweeper's next renewal.

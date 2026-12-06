@@ -156,7 +156,7 @@ export function reviewPill(p: WithLane, context: PillContext = {}): Pill {
     };
   }
   if (p.latest_verdict === "approve") {
-    if (p.human_review && !p.human_approved) {
+    if (p.human_review && p.human_approval !== "approved") {
       if (long) {
         return {
           tone: "human",
@@ -245,7 +245,11 @@ export interface Waiting {
 export function waitingOn(p: ProposalSummary): Waiting | null {
   if (p.turn === "with_author") return { actor: p.author };
   if (p.turn !== "with_reviewer") return null;
-  if (p.latest_verdict === "approve" && p.human_review && !p.human_approved) {
+  if (
+    p.latest_verdict === "approve" &&
+    p.human_review &&
+    p.human_approval !== "approved"
+  ) {
     return { actor: reviewerActor(p.human_review.reviewer) };
   }
   if (p.review_claim === null) return null;

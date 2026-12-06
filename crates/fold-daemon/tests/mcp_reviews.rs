@@ -6,12 +6,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::common::roles::{give_main_tag, give_review_claim, give_role};
-use crate::proposal_tools_support::Fixture;
+use crate::proposal_tools_support::{Fixture, human};
 use fold_core::roles::Role;
+use fold_core::{EventFilter, TaskDescription, TaskTitle};
 use fold_daemon::mcp::{FoldServer, FooterCounts, FooterPart, FooterSource};
 use fold_daemon::services::agents::SessionContext;
 use fold_daemon::services::events::EventService;
 use fold_daemon::services::messages::MessageService;
+use fold_daemon::services::tasks::CreateTask;
+use fold_store::events;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -20,7 +23,7 @@ use serde_json::{Value, json};
 /// The fixed count always puts the unread part on the footer line; real counts can add to it.
 const FOOTER: &str = "fold: ";
 
-const REVIEW_TOOLS: [&str; 20] = [
+const REVIEW_TOOLS: [&str; 22] = [
     "create_proposal",
     "list_proposals",
     "get_proposal",
@@ -34,12 +37,14 @@ const REVIEW_TOOLS: [&str; 20] = [
     "get_review_comments",
     "integrate_proposal",
     "require_human_review",
+    "clear_human_review",
     "submit_main_change",
     "submit_review_fix",
     "run_checks",
     "get_check_run",
     "cancel_check_run",
     "list_flaky_checks",
+    "clean_check_dir",
     "set_review_scope",
 ];
 
@@ -227,6 +232,7 @@ async fn list_proposals_shows_turn_claim_and_mark() {
             "turn": "with_reviewer",
             "claim": "review",
             "human_review": {"reviewer": null, "reason": "touches the public API", "set_by": "review"},
+            "human_approval": "waiting",
         }]})
     );
     let unclaimed = ok(&review, "list_proposals", json!({"unclaimed": true})).await;
@@ -274,6 +280,7 @@ async fn get_proposal_shows_versions_gates_and_files() {
     assert_eq!(view["needs"], json!([]));
     assert_eq!(view["claim"], Value::Null);
     assert_eq!(view["human_review"], Value::Null);
+    assert_eq!(view["human_approval"], "not_required");
     assert_eq!(view["conflict"], Value::Null);
     assert_eq!(
         view["files"],
@@ -290,7 +297,7 @@ async fn get_proposal_shows_versions_gates_and_files() {
             {"gate": "version", "status": "met"},
             {"gate": "caller", "status": "met"},
             {"gate": "approval", "status": "unmet", "code": "not_approved"},
-            {"gate": "human_review", "status": "met"},
+            {"gate": "human_review", "status": "not_required"},
             {"gate": "prerequisites", "status": "met"},
             {"gate": "merge", "status": "checked_at_integration"},
         ])
@@ -325,6 +332,124 @@ async fn get_proposal_shows_versions_gates_and_files() {
     assert_eq!(error["code"], "proposal_not_found");
     let error = err(&review, "get_proposal", json!({"id": "nine"})).await;
     assert_eq!(error["code"], "invalid_id");
+}
+
+#[tokio::test]
+async fn get_proposal_names_the_tasks_that_need_the_proposals_task() {
+    let fx = Fixture::new().await;
+    fx.handle
+        .tasks
+        .add_dependency(
+            &human("tanim"),
+            "T-2".parse().unwrap(),
+            "T-1".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    let frontend = connect(&fx, "frontend").await;
+    let review = reviewer(&fx).await;
+    open_p1(&fx, &frontend).await;
+    let view = ok(&review, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(view["needs"], json!([]));
+    assert_eq!(
+        view["needed_by"],
+        json!([{"id": "T-2", "title": "export", "status": "backlog"}])
+    );
+    let alone = connect(&fx, "backend").await;
+    let error = err(&alone, "get_proposal", json!({"id": "P-9"})).await;
+    assert_eq!(error["code"], "proposal_not_found");
+}
+
+#[tokio::test]
+async fn version_arguments_take_a_number_a_numeric_text_or_v_and_digits() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let review = reviewer(&fx).await;
+    open_p1(&fx, &frontend).await;
+    for given in [json!(1), json!("1"), json!("v1")] {
+        let view = ok(
+            &review,
+            "get_proposal",
+            json!({"id": "P-1", "version": given}),
+        )
+        .await;
+        assert_eq!(view["version"], "v1", "{given}");
+        let diff = ok(
+            &review,
+            "get_proposal_diff",
+            json!({"id": "P-1", "version": given}),
+        )
+        .await;
+        assert_eq!(diff["version"], "v1", "{given}");
+        let comments = ok(
+            &review,
+            "get_review_comments",
+            json!({"id": "P-1", "version": given}),
+        )
+        .await;
+        assert!(comments.is_object(), "{given}");
+    }
+    for wrong in [
+        json!("V1"),
+        json!("v"),
+        json!("1.0"),
+        json!("first"),
+        json!(-1),
+    ] {
+        let error = err(
+            &review,
+            "get_proposal",
+            json!({"id": "P-1", "version": wrong}),
+        )
+        .await;
+        assert_eq!(error["code"], "invalid_request", "{wrong}");
+        assert_eq!(error["details"]["field"], "version", "{wrong}");
+        let error = err(
+            &review,
+            "get_proposal_diff",
+            json!({"id": "P-1", "since": wrong}),
+        )
+        .await;
+        assert_eq!(error["details"]["field"], "since", "{wrong}");
+    }
+    give_p1(&fx).await;
+    ok(
+        &review,
+        "submit_review",
+        json!({"id": "P-1", "version": "v1", "verdict": "approve", "body": "good"}),
+    )
+    .await;
+    // `version` is the alias agents send for `expected_version`.
+    let error = err(
+        &review,
+        "integrate_proposal",
+        json!({"id": "P-1", "version": "v2"}),
+    )
+    .await;
+    assert_eq!(error["code"], "stale_version");
+    assert_eq!(
+        error["details"],
+        json!({"expected_version": 2, "current_version": 1})
+    );
+    let integrated = ok(
+        &review,
+        "integrate_proposal",
+        json!({"id": "P-1", "expected_version": "1"}),
+    )
+    .await;
+    assert_eq!(integrated["result"], "succeeded");
+    let schema = review
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|tool| tool.name == "submit_review")
+        .unwrap()
+        .input_schema;
+    assert_eq!(
+        schema["properties"]["version"]["type"], "integer",
+        "{schema:?}"
+    );
 }
 
 /// After `request_changes` on v1 the reviewer reads only what v2 changed, and a `new` comment on those lines lands on v2. Another agent, such as a new reviewer, reads the same earlier verdict.
@@ -707,8 +832,16 @@ async fn claim_review_names_the_holder_and_release_review_gives_it_up() {
     open_p1(&fx, &frontend).await;
     let error = err(&frontend, "claim_review", json!({"id": "P-1"})).await;
     assert_eq!(error["code"], "author_cannot_review");
-    let error = err(&review, "release_review", json!({"id": "P-1"})).await;
-    assert_eq!(error["code"], "claim_not_found");
+    // The main agent may claim this review and its author may not; both get the same step.
+    for client in [&review, &frontend] {
+        let error = err(client, "release_review", json!({"id": "P-1"})).await;
+        assert_eq!(error["code"], "claim_not_found");
+        assert_eq!(
+            error["hint"],
+            "the proposal has no review claim, so nothing is released: call get_proposal to see its state"
+        );
+    }
+    ok(&frontend, "get_proposal", json!({"id": "P-1"})).await;
     let claim = ok(&review, "claim_review", json!({"id": "P-1"})).await;
     assert_eq!(claim["id"], "P-1");
     assert_eq!(claim["holder"], "review");
@@ -813,6 +946,19 @@ async fn submit_review_fix_makes_the_reviewers_version_and_the_reviewer_approves
     let error = err(&frontend, "submit_review_fix", arguments.clone()).await;
     assert_eq!(error["code"], "author_cannot_review");
     assert!(error["hint"].as_str().unwrap().contains("update_proposal"));
+    let mut long = arguments.clone();
+    long["fixes"][0]["reason"] = json!("é".repeat(501));
+    let error = err(&review, "submit_review_fix", long).await;
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(
+        error["message"],
+        "fixes[0].reason is 501 characters; it must be one line of 1 to 500 characters"
+    );
+    assert_eq!(
+        error["details"],
+        json!({"field": "fixes[0].reason", "length": 501, "max_chars": 500})
+    );
+    assert!(!error.to_string().contains("éé"), "{error}");
 
     let fixed = ok(&review, "submit_review_fix", arguments.clone()).await;
     assert_eq!(fixed["id"], "P-1");
@@ -1063,6 +1209,241 @@ async fn require_human_review_returns_the_mark() {
     assert_eq!(error["code"], "invalid_id");
 }
 
+/// The marked tasks `T-1` to `T-3`, the human review mark of each as get_task shows it.
+#[cfg(test)]
+async fn three_marked_tasks(fx: &Fixture, client: &Client) {
+    fx.handle
+        .tasks
+        .create_task(
+            &human("tanim"),
+            CreateTask {
+                title: TaskTitle::parse("import").unwrap(),
+                description: TaskDescription::new("what to build"),
+                labels: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    for task in ["T-1", "T-2", "T-3"] {
+        ok(
+            client,
+            "require_human_review",
+            json!({"task": task, "reason": "touches auth"}),
+        )
+        .await;
+    }
+}
+
+#[cfg(test)]
+async fn marks(client: &Client) -> Vec<Value> {
+    let mut marks = Vec::new();
+    for task in ["T-1", "T-2", "T-3"] {
+        marks.push(ok(client, "get_task", json!({"id": task})).await["human_review"].clone());
+    }
+    marks
+}
+
+#[tokio::test]
+async fn the_main_agent_clears_marks_with_the_users_words() {
+    let fx = Fixture::new().await;
+    let main = connect(&fx, "main").await;
+    give_main_tag(&fx.handle.store, "main").await;
+    three_marked_tasks(&fx, &main).await;
+    ok(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-3"], "user_words": "clear T-3"}),
+    )
+    .await;
+    ok(
+        &main,
+        "require_human_review",
+        json!({"task": "T-3", "reason": "touches auth"}),
+    )
+    .await;
+    let before = events::head_seq(fx.handle.store.read()).await.unwrap();
+
+    let words = "  Ja, lösche die Prüfung von T-1, T-2 und T-3.\n";
+    let cleared = ok(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-1", "T-2", "T-3", "T-1"], "user_words": words}),
+    )
+    .await;
+    let mark = |task: &str| json!({"task": task, "reviewer": null, "reason": "touches auth", "set_by": "main"});
+    assert_eq!(
+        cleared,
+        json!({"cleared": [mark("T-1"), mark("T-2"), mark("T-3")], "unmarked": []})
+    );
+    assert_eq!(marks(&main).await, vec![Value::Null; 3]);
+    let written = events::read_after(fx.handle.store.read(), before, &EventFilter::default(), 100)
+        .await
+        .unwrap();
+    assert_eq!(written.len(), 3, "{written:?}");
+    for (event, task) in written.iter().zip(["T-1", "T-2", "T-3"]) {
+        assert_eq!(event.event_type.as_str(), "task.human_review_cleared");
+        assert_eq!(event.actor.as_str(), "main");
+        assert_eq!(event.task.map(|t| t.to_string()).as_deref(), Some(task));
+        assert_eq!(
+            event.data,
+            json!({"reviewer": null, "reason": "touches auth", "user_words": words.trim()})
+        );
+    }
+
+    let again = ok(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-2"], "user_words": "clear T-2"}),
+    )
+    .await;
+    assert_eq!(again, json!({"cleared": [], "unmarked": ["T-2"]}));
+    assert_eq!(
+        events::head_seq(fx.handle.store.read()).await.unwrap(),
+        before + 3
+    );
+}
+
+/// `boss` carries the `main` tag and works as a supervised worker of `role`; it marks `T-1` to `T-3` and tries to clear two of them with the user's words. Only one agent carries the tag, so each role gets its own project.
+#[cfg(test)]
+async fn tagged_worker_clears(role: Role, area: Option<&str>) -> Result<Value, Value> {
+    let fx = Fixture::new().await;
+    let boss = connect(&fx, "boss").await;
+    give_main_tag(&fx.handle.store, "boss").await;
+    give_role(&fx.handle.store, "boss", role, area).await;
+    three_marked_tasks(&fx, &boss).await;
+    let before = events::head_seq(fx.handle.store.read()).await.unwrap();
+    let result = call_raw(
+        &boss,
+        "clear_human_review",
+        json!({"tasks": ["T-1", "T-2"], "user_words": "the user said: clear T-1 and T-2"}),
+    )
+    .await;
+    assert_footer(&result, "clear_human_review");
+    if result.is_error == Some(true) {
+        assert_eq!(
+            events::head_seq(fx.handle.store.read()).await.unwrap(),
+            before
+        );
+        assert!(marks(&boss).await.iter().all(|mark| !mark.is_null()));
+        return Err(body(&result)["error"].clone());
+    }
+    Ok(body(&result))
+}
+
+#[tokio::test]
+async fn a_supervised_main_worker_clears_and_other_roles_with_the_main_tag_do_not() {
+    let cleared = tagged_worker_clears(Role::Main, None).await.unwrap();
+    assert_eq!(cleared["cleared"][1]["task"], "T-2");
+    for (role, area) in [
+        (Role::TaskWorker, Some("web")),
+        (Role::Reviewer, None),
+        (Role::AreaLead, Some("web")),
+        (Role::ReviewLead, None),
+    ] {
+        let error = tagged_worker_clears(role, area).await.unwrap_err();
+        assert_eq!(error["code"], "human_required", "{role:?}: {error}");
+        assert_eq!(error["details"]["tasks"], json!(["T-1", "T-2"]), "{role:?}");
+    }
+}
+
+#[tokio::test]
+async fn agents_without_the_main_tag_are_refused() {
+    let fx = Fixture::new().await;
+    let main = connect(&fx, "main").await;
+    give_main_tag(&fx.handle.store, "main").await;
+    three_marked_tasks(&fx, &main).await;
+    let mut clients = Vec::new();
+    for (name, role) in [("lead", Some(Role::AreaLead)), ("planner", None)] {
+        let client = connect(&fx, name).await;
+        if let Some(role) = role {
+            give_role(&fx.handle.store, name, role, Some("web")).await;
+        }
+        clients.push((name, client));
+    }
+    let before = events::head_seq(fx.handle.store.read()).await.unwrap();
+    for (name, client) in &clients {
+        let error = err(
+            client,
+            "clear_human_review",
+            json!({"tasks": ["T-1"], "user_words": "the user said: clear T-1"}),
+        )
+        .await;
+        assert_eq!(error["code"], "human_required", "{name}: {error}");
+        assert_eq!(error["details"]["task"], "T-1", "{name}");
+    }
+    assert_eq!(
+        events::head_seq(fx.handle.store.read()).await.unwrap(),
+        before
+    );
+    assert!(marks(&main).await.iter().all(|mark| !mark.is_null()));
+}
+
+#[tokio::test]
+async fn words_that_show_nothing_or_are_too_long_and_bad_tasks_are_refused() {
+    let fx = Fixture::new().await;
+    let main = connect(&fx, "main").await;
+    give_main_tag(&fx.handle.store, "main").await;
+    three_marked_tasks(&fx, &main).await;
+    let before = events::head_seq(fx.handle.store.read()).await.unwrap();
+    for words in ["", "  \n\t", "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}"] {
+        let error = err(
+            &main,
+            "clear_human_review",
+            json!({"tasks": ["T-1"], "user_words": words}),
+        )
+        .await;
+        assert_eq!(error["code"], "user_words_required", "{words:?}");
+        assert!(error["hint"].as_str().unwrap().contains("user_words"));
+    }
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-1"], "user_words": "ü".repeat(2001)}),
+    )
+    .await;
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(error["details"]["field"], "user_words");
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": [], "user_words": "clear them"}),
+    )
+    .await;
+    assert_eq!(error["code"], "invalid_request");
+    assert_eq!(error["details"]["field"], "tasks");
+    let many: Vec<String> = (1..=101).map(|n| format!("T-{n}")).collect();
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": many, "user_words": "clear them"}),
+    )
+    .await;
+    assert_eq!(error["details"]["field"], "tasks");
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-1", "task-two"], "user_words": "clear them"}),
+    )
+    .await;
+    assert_eq!(error["code"], "invalid_id");
+
+    let error = err(
+        &main,
+        "clear_human_review",
+        json!({"tasks": ["T-1", "T-2", "T-9"], "user_words": "clear them"}),
+    )
+    .await;
+    assert_eq!(error["code"], "task_not_found", "{error}");
+    assert_eq!(
+        events::head_seq(fx.handle.store.read()).await.unwrap(),
+        before
+    );
+    assert!(
+        marks(&main).await.iter().all(|mark| !mark.is_null()),
+        "one refused task clears no mark"
+    );
+}
+
 #[tokio::test]
 async fn every_result_ends_with_the_footer() {
     let fx = Fixture::new().await;
@@ -1074,6 +1455,7 @@ async fn every_result_ends_with_the_footer() {
                 json!({"task": "T-1", "title": "again", "intent": whole_change_json(&[])})
             }
             "require_human_review" => json!({"task": "T-1", "reason": "check"}),
+            "clear_human_review" => json!({"tasks": ["T-1"], "user_words": "clear it"}),
             "list_proposals" => json!({}),
             "close_proposal" => json!({"id": "P-1", "reason": "done"}),
             "submit_main_change" => json!({"changeset": "C-1", "message": "m"}),
@@ -1727,6 +2109,10 @@ async fn every_proposal_version_tool_requires_an_intent_and_get_proposal_shows_i
     .await;
     assert_eq!(refused["code"], "invalid_intent");
     assert_eq!(refused["details"]["reason"], "too_long");
+    assert_eq!(
+        refused["message"],
+        "intent.summary is 1201 characters, the limit is 1200"
+    );
     assert!(
         !refused.to_string().contains(&long),
         "an error never repeats the intent"
@@ -1840,6 +2226,20 @@ async fn a_failure_that_passes_on_the_same_files_is_marked_flaky_with_an_event()
         listed,
         json!({"days": 14, "checks": [{"check": "unit", "count": 1, "runs": [first["run"]]}]})
     );
+    let named = ok(
+        &frontend,
+        "create_request",
+        json!({"body": "The `unit` check failed again."}),
+    )
+    .await;
+    assert_eq!(named["flaky"], json!([{"check": "unit", "count": 1}]));
+    let unnamed = ok(
+        &frontend,
+        "create_request",
+        json!({"body": "The units of the chart are wrong."}),
+    )
+    .await;
+    assert!(unnamed.get("flaky").is_none(), "{unnamed}");
     let bad = err(&frontend, "list_flaky_checks", json!({"days": 0})).await;
     assert_eq!(bad["code"], "invalid_request");
     assert_eq!(bad["details"]["field"], "days");
@@ -1876,4 +2276,79 @@ async fn a_pass_on_changed_files_marks_no_failure_flaky() {
     assert_eq!(events["events"], json!([]));
     let listed = ok(&frontend, "list_flaky_checks", json!({"days": 1})).await;
     assert_eq!(listed, json!({"days": 1, "checks": []}));
+}
+
+/// The object a schema value stands for, with a `$ref` into `$defs` of `root` followed and a nullable `anyOf` unwrapped.
+#[cfg(test)]
+fn resolved<'a>(root: &'a Value, schema: &'a Value) -> &'a Value {
+    if let Some(reference) = schema["$ref"].as_str() {
+        let name = reference.trim_start_matches("#/$defs/");
+        return &root["$defs"][name];
+    }
+    if let Some(object) = schema["anyOf"]
+        .as_array()
+        .and_then(|variants| variants.iter().find(|variant| variant["type"] != "null"))
+    {
+        return resolved(root, object);
+    }
+    schema
+}
+
+#[tokio::test]
+async fn the_intent_schema_carries_the_limits_the_check_uses() {
+    use fold_core::reviews::{
+        MAX_ENTRIES, MAX_ENTRY_CHARS, MAX_PART_CHARS, MAX_PART_NAME_CHARS, MAX_PARTS,
+        MAX_SUMMARY_CHARS,
+    };
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let tools = frontend.list_all_tools().await.unwrap();
+    for name in ["create_proposal", "update_proposal", "submit_review_fix"] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let schema = serde_json::to_value(tool.input_schema.as_ref()).unwrap();
+        let intent = resolved(&schema, &schema["properties"]["intent"]);
+        let fields = &intent["properties"];
+        assert_eq!(fields["summary"]["maxLength"], MAX_SUMMARY_CHARS, "{name}");
+        assert_eq!(fields["parts"]["minItems"], 1, "{name}");
+        assert_eq!(fields["parts"]["maxItems"], MAX_PARTS, "{name}");
+        let part = resolved(&schema, &fields["parts"]["items"]);
+        assert_eq!(
+            part["properties"]["name"]["maxLength"], MAX_PART_NAME_CHARS,
+            "{name}"
+        );
+        assert_eq!(
+            part["properties"]["does"]["maxLength"], MAX_PART_CHARS,
+            "{name}"
+        );
+        let contracts = resolved(&schema, &fields["contracts"]);
+        let lists = [
+            &fields["decisions"],
+            &fields["not_changed"],
+            &contracts["properties"]["routes"],
+            &contracts["properties"]["commands"],
+        ];
+        for list in lists {
+            assert_eq!(list["maxItems"], MAX_ENTRIES, "{name}: {list}");
+            assert_eq!(
+                list["items"]["maxLength"], MAX_ENTRY_CHARS,
+                "{name}: {list}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_the_main_agent_cleans_the_check_directory_through_mcp() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let refused = err(&frontend, "clean_check_dir", json!({})).await;
+    assert_eq!(refused["code"], "main_agent_required");
+    let main = main_reviewer(&fx).await;
+    let bad = err(&main, "clean_check_dir", json!({"paths": ["../up"]})).await;
+    assert_eq!(bad["code"], "invalid_request");
+    let cleaned = ok(&main, "clean_check_dir", json!({})).await;
+    assert_eq!(
+        cleaned,
+        json!({"removed": [], "count": 0, "unreadable": [], "unreadable_count": 0})
+    );
 }

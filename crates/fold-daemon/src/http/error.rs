@@ -89,11 +89,17 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::DRAFTER_REQUIRED
         | codes::ORCHESTRATOR_REQUIRED
         | codes::WORKER_PEER_REFUSED
-        | codes::CLIENT_HEADER_REQUIRED => Some(StatusCode::FORBIDDEN),
+        | codes::CLIENT_HEADER_REQUIRED
+        | codes::PROJECT_NOT_SHARED
+        | codes::SHARED_COMMAND_REFUSED
+        | codes::LINKED_HUMAN_REFUSED
+        | codes::PROJECT_OWNED_BY_OTHER_USER => Some(StatusCode::FORBIDDEN),
         codes::PROJECT_UNAVAILABLE | codes::GIT_NOT_FOUND | codes::DAEMON_UNREACHABLE => {
             Some(StatusCode::SERVICE_UNAVAILABLE)
         }
         codes::GC_IN_PROGRESS
+        | codes::INTEGRATION_RUNNING
+        | codes::UNRECORDED_CHANGES
         | codes::REMOTE_NOT_SET
         | codes::REMOTE_AHEAD
         | codes::EXPORT_DIVERGED
@@ -115,7 +121,11 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::HUMAN_APPROVAL_MISSING
         | codes::PREREQUISITES_NOT_DONE
         | codes::REQUEST_NOT_OPEN => Some(StatusCode::CONFLICT),
-        codes::GIT_FAILED => Some(StatusCode::BAD_GATEWAY),
+        codes::GIT_FAILED
+        | codes::GIT_KEY_REFUSED
+        | codes::GIT_HOST_KEY_UNKNOWN
+        | codes::GIT_REPOSITORY_NOT_FOUND
+        | codes::GIT_NETWORK_UNREACHABLE => Some(StatusCode::BAD_GATEWAY),
         codes::WORKSPACE_IO => Some(StatusCode::INTERNAL_SERVER_ERROR),
         codes::HEAD_MOVED => Some(StatusCode::CONFLICT),
         codes::INTEGRATION_FAILED => Some(StatusCode::SERVICE_UNAVAILABLE),
@@ -153,12 +163,16 @@ fn status_of(code: &str) -> Option<StatusCode> {
         }
         codes::FILE_NOT_EDITABLE => Some(StatusCode::UNPROCESSABLE_ENTITY),
         codes::TASK_KIND_MISMATCH
+        | codes::TASK_NOT_DONE
         | codes::TASK_ALREADY_REPORTED
         | codes::TASK_NOT_REPORTED
         | codes::AGENT_APPROVAL_REQUIRED
         | codes::PROJECT_PAUSED
         | codes::TASK_ON_HOLD
-        | codes::TASK_NEEDS_HUMAN => Some(StatusCode::CONFLICT),
+        | codes::TASK_NEEDS_HUMAN
+        | codes::SETUP_PREFLIGHT_FAILED
+        | codes::SETUP_PREFLIGHT_RUNNING
+        | codes::SETUP_PREFLIGHT_PENDING => Some(StatusCode::CONFLICT),
         codes::CHECK_RUN_NOT_FOUND => Some(StatusCode::NOT_FOUND),
         codes::CHECK_RUN_ENDED => Some(StatusCode::CONFLICT),
         codes::CHECK_CANCEL_DENIED => Some(StatusCode::FORBIDDEN),
@@ -168,6 +182,8 @@ fn status_of(code: &str) -> Option<StatusCode> {
         }
         codes::ASK_NOT_OPEN => Some(StatusCode::CONFLICT),
         codes::ASK_CLOSE_DENIED => Some(StatusCode::FORBIDDEN),
+        codes::ASK_REOPEN_DENIED => Some(StatusCode::FORBIDDEN),
+        codes::ASK_STILL_OPEN => Some(StatusCode::CONFLICT),
         codes::RECIPIENT_NOT_READER => Some(StatusCode::CONFLICT),
         codes::MAIN_SUPERVISED | codes::MAIN_INTERACTIVE | codes::MAIN_NOT_SUPERVISED => {
             Some(StatusCode::CONFLICT)
@@ -330,6 +346,11 @@ mod tests {
             (codes::CHECK_RUN_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::CHECK_RUN_ENDED, StatusCode::CONFLICT),
             (codes::CHECK_CANCEL_DENIED, StatusCode::FORBIDDEN),
+            (codes::PROJECT_NOT_SHARED, StatusCode::FORBIDDEN),
+            (codes::SHARED_COMMAND_REFUSED, StatusCode::FORBIDDEN),
+            (codes::LINKED_HUMAN_REFUSED, StatusCode::FORBIDDEN),
+            (codes::TASK_NOT_DONE, StatusCode::CONFLICT),
+            (codes::PROJECT_OWNED_BY_OTHER_USER, StatusCode::FORBIDDEN),
             (codes::NOTIFY_TARGET_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::NOTIFY_SEND_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::INVALID_NOTIFY_TARGET, StatusCode::BAD_REQUEST),
@@ -358,6 +379,8 @@ mod tests {
             (codes::INVALID_STATE_REF, StatusCode::BAD_REQUEST),
             (codes::PROJECT_UNAVAILABLE, StatusCode::SERVICE_UNAVAILABLE),
             (codes::GC_IN_PROGRESS, StatusCode::CONFLICT),
+            (codes::INTEGRATION_RUNNING, StatusCode::CONFLICT),
+            (codes::UNRECORDED_CHANGES, StatusCode::CONFLICT),
             (codes::WORKSPACE_NOT_ACTIVE, StatusCode::CONFLICT),
             (codes::WORKSPACE_IO, StatusCode::INTERNAL_SERVER_ERROR),
             (codes::AGENT_NOT_FOUND, StatusCode::NOT_FOUND),
@@ -378,6 +401,10 @@ mod tests {
             (codes::GIT_SYNC_MAP_INVALID, StatusCode::CONFLICT),
             (codes::INVALID_CONFIG, StatusCode::CONFLICT),
             (codes::GIT_FAILED, StatusCode::BAD_GATEWAY),
+            (codes::GIT_KEY_REFUSED, StatusCode::BAD_GATEWAY),
+            (codes::GIT_HOST_KEY_UNKNOWN, StatusCode::BAD_GATEWAY),
+            (codes::GIT_REPOSITORY_NOT_FOUND, StatusCode::BAD_GATEWAY),
+            (codes::GIT_NETWORK_UNREACHABLE, StatusCode::BAD_GATEWAY),
             (codes::HEAD_MOVED, StatusCode::CONFLICT),
             (codes::INTEGRATION_FAILED, StatusCode::SERVICE_UNAVAILABLE),
             (codes::TASK_NOT_FOUND, StatusCode::NOT_FOUND),
@@ -446,6 +473,9 @@ mod tests {
             (codes::NOT_WORKSPACE_OWNER, StatusCode::CONFLICT),
             (codes::FILE_NOT_EDITABLE, StatusCode::UNPROCESSABLE_ENTITY),
             (codes::TASK_ON_HOLD, StatusCode::CONFLICT),
+            (codes::SETUP_PREFLIGHT_FAILED, StatusCode::CONFLICT),
+            (codes::SETUP_PREFLIGHT_RUNNING, StatusCode::CONFLICT),
+            (codes::SETUP_PREFLIGHT_PENDING, StatusCode::CONFLICT),
             (codes::TASK_NEEDS_HUMAN, StatusCode::CONFLICT),
             (codes::MAIN_SUPERVISED, StatusCode::CONFLICT),
             (codes::MAIN_INTERACTIVE, StatusCode::CONFLICT),

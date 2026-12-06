@@ -1,11 +1,12 @@
 use std::str::FromStr;
 
-use fold_core::policy::{Gate, GateState, GateStatus};
+use fold_core::policy::{Gate, GateState, GateStatus, UserWords};
 use fold_core::reviews::lanes::LanePlace;
 use fold_core::reviews::plans::{PlanCandidate, plan_hint};
 use fold_core::reviews::{
-    Contracts, HumanReviewMark, IntentPart, ProposalIntent, ReviewScope, ReviewScopeRecord,
-    ScopeChoice, Side, Verdict, misshapen_intent, missing_intent,
+    Contracts, HumanReviewMark, IntentPart, MAX_ENTRIES, MAX_ENTRY_CHARS, MAX_PART_CHARS,
+    MAX_PART_NAME_CHARS, MAX_PARTS, MAX_SUMMARY_CHARS, ProposalIntent, ReviewScope,
+    ReviewScopeRecord, ScopeChoice, Side, Verdict, misshapen_intent, missing_intent,
 };
 use fold_core::text::shorten;
 use fold_core::{
@@ -13,6 +14,7 @@ use fold_core::{
     Timestamp, WorkerName, codes,
 };
 use fold_store::reviews::ProposalState;
+use fold_store::tasks::TaskRef;
 use fold_vcs::compare::Totals;
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
@@ -50,6 +52,7 @@ pub const SUBMIT_REVIEW: &str = "submit_review";
 pub const GET_REVIEW_COMMENTS: &str = "get_review_comments";
 pub const INTEGRATE_PROPOSAL: &str = "integrate_proposal";
 pub const REQUIRE_HUMAN_REVIEW: &str = "require_human_review";
+pub const CLEAR_HUMAN_REVIEW: &str = "clear_human_review";
 pub const SUBMIT_MAIN_CHANGE: &str = "submit_main_change";
 pub const SUBMIT_REVIEW_FIX: &str = "submit_review_fix";
 pub const SET_REVIEW_SCOPE: &str = "set_review_scope";
@@ -76,17 +79,21 @@ pub struct CreateProposalInput {
 #[serde(deny_unknown_fields)]
 pub struct IntentInput {
     /// How the change works in the code, in 2 to 4 sentences of at most 1200 characters: the flow, the states and the rules it adds or changes, in the terms of the code (functions, tables, routes), not the task's words.
+    #[schemars(length(min = 1, max = MAX_SUMMARY_CHARS))]
     pub summary: String,
     /// The parts of the diff, 1 to 12, in reading order. Every file the version changes against its base, generated files too, belongs to exactly one part, and no part names another file. A small fix has one part.
+    #[schemars(length(min = 1, max = MAX_PARTS))]
     pub parts: Vec<IntentPartInput>,
     /// Only the kinds of contract the change adds or changes, each a list of entries, such as routes ["POST /v1/cases"] or errors ["case_open"]. Leave out a kind, or the whole field, that the change does not touch.
     #[serde(default)]
     pub contracts: Option<ContractsInput>,
     /// The choices you made and why, and the open questions with the message that asks them (m-12): up to 20 one-line entries of at most 300 characters. Leave it out when there are none.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub decisions: Vec<String>,
     /// What a reader may think the change touches but it does not: up to 20 one-line entries of at most 300 characters. Leave it out when nothing applies.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub not_changed: Vec<String>,
 }
 
@@ -95,8 +102,10 @@ pub struct IntentInput {
 #[serde(deny_unknown_fields)]
 pub struct IntentPartInput {
     /// A short name of the part, one line of at most 80 characters, such as "Case model and migration" or "Generated API client". Each part has its own name.
+    #[schemars(length(min = 1, max = MAX_PART_NAME_CHARS))]
     pub name: String,
     /// What this part of the code does, at most 800 characters: the functions, tables and rules it adds or changes.
+    #[schemars(length(min = 1, max = MAX_PART_CHARS))]
     pub does: String,
     /// The changed files of this part, as get_proposal_diff or the workspace diff lists them (a renamed file by its new path).
     pub files: Vec<String>,
@@ -108,24 +117,31 @@ pub struct IntentPartInput {
 pub struct ContractsInput {
     /// HTTP or other routes added or changed, such as "POST /v1/cases (staff only)".
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub routes: Vec<String>,
     /// Tables, columns, indexes, migrations and enum values added or changed.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub database: Vec<String>,
     /// Rights or roles added or changed, and who may now do what.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub rights: Vec<String>,
     /// Configuration keys or environment variables added or changed, with their defaults.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub config: Vec<String>,
     /// Error codes added or changed.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub errors: Vec<String>,
     /// Events or messages added or changed.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub events: Vec<String>,
     /// CLI commands, tools or scripts added or changed.
     #[serde(default)]
+    #[schemars(length(max = MAX_ENTRIES), inner(length(max = MAX_ENTRY_CHARS)))]
     pub commands: Vec<String>,
 }
 
@@ -226,7 +242,7 @@ pub struct ProposalVersionInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// A version number, such as 2 for v2. Leave it out for the current version.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
 }
 
@@ -236,7 +252,7 @@ pub struct GetProposalInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// A version number, such as 2 for v2. Leave it out for the current version.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
     /// full adds the evidence text, the whole intent (what each part does, its files, and the contracts, decisions and not_changed it has), the task description and the whole body of each review of an earlier version. Leave it out for the short form, which gives evidence_chars, the intent's summary with each part's name and file_count, and the first 200 characters of those bodies with body_chars.
     #[serde(default)]
@@ -249,10 +265,10 @@ pub struct GetProposalDiffInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// The version to read, such as 2 for v2. Leave it out for the current version.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
     /// An earlier version, such as 1 for v1, to read only what changed since it; pass the last_reviewed version of get_proposal, the newest earlier version that has a verdict. Leave it out for the full change against the version's base.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::args::optional_version")]
     pub since: Option<u32>,
     /// One changed file, such as src/lib.rs. With it the result holds that file's hunks; without it, the list of changed files.
     #[serde(default)]
@@ -342,6 +358,7 @@ pub struct SetReviewScopeInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// The version whose review scope you choose, such as 3: one that came after you assigned the review, such as a reviewer's own fix version, or one whose scope you choose again.
+    #[serde(deserialize_with = "super::args::version")]
     pub version: u32,
     /// change or full: the scope of the review of that version, instead of fold's suggested_scope.
     pub scope: String,
@@ -387,6 +404,7 @@ pub struct SubmitReviewInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// The version you reviewed, such as 2 for v2: the version of your review checkout. When the current version is another one, nothing is written and the error is stale_version.
+    #[serde(deserialize_with = "super::args::version")]
     pub version: u32,
     /// comment, request_changes, approve or reject. Only the main agent and the reviewers that the review lead starts can approve or reject; reject closes the proposal. The review lead gives no verdict (review_lead_delegates).
     pub verdict: String,
@@ -403,7 +421,11 @@ pub struct IntegrateProposalInput {
     /// The proposal, such as P-3.
     pub id: String,
     /// The version you reviewed, such as 2 for v2. When the current version is another one, nothing integrates and the error is stale_version.
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "version",
+        deserialize_with = "super::args::optional_version"
+    )]
     pub expected_version: Option<u32>,
 }
 
@@ -417,6 +439,15 @@ pub struct RequireHumanReviewInput {
     pub reviewer: Option<String>,
     /// Why a human must look: 1 to 500 characters.
     pub reason: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ClearHumanReviewInput {
+    /// The tasks whose human review mark the user told you to clear, such as ["T-12", "T-13"]: 1 to 100. A task named twice is cleared once.
+    pub tasks: Vec<String>,
+    /// The user's own instruction for this clear, quoted as the user gave it, such as "clear the human review of T-12 and T-13": 1 to 2000 characters. fold stores it in the event of each cleared mark.
+    pub user_words: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -443,6 +474,7 @@ pub struct SubmitReviewFixInput {
     /// The proposal, such as P-3. You must hold its review claim.
     pub id: String,
     /// The version your review checkout holds and you fixed, such as 2 for v2. When the current version is another one, nothing is written and the error is stale_version.
+    #[serde(deserialize_with = "super::args::version")]
     pub version: u32,
     /// Every file that differs from that version in your checkout, each once with its reason, and no other file: 1 to 50 entries.
     pub fixes: Vec<ReviewFixInput>,
@@ -462,12 +494,12 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             LIST_PROPOSALS,
-            "List proposals with their task, author, whose turn it is, the review claim holder and the human review mark. A member of a serial lane of main's fold-checks.toml has lane: its name, its position (1 is the front, null before its first approval) and held, the reason \"lane <name>, position <n>\" while it waits behind the front. An open proposal whose latest verdict is an approval has queue (position from 1 in the order the automatic integration takes the turns, integrating_now, ahead: the proposal or review batch one place ahead, estimated_start in UTC milliseconds or null without integration run history, and batch when it integrates with a review batch) or waits_for (reason: automatic_off, config_invalid, main_checks_invalid, conflict, checks_failed, lane with lane and position, lane_refresh with lane, batch with batch, fold_failed_checks, next_version_run, prerequisites with prerequisites, human_review with reviewer, or not_approved).",
+            "List proposals with their task, author, whose turn it is, the review claim holder, the human review mark and human_approval (not_required without a mark, waiting, or approved by a human the mark accepts; with human_approval_kept \"conflict only\" when the approval is a human's approval of an earlier version that a conflict-only version keeps). A member of a serial lane of main's fold-checks.toml has lane: its name, its position (1 is the front, null before its first approval) and held, the reason \"lane <name>, position <n>\" while it waits behind the front. An open proposal whose latest verdict is an approval has queue (position from 1 in the order the automatic integration takes the turns, integrating_now, ahead: the proposal or review batch one place ahead, estimated_start in UTC milliseconds or null without integration run history, and batch when it integrates with a review batch) or waits_for (reason: automatic_off, config_invalid, main_checks_invalid, conflict, checks_failed, lane with lane and position, lane_refresh with lane, batch with batch, fold_failed_checks, next_version_run, prerequisites with prerequisites, human_review with reviewer, or not_approved).",
             schema_for_type::<ListProposalsInput>(),
         ),
         Tool::new(
             GET_PROPOSAL,
-            "Read one proposal: versions, the intent of the version (its summary of how the change works and the parts of the diff with their files; check every hunk against its part), the evidence size, the task and its prerequisites, related_tasks with plan_hint while it waits for nobody's review (the related open proposals without a review, each with its proposal, and the related tasks that can still open proposals, strongest link first, with the create_review_plan or start_worker call that has one reviewer review them together), the review claim, reviews with the scope of each review of a revised version (the scope followed, fold's suggestion, its rules and the reason of a choice), comment counts, last_reviewed (the newest earlier version that has a verdict, by any reviewer), review_scope (that since version and the review lead's newest chosen scope for the version, which the review follows instead of fold's suggestion), the gate report for integrating, the human review mark, the conflict report with its files, conflicted_reason while the proposal is flagged (kind merge_conflict, lane_refresh with lane, refresh, fixer and before_turn, or lane_checks_failed with lane, run and fixer; fixer: the reviewer that fixes it, null when the review lead got it; before_turn true when fold found the conflict by its test-merge after another integration moved main, before the proposal's own turn), lane for a member of a serial lane of main's fold-checks.toml (name, position from 1 at the front in the order of first approval, null before one, and held, the reason \"lane <name>, position <n>\" while only the front may integrate), the check runs of the version (read their results instead of running the same checks again), update_run (run and purpose) when the author's update (update_proposal) or a reviewer's fix (review_fix) runs the checks of the next version (approve and integrate wait for its checks.finished) and the changed files. An open proposal whose latest verdict is an approval has queue (position from 1 in the order the automatic integration takes the turns, integrating_now, ahead: the proposal or review batch one place ahead, estimated_start in UTC milliseconds or null without integration run history, and batch when it integrates with a review batch) or waits_for (reason: automatic_off, config_invalid, main_checks_invalid, conflict, checks_failed, lane with lane and position, lane_refresh with lane, batch with batch, fold_failed_checks, next_version_run, prerequisites with prerequisites, human_review with reviewer, or not_approved). The short form gives evidence_chars for the evidence, the intent's summary with each part's name and file_count, the task without its description, and of each review of an earlier version the first 200 characters of its body with body_chars; pass detail full for the evidence text, the whole intent (what each part does, its files, contracts, decisions and not_changed), the task description and every whole body, such as before a review or when the task description matters.",
+            "Read one proposal: versions, the intent of the version (its summary of how the change works and the parts of the diff with their files; check every hunk against its part), the evidence size, the task, needs (its direct prerequisites) and needed_by (the tasks that need it directly), each with its status, related_tasks with plan_hint while it waits for nobody's review (the related open proposals without a review, each with its proposal, and the related tasks that can still open proposals, strongest link first, with the create_review_plan or start_worker call that has one reviewer review them together), the review claim, reviews with the scope of each review of a revised version (the scope followed, fold's suggestion, its rules and the reason of a choice), comment counts, last_reviewed (the newest earlier version that has a verdict, by any reviewer), review_scope (that since version and the review lead's newest chosen scope for the version, which the review follows instead of fold's suggestion), the gate report for integrating (each gate met, unmet with its code, checked_at_integration, or not_required: the human_review gate of a task without the mark, which never blocks), the human review mark with human_approval (not_required, waiting or approved; with human_approval_kept \"conflict only\" when a version that only resolves an integration conflict keeps a human's approval of an earlier version, which answers the human review gate but is no approval of the version), the conflict report with its files, conflicted_reason while the proposal is flagged (kind merge_conflict, lane_refresh with lane, refresh, fixer and before_turn, or lane_checks_failed with lane, run and fixer; fixer: the reviewer that fixes it, null when the review lead got it; before_turn true when fold found the conflict by its test-merge after another integration moved main, before the proposal's own turn), lane for a member of a serial lane of main's fold-checks.toml (name, position from 1 at the front in the order of first approval, null before one, and held, the reason \"lane <name>, position <n>\" while only the front may integrate), the check runs of the version (read their results instead of running the same checks again), update_run (run and purpose) when the author's update (update_proposal) or a reviewer's fix (review_fix) runs the checks of the next version (approve and integrate wait for its checks.finished) and the changed files. An open proposal whose latest verdict is an approval has queue (position from 1 in the order the automatic integration takes the turns, integrating_now, ahead: the proposal or review batch one place ahead, estimated_start in UTC milliseconds or null without integration run history, and batch when it integrates with a review batch) or waits_for (reason: automatic_off, config_invalid, main_checks_invalid, conflict, checks_failed, lane with lane and position, lane_refresh with lane, batch with batch, fold_failed_checks, next_version_run, prerequisites with prerequisites, human_review with reviewer, or not_approved). The short form gives evidence_chars for the evidence, the intent's summary with each part's name and file_count, the task without its description, and of each review of an earlier version the first 200 characters of its body with body_chars; pass detail full for the evidence text, the whole intent (what each part does, its files, contracts, decisions and not_changed), the task description and every whole body, such as before a review or when the task description matters.",
             schema_for_type::<GetProposalInput>(),
         ),
         Tool::new(
@@ -512,13 +544,18 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             INTEGRATE_PROPOSAL,
-            "Integrate the current version of a proposal onto main; only the main agent, the review lead and its reviewers may. Refusals: stale_version, changes_requested, not_approved, human_approval_missing, prerequisites_not_done (the gates are not met), author_cannot_integrate (your agent wrote it), integrator_required, invalid_request with the reason lane_held (the proposal changes a path of a serial lane of main's fold-checks.toml and waits behind the front: lane members integrate one at a time in the order of their first approval; details give lane and position), and integration_conflicted (the version conflicts with main; details list the files and kinds; the reviewer that approved the version fixes it, or the review lead starts a reviewer for it, while the task stays in Review; with no file, the version's serial lane moved and names a refresh, which that reviewer redoes). When fold-checks.toml has integration checks, the result is queued: fold integrates the queued proposals one at a time in the order asked, after the integration checks pass on the merge with main; failed checks (result checks_failed when it ran at once) send the proposal back to its author, except for a member of a serial lane that another member moved since the version's base: that one goes to the reviewer that approved it, flagged like a conflict, with the note that the lane moved, and until a new version the call is refused with invalid_request and the reason checks_failed. While the author's update or a reviewer's fix runs the checks of the next version, the call is refused with update_checks_running. A second call while the version waits in the queue is refused with invalid_request and the reason integration_queued; get_proposal shows integration_queued. When fold itself cannot run the checks, it answers workspace_io with the reason fold_failed: nothing is sent back, and you integrate again once the fault is fixed. When fold-checks.toml on main itself is not valid, the integration stays queued until a revision of main fixes it. fold sends each result as a message.",
+            "Integrate the current version of a proposal onto main; only the main agent, the review lead and its reviewers may. Refusals: stale_version, changes_requested, not_approved, human_approval_missing, prerequisites_not_done (the gates are not met), author_cannot_integrate (your agent wrote it), integrator_required, invalid_request with the reason lane_held (the proposal changes a path of a serial lane of main's fold-checks.toml and waits behind the front: lane members integrate one at a time in the order of their first approval; details give lane and position), and integration_conflicted (the version conflicts with main; details list the files and kinds; the reviewer that approved the version fixes it, or the review lead starts a reviewer for it, while the task stays in Review; with no file, the version's serial lane moved and names a refresh, which that reviewer redoes). When fold-checks.toml has integration checks, the result is queued: fold integrates the queued proposals one at a time in the order asked, after the integration checks pass on the merge with main; failed checks (result checks_failed when it ran at once) send the proposal back to its author, except for a member of a serial lane that another member moved since the version's base: that one goes to the reviewer that approved it, flagged like a conflict, with the note that the lane moved, and until a new version the call is refused with invalid_request and the reason checks_failed. While the author's update or a reviewer's fix runs the checks of the next version, the call is refused with update_checks_running. A second call while the version waits in the queue is refused with invalid_request and the reason integration_queued; get_proposal shows integration_queued. When fold itself cannot run the checks, it answers workspace_io with the reason fold_failed: nothing is sent back, and you integrate again once the fault is fixed. When only the setup command fails (not a time-out), the first time for the version, it answers workspace_io with the reason check_dir_setup: nothing is sent back and the approvals stay; a human, or the main agent on the user's word, cleans fold's check directory with clean_check_dir, after which the automatic integration tries the same version again, or you integrate again. A second setup failure of the same version sends it back to its author. When fold-checks.toml on main itself is not valid, the integration stays queued until a revision of main fixes it. fold sends each result as a message.",
             schema_for_type::<IntegrateProposalInput>(),
         ),
         Tool::new(
             REQUIRE_HUMAN_REVIEW,
             "Mark a task so its proposal integrates only after a human approves the current version.",
             schema_for_type::<RequireHumanReviewInput>(),
+        ),
+        Tool::new(
+            CLEAR_HUMAN_REVIEW,
+            "Main agent only, and only when the user told you to: clear the human review mark of each named task, with the user's own words for it, in one step: every mark clears, or none does. Each cleared mark gives task.human_review_cleared with your name and the words. The result lists the cleared marks and the tasks that had no mark (unmarked). Refusals: human_required (any other agent), user_words_required (the words are empty or show no text), invalid_request (words over 2000 characters, or not 1 to 100 tasks), task_not_found, task_closed (a Done or archived task).",
+            schema_for_type::<ClearHumanReviewInput>(),
         ),
     ];
     tools.extend(batches::tools());
@@ -530,7 +567,7 @@ pub fn tools() -> Vec<Tool> {
     ));
     tools.push(Tool::new(
         SUBMIT_REVIEW_FIX,
-        "Reviewer only: send the fixes you made in your review checkout as the next version of the proposal, under your name, with each changed file and its reason, the checks you ran and the intent of the fixed version, written as for create_proposal and covering every file the fixed version changes against its base. Fix only what the task's agreed scope settles. Send work that the task still misses back with request_changes, describe new work outside the task with create_request (the proposal can still be approved), and ask the humans with asks_human for a product decision or a conflict with a settled decision. When fold-checks.toml has proposal checks for the fixed files, it returns at once with checks running and a run id: fold runs them in your checkout and makes the version only when they pass; the result comes as a message from fold. Until the run ends, an approve or an integration of the version you fixed is refused with update_checks_running. The version starts without approvals and your checkout then holds it: build it, run the required checks, then approve it with submit_review. The author's agent gets a push to sync its workspace. A fix in a checkout merged onto main after a conflict takes that main as the new version's base, names the files that differ from the merged checkout as it was made, and is refused with unresolved_conflicts while a conflicted path holds a marker or its .fold-main file. A batch checkout never becomes a version: fix a member in its own create_review_checkout. Refusals: review_claim_required, author_cannot_review, review_lead_delegates (the review lead never reviews), stale_version, version_unchanged, worker_busy, workspace_not_found (no checkout of that version), invalid_request with reason fixes_mismatch (details list the unlisted and unchanged files) and invalid_intent with the reasons of create_proposal.",
+        "Reviewer only: send the fixes you made in your review checkout as the next version of the proposal, under your name, with each changed file and its reason, the checks you ran and the intent of the fixed version, written as for create_proposal and covering every file the fixed version changes against its base. Fix only what the task's agreed scope settles. Send work that the task still misses back with request_changes, describe new work outside the task with create_request (the proposal can still be approved), and ask the humans with asks_human for a product decision or a conflict with a settled decision. When fold-checks.toml has proposal checks for the fixed files, it returns at once with checks running and a run id: fold runs them in your checkout and makes the version only when they pass; the result comes as a message from fold. Until the run ends, an approve or an integration of the version you fixed is refused with update_checks_running. The version starts without approvals and your checkout then holds it: build it, run the required checks, then approve it with submit_review. The author's agent gets a push to sync its workspace. While the author's worker works, the fix is not refused: the result is pending true, fold holds the fix, makes it the next version when the author's turn ends and tells you with a message from fold, or drops it with a message when the author sends a new version first or a refusal stops it. A fix in a checkout merged onto main after a conflict takes that main as the new version's base, names the files that differ from the merged checkout as it was made, and is refused with unresolved_conflicts while a conflicted path holds a marker or its .fold-main file. A batch checkout never becomes a version: fix a member in its own create_review_checkout. Refusals: review_claim_required, author_cannot_review, review_lead_delegates (the review lead never reviews), stale_version, version_unchanged, worker_busy (the task workspace waits for a sync or holds newer work; reason fix_pending while a fix of the proposal waits), workspace_not_found (no checkout of that version), invalid_request with reason fixes_mismatch (details list the unlisted and unchanged files) and invalid_intent with the reasons of create_proposal.",
         schema_for_type::<SubmitReviewFixInput>(),
     ));
     tools.extend(checks::tools());
@@ -567,6 +604,7 @@ pub async fn call(
         GET_REVIEW_COMMENTS => get_review_comments(reviews, arguments).await?,
         INTEGRATE_PROPOSAL => integrate_proposal(reviews, &actor, arguments).await?,
         REQUIRE_HUMAN_REVIEW => require_human_review(reviews, &actor, arguments).await?,
+        CLEAR_HUMAN_REVIEW => clear_human_review(reviews, &actor, arguments).await?,
         SUBMIT_REVIEW_FIX => submit_review_fix(reviews, &actor, arguments).await?,
         _ => match batches::run(reviews, tool, &actor, arguments).await? {
             Some(value) => value,
@@ -676,7 +714,7 @@ fn put_queue(value: &mut Value, standing: Option<&QueueStanding>) {
 }
 
 fn summary_json(summary: &ProposalSummary) -> Value {
-    json!({
+    let mut value = json!({
         "id": summary.id,
         "title": summary.title,
         "task": summary.task,
@@ -686,7 +724,17 @@ fn summary_json(summary: &ProposalSummary) -> Value {
         "turn": summary.turn.map(|turn| turn.as_str()),
         "claim": summary.review_claim.as_ref().map(WorkerName::as_str),
         "human_review": mark_json(summary.human_review.as_ref()),
-    })
+        "human_approval": summary.human_approval.as_str(),
+    });
+    kept_json(&mut value, summary);
+    value
+}
+
+/// Names the human approval that a conflict-only version keeps from an earlier version, only when one is kept, so the result stays compact.
+fn kept_json(value: &mut Value, summary: &ProposalSummary) {
+    if summary.human_approval_kept {
+        value["human_approval_kept"] = json!("conflict only");
+    }
 }
 
 /// The result of a command that leaves the proposal with a version: its id, current version, state and the task's status.
@@ -765,6 +813,7 @@ fn gate_json(state: &GateState) -> Value {
         GateStatus::CheckedAtIntegration => {
             json!({"gate": gate, "status": "checked_at_integration"})
         }
+        GateStatus::NotRequired => json!({"gate": gate, "status": "not_required"}),
     }
 }
 
@@ -781,6 +830,15 @@ fn scope_record_json(scope: &ReviewScopeRecord) -> Value {
 
 /// How much of a review body of an earlier version the short form of `get_proposal` shows: enough to see what the review was about. The reviews of the selected version keep their whole body, which is what its author acts on.
 const EARLIER_REVIEW_HEAD_CHARS: usize = 200;
+
+/// A task the proposal's task needs or that needs it, with its status.
+fn task_ref_json(task: &TaskRef) -> Value {
+    json!({
+        "id": task.id,
+        "title": task.title.as_str(),
+        "status": task.status.as_str(),
+    })
+}
 
 /// The answer of `get_proposal`. Without `full` it leaves out the evidence text, all of the intent but its summary and its parts' names and file counts, the task description and most of each earlier version's review bodies, the largest parts of a proposal that a caller rarely needs on every read.
 fn view_json(view: &ProposalView, full: bool) -> Value {
@@ -847,11 +905,8 @@ fn view_json(view: &ProposalView, full: bool) -> Value {
             "title": view.task.title.as_str(),
             "status": view.task.status.as_str(),
         },
-        "needs": view.prerequisites.iter().map(|task| json!({
-            "id": task.id,
-            "title": task.title.as_str(),
-            "status": task.status.as_str(),
-        })).collect::<Vec<_>>(),
+        "needs": view.prerequisites.iter().map(task_ref_json).collect::<Vec<_>>(),
+        "needed_by": view.dependents.iter().map(task_ref_json).collect::<Vec<_>>(),
         "claim": view.claim.as_ref().map(|claim| json!({
             "holder": claim.holder.as_str(),
             "stale": claim.stale,
@@ -874,6 +929,7 @@ fn view_json(view: &ProposalView, full: bool) -> Value {
         })),
         "gates": view.gates.iter().map(gate_json).collect::<Vec<_>>(),
         "human_review": mark_json(summary.human_review.as_ref()),
+        "human_approval": summary.human_approval.as_str(),
         "conflict": detail.conflict,
         "conflicted_reason": view.conflicted_reason.as_ref().map(conflicted_reason_json),
         "checks": view.checks.iter().map(checks::run_json).collect::<Vec<_>>(),
@@ -891,6 +947,7 @@ fn view_json(view: &ProposalView, full: bool) -> Value {
             "removed": view.totals.removed_lines,
         },
     });
+    kept_json(&mut value, summary);
     if !view.related_tasks.is_empty() {
         value["related_tasks"] = view
             .related_tasks
@@ -1312,6 +1369,19 @@ async fn submit_review_fix(
                 "run": run,
             }));
         }
+        FixOutcome::Pending {
+            proposal,
+            version: fixed,
+            checkout,
+        } => {
+            return Ok(json!({
+                "pending": true,
+                "proposal": proposal,
+                "version": version(fixed),
+                "checkout": checkout,
+                "reason": "working",
+            }));
+        }
     };
     let mut value = changed_json(&fixed.detail);
     value["from_version"] = json!(version(fixed.from_version));
@@ -1453,6 +1523,37 @@ async fn submit_main_change(
             "run": run,
         })),
     }
+}
+
+async fn clear_human_review(
+    reviews: &ReviewService,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: ClearHumanReviewInput = parse(arguments)?;
+    let tasks = input
+        .tasks
+        .iter()
+        .map(|task| task_id(task))
+        .collect::<Result<Vec<_>, _>>()?;
+    let words = UserWords::parse(&input.user_words)?;
+    let results = reviews
+        .clear_human_review(actor, &tasks, Some(&words))
+        .await
+        .map_err(from_review)?;
+    let mut cleared = Vec::new();
+    let mut unmarked = Vec::new();
+    for (task, mark) in results {
+        match mark {
+            Some(mark) => {
+                let mut value = mark_json(Some(&mark));
+                value["task"] = json!(task);
+                cleared.push(value);
+            }
+            None => unmarked.push(task),
+        }
+    }
+    Ok(json!({"cleared": cleared, "unmarked": unmarked}))
 }
 
 async fn require_human_review(

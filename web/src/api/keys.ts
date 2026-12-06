@@ -13,7 +13,7 @@ export const keys = {
   board: (slug: string) => [slug, "board"] as const,
   task: (slug: string, task: string) => [slug, "task", task] as const,
   activity: (slug: string) => [slug, "activity"] as const,
-  /** A comparison without `from` is a workspace against its base. `to` sits at index 3 of both diff keys, where a workspace change finds the diffs it makes stale. */
+  /** A comparison without `from` is a state against its base. `from` sits at index 2 and `to` at index 3 of both diff keys, where the event stream finds the diffs a change makes stale. */
   comparison: (slug: string, from: string | undefined, to: string) =>
     [slug, "comparison", from ?? null, to] as const,
   fileDiff: (
@@ -23,8 +23,19 @@ export const keys = {
     path: string,
   ) => [slug, "file-diff", from ?? null, to, path] as const,
   proposals: (slug: string) => [slug, "proposals"] as const,
-  /** A run's logs change only when the run ends, which `checks.finished` names. */
+  /** A run's results and the stored ends of its logs change with a `checks.*` event, and the output of its running command with a `checks_output` frame; both name the run. */
   checkRun: (slug: string, run: string) => [slug, "check-run", run] as const,
+  /** The prefix of every check run read. */
+  checkRuns: (slug: string) => [slug, "check-run"] as const,
+  /** Lines of the whole log of a command that ended. It is outside the check run prefix: those lines never change, so no event refreshes them. */
+  checkLog: (
+    slug: string,
+    run: string,
+    check: string,
+    from: number,
+    to: number | null,
+    pattern: string | null,
+  ) => [slug, "check-log", run, check, from, to, pattern] as const,
   proposal: (slug: string, proposal: string) =>
     [slug, "proposal", proposal] as const,
   /** The prefix of every proposal page, for an event that changes several proposals at once. */
@@ -70,6 +81,12 @@ export const keys = {
   taskReaders: (slug: string, task: string) =>
     [slug, "agents", "readers", task] as const,
   labels: (slug: string) => [slug, "labels"] as const,
+  /** The prefix of the published plan reads; only a task created or deleted changes them. */
+  taskPlans: (slug: string) => [slug, "task-plans"] as const,
+  /** Under the plans prefix: the plan one task came from. */
+  taskPlan: (slug: string, task: string) => [slug, "task-plans", task] as const,
+  /** Every task that is not archived, outside the task read prefix. */
+  taskList: (slug: string) => [slug, "task-list"] as const,
   messages: (slug: string) => [slug, "messages"] as const,
   taskMessages: (slug: string, task: string) =>
     [slug, "messages", "task", task] as const,
@@ -79,6 +96,8 @@ export const keys = {
   /** Under the messages prefix, so a thread read on its own refreshes with the list. */
   messagesThread: (slug: string, thread: string) =>
     [slug, "messages", "thread", thread] as const,
+  /** The prefix of every thread read on its own. */
+  messagesThreads: (slug: string) => [slug, "messages", "thread"] as const,
   repository: (slug: string) => [slug, "repository"] as const,
   /** Under the repository prefix, so a write that refreshes the repository also refreshes the shared paths. */
   shared: (slug: string) => [slug, "repository", "shared"] as const,
@@ -94,11 +113,17 @@ export const keys = {
     [slug, "revision-tree", revision, dir] as const,
   revisionFile: (slug: string, revision: string, path: string) =>
     [slug, "revision-file", revision, path] as const,
+  /** Outside the repository prefix, like the trees: a revision's path list never changes. */
+  revisionPaths: (slug: string, revision: string) =>
+    [slug, "revision-paths", revision] as const,
   git: (slug: string) => [slug, "git"] as const,
   stash: (slug: string) => [slug, "stash"] as const,
   /** Every task read of the project, under one prefix. */
   tasks: (slug: string) => [slug, "task"] as const,
   workspaces: (slug: string) => [slug, "workspaces"] as const,
+  /** Under the workspaces prefix, so each workspace, checkpoint and changeset event refreshes the work that waits for main. */
+  waitingChanges: (slug: string) =>
+    [slug, "workspaces", "waiting-changes"] as const,
   workspace: (slug: string, workspace: string) =>
     [slug, "workspace", workspace] as const,
   /** Live working state, written only by the event stream. */

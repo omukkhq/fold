@@ -274,6 +274,51 @@ describe("Inbox, Needs you", () => {
     expect(within(project).getByText("a`b`.md").tagName).toBe("SPAN");
   });
 
+  it("shows a failed setup preflight with its log's end and both actions, and starts over for a newer failure", async () => {
+    const failed = needsItem({
+      kind: "setup_preflight_failed",
+      screen: "repository",
+      title: "The [setup] of fold-checks.toml failed on main r1 (exit 4)",
+      log: "error: .env not found",
+      actions: [
+        { action: "run_setup_again" },
+        { action: "let_starts_continue" },
+      ],
+    });
+    const { client } = await renderInbox([failed], "tanim", "demo", {
+      "POST /api/v1/projects/demo/setup-preflight/runs": {
+        status: 202,
+        body: { revision: "r1" },
+      },
+    });
+    const inbox = await openInbox();
+    const project = within(inbox).getByRole("region", { name: "Project" });
+    expect(project.textContent).toContain(
+      "Task workers wait until the setup passes",
+    );
+    expect(project.textContent).toContain("failed on main r1 (exit 4)");
+    expect(project.textContent).toContain("error: .env not found");
+    expect(within(project).queryByRole("link")).toBeNull();
+    expect(
+      within(project).getByRole("button", { name: "Let starts continue" }),
+    ).toBeTruthy();
+    await userEvent.click(
+      within(project).getByRole("button", { name: "Run setup again" }),
+    );
+    expect((await within(project).findByRole("status")).textContent).toContain(
+      "fold started the setup of main r1 again",
+    );
+    act(() => {
+      client.setQueryData(keys.needsYou("demo"), [
+        { ...failed, since: failed.since + 1, log: "error: no database" },
+      ]);
+    });
+    await vi.waitFor(() => {
+      expect(project.textContent).toContain("error: no database");
+    });
+    expect(within(project).queryByRole("status")).toBeNull();
+  });
+
   it("shows a stalled worker with its whole restart command and Restart worker", async () => {
     await renderInbox(
       [

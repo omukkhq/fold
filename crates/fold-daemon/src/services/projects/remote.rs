@@ -1,15 +1,16 @@
 use std::sync::Arc;
 
+use fold_core::config::check_remote_name;
 use fold_core::{
     Actor, Clock, FoldError, NewEvent, ProjectConfig, ProjectPaths, RemoteConfig, RevisionId,
     codes, events::types, policy,
 };
 use fold_store::Store;
 use fold_store::workspaces::record_push;
-use fold_vcs::git::{CommitId, Git};
+use fold_vcs::git::{CommitId, Git, daemon_user};
 use fold_vcs::git_remote::{
-    create_local_remote, fetch_branch, is_ancestor, prepare_mirror, project_repository,
-    push_branch, remote_ahead,
+    create_local_remote, default_branch, fetch_branch, is_ancestor, prepare_mirror,
+    project_repository, push_branch, remote_ahead,
 };
 use fold_vcs::git_sync_map::SyncMap;
 use serde_json::json;
@@ -37,6 +38,56 @@ pub enum PushOutcome {
         /// The commit the remote branch points to.
         head: CommitId,
     },
+}
+
+/// The remote a check reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteTarget {
+    /// A URL or path, which the config need not hold.
+    Url(String),
+    /// A remote of the project's config.
+    Name(String),
+}
+
+/// What the check of a reachable remote found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCheck {
+    /// The branch the remote's `HEAD` names; `None` when it has no `HEAD` branch, as an empty repository has none.
+    pub branch: Option<String>,
+    /// The user whose files and SSH key Git used, as [`daemon_user`] reads it.
+    pub user: Option<String>,
+}
+
+/// Reads the `HEAD` branch of a remote with `git ls-remote`, which runs with the daemon's user and environment, so it reaches the remote with the credentials a push of this daemon uses. It writes no ref, remote, config or event. A local path that does not exist is `git_repository_not_found`, also when a push would create it.
+pub async fn check_remote_access(
+    handle: &ProjectHandle,
+    git: &Git,
+    target: RemoteTarget,
+) -> Result<RemoteCheck, ProjectError> {
+    super::require_git_sync(&handle.store, "the remote check").await?;
+    let url = match target {
+        RemoteTarget::Url(url) => url,
+        RemoteTarget::Name(name) => {
+            // The refusal of `check_remote_name` repeats the text, which here can be a URL with credentials.
+            if check_remote_name(&name).is_err() {
+                return Err(FoldError::new(
+                    codes::INVALID_REQUEST,
+                    "the name is not a valid remote name",
+                )
+                .with_hint("pass a name of `fld remote list`, or pass a URL as `url`")
+                .into());
+            }
+            select_remote(&load_config(&handle.paths).await?, Some(&name))?
+                .1
+                .url
+        }
+    };
+    let (git, paths) = (git.clone(), handle.paths.clone());
+    let branch = blocking(move || default_branch(&git, &project_repository(&paths)?, &url)).await?;
+    Ok(RemoteCheck {
+        branch,
+        user: daemon_user(),
+    })
 }
 
 /// Writes the commits that the project's repository lacks for main, as every integration does, then pushes main's newest commit to the branch of the remote `remote`, never with force, and appends `remote.pushed` with the push in `remote_states` in one transaction. Without a name the push goes to the only remote. The configuration is read on every call, so `fld remote add` takes effect without a restart. A remote that is an absolute local path that does not exist is created as a bare repository first. A remote branch with commits that main lacks fails with `remote_ahead` before anything is sent; one already on main's newest commit is up to date. A push never changes main, tasks, workspaces or claims, and a failed one writes no event. The project's remote lock and its Git sync lock are held throughout, so pushes, pulls and the commit of each integration run one after the other. The push runs as its own task, so a caller that stops waiting never leaves the remote moved without its event.

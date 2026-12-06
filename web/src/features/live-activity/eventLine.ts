@@ -29,6 +29,7 @@ import {
   TriangleAlert,
   Undo2,
   Upload,
+  Wrench,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -469,6 +470,10 @@ const SPECS: Record<EventType, Spec> = {
     icon: CircleCheck,
     text: (e) => `${taskOf(e)} is Done`,
   },
+  "task.reopened": {
+    icon: Undo2,
+    text: (e) => `reopened ${taskOf(e)}`,
+  },
   "task.status_changed": { icon: Undo2, text: statusText },
   "task.reported": {
     icon: ClipboardCheck,
@@ -670,6 +675,28 @@ const SPECS: Record<EventType, Spec> = {
         : `fixed ${proposalOf(e)} in review as v${String(version)}`;
     },
   },
+  "proposal.review_fix_pending": {
+    icon: Hourglass,
+    text: (e) => {
+      const version = count(e.data.version);
+      return version === null
+        ? `holds a review fix of ${proposalOf(e)} until the author's turn ends`
+        : `holds a review fix of v${String(version)} of ${proposalOf(e)} until the author's turn ends`;
+    },
+  },
+  "proposal.review_fix_dropped": {
+    icon: Undo2,
+    text: (e) => {
+      const version = count(e.data.version);
+      const fix =
+        version === null
+          ? `a review fix of ${proposalOf(e)}`
+          : `a review fix of v${String(version)} of ${proposalOf(e)}`;
+      return e.data.reason === "new_version"
+        ? `dropped ${fix}: the author sent a new version first`
+        : `dropped ${fix}`;
+    },
+  },
   "proposal.review_again_requested": {
     icon: RotateCcw,
     text: (e) => {
@@ -837,6 +864,10 @@ const SPECS: Record<EventType, Spec> = {
         ? `marked ${message} answered`
         : `recorded that ${message} was answered elsewhere`;
     },
+  },
+  "message.ask_reopened": {
+    icon: Undo2,
+    text: (e) => `reopened ${text(e.data.message) ?? "an ask"}`,
   },
   "request.created": {
     icon: MessageSquare,
@@ -1039,6 +1070,30 @@ const SPECS: Record<EventType, Spec> = {
       e.revision === null
         ? "held the integrations: fold-checks.toml on main is not valid"
         : `held the integrations: fold-checks.toml on ${e.revision} is not valid`,
+  },
+  "setup.preflight_finished": {
+    icon: Wrench,
+    text: (e) => {
+      const on = e.revision ?? "main";
+      return text(e.data.result) === "no_setup"
+        ? `found no setup in fold-checks.toml on ${on}`
+        : `ran the setup of fold-checks.toml on ${on}: ${text(e.data.result) ?? "ended"}`;
+    },
+  },
+  "setup.preflight_overridden": {
+    icon: Wrench,
+    text: (e) =>
+      `let task workers start despite the failed setup on ${e.revision ?? "main"}`,
+  },
+  "checks.dir_cleaned": {
+    icon: Wrench,
+    text: (e) => {
+      const unreadable = count(e.data.unreadable) ?? 0;
+      const removed = `cleaned the check folder: ${String(count(e.data.count) ?? 0)} removed`;
+      return unreadable > 0
+        ? `${removed}, ${String(unreadable)} unreadable`
+        : removed;
+    },
   },
   "worker.model_unreachable": {
     icon: TriangleAlert,

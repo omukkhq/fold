@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM task_plan_draft_tasks WHERE plan_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "745c6576f9a074ea348c2a2bdbbb2b23e51d88d58886a50b485256a5b77fa0ed"
+}

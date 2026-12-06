@@ -179,3 +179,224 @@ async fn acceptance_60_an_archived_task_leaves_the_watch() {
         format!("Every task you watched is Done: {login}. The watch has ended.")
     );
 }
+
+/// Each watch message from fold to `agent`, oldest first, with whether it is marked `no_reply`.
+async fn watch_rows(h: &Harness, agent: &str) -> Vec<(String, bool)> {
+    sqlx::query_as(
+        "SELECT m.body, m.no_reply FROM messages m
+         JOIN message_recipients r ON r.message_id = m.id
+         JOIN workers w ON w.id = r.worker_id
+         JOIN agents a ON a.id = w.agent_id
+         WHERE a.name = ?1 AND m.sender_kind = 'fold' AND m.body LIKE '%watch%'
+         ORDER BY m.number",
+    )
+    .bind(agent)
+    .fetch_all(h.handle.store.read())
+    .await
+    .unwrap()
+}
+
+/// Waits until `agent` holds `count` watch messages and returns them with their `no_reply` marks.
+async fn until_watch_rows(h: &Harness, agent: &str, count: usize) -> Vec<(String, bool)> {
+    eventually(WAIT, async || {
+        let rows = watch_rows(h, agent).await;
+        if rows.len() == count {
+            Ok(rows)
+        } else {
+            Err(rows)
+        }
+    })
+    .await
+}
+
+const MAIN: &str = "frontend";
+
+/// The main agent `MAIN` creates five human tasks, `watcher` watches them with `notify`, and the main agent marks each Done. Returns the tasks.
+async fn watch_five_done(h: &Harness, watcher: &str, notify: Option<&str>) -> Vec<String> {
+    h.make_main(MAIN).await;
+    let mut tasks = Vec::new();
+    for number in 1..=5 {
+        let created = h
+            .call(
+                MAIN,
+                "create_task",
+                json!({"title": format!("Check page {number}"), "kind": "human"}),
+            )
+            .await;
+        tasks.push(created["id"].as_str().unwrap().to_owned());
+    }
+    let mut arguments = json!({"tasks": tasks});
+    if let Some(notify) = notify {
+        arguments["notify"] = json!(notify);
+    }
+    let watched = h.call(watcher, "watch_tasks", arguments).await;
+    assert_eq!(watched["watching"], json!(tasks), "{watched}");
+    for task in &tasks {
+        h.call(MAIN, "complete_task", json!({"id": task})).await;
+    }
+    tasks
+}
+
+fn every_done(tasks: &[String]) -> String {
+    format!(
+        "Every task you watched is Done: {}. The watch has ended.",
+        tasks.join(", ")
+    )
+}
+
+/// Acceptance 60, many tasks for the main agent: a watch of more than three tasks without `notify` tells the main agent each Done task only in its digest, as a message marked `no_reply`, so the last message is the only one that needs a turn.
+#[tokio::test]
+async fn acceptance_60_many_watched_tasks_reach_the_main_agent_in_its_digest() {
+    let h = Harness::start_without_leads().await;
+    let tasks = watch_five_done(&h, MAIN, None).await;
+    let rows = until_watch_rows(&h, MAIN, 6).await;
+    let (last, others) = rows.split_last().unwrap();
+    assert_eq!(*last, (every_done(&tasks), false));
+    for ((body, no_reply), task) in others.iter().zip(&tasks) {
+        assert!(body.starts_with(&format!("{task} is Done: ")), "{body}");
+        assert!(*no_reply, "{body}");
+    }
+}
+
+/// Acceptance 60, many tasks for an agent without a digest: a watch of more than three tasks without `notify` sends another agent only the last message.
+#[tokio::test]
+async fn acceptance_60_many_watched_tasks_give_another_agent_only_the_last_message() {
+    let h = Harness::start_without_leads().await;
+    let tasks = watch_five_done(&h, "backend", None).await;
+    let rows = until_watch_rows(&h, "backend", 1).await;
+    assert_eq!(rows, vec![(every_done(&tasks), false)]);
+    assert!(watch_rows(&h, MAIN).await.is_empty());
+}
+
+/// Acceptance 60, `notify` each: a watch of many tasks with `notify` each sends one message for each Done task and the last message, none of them marked `no_reply`.
+#[tokio::test]
+async fn acceptance_60_notify_each_tells_each_of_many_watched_tasks() {
+    let h = Harness::start_without_leads().await;
+    let tasks = watch_five_done(&h, MAIN, Some("each")).await;
+    let rows = until_watch_rows(&h, MAIN, 6).await;
+    let (last, others) = rows.split_last().unwrap();
+    assert_eq!(*last, (every_done(&tasks), false));
+    for ((body, no_reply), task) in others.iter().zip(&tasks) {
+        assert!(body.starts_with(&format!("{task} is Done: ")), "{body}");
+        assert!(!*no_reply, "{body}");
+    }
+}
+
+/// Acceptance 60, `notify` last for few tasks: a watch of two tasks with `notify` last sends another agent only the last message, and an unknown `notify` is refused.
+#[tokio::test]
+async fn acceptance_60_notify_last_applies_to_few_tasks_too() {
+    let h = Harness::start_without_leads().await;
+    h.make_main(MAIN).await;
+    let mut tasks = Vec::new();
+    for title in ["Check the login page", "Check the logout page"] {
+        let created = h
+            .call(
+                MAIN,
+                "create_task",
+                json!({"title": title, "kind": "human"}),
+            )
+            .await;
+        tasks.push(created["id"].as_str().unwrap().to_owned());
+    }
+    let refused = h
+        .refused(
+            "backend",
+            "watch_tasks",
+            json!({"tasks": tasks, "notify": "some"}),
+        )
+        .await;
+    assert_eq!(refused["code"], "invalid_request", "{refused}");
+    h.call(
+        "backend",
+        "watch_tasks",
+        json!({"tasks": tasks, "notify": "last"}),
+    )
+    .await;
+    for task in &tasks {
+        h.call(MAIN, "complete_task", json!({"id": task})).await;
+    }
+    let rows = until_watch_rows(&h, "backend", 1).await;
+    assert_eq!(rows, vec![(every_done(&tasks), false)]);
+}
+
+/// Acceptance 60, the digest: the per-task notices of a watch with `notify` last start no turn of the main agent. They wait in its digest, and the last message, which needs a turn, takes the digest with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_60_per_task_notices_wait_in_the_main_agents_digest() {
+    let h = Harness::start_without_leads().await;
+    h.make_main(MAIN).await;
+    let mut inbox = h.register_inbox(MAIN).await;
+    let mut tasks = Vec::new();
+    for number in 1..=4 {
+        let created = h
+            .call(
+                MAIN,
+                "create_task",
+                json!({"title": format!("Check page {number}"), "kind": "human"}),
+            )
+            .await;
+        tasks.push(created["id"].as_str().unwrap().to_owned());
+    }
+    h.call(MAIN, "watch_tasks", json!({"tasks": tasks})).await;
+    let (last_task, first) = tasks.split_last().unwrap();
+    for task in first {
+        h.call(MAIN, "complete_task", json!({"id": task})).await;
+    }
+    let main = fold_core::AgentName::parse(MAIN).unwrap();
+    eventually(WAIT, async || {
+        match h.handle.push.waiting_in_digest(&main) {
+            3 => Ok(()),
+            waiting => Err(waiting),
+        }
+    })
+    .await;
+    assert_eq!(inbox.try_next(), None, "a per-task notice posts nothing");
+
+    h.call(MAIN, "complete_task", json!({"id": last_task}))
+        .await;
+    let end = every_done(&tasks);
+    let post = tokio::time::timeout(WAIT, async {
+        loop {
+            let post = inbox.next().await;
+            if post.contains(&end) {
+                return post;
+            }
+        }
+    })
+    .await
+    .expect("the last message is pushed at once");
+    assert!(post.contains("fold digest, no action needed (4)"), "{post}");
+    assert_eq!(h.handle.push.waiting_in_digest(&main), 0);
+}
+
+/// Acceptance 60, the mode of each task: a watch of three tasks without `notify` tells each of them, and a later call of four other tasks without `notify` watches only those four with last, so another agent gets the three per-task messages and the last message.
+#[tokio::test]
+async fn acceptance_60_each_task_keeps_the_notify_of_its_own_call() {
+    let h = Harness::start_without_leads().await;
+    h.make_main(MAIN).await;
+    let mut tasks = Vec::new();
+    for number in 1..=7 {
+        let created = h
+            .call(
+                MAIN,
+                "create_task",
+                json!({"title": format!("Check page {number}"), "kind": "human"}),
+            )
+            .await;
+        tasks.push(created["id"].as_str().unwrap().to_owned());
+    }
+    let (few, many) = tasks.split_at(3);
+    h.call("backend", "watch_tasks", json!({"tasks": few}))
+        .await;
+    h.call("backend", "watch_tasks", json!({"tasks": many}))
+        .await;
+    for task in &tasks {
+        h.call(MAIN, "complete_task", json!({"id": task})).await;
+    }
+    let rows = until_watch_rows(&h, "backend", 4).await;
+    let (last, others) = rows.split_last().unwrap();
+    assert_eq!(*last, (every_done(&tasks), false));
+    for ((body, no_reply), task) in others.iter().zip(few) {
+        assert!(body.starts_with(&format!("{task} is Done: ")), "{body}");
+        assert!(!*no_reply, "{body}");
+    }
+}

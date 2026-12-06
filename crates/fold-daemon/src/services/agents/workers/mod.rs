@@ -9,11 +9,11 @@ use fold_core::roles::{
 };
 use fold_core::tasks::areas::{check_led_area, check_new_area};
 use fold_core::{
-    Actor, AgentName, AreaName, FoldError, LabelName, NewEvent, ProjectConfig, ProposalId,
-    ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkspaceId, codes,
+    Actor, AgentName, AreaName, FoldError, LabelName, MessageId, NewEvent, ProjectConfig,
+    ProposalId, ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkspaceId, codes,
 };
 use fold_store::agents::{self, AreaRow, NewWorkerProcess, WorkerProcessRow, WorkerRow};
-use fold_store::{StoreError, WriteTx};
+use fold_store::{SqliteConnection, StoreError, WriteTx};
 use fold_store::{tasks, workspaces};
 use serde_json::json;
 
@@ -26,10 +26,12 @@ use crate::services::tasks::assign_in_tx;
 use tokio::sync::OwnedMutexGuard;
 
 mod account;
+mod back_to_todo;
 mod fresh;
 mod handoff;
 mod limits;
 mod output;
+mod park_waits;
 mod pause;
 mod process;
 mod queue;
@@ -37,14 +39,17 @@ mod resume_groups;
 mod streams;
 
 pub use account::ProjectAccount;
+pub use back_to_todo::SentBackToTodo;
 pub use limits::WorkerLimitsChanged;
+pub use park_waits::{MAX_PARK_TASKS, follow_park_waits};
 pub use pause::PauseState;
 #[cfg(feature = "dev-launcher")]
 pub use process::{DEV_STUB_COMMAND, DEV_STUB_DIR};
 pub use process::{
-    Launcher, MCP_RETRY_TURN, PAUSE_TURN, Park, RESTART_TURN, ResumeGroups, StopTimeouts,
-    Supervisor,
+    Launcher, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park, RESTART_TURN, ResumeGroups,
+    StopTimeouts, Supervisor,
 };
+pub(crate) use queue::ordered as ordered_starts;
 pub use queue::{
     QueueEntry, QueuedWorkerStart, RestartOutcome, StartOutcome, follow_queued_starts,
 };
@@ -76,6 +81,14 @@ pub struct StartedWorker {
     pub resumed: bool,
     /// The name the start asked for that the resumed lead does not have.
     pub unused_name: Option<AgentName>,
+}
+
+/// What `stop_worker` gave.
+#[derive(Debug, Clone)]
+pub struct StoppedWorker {
+    pub worker: WorkerProcessRow,
+    /// The stop ended the worker's park and its waits.
+    pub park_ended: bool,
 }
 
 /// The stable code of an agent error for a log line.
@@ -150,6 +163,11 @@ pub(super) async fn refuse_while_paused(tx: &mut WriteTx) -> Result<(), AgentErr
 /// Whether `error` is the refusal of [`refuse_while_paused`].
 pub(super) fn is_paused_refusal(error: &AgentError) -> bool {
     matches!(error, AgentError::Fold(error) if error.code() == codes::PROJECT_PAUSED)
+}
+
+/// Whether `error` is a task worker start that the setup preflight of main refused: it failed, or its result is not there yet.
+pub(super) fn is_preflight_refusal(error: &AgentError) -> bool {
+    matches!(error, AgentError::Fold(error) if error.code() == codes::SETUP_PREFLIGHT_FAILED || error.code() == codes::SETUP_PREFLIGHT_PENDING)
 }
 
 /// Whether `error` is a start that the worker limits refused.
@@ -398,17 +416,20 @@ impl AgentService {
         Ok(agents::list_worker_processes(&mut conn).await?)
     }
 
-    /// [`AgentService::list_workers`], or only the workers of the area `area` when it is given; an unknown area is `area_not_found`.
+    /// [`AgentService::list_workers`], only the workers of the area `area` and of the role `role` when they are given; an unknown area is `area_not_found`.
     pub async fn list_workers_in(
         &self,
         area: Option<&AreaName>,
+        role: Option<Role>,
     ) -> Result<Vec<WorkerProcessRow>, AgentError> {
-        let Some(name) = area else {
-            return self.list_workers().await;
-        };
-        named_area::<AgentError>(self.store.read(), name).await?;
+        if let Some(name) = area {
+            named_area::<AgentError>(self.store.read(), name).await?;
+        }
         let mut workers = self.list_workers().await?;
-        workers.retain(|worker| worker.area.as_ref() == Some(name));
+        workers.retain(|worker| {
+            area.is_none_or(|name| worker.area.as_ref() == Some(name))
+                && role.is_none_or(|role| worker.role == role)
+        });
         Ok(workers)
     }
 
@@ -422,6 +443,17 @@ impl AgentService {
         agents::find_worker_process(&mut conn, agent)
             .await?
             .ok_or_else(|| not_supervised(agent))
+    }
+
+    /// Whether a task worker start waits for the setup preflight of main: one runs its setup now, or main's checks file has no stored result, which this starts in the background. A service without the review service, such as the one that runs the queued starts, reads only the preflight lock: a preflight holds it from before it reads main until its result is stored, so a queued start that meets it waits for it to free and then tries again.
+    async fn setup_preflight_due(&self) -> Result<bool, AgentError> {
+        if let Some(reviews) = &self.reviews {
+            return Ok(reviews.setup_preflight_due().await?);
+        }
+        Ok(self
+            .preflight
+            .as_ref()
+            .is_some_and(|lock| lock.try_lock().is_err()))
     }
 
     /// The live task workspaces of `tasks` that a new task worker may adopt, each with its operation lock held, taken before the start's transaction as `claim_task` takes it: the adoption then waits for a sync, restore or record of the old owner. Only a task worker is started for tasks.
@@ -450,7 +482,7 @@ impl AgentService {
         Ok(held)
     }
 
-    /// Starts a worker agent: the agent and its main worker, its process row in state `starting`, its binding and its claims, in one transaction with `worker.started`; then its Claude Code process with its first turn. Only a lead claims, so the start gives the new worker its work: a task worker the implementation claim on each of its tasks (see [`assign_in_tx`]), a reviewer the review claim on its one proposal or a batch of its two or more (see [`assign_reviews_in_tx`]); a reviewer started for a review plan gets the plan's open proposals, the plan's waiting tasks leave it, and the plan records the reviewer and the batch with `review.plan_started`. A claim that cannot be given refuses the whole start, so no worker runs without its claims. A task worker is refused for a human task (`task_needs_human`) and for a task on hold (`task_on_hold`). An agent's start of a task worker or a reviewer that would take a place a resume fold owes waits for is refused with `worker_limit_reached` and the reason `owed_resume_waits`, so the owed resumes go first; a person's start obeys only the limits. A lead whose area or role already has a stopped or failed lead resumes that lead instead, under its own name whatever name the start asked for, and starts it in a new session when its old one is gone; [`StartedWorker`] says so.
+    /// Starts a worker agent: the agent and its main worker, its process row in state `starting`, its binding and its claims, in one transaction with `worker.started`; then its Claude Code process with its first turn. Only a lead claims, so the start gives the new worker its work: a task worker the implementation claim on each of its tasks (see [`assign_in_tx`]), a reviewer the review claim on its one proposal or a batch of its two or more (see [`assign_reviews_in_tx`]); a reviewer started for a review plan gets the plan's open proposals, the plan's waiting tasks leave it, and the plan records the reviewer and the batch with `review.plan_started`. A claim that cannot be given refuses the whole start, so no worker runs without its claims. A task worker is refused for a human task (`task_needs_human`) and for a task on hold (`task_on_hold`). A task worker's start is refused at once with `setup_preflight_pending` while the setup preflight of main runs or has no result for main's checks file, which the start then runs in the background, and with `setup_preflight_failed` while the newest result is a failure that no human let pass. An agent's start of a task worker or a reviewer that would take a place a resume fold owes waits for is refused with `worker_limit_reached` and the reason `owed_resume_waits`, so the owed resumes go first; a person's start obeys only the limits. A lead whose area or role already has a stopped or failed lead resumes that lead instead, under its own name whatever name the start asked for, and starts it in a new session when its old one is gone; [`StartedWorker`] says so.
     pub async fn start_worker(
         &self,
         actor: &Actor,
@@ -486,9 +518,12 @@ impl AgentService {
         let role_model = config.role(role).model;
         let session = new_session()?;
         let by = actor.event_actor();
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let limits = config.workers.limits();
         let lease_minutes = self.lease_minutes().await?;
+        if role == Role::TaskWorker && self.setup_preflight_due().await? {
+            return Err(crate::services::reviews::checks::setup_preflight_pending().into());
+        }
         let held = self.lock_task_workspaces(role, &request.tasks).await?;
         let own = match actor {
             Actor::Agent(agent) => Some(&agent.agent),
@@ -499,6 +534,12 @@ impl AgentService {
         let started = self
             .store
             .write(async |tx| {
+                // The versions of a new reviewer's proposals can be dated past the clock by the floor of `start_ordered_now`, so its start takes the floor too. Another role keeps the clock: a new agent has no rows of its own work from before its start, except a review of a proposal a new task worker takes over, which at worst resumes it once more.
+                let now = if role == Role::Reviewer {
+                    crate::services::start_ordered_now(tx, clock).await?
+                } else {
+                    clock.now()
+                };
                 refuse_while_paused(tx).await?;
                 let area_row = match &area {
                     Some(area) => Some(
@@ -546,6 +587,15 @@ impl AgentService {
                                 .map(|label| label.name)
                                 .collect();
                             facts.push((*task, labels));
+                        }
+                        if let Some(row) =
+                            fold_store::reviews::preflight::latest_preflight(tx.conn()).await?
+                            && row.refuses_starts()
+                        {
+                            return Err(crate::services::reviews::checks::setup_preflight_refusal(
+                                &row,
+                            )
+                            .into());
                         }
                         if let Some(task) = outside_area(&label, &facts) {
                             return Err(FoldError::new(
@@ -779,7 +829,7 @@ impl AgentService {
             Started::Resume(agent) => {
                 let text = turn(&agent);
                 let resumed = supervisor
-                    .resume_as(&agent, text, &[], "start_worker", actor.is_human())
+                    .resume_as(&agent, text, "start_worker", actor.is_human())
                     .await?;
                 if let Some(watch) = resumed {
                     tokio::spawn(supervisor.clone().restart_lost(
@@ -797,49 +847,81 @@ impl AgentService {
         }
     }
 
-    /// Stops a running worker on request: see [`Supervisor`] for the steps. Whoever may start a worker of its role may stop it. A worker that is not running is returned as it is. When the call stopped a running worker, each running proposal-stage check run of the worker or of its claimed tasks is then cancelled by `actor`, as [`AgentService::cancel_check_runs`] does; a worker that had ended already, such as one fold stopped once its proposal was sent, keeps its runs, because fold resumes it with their result. A human's stop of the supervised main holds it: fold starts it for no work of its own until a human starts it again.
+    /// Stops a running worker on request: see [`Supervisor`] for the steps. Whoever may start a worker of its role may stop it. A worker that is not running keeps its state. The stop ends the park of a parked worker, running or ended, with its waits, and says so in `park_ended` and in the `worker.stopped` data, so fold tells the parker nothing more and the worker's claims go stale after their lease; the stop of a parked worker that has ended starts no process and appends that `worker.stopped` as `actor`. When the call stopped a running worker, each running proposal-stage check run that the worker asked for or that runs in its own task workspace is then cancelled by `actor`, with the stop of the worker as its cause, as [`AgentService::cancel_check_runs`] does; a run of another agent's workspace or review checkout of the same task keeps running, and a worker that had ended already, such as one fold stopped once its proposal was sent, keeps its runs, because fold resumes it with their result. A human's stop of the supervised main holds it: fold starts it for no work of its own until a human starts it again.
     pub async fn stop_worker(
         &self,
         actor: &Actor,
         agent: &AgentName,
-    ) -> Result<WorkerProcessRow, AgentError> {
+    ) -> Result<StoppedWorker, AgentError> {
         let supervisor = self.supervisor()?.clone();
         let row = self.get_worker(agent).await?;
         let starter = self.starter(actor).await?;
         policy::can_stop_worker(&starter, row.role, row.area.as_ref()).map_err(FoldError::from)?;
-        let stopped = if row.role == Role::Main && matches!(actor, Actor::Human { .. }) {
-            supervisor.stop_and_hold(agent).await?
-        } else {
-            supervisor.stop(agent).await?
-        };
-        if stopped {
+        let hold = row.role == Role::Main && matches!(actor, Actor::Human { .. });
+        let stop = supervisor
+            .stop_plain(agent, hold, actor.event_actor())
+            .await?;
+        if stop.stopped {
             self.cancel_check_runs(actor, CancelTarget::Worker(agent.clone()))
                 .await;
         }
-        self.get_worker(agent).await
+        Ok(StoppedWorker {
+            worker: self.get_worker(agent).await?,
+            park_ended: stop.park_ended,
+        })
     }
 
     /// Stops the worker `agent` as [`AgentService::stop_worker`] does and parks it: it waits for the go of the agent that calls, which `wait_for` describes in a few words. While that agent runs, fold keeps the worker's claims from going stale, and every view shows the wait instead of a stall; the caller's message, or a person's, resumes it in its own session, and another agent's message waits for that go. A worker that has ended already is parked without a stop and keeps its check runs; a worker that the park stops has its running check runs cancelled as for a stop. Only an agent parks a worker; `wait_for` is refused with `invalid_request` when it is blank, holds a line break or is longer than [`WAIT_FOR_MAX`] characters.
+    ///
+    /// `tasks` (1 to [`MAX_PARK_TASKS`], a repeat counted once) and `ask` name what the go waits for: once every named task is Done or archived and the ask is answered or closed, fold tells the caller with one message (see [`follow_park_waits`]). Either one parks the worker without `wait_for`, which then gets a text that names them. Each park replaces the waits of the last, and a start of the worker ends them. The checks of the waits are those of the park transaction: `task_not_found`, `task_closed` for an archived task that is not Done, `message_not_found` and `ask_not_open`.
     pub async fn park_worker(
         &self,
         actor: &Actor,
         agent: &AgentName,
-        wait_for: &str,
+        wait_for: Option<&str>,
+        tasks: Option<&[TaskId]>,
+        ask: Option<MessageId>,
     ) -> Result<WorkerProcessRow, AgentError> {
-        let wait_for = wait_for.trim();
-        if wait_for.is_empty()
-            || wait_for.contains(['\n', '\r'])
-            || wait_for.chars().count() > WAIT_FOR_MAX
-        {
-            return Err(invalid(
-                "wait_for must be a few words on one line, at most 200 characters",
-                "pass what the worker waits for, such as wait_for: \"my go after the T-288 migration\", or leave wait_for out for a plain stop",
-            ));
-        }
+        let tasks: Vec<TaskId> = match tasks {
+            None => Vec::new(),
+            Some(tasks) => {
+                let distinct: BTreeSet<TaskId> = tasks.iter().copied().collect();
+                if distinct.is_empty() || distinct.len() > MAX_PARK_TASKS {
+                    return Err(FoldError::new(
+                        codes::INVALID_REQUEST,
+                        format!("wait_for_tasks names 1 to {MAX_PARK_TASKS} tasks"),
+                    )
+                    .with_details([("field", json!("wait_for_tasks"))])
+                    .with_hint("pass the tasks the worker waits for, or leave wait_for_tasks out")
+                    .into());
+                }
+                distinct.into_iter().collect()
+            }
+        };
+        let wait_for = match wait_for.map(str::trim) {
+            Some(text) => {
+                if text.is_empty()
+                    || text.contains(['\n', '\r'])
+                    || text.chars().count() > WAIT_FOR_MAX
+                {
+                    return Err(invalid(
+                        "wait_for must be a few words on one line, at most 200 characters",
+                        "pass what the worker waits for, such as wait_for: \"my go after the T-288 migration\", or leave wait_for, wait_for_tasks and wait_for_ask out for a plain stop",
+                    ));
+                }
+                text.to_owned()
+            }
+            None => park_waits::default_wait_for(&tasks, ask).ok_or_else(|| {
+                invalid(
+                    "a park names wait_for, wait_for_tasks or wait_for_ask",
+                    "pass what the worker waits for, or call stop_worker with only name for a plain stop",
+                )
+            })?,
+        };
         let Actor::Agent(parker) = actor else {
             return Err(invalid(
                 "only an agent parks a worker, to wait for its own go",
-                "call stop_worker without wait_for",
+                "call stop_worker without wait_for, wait_for_tasks and wait_for_ask",
             ));
         };
         let supervisor = self.supervisor()?.clone();
@@ -849,7 +931,9 @@ impl AgentService {
         let park = Park {
             actor: actor.event_actor(),
             by: parker.agent.clone(),
-            wait_for: wait_for.to_owned(),
+            wait_for,
+            tasks,
+            ask,
         };
         if supervisor.stop_and_park(agent, &park).await? {
             self.cancel_check_runs(actor, CancelTarget::Worker(agent.clone()))
@@ -873,7 +957,7 @@ impl AgentService {
         }
     }
 
-    /// Starts a stopped or failed worker again in the same agent and session with `--resume`, and sends it `turn`. Whoever may stop the worker may resume it. The worker counts against the limits again, and an agent's resume lets the resumes fold owes other workers of the role go first; a person's obeys only the limits. A running worker is refused with `worker_exists`.
+    /// Starts a stopped or failed worker again in the same agent and session with `--resume`, and sends it `turn`, followed by the worker's own owed work that the start marks served, such as requested changes. Whoever may stop the worker may resume it. The worker counts against the limits again, and an agent's resume lets the resumes fold owes other workers of the role go first; a person's obeys only the limits. A running worker is refused with `worker_exists`.
     pub async fn resume_worker(
         &self,
         actor: &Actor,
@@ -885,7 +969,7 @@ impl AgentService {
         let starter = self.starter(actor).await?;
         policy::can_stop_worker(&starter, row.role, row.area.as_ref()).map_err(FoldError::from)?;
         supervisor
-            .resume_as(agent, turn, &[], "resume_worker", actor.is_human())
+            .resume_as(agent, turn, "resume_worker", actor.is_human())
             .await?;
         self.get_worker(agent).await
     }
@@ -893,8 +977,16 @@ impl AgentService {
 
 /// [`AgentService::starter`] read inside a write transaction, so a command of another domain decides it with the rows it changes.
 pub(crate) async fn starter_of(tx: &mut WriteTx, actor: &Actor) -> Result<Starter, StoreError> {
+    starter_in(tx.conn(), actor).await
+}
+
+/// [`starter_of`] on any connection, such as a reader's.
+pub(crate) async fn starter_in(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+) -> Result<Starter, StoreError> {
     let supervised = match actor {
-        Actor::Agent(agent) => agents::find_worker_process(tx.conn(), &agent.agent)
+        Actor::Agent(agent) => agents::find_worker_process(conn, &agent.agent)
             .await?
             .map(|row| (row.role, row.area)),
         Actor::Human { .. } | Actor::System => None,

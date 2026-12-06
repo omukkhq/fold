@@ -1,7 +1,10 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { MAIN_CHANGE } from "../api/diff";
 import type { DurableEvent } from "../api/events";
 import { keys } from "../api/keys";
+import { refreshCheckRun } from "./checkOutput";
 import { withEvent } from "./eventList";
+import { deliveryReads, invalidateMissedReads } from "./missedFrames";
 import {
   isRecord,
   liveWorkspaceOf,
@@ -41,6 +44,7 @@ const DOMAINS = new Set([
   "notify",
   "folder",
   "shared",
+  "setup",
 ]);
 
 export function domainOf(type: string): string | null {
@@ -229,25 +233,35 @@ function patchTask(
   queryClient.setQueryData(keys.task(slug, event.task), (old: unknown) =>
     patchRecord(old, taskPatch),
   );
+  const { task } = event;
+  queryClient.setQueryData(keys.taskList(slug), (old: unknown) =>
+    Array.isArray(old)
+      ? old.map((row: unknown) =>
+          isRecord(row) && row.task === task
+            ? patchRecord(row, taskPatch)
+            : row,
+        )
+      : old,
+  );
   if (patch.status !== undefined) {
-    patchOtherReads(queryClient, slug, event.task, patch.status);
+    patchOtherReads(queryClient, slug, task, patch.status);
   }
 }
 
 const DIFF_KEYS = new Set(["comparison", "file-diff"]);
 
-/** A comparison or file diff with the workspace on either side reads working files, which a change makes stale. */
-function invalidateWorkspaceDiffs(
+/** A comparison or file diff reads a moving state when a side names a workspace, which reads its working files, or `main-change`, which follows what the main workspace records. */
+function invalidateDiffsOf(
   queryClient: QueryClient,
   slug: string,
-  workspace: string,
+  side: string,
 ): void {
   void queryClient.invalidateQueries({
     predicate: ({ queryKey }) =>
       queryKey[0] === slug &&
       typeof queryKey[1] === "string" &&
       DIFF_KEYS.has(queryKey[1]) &&
-      (queryKey[2] === workspace || queryKey[3] === workspace),
+      (queryKey[2] === side || queryKey[3] === side),
   });
 }
 
@@ -295,13 +309,13 @@ function applyWorkspaceChanged(
     // Needs you words a waiting stall in what fold saw, such as a silence that became a failure.
     void queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) });
   }
-  invalidateWorkspaceDiffs(queryClient, slug, live.workspace);
+  invalidateDiffsOf(queryClient, slug, live.workspace);
   void queryClient.invalidateQueries({
     queryKey: keys.workspaceTrees(slug, live.workspace),
   });
 }
 
-/** The snapshot replaces every live state, so a workspace that ended while the client was away disappears, and the diffs of each live workspace are read again for the changes the client missed. */
+/** The snapshot replaces every live state, so a workspace that ended while the client was away disappears. The diffs of each live workspace are read again for the changes the client missed, as is every read that a missed live-only frame leaves stale. */
 function applySnapshot(
   queryClient: QueryClient,
   slug: string,
@@ -311,6 +325,7 @@ function applySnapshot(
     queryKey: keys.endedWorkspaces(slug),
     exact: true,
   });
+  invalidateMissedReads(queryClient, slug);
   const present = new Set(workspaces.map((w) => w.workspace));
   for (const query of queryClient
     .getQueryCache()
@@ -325,7 +340,7 @@ function applySnapshot(
       keys.workspaceLive(slug, workspace.workspace),
       workspace,
     );
-    invalidateWorkspaceDiffs(queryClient, slug, workspace.workspace);
+    invalidateDiffsOf(queryClient, slug, workspace.workspace);
     void queryClient.invalidateQueries({
       queryKey: keys.workspaceTrees(slug, workspace.workspace),
     });
@@ -355,10 +370,10 @@ function versionKeys(slug: string, event: StoredEvent): QueryKey[] {
     : [];
 }
 
-/** A hold set or cleared changes `held_by` of every task that waits on the held one, not only of the task the event names. */
-const HOLD_CHANGES: ReadonlySet<string> = new Set([
-  "task.hold_set",
-  "task.hold_cleared",
+/** A published plan has no event of its own: its tasks are created with it, and a deleted task leaves its plan. */
+const PLAN_CHANGES: ReadonlySet<string> = new Set([
+  "task.created",
+  "task.deleted",
 ]);
 
 /** The events that add a proposal to the integration queue or take it out, or that change what a proposal in it waits for. */
@@ -378,6 +393,19 @@ const QUEUE_MOVES: ReadonlySet<string> = new Set([
 function queueKeys(slug: string): QueryKey[] {
   return [keys.proposals(slug), keys.proposalPages(slug), keys.board(slug)];
 }
+
+/** The domains whose events can change the read of a task they do not name: what it waits for, since when and its place in a queue, and `held_by` of every task that waits on a held one. Every task read is refreshed for them. */
+const WAIT_DOMAINS: ReadonlySet<string> = new Set([
+  "task",
+  "dependency",
+  "claim",
+  "proposal",
+  "review",
+  "integration",
+  "message",
+  "worker",
+  "workers",
+]);
 
 function invalidationKeys(
   slug: string,
@@ -416,32 +444,32 @@ function invalidationKeys(
     case "task": {
       // Needs you lists human tasks in To do and tasks on hold, which any task event can add or remove; the human review mark also decides which proposals wait for the human. A change of the labels can move the task to another area, whose lead reads its feedback.
       const readers = task === null ? [] : [keys.taskReaders(slug, task)];
-      if (HOLD_CHANGES.has(type)) {
-        return [
-          board,
-          keys.tasks(slug),
-          ...taskKey,
-          ...readers,
-          keys.needsYou(slug),
-        ];
-      }
+      const lists = [
+        keys.taskList(slug),
+        ...(PLAN_CHANGES.has(type) ? [keys.taskPlans(slug)] : []),
+      ];
       return type === "task.human_review_set" ||
         type === "task.human_review_cleared"
         ? [
             board,
             ...taskKey,
             ...readers,
+            ...lists,
             keys.needsYou(slug),
             keys.proposals(slug),
             keys.proposalPages(slug),
           ]
-        : [board, ...taskKey, ...readers, keys.needsYou(slug)];
+        : [
+            board,
+            ...taskKey,
+            ...readers,
+            ...lists,
+            keys.needsYou(slug),
+            // The work that waits for main titles each task workspace by its task.
+            ...(type === "task.updated" ? [keys.waitingChanges(slug)] : []),
+          ];
     }
     case "dependency":
-      // A dependency edge changes which held tasks every dependent waits on, so each open task read is stale.
-      return type === "dependency.added" || type === "dependency.removed"
-        ? [board, keys.tasks(slug), ...taskKey]
-        : [board, ...taskKey];
     case "checklist":
       return [board, ...taskKey];
     case "claim":
@@ -520,6 +548,10 @@ function invalidationKeys(
         keys.workers(slug),
         ...(run === null ? [] : [keys.checkRun(slug, run)]),
         ...(nextVersion ? [keys.reviewBatches(slug)] : []),
+        // The "Not in main yet" group shows main's direct change as integrating or as failed from the runs of this purpose.
+        ...(event.data.purpose === "integrate_direct"
+          ? [keys.waitingChanges(slug)]
+          : []),
       ];
     }
     case "integration":
@@ -540,8 +572,14 @@ function invalidationKeys(
         ...(event.type === "integration.held" ? [keys.needsYou(slug)] : []),
       ];
     case "main":
-      // Needs you lists main's invalid checks file only while main stays on the revision that holds the integrations. A batch's merged change is built on main's head.
-      return [repository, board, keys.needsYou(slug), keys.reviewBatches(slug)];
+      // Needs you lists main's invalid checks file only while main stays on the revision that holds the integrations. A batch's merged change is built on main's head, and a direct change that main now holds no longer waits.
+      return [
+        repository,
+        board,
+        keys.needsYou(slug),
+        keys.reviewBatches(slug),
+        keys.waitingChanges(slug),
+      ];
     case "remote":
       return [repository, keys.git(slug)];
     case "human_change":
@@ -584,6 +622,9 @@ function invalidationKeys(
       return [keys.needsYou(slug), keys.shared(slug)];
     case "project":
       return [keys.project(slug), keys.workers(slug), keys.agents(slug)];
+    // A failed setup preflight of main opens its Needs you item, and a pass or a human's override ends it and lets the queued task worker starts run.
+    case "setup":
+      return [keys.needsYou(slug), keys.workers(slug)];
     // A host target's change reaches every open project. The notify key is the prefix of each target's send log, and fold turning a target off or on opens or ends its Needs you item.
     case "notify":
       return [keys.notify(slug), keys.needsYou(slug)];
@@ -738,9 +779,14 @@ function applyStored(
     });
     markEnded(queryClient, slug, event.workspace);
   }
+  // The main workspace belongs to no task, so its records name none.
+  if (event.type === "changeset.recorded" && event.task === null) {
+    invalidateDiffsOf(queryClient, slug, MAIN_CHANGE);
+  }
   for (const queryKey of [
     ...invalidationKeys(slug, event.type, domain, event),
     ...versionKeys(slug, event),
+    ...(WAIT_DOMAINS.has(domain) ? [keys.tasks(slug)] : []),
   ]) {
     void queryClient.invalidateQueries({ queryKey });
   }
@@ -772,11 +818,27 @@ export function applyEvent(
     applyWorkerOutput(queryClient, slug, event);
     return;
   }
-  // The thread's delivery lines read `pushed_at`, which the daemon committed before it sent the frame.
+  // Delivery lines read `pushed_at`, which the daemon committed before it sent the frame.
   if (event.kind === "message_pushed") {
+    for (const filters of deliveryReads(slug, event.thread)) {
+      void queryClient.invalidateQueries(filters);
+    }
+    return;
+  }
+  if (event.kind === "checks_output") {
+    void refreshCheckRun(queryClient, slug, event);
+    return;
+  }
+  // A submit that enters or leaves the queue changes the state of main's direct change, which the "Not in main yet" group shows.
+  if (event.kind === "direct_change_queue_changed") {
     void queryClient.invalidateQueries({
-      queryKey: keys.messagesThread(slug, event.thread),
+      queryKey: keys.waitingChanges(slug),
     });
+    return;
+  }
+  // An item that appears only because time passed has no stored event to refresh Needs you.
+  if (event.kind === "needs_you_changed") {
+    void queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) });
     return;
   }
   const durable: DurableEvent = {

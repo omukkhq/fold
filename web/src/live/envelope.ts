@@ -15,6 +15,7 @@ export type PresenceChanged = Extract<
 >;
 export type WorkerOutput = Extract<EventEnvelope, { kind: "worker_output" }>;
 export type MessagePushed = Extract<EventEnvelope, { kind: "message_pushed" }>;
+export type ChecksOutput = Extract<EventEnvelope, { kind: "checks_output" }>;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -199,6 +200,19 @@ export function isEventEnvelope(value: unknown): value is EventEnvelope {
         typeof value.thread === "string" &&
         typeof value.agent === "string"
       );
+    case "checks_output":
+      return (
+        typeof value.run === "string" &&
+        isCount(value.position) &&
+        typeof value.name === "string" &&
+        typeof value.setup === "boolean" &&
+        isCount(value.log_bytes) &&
+        typeof value.running === "boolean"
+      );
+    case "direct_change_queue_changed":
+      return typeof value.changeset === "string";
+    case "needs_you_changed":
+      return typeof value.project === "string";
     case "snapshot":
       return (
         isSeq(value.seq) &&

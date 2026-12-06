@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { MAX_TEXT_CHARS, charCount } from "@/format/text";
 import { LABEL_NAMES } from "@/components/label/labelColors";
-import { parseTaskParam } from "@/routes/params";
+import { parseTypedTaskId } from "@/format/ids";
 
 /** The daemon's limit on one text body, counted in characters as it counts them. */
 function textLimit(noun: string): [(value: string) => boolean, string] {
@@ -11,12 +11,19 @@ function textLimit(noun: string): [(value: string) => boolean, string] {
   ];
 }
 
-const taskId = z
-  .string()
-  .trim()
-  .refine((value) => parseTaskParam(value) !== null, {
-    message: "Write a task id such as T-12.",
+/** A field that takes a task id as a person types it and gives its canonical form, so `t12` reads as `T-12`. */
+export function typedTaskId(message: string) {
+  return z.string().transform((value, context) => {
+    const task = parseTypedTaskId(value);
+    if (task === null) {
+      context.addIssue({ code: "custom", message });
+      return z.NEVER;
+    }
+    return task;
   });
+}
+
+const taskId = typedTaskId("Write a task id such as T-12.");
 
 export const titleSchema = z.object({
   title: z

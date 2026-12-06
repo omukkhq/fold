@@ -14,6 +14,8 @@ import {
   clearHumanReview,
   completeTask,
   sendBackTask,
+  backToTodo,
+  reopenTask,
   putOnHold,
   setHumanReview,
   createLabel,
@@ -22,6 +24,8 @@ import {
   feedbackTo,
   getTask,
   getTaskReaders,
+  listTasks,
+  taskListQuery,
   getTaskMessages,
   labelsQuery,
   listLabels,
@@ -181,6 +185,23 @@ describe("writes to a task", () => {
     daemon.on(`POST ${P}/tasks/T-5/complete`, refuse(409, "task_not_reported"));
     await expect(completeTask("demo", "T-5")).rejects.toSatisfy(
       (e: unknown) => apiErrorCode(e) === "task_not_reported",
+    );
+  });
+
+  it("sends claimed work back to To-do and reopens a Done human task with no body", async () => {
+    daemon.on(`POST ${P}/tasks/T-4/back-to-todo`, ok(taskView("T-4")));
+    daemon.on(`POST ${P}/tasks/T-5/reopen`, ok(taskView("T-5")));
+    await backToTodo("demo", "T-4");
+    await reopenTask("demo", "T-5");
+    expect(bodyOf(`POST ${P}/tasks/T-4/back-to-todo`)).toBeUndefined();
+    expect(daemon.made(`POST ${P}/tasks/T-5/reopen`)).toHaveLength(1);
+    daemon.on(`POST ${P}/tasks/T-6/back-to-todo`, refuse(404, "not_claimed"));
+    daemon.on(`POST ${P}/tasks/T-6/reopen`, refuse(409, "task_not_done"));
+    await expect(backToTodo("demo", "T-6")).rejects.toSatisfy(
+      (e: unknown) => apiErrorCode(e) === "not_claimed",
+    );
+    await expect(reopenTask("demo", "T-6")).rejects.toSatisfy(
+      (e: unknown) => apiErrorCode(e) === "task_not_done",
     );
   });
 
@@ -418,6 +439,7 @@ describe("the task's messages", () => {
     questions: [],
     answers: [],
     answers_ask: null,
+    ask: null,
     worker_question: false,
     ...over,
   });
@@ -459,6 +481,32 @@ describe("the task's messages", () => {
     daemon.on(`GET ${P}/messages`, refuse(404, "project_not_found"));
     await expect(getTaskMessages("demo", "T-2")).rejects.toSatisfy(
       (e: unknown) => apiErrorCode(e) === "project_not_found",
+    );
+  });
+});
+
+describe("the task list", () => {
+  it("answers every task of the route under its own key", async () => {
+    const summary = {
+      task: "T-1",
+      title: "Session cookie",
+      status: "todo",
+      blocked: false,
+      labels: [],
+      areas_conflict: false,
+    };
+    daemon.on(`GET ${P}/tasks`, ok({ tasks: [summary] }));
+    expect(await listTasks("demo")).toEqual([summary]);
+    expect(taskListQuery("demo").queryKey).toEqual(keys.taskList("demo"));
+    expect(await new QueryClient().query(taskListQuery("demo"))).toEqual([
+      summary,
+    ]);
+  });
+
+  it("passes the daemon's refusal on", async () => {
+    daemon.on(`GET ${P}/tasks`, refuse(404, "project_not_found"));
+    await expect(listTasks("demo")).rejects.toSatisfy(
+      (error) => apiErrorCode(error) === "project_not_found",
     );
   });
 });

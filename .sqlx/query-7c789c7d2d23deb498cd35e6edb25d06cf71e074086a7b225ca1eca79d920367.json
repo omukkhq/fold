@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_reopens (task_id, completion_id, reopened_by_agent_id, reopened_by_human, user_words, created_at)\n         SELECT t.id, c.id, ?2, ?3, ?4, ?5\n         FROM tasks t JOIN completions c ON c.task_id = t.id\n         WHERE t.number = ?1\n         ORDER BY c.id DESC\n         LIMIT 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "7c789c7d2d23deb498cd35e6edb25d06cf71e074086a7b225ca1eca79d920367"
+}

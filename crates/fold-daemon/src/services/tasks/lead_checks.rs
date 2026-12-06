@@ -187,11 +187,12 @@ impl TaskService {
         note: &str,
     ) -> Result<TaskView, TaskError> {
         let note = check_note(note)?;
-        let now = self.clock.now();
+        let clock = &*self.clock;
         let by = actor.event_actor();
         let mut buffer = EventBuffer::new();
         self.store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let (_, report) = checked_report(tx, actor, task).await?;
                 reports::resolve(
                     tx,

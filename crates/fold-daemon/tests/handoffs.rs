@@ -359,6 +359,14 @@ async fn a_lead_that_writes_no_note_starts_fresh_with_the_summary_alone() {
         .refused(LEAD, "write_handoff", json!({"text": "  "}))
         .await;
     assert_eq!(empty["code"], codes::INVALID_REQUEST);
+    let empty_note = harness
+        .refused(LEAD, "write_handoff", json!({"note": "  "}))
+        .await;
+    assert_eq!(empty_note["code"], codes::INVALID_REQUEST);
+    assert_eq!(
+        empty_note["message"], empty["message"],
+        "the note is read as the text"
+    );
 }
 
 #[tokio::test]
@@ -473,9 +481,15 @@ async fn a_lead_past_its_threshold_gets_the_handoff_request_in_a_wait_result() {
         .unwrap();
     assert_eq!(turns, Some(1), "the ask counts from the turn it came in");
 
+    // `note` is the alias agents send for `text`.
     harness
-        .call(LEAD, "write_handoff", json!({"text": "Next: split T-1."}))
+        .call(LEAD, "write_handoff", json!({"note": "Next: split T-1."}))
         .await;
+    let note = harness.handle.agents().latest_handoffs().await.unwrap();
+    assert_eq!(
+        note[&AgentName::parse(LEAD).unwrap()].body,
+        "Next: split T-1."
+    );
     let after = harness
         .call(LEAD, "wait_for_events", json!({"timeout_s": 1}))
         .await;

@@ -12,6 +12,14 @@ describe("linkify", () => {
       { text: "m-210", href: "/p/demo/messages?thread=m-210" },
     ]);
   });
+  it("links a check run, a review batch and a permission question", () => {
+    const segments = linkify("cr-4, rb-3 and pq-2", "demo");
+    expect(segments.filter((s) => s.href)).toEqual([
+      { text: "cr-4", href: "/p/demo/runs/cr-4" },
+      { text: "rb-3", href: "/p/demo/batches/rb-3" },
+      { text: "pq-2", href: "/p/demo/agents?question=pq-2" },
+    ]);
+  });
   it("links a request id to the request", () => {
     expect(linkify("see RQ-7", "demo")).toEqual([
       { text: "see " },

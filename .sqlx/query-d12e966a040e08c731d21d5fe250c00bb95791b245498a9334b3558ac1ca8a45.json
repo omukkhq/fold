@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.key, l.task_number\n           FROM task_plan_tasks l\n           JOIN tasks t ON t.number = l.task_number\n           WHERE l.plan_id = ?\n           ORDER BY l.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_tasks",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "task_number",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_tasks",
+            "name": "task_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d12e966a040e08c731d21d5fe250c00bb95791b245498a9334b3558ac1ca8a45"
+}

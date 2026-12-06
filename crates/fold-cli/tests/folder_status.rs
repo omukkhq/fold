@@ -206,10 +206,10 @@ fn fld_status_shows_a_clean_folder_its_changes_the_stash_and_an_unstash_conflict
     assert_eq!(json["changes"][0]["path"], "README.md");
     assert_eq!(json["changes"][0]["kind"], "modified");
     assert_eq!(json["changes"].as_array().unwrap().len(), 4);
-    // The status records nothing: the record finds every change still there.
+    // The status records nothing: the record finds every change still there. The new top-level folder `docs` needs a yes.
     assert!(
         sandbox
-            .run(&project, &["record"])
+            .run(&project, &["record", "--yes"])
             .starts_with("recorded your changes in main as r2")
     );
     assert_eq!(
@@ -277,7 +277,14 @@ fn with_git_sync_fld_status_shows_the_branch_a_path_held_by_main_and_a_moved_hea
     );
     let _daemon = sandbox.serve();
     let added = sandbox
-        .command(&["remote", "add", "origin", origin.to_str().unwrap()])
+        .command(&[
+            "remote",
+            "add",
+            "origin",
+            origin.to_str().unwrap(),
+            "--socket",
+            sandbox.socket().to_str().unwrap(),
+        ])
         .current_dir(&project)
         .output()
         .unwrap();
@@ -510,5 +517,176 @@ fn fld_reset_restore_and_stash_drop_ask_first_and_go_on_with_yes() {
     assert_eq!(
         sandbox.run(&project, &["stash", "clear"]),
         "the stash is empty\n"
+    );
+}
+
+#[test]
+fn fld_record_shows_new_folders_first_and_fld_exclude_leaves_them_out() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.project(
+        "app",
+        false,
+        &[("README.md", "# app\n"), ("src/lib.rs", "\n")],
+    );
+    let _daemon = sandbox.serve();
+    write(&project, "data/a.csv", "1\n");
+    write(&project, "data/b.csv", "2\n");
+    write(&project, "src/new.rs", "\n");
+
+    let preview = sandbox.run(&project, &["record", "--dry-run"]);
+    assert_eq!(
+        preview.lines().collect::<Vec<_>>()[..6],
+        [
+            "fld record would record 3 files; this dry run recorded nothing",
+            "new top-level folders, which main does not hold:",
+            "  data/ (2 files)",
+            "new files:",
+            "  src/new.rs",
+            "`fld exclude <path>` leaves a path out of fold and Git on this machine, and a line in `.foldignore` leaves it out for everyone",
+        ]
+    );
+
+    // Without a terminal a new top-level folder is refused, and nothing is recorded.
+    let refused = sandbox.output(&project, &["record"]);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "invalid_request: fld record asks first before it records a new top-level folder"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: `fld record --dry-run` shows the change"),
+        "{stderr}"
+    );
+    assert!(
+        String::from_utf8(refused.stdout)
+            .unwrap()
+            .contains("  data/ (2 files)")
+    );
+    assert_eq!(sandbox.status(&project)[2], "To record: 3 files");
+
+    // A path becomes the line that matches it only, whether it is given absolute or from the current folder.
+    let data = project.join("data");
+    assert!(
+        sandbox
+            .run(&project, &["exclude", data.to_str().unwrap()])
+            .starts_with("Excluded: /data/. fold and Git leave the paths out")
+    );
+    let socket = sandbox.socket();
+    let again = sandbox
+        .command(&["exclude", "./data", "--socket", socket.to_str().unwrap()])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(
+        String::from_utf8(again.stdout).unwrap(),
+        "Excluded already: /data/\n"
+    );
+    let outside = sandbox.output(&project, &["exclude", "../elsewhere"]);
+    assert!(!outside.status.success(), "{outside:?}");
+    assert!(
+        String::from_utf8(outside.stderr)
+            .unwrap()
+            .contains("invalid_path")
+    );
+    let listed = sandbox.run(&project, &["exclude", "--list"]);
+    assert!(listed.contains("  ↳ /data/\n"), "{listed}");
+    assert!(!listed.contains("/.fold/"), "{listed}");
+
+    // Only the new file in a folder main holds is left, which needs no terminal.
+    assert!(
+        sandbox
+            .run(&project, &["record"])
+            .starts_with("recorded your changes in main as r2")
+    );
+    assert_eq!(
+        sandbox.status(&project),
+        [
+            "Nothing to record: the project folder is at main r2",
+            "  ↳ Workers cannot see 1 ignored path: data/. `fld share <path>` shares one with them, read-only",
+        ]
+    );
+
+    assert!(
+        sandbox
+            .run(&project, &["exclude", "--remove", "/data/"])
+            .starts_with("No longer excluded: /data/.")
+    );
+    assert!(
+        sandbox
+            .run(&project, &["exclude", "--remove", "/data/"])
+            .starts_with("Nothing to remove")
+    );
+    let lines = sandbox.status(&project);
+    assert_eq!(lines[2], "To record: 2 files", "{lines:#?}");
+    let listed = sandbox.run(&project, &["exclude", "--list"]);
+    assert!(!listed.contains("/data/"), "{listed}");
+}
+
+#[test]
+fn fld_init_reset_explains_itself_and_refuses_without_a_terminal() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.project("app", false, &[("README.md", "# app\n")]);
+    let _daemon = sandbox.serve();
+    let socket = sandbox.socket();
+    let output = sandbox
+        .command(&["init", "--reset", "--socket", socket.to_str().unwrap()])
+        .current_dir(&project)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.starts_with(
+            "fld init --reset starts this project again at main r1 and keeps its setup:"
+        ),
+        "{stdout}"
+    );
+    assert!(stdout.contains("  Git sync is off"), "{stdout}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("invalid_request: fld init --reset asks first, and no terminal can answer"),
+        "{stderr}"
+    );
+    let backups = fs::read_dir(project.join(".fold"))
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("backup-")
+        })
+        .count();
+    assert_eq!(backups, 0);
+    assert_eq!(
+        sandbox.status(&project),
+        ["Nothing to record: the project folder is at main r1"]
+    );
+}
+
+#[test]
+fn fld_exclude_escapes_a_backslash_and_end_spaces_so_the_line_matches_the_path() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.project("app", false, &[("README.md", "# app\n")]);
+    let _daemon = sandbox.serve();
+    write(&project, "a\\b", "1\n");
+    write(&project, "notes ", "2\n");
+    write(&project, "ab", "3\n");
+    write(&project, "notes", "4\n");
+    for name in ["a\\b", "notes "] {
+        let path = project.join(name);
+        sandbox.run(&project, &["exclude", path.to_str().unwrap()]);
+    }
+    let lines = sandbox.status(&project);
+    assert_eq!(
+        lines[3..6],
+        ["To record: 2 files", "  ↳ added: ab", "  ↳ added: notes"],
+        "{lines:#?}"
     );
 }

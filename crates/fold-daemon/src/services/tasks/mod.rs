@@ -22,7 +22,9 @@ use crate::services::workspaces::WorkspaceLocks;
 mod attention;
 mod checklists;
 mod claims;
+mod decisions;
 mod dependencies;
+mod drafts;
 mod hold;
 mod lead_checks;
 mod leases;
@@ -30,8 +32,10 @@ mod plans;
 mod ready;
 mod recompute;
 mod removal;
+mod reopen;
 mod requests;
 mod views;
+mod waits;
 mod watches;
 
 pub use attention::{AttentionItem, AttentionKind, PersonAction, attention, stalled_tasks};
@@ -41,11 +45,16 @@ pub use checklists::{
 };
 pub(crate) use claims::append_renewed;
 pub(crate) use claims::{
-    Assign, already_claimed, assign_in_tx, check_claim_right, claim_in_tx, closed_refusal,
-    holder_has_ended, worker_row,
+    Assign, already_claimed, assign_in_tx, check_claim_right, claim_in_tx, claim_to_send_back,
+    closed_refusal, holder_has_ended, worker_row,
 };
 pub use claims::{ClaimView, Claimed, renew_leases};
+pub use decisions::{DecisionFilter, TaskDecision};
 pub use dependencies::{Edge, add_edge_in_tx};
+pub use drafts::{
+    DraftPart, MAX_PLAN_NAME_CHARS, PlanContent, PlanDetail, PlanSummary, PublishMode, Published,
+    problem_json,
+};
 pub use fold_core::reviews::HumanReviewMark;
 pub(crate) use hold::agent_refusal;
 pub use hold::{HOLD_NAMES_TASK_HINT, HumanTaskRights, human_task_rights, reason_names_task};
@@ -57,14 +66,14 @@ pub use ready::ReadyTask;
 pub use recompute::{Recomputed, recompute};
 pub(crate) use requests::request_missing;
 pub use requests::{
-    ApprovedRequest, DEFAULT_REQUEST_LIST, MAX_REQUEST_LIST, NewRequestAttachment,
+    ApprovedRequest, CreatedRequest, DEFAULT_REQUEST_LIST, MAX_REQUEST_LIST, NewRequestAttachment,
     RequestAttachment, RequestComment, RequestDetail, RequestDraft, RequestFilter, RequestThread,
-    RequestView, SubmitDraft,
+    RequestView, SimilarItem, SubmitDraft,
 };
 pub(crate) use views::readers_in;
-/// Whether `actor` may clear the human review mark, read for a task view. Any agent or human may turn the mark on, but only an actor that may clear it may also change what it says, so this one rule decides whether the view offers the human-review controls.
-pub fn can_change_human_review(actor: &Actor) -> bool {
-    fold_core::policy::can_clear_human_review(actor).is_ok()
+/// Whether `starter` may change what the human review mark says and clear it without the user's words, read for a task view to offer the human-review controls: only a human. The main agent clears a mark only with the user's words for that one clear and never changes what a mark says, so the clear right alone does not decide the controls.
+pub fn can_change_human_review(starter: &fold_core::policy::Starter) -> bool {
+    fold_core::policy::can_clear_human_review(starter, None).is_ok()
 }
 
 pub use views::{
@@ -72,7 +81,13 @@ pub use views::{
     ChangesetSummary, ChecklistCounts, DetailChecklist, DetailEdge, DetailItem, GraphTask,
     HISTORY_LIMIT, TaskDetail, TaskGraph, TaskIntegration, TaskProposal, TaskRef, WorkspaceInfo,
 };
-pub use watches::{MAX_WATCHED, TaskWatches, WatchView, follow_task_watches};
+pub(crate) use waits::read_candidates;
+pub use waits::{
+    ApprovedProposal, FOLD, HUMANS, WaitCandidates, WaitKind, WaitsFor, integration_wait,
+};
+pub use watches::{
+    EACH_AT_MOST, MAX_WATCHED, TaskWatches, WatchNotify, WatchView, follow_task_watches,
+};
 
 /// Refusals carry a stable code; anything else is a database failure.
 #[derive(Debug, Error)]

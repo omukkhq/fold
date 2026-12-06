@@ -8,6 +8,7 @@ use fold_store::StoreError;
 use fold_store::agents::{self, ProcessEnd, SessionEnd, WorkerProcessRow};
 use serde_json::json;
 
+use super::own_work::OwnWork;
 use super::stop::stopped_event;
 use super::{Supervisor, lock, resume, reviewer_batch};
 use crate::services::agents::AgentError;
@@ -84,7 +85,7 @@ impl Supervisor {
         })
     }
 
-    /// The steps of [`Supervisor::restart_fresh`]. With `queued`, the restart runs the queued restart of that row id: it lets the owed resumes go first whoever queued it, the row ends `started` in the restart's transaction, `worker.refreshed` says `queued` and the starter gets a notice there. A worker with a process here ends it the way a hand-off refresh ends a lead's: its row keeps its state and its place under the limits, so no `worker.stopped` resumes it in its old session and no other start takes its place. A worker without one is stopped first if it runs. Then one transaction with `worker.refreshed` keeps the old session id as a previous session, closes the questions of the old session and gives the row a new session, and Claude Code runs the role's first turn in it, with the work a task worker still owes on its proposals and reports. The worker keeps its name, its claims, its bound tasks and proposals, and the workers it started. A stop that comes while the process ends wins: the worker ends `stopped` and the restart is refused with `worker_busy`.
+    /// The steps of [`Supervisor::restart_fresh`]. With `queued`, the restart runs the queued restart of that row id: it lets the owed resumes go first whoever queued it, the row ends `started` in the restart's transaction, `worker.refreshed` says `queued` and the starter gets a notice there. A worker with a process here ends it the way a hand-off refresh ends a lead's: its row keeps its state and its place under the limits, so no `worker.stopped` resumes it in its old session and no other start takes its place. A worker without one is stopped first if it runs. Then one transaction with `worker.refreshed` keeps the old session id as a previous session, closes the questions of the old session and gives the row a new session, and Claude Code runs the role's first turn in it, with the work a task worker still owes on its proposals and reports, and the own work since the row's start that those do not name, read inside that transaction (see [`OwnWork`]). The worker keeps its name, its claims, its bound tasks and proposals, and the workers it started. A stop that comes while the process ends wins: the worker ends `stopped` and the restart is refused with `worker_busy`.
     async fn restart_held(
         &self,
         agent: &AgentName,
@@ -130,15 +131,26 @@ impl Supervisor {
         self.until_let_go_exited(agent, RESTART_WORKER).await?;
         let owed = self.owed_to_unstarted(&row).await?;
         let sent_back = self.send_backs_of_unstarted(&row).await?;
+        let told = OwnWork {
+            items: owed.iter().map(resume::Found::item).collect(),
+            send_backs: sent_back
+                .as_ref()
+                .map(|(_, tasks)| tasks.clone())
+                .unwrap_or_default(),
+            ..OwnWork::default()
+        };
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("worker_restart_owed_read");
         let config = load_config(&self.inner.paths).await?;
         let limits = config.workers.limits();
         let session = new_session()?;
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
         let mut buffer = EventBuffer::new();
         let fresh = self
             .inner
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let current = agents::find_worker_process(tx.conn(), agent)
                     .await?
                     .ok_or_else(|| not_supervised(agent))?;
@@ -147,7 +159,7 @@ impl Supervisor {
                         agents::record_exit(tx, current.id, ProcessEnd::Stopped, None, now).await?;
                         agents::close_open_questions(tx, current.id, now).await?;
                         buffer
-                            .append(tx, &stopped_event(&current, None)?, now)
+                            .append(tx, &stopped_event(&current, None, false)?, now)
                             .await?;
                         return Ok(None);
                     }
@@ -186,9 +198,17 @@ impl Supervisor {
                     )
                     .await?;
                 }
+                let since =
+                    OwnWork::read(tx.conn(), &current, std::slice::from_ref(&current.state))
+                        .await?
+                        .without(&told);
                 agents::close_open_questions(tx, current.id, now).await?;
                 agents::record_previous_session(tx, current.id, SessionEnd::Requested, now).await?;
                 agents::refresh_session(tx, current.id, &session, now).await?;
+                // The first turn tells this work, so its tasks hold the worker as its claims do.
+                for task in since.tasks(tx).await? {
+                    agents::bind_task(tx, current.id, task).await?;
+                }
                 let mut data = json!({
                     "agent": agent.as_str(),
                     "role": current.role.as_str(),
@@ -216,15 +236,14 @@ impl Supervisor {
                     )
                     .await?;
                 }
-                agents::find_worker_process(tx.conn(), agent)
+                let fresh = agents::find_worker_process(tx.conn(), agent)
                     .await?
-                    .ok_or(StoreError::Corrupt("worker_processes"))
-                    .map(Some)
-                    .map_err(AgentError::from)
+                    .ok_or(StoreError::Corrupt("worker_processes"))?;
+                Ok::<_, AgentError>(Some((fresh, since)))
             })
             .await?;
         self.inner.bus.publish(buffer);
-        let Some(fresh) = fresh else {
+        let Some((fresh, since)) = fresh else {
             return Err(FoldError::new(
                 codes::WORKER_BUSY,
                 format!("worker {agent} was stopped while fold started it in a new session"),
@@ -241,8 +260,20 @@ impl Supervisor {
         if !owed.is_empty() {
             let _ = write!(text, "\n\n{}", resume::notice_turn(&owed));
         }
-        if let Some(part) = sent_back {
+        if let Some((part, _)) = sent_back {
             let _ = write!(text, "\n\n{part}");
+        }
+        // The new session also never read the turn of a lost `--resume` start.
+        let since = self.take_resumed_own_work(agent).without(&told).join(since);
+        // The row already runs, so a read that fails leaves the rest untold rather than the process unlaunched.
+        match self.own_work_turn(agent, &since).await {
+            Ok(Some(more)) => {
+                let _ = write!(text, "\n\n{more}");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work a start marks served");
+            }
         }
         let label = match &fresh.area {
             Some(area) => agents::find_area(self.inner.store.read(), area)
@@ -260,6 +291,7 @@ impl Supervisor {
             instructions: Some(&text),
         });
         self.launch(&fresh, false, Some(turn)).await?;
+        self.tell_owed_since_start(agent).await;
         Ok(fresh)
     }
 

@@ -4,7 +4,7 @@ import type {
   CheckRunReason,
   ProposalSummary,
 } from "@/api/proposals";
-import { actorSegment, type Segments } from "@/people/segments";
+import { actorSegment, seg, type Segments } from "@/people/segments";
 
 const REASONS: Record<CheckRunReason, string> = {
   check_failed: "a required check failed",
@@ -28,11 +28,22 @@ export function reasonText(reason: CheckRunReason): string {
   return REASONS[reason];
 }
 
-/** The line under a run header that says why it ended: who cancelled a cancelled run when the daemon names them, else the sentence for the reason. Null for a run with no reason. */
+function cancelLine(by: string, cause: CheckRun["cancel_cause"]): Segments {
+  const actor = actorSegment(by);
+  if (cause?.kind === "worker_stop" && cause.worker !== null) {
+    return seg`Cancelled by the stop of ${actorSegment(cause.worker)} by ${actor}`;
+  }
+  if (cause?.kind === "project_pause") {
+    return seg`Cancelled by the pause of the project by ${actor}`;
+  }
+  return seg`Cancelled by ${actor}`;
+}
+
+/** The line under a run header that says why it ended. A cancelled run whose canceller the daemon names says who cancelled it, and names the worker's stop or the project's pause when that cancelled the run; every other run gives the sentence for the reason. Null for a run with no reason. */
 export function runReasonLine(run: CheckRun): Segments | null {
   if (run.reason === null) return null;
   if (run.reason === "cancelled" && run.cancelled_by) {
-    return ["Cancelled by ", actorSegment(run.cancelled_by)];
+    return cancelLine(run.cancelled_by, run.cancel_cause);
   }
   return [reasonText(run.reason)];
 }

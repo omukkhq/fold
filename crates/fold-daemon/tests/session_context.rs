@@ -5,7 +5,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use fold_core::{
-    Actor, Address, AgentActor, AgentName, HumanName, MessageBody, RequestId, Role,
+    Actor, Address, AgentActor, AgentName, HumanName, MAIN_TAG, MessageBody, RequestId, Role, Tag,
     TaskDescription, TaskId, TaskTitle, WorkerName, codes,
 };
 use fold_daemon::daemon::{AppState, DaemonState};
@@ -16,7 +16,7 @@ use fold_daemon::projects::{ProjectHandle, Projects};
 use fold_daemon::services::agents::{
     ContextClaim, MAX_SESSION_CONTEXT, SessionFacts, render_session_context,
 };
-use fold_daemon::services::messages::{MessageService, SendMessage};
+use fold_daemon::services::messages::{MessageService, SendMarks, SendMessage};
 use fold_daemon::services::tasks::CreateTask;
 use fold_store::agents::ClaimKind;
 use fold_store::projects::ProjectRow;
@@ -141,21 +141,50 @@ impl Fixture {
     }
 
     async fn send_text_to_frontend(&self, body: &str) {
-        let messages = MessageService::new(
+        self.send("backend", "frontend", body).await;
+    }
+
+    fn messages(&self) -> MessageService {
+        MessageService::new(
             self.handle.store.clone(),
             self.project.registry().clone(),
             self.handle.bus.clone(),
             self.handle.clock.clone(),
-        );
-        messages
+        )
+    }
+
+    async fn send(&self, from: &str, to: &str, body: &str) {
+        self.messages()
             .send(
-                &agent("backend"),
+                &agent(from),
                 SendMessage {
-                    to: Address::parse_all(&["frontend"]).unwrap(),
+                    to: Address::parse_all(&[to]).unwrap(),
                     body: MessageBody::parse(body).unwrap(),
                     task: None,
                     proposal: None,
                     reply_to: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// A message from `backend` to `to` marked `no_reply`.
+    async fn send_no_reply(&self, to: &str) {
+        self.messages()
+            .send_with_marks(
+                &agent("backend"),
+                SendMessage {
+                    to: Address::parse_all(&[to]).unwrap(),
+                    body: MessageBody::parse("Noted: the fixture moved.").unwrap(),
+                    task: None,
+                    proposal: None,
+                    reply_to: None,
+                },
+                None,
+                SendMarks {
+                    no_reply: true,
+                    ..SendMarks::default()
                 },
             )
             .await
@@ -380,6 +409,113 @@ async fn the_stop_route_counts_unread_messages_and_refuses_a_directory_outside_t
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer["error"]["code"], codes::INVALID_NAME);
+}
+
+#[tokio::test]
+async fn the_stop_route_leaves_out_what_the_agent_sent_itself_and_the_inbox_keeps_it() {
+    let fixture = Fixture::new().await;
+    let agents = fixture.handle.agents();
+    let mut ctx = agents.start_session(1).await.unwrap();
+    agents
+        .register_agent(&mut ctx, &name("main"), &[Tag::parse(MAIN_TAG).unwrap()])
+        .await
+        .unwrap();
+    let socket = socket_router(fixture.state.clone());
+    let path = "/api/v1/hooks/stop";
+    let body = json!({"cwd": fixture.root, "agent": "main"});
+    fixture.send("main", "main", "note").await;
+    assert_eq!(
+        post(socket.clone(), path, &body).await,
+        (
+            StatusCode::OK,
+            json!({"unread": 0, "reason": null, "messages": []})
+        )
+    );
+
+    fixture.send("backend", "main", "text").await;
+    assert_eq!(
+        post(socket.clone(), path, &body).await,
+        (
+            StatusCode::OK,
+            json!({
+                "unread": 1,
+                "reason": "fold: 1 new message. [m-2 from backend] \"text\"",
+                "messages": ["m-2"],
+            })
+        )
+    );
+    let used = json!({"cwd": fixture.root, "agent": "main", "messages": ["m-2"]});
+    assert_eq!(
+        post(socket, "/api/v1/hooks/stop/delivered", &used).await,
+        (StatusCode::OK, json!({"delivered": 1}))
+    );
+
+    let context = agents
+        .session_context("demo", &name("main"), &fixture.handle.tasks)
+        .await
+        .unwrap();
+    assert!(context.contains("Unread messages: 2."), "{context}");
+    fixture.advance_minutes(1.0);
+    let inbox = fixture.messages().inbox(&agent("main")).await.unwrap();
+    let note = &inbox[0];
+    assert_eq!(note.id.to_string(), "m-1");
+    assert_eq!(
+        note.delivered_at,
+        fixture.project.now(),
+        "no stop marked the note delivered, so this read is the first"
+    );
+    assert_eq!(inbox.len(), 2);
+}
+
+#[tokio::test]
+async fn the_stop_route_neither_counts_nor_carries_a_no_reply_message_to_the_main_agent() {
+    let fixture = Fixture::new().await;
+    let agents = fixture.handle.agents();
+    let mut ctx = agents.start_session(1).await.unwrap();
+    agents
+        .register_agent(&mut ctx, &name("main"), &[Tag::parse(MAIN_TAG).unwrap()])
+        .await
+        .unwrap();
+    let socket = socket_router(fixture.state.clone());
+    let path = "/api/v1/hooks/stop";
+    let body = json!({"cwd": fixture.root, "agent": "main"});
+    fixture.send_no_reply("main").await;
+    assert_eq!(
+        post(socket.clone(), path, &body).await,
+        (
+            StatusCode::OK,
+            json!({"unread": 0, "reason": null, "messages": []})
+        ),
+        "a no_reply message waits in the main agent's digest and keeps no turn going"
+    );
+    assert_eq!(
+        fixture
+            .messages()
+            .inbox(&agent("main"))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    fixture.send_no_reply("frontend").await;
+    assert_eq!(
+        post(
+            socket,
+            path,
+            &json!({"cwd": fixture.root, "agent": "frontend"})
+        )
+        .await,
+        (
+            StatusCode::OK,
+            json!({
+                "unread": 1,
+                "reason": "fold: 1 new message. [m-2 from backend] \"Noted: the fixture moved.\"",
+                "messages": ["m-2"],
+            })
+        ),
+        "an agent without a digest gets a no_reply message as any message"
+    );
 }
 
 #[tokio::test]

@@ -8,6 +8,7 @@ use axum::http::{Method, Request, StatusCode};
 use fold_core::roles::Role;
 use fold_daemon::http::host::CLIENT_HEADER;
 use fold_daemon::http::{openapi, socket_router};
+use fold_daemon::services::reviews::checks::CancelTarget;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -135,7 +136,7 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
     let row = |answer: &Answer| answer.body["proposals"][0].clone();
     let answer = send(&fx, Method::GET, "/proposals", None, None).await;
     assert_eq!(row(&answer)["latest_verdict"], Value::Null);
-    assert_eq!(row(&answer)["human_approved"], false);
+    assert_eq!(row(&answer)["human_approval"], "waiting");
     fx.reviews()
         .submit_review(
             &review,
@@ -149,7 +150,7 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
         .unwrap();
     let answer = send(&fx, Method::GET, "/proposals", None, None).await;
     assert_eq!(row(&answer)["latest_verdict"], "approve");
-    assert_eq!(row(&answer)["human_approved"], false);
+    assert_eq!(row(&answer)["human_approval"], "waiting");
     assert_eq!(answer.body["waiting_for_you"], json!([]), "no human named");
     let waiting = async |human: &'static str| {
         send(
@@ -178,7 +179,7 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
     )
     .await;
     assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.body);
-    assert_eq!(answer.body["summary"]["human_approved"], false);
+    assert_eq!(answer.body["summary"]["human_approval"], "waiting");
     let answer = send(
         &fx,
         Method::POST,
@@ -187,11 +188,11 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
         Some(TANIM),
     )
     .await;
-    assert_eq!(answer.body["summary"]["human_approved"], true);
+    assert_eq!(answer.body["summary"]["human_approval"], "approved");
     assert_eq!(waiting(TANIM).await, json!([]), "tanim's approval stands");
     let detail = send(&fx, Method::GET, "/proposals/P-1", None, Some(TANIM)).await;
     assert_eq!(detail.body["summary"]["latest_verdict"], "approve");
-    assert_eq!(detail.body["summary"]["human_approved"], true);
+    assert_eq!(detail.body["summary"]["human_approval"], "approved");
     fx.reviews()
         .submit_review(
             &review,
@@ -205,14 +206,30 @@ async fn an_agent_approval_waits_for_the_human_the_mark_names() {
         .unwrap();
     let answer = send(&fx, Method::GET, "/proposals", None, None).await;
     assert_eq!(row(&answer)["latest_verdict"], "request_changes");
-    assert_eq!(row(&answer)["human_approved"], false);
+    assert_eq!(row(&answer)["human_approval"], "waiting");
 }
 
 #[tokio::test]
-async fn a_proposal_without_a_mark_counts_as_human_approved() {
+async fn a_proposal_without_a_mark_needs_no_human_approval() {
     let fx = with_p1().await;
     let answer = send(&fx, Method::GET, "/proposals", None, None).await;
-    assert_eq!(answer.body["proposals"][0]["human_approved"], true);
+    assert_eq!(
+        answer.body["proposals"][0]["human_approval"],
+        "not_required"
+    );
+    let detail = send(&fx, Method::GET, "/proposals/P-1", None, Some(TANIM)).await;
+    assert_eq!(detail.body["summary"]["human_approval"], "not_required");
+    let gate = detail.body["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|gate| gate["gate"] == "human_review")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        gate,
+        json!({"gate": "human_review", "status": "not_required", "code": null})
+    );
 }
 
 #[tokio::test]
@@ -518,7 +535,7 @@ async fn get_proposal_reports_the_gates_for_the_requesting_human() {
         ("version", "met"),
         ("caller", "met"),
         ("approval", "met"),
-        ("human_review", "met"),
+        ("human_review", "not_required"),
         ("prerequisites", "met"),
         ("merge", "checked_at_integration"),
     ]
@@ -729,6 +746,10 @@ async fn a_human_verdict_moves_the_turn() {
     assert_eq!(
         (answer.status, answer.code()),
         (StatusCode::CONFLICT, "proposal_not_open")
+    );
+    assert_eq!(
+        answer.body["error"]["details"]["hint"],
+        "call get_proposal to see its state"
     );
 }
 
@@ -1167,7 +1188,7 @@ async fn ended_run(fx: &Fixture, run: fold_core::CheckRunId) -> Value {
 }
 
 #[tokio::test]
-async fn a_check_run_names_who_cancelled_it_and_only_a_cancelled_run_does() {
+async fn a_check_run_names_who_cancelled_it_and_why_and_only_a_cancelled_run_does() {
     let fx = Fixture::new().await;
     let author = fx.agent("frontend").await;
     fx.workspaces()
@@ -1179,6 +1200,7 @@ async fn a_check_run_names_who_cancelled_it_and_only_a_cancelled_run_does() {
     let passed = ended_run(&fx, passed).await;
     assert_eq!(passed["state"], "passed", "{passed}");
     assert!(passed["cancelled_by"].is_null(), "{passed}");
+    assert!(passed["cancel_cause"].is_null(), "{passed}");
 
     let failed = start_run(&fx, &author, "false", "pub fn b() {}\n").await;
     let failed = ended_run(&fx, failed).await;
@@ -1202,6 +1224,7 @@ async fn a_check_run_names_who_cancelled_it_and_only_a_cancelled_run_does() {
     let by_agent = ended_run(&fx, by_agent).await;
     assert_eq!(by_agent["reason"], "cancelled", "{by_agent}");
     assert_eq!(by_agent["cancelled_by"], "frontend", "{by_agent}");
+    assert!(by_agent["cancel_cause"].is_null(), "{by_agent}");
 
     let by_human = start_run(&fx, &author, "sleep 600", "pub fn d() {}\n").await;
     let cancel = send(
@@ -1216,6 +1239,36 @@ async fn a_check_run_names_who_cancelled_it_and_only_a_cancelled_run_does() {
     let by_human = ended_run(&fx, by_human).await;
     assert_eq!(by_human["reason"], "cancelled", "{by_human}");
     assert_eq!(by_human["cancelled_by"], "human:tanim", "{by_human}");
+    assert!(by_human["cancel_cause"].is_null(), "{by_human}");
+
+    for (target, cause) in [
+        (
+            CancelTarget::Worker(fold_core::AgentName::parse("frontend").unwrap()),
+            json!({"kind": "worker_stop", "worker": "frontend"}),
+        ),
+        (
+            CancelTarget::Pause,
+            json!({"kind": "project_pause", "worker": null}),
+        ),
+    ] {
+        let run = start_run(&fx, &author, "sleep 600", "pub fn e() {}\n").await;
+        let ended = fx
+            .reviews()
+            .cancel_check_runs(&author, target)
+            .await
+            .unwrap();
+        assert_eq!(ended, vec![run]);
+        let view = ended_run(&fx, run).await;
+        assert_eq!(view["cancelled_by"], "frontend", "{view}");
+        assert_eq!(view["cancel_cause"], cause, "{view}");
+    }
+
+    let first = by_agent["id"].as_str().unwrap().parse().unwrap();
+    let first = ended_run(&fx, first).await;
+    assert_eq!(
+        first["cancelled_by"], "frontend",
+        "a later cancel of the same task changes no earlier run: {first}"
+    );
 }
 
 #[tokio::test]
@@ -1576,4 +1629,39 @@ async fn the_board_shows_each_proposals_queue_place_or_why_it_waits() {
         json!({"reason": "prerequisites", "prerequisites": [{"task": "T-2", "status": "review"}]})
     );
     assert_board_matches_reads(&fx, &board.body).await;
+}
+
+#[tokio::test]
+async fn a_human_cleans_the_ignored_files_of_the_check_directory() {
+    let fx = Fixture::new().await;
+    let paths = &fx.handle.paths;
+    std::fs::write(paths.fold_dir().join("exclude"), "node_modules/\n").unwrap();
+    let modules = paths.checks_dir().join("node_modules/react");
+    std::fs::create_dir_all(&modules).unwrap();
+    std::fs::write(modules.join("index.js"), "old").unwrap();
+    let tracked = send(
+        &fx,
+        Method::POST,
+        "/check-directory/clean",
+        Some(json!({"paths": ["src/lib.rs"]})),
+        Some(TANIM),
+    )
+    .await;
+    assert_eq!(tracked.status, StatusCode::BAD_REQUEST, "{}", tracked.body);
+    assert_eq!(tracked.body["error"]["details"]["reason"], "not_ignored");
+    let cleaned = send(
+        &fx,
+        Method::POST,
+        "/check-directory/clean",
+        Some(json!({})),
+        Some(TANIM),
+    )
+    .await;
+    assert_eq!(cleaned.status, StatusCode::OK, "{}", cleaned.body);
+    assert_eq!(
+        cleaned.body,
+        json!({"removed": ["node_modules/"], "count": 1, "unreadable": [], "unreadable_count": 0})
+    );
+    assert!(!paths.checks_dir().join("node_modules").exists());
+    assert!(paths.checks_dir().join("src/lib.rs").is_file());
 }

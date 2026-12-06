@@ -146,6 +146,65 @@ describe("runReasonLine", () => {
     ).toEqual(["Cancelled by ", { actor: "daemon-lead" }]);
   });
 
+  function cancelled(cancel_cause: CheckRun["cancel_cause"]): CheckRun {
+    return run({
+      reason: "cancelled",
+      cancelled_by: "daemon-lead",
+      cancel_cause,
+    });
+  }
+
+  it("names the stopped worker and who stopped it", () => {
+    expect(
+      runReasonLine(
+        cancelled({ kind: "worker_stop", worker: "core-worker-42" }),
+      ),
+    ).toEqual([
+      "Cancelled by the stop of ",
+      { actor: "core-worker-42" },
+      " by ",
+      { actor: "daemon-lead" },
+    ]);
+  });
+
+  it("names who paused the project", () => {
+    expect(
+      runReasonLine(cancelled({ kind: "project_pause", worker: null })),
+    ).toEqual([
+      "Cancelled by the pause of the project by ",
+      { actor: "daemon-lead" },
+    ]);
+  });
+
+  const plain = ["Cancelled by ", { actor: "daemon-lead" }];
+
+  it("names only the canceller without a cause", () => {
+    expect(runReasonLine(cancelled(null))).toEqual(plain);
+    expect(runReasonLine(cancelled(undefined))).toEqual(plain);
+  });
+
+  it("names only the canceller for a worker stop without a worker", () => {
+    expect(
+      runReasonLine(cancelled({ kind: "worker_stop", worker: null })),
+    ).toEqual(plain);
+  });
+
+  it("names only the canceller for a kind this build does not know", () => {
+    const later = cancelled(null);
+    Object.assign(later, { cancel_cause: { kind: "later", worker: "w" } });
+    expect(runReasonLine(later)).toEqual(plain);
+  });
+
+  it("ignores a cause on a run that was not cancelled", () => {
+    const cause = { kind: "project_pause", worker: null } as const;
+    expect(
+      runReasonLine(
+        run({ reason: "killed", cancelled_by: "x", cancel_cause: cause }),
+      ),
+    ).toEqual([reasonText("killed")]);
+    expect(runReasonLine(run({ cancel_cause: cause }))).toBeNull();
+  });
+
   it("shows only the reason text for a cancelled run without a name", () => {
     expect(runReasonLine(run({ reason: "cancelled" }))).toEqual([
       reasonText("cancelled"),

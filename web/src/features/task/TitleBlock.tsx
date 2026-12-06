@@ -5,10 +5,11 @@ import { ArrowRight, GitPullRequest, Info, Pencil } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { setTitle, type TaskDetail } from "@/api/tasks";
 import { Chip } from "@/components/badge/Chip";
+import { IdLink } from "@/components/id/IdLink";
 import { Button, IconButton } from "@/components/button/Button";
 import { TextField } from "@/components/form/controls";
 import { Mono } from "@/components/mono/Mono";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { cn } from "@/lib/cn";
 import { PersonName } from "@/people/PersonName";
 import { RestartStalled } from "@/features/workers/RestartStalled";
@@ -20,11 +21,14 @@ import { proposalStrip } from "./proposalStrip";
 import { titleSchema, type TitleForm } from "./schemas";
 import { statusLook } from "./text";
 import { useTaskWrite } from "./useTaskWrite";
+import { waitLine } from "./waitLine";
 
 interface Props {
   slug: string;
   task: TaskDetail;
   strip: LiveStrip | null;
+  /** The screen's time, from which the wait line counts. */
+  now: number;
 }
 
 function TitleEditor({
@@ -207,8 +211,37 @@ function ProposalStrip({ slug, task }: { slug: string; task: TaskDetail }) {
   );
 }
 
-/** The title block: the title, the calculated status with its reason, the live strip and the proposal that waits. */
-export function TitleBlock({ slug, task, strip }: Props) {
+/** What the task waits for, since when and who acts next. */
+function Waiting({ slug, task, now }: Omit<Props, "strip">) {
+  const line = waitLine(slug, task, now);
+  if (line === null) {
+    return null;
+  }
+  return (
+    <p
+      aria-label="Waits for"
+      className={cn(
+        "text-14 wrap-anywhere",
+        line.gold ? "text-warn" : "text-text-2",
+      )}
+    >
+      {line.parts.map((part, index) => (
+        <Fragment key={index}>
+          {typeof part === "string" ? (
+            part
+          ) : "id" in part ? (
+            <IdLink href={part.href}>{part.id}</IdLink>
+          ) : (
+            <PersonName name={part.actor} />
+          )}
+        </Fragment>
+      ))}
+    </p>
+  );
+}
+
+/** The title block: the title, the calculated status with its reason, what the task waits for, the live strip and the proposal that waits. */
+export function TitleBlock({ slug, task, strip, now }: Props) {
   const [editing, setEditing] = useState(false);
   const look = statusLook(task.status);
   return (
@@ -253,6 +286,7 @@ export function TitleBlock({ slug, task, strip }: Props) {
           </RadixDialog.Description>
         ) : null}
       </div>
+      <Waiting slug={slug} task={task} now={now} />
       {strip ? <Strip strip={strip} /> : null}
       {strip?.activity ? <StallActions slug={slug} strip={strip} /> : null}
       <ProposalStrip slug={slug} task={task} />

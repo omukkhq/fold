@@ -6,6 +6,7 @@ import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import { AgentsControl } from "./AgentsControl";
 import { AvatarMenu } from "./AvatarMenu";
+import { GoToIdControl } from "./GoToIdControl";
 import { HrefLink } from "./HrefLink";
 import { Inbox } from "./Inbox";
 import { NavTabs } from "./NavTabs";
@@ -14,7 +15,7 @@ import { ProjectSwitcher } from "./ProjectSwitcher";
 import { StreamAnnouncer } from "./StreamStatus";
 import { NARROW_ONLY, WIDE_ONLY } from "./topBarLayout";
 
-/** One bar for every project screen: the wordmark, the project, the tabs, the Agents control, the Inbox, New task and the avatar. Below `xl` the tabs, the agents and the avatar move into the menu. */
+/** One bar for every project screen: the wordmark, the project, the tabs, the Go to ID control, the Agents control, the Inbox, New task and the avatar. Below `xl` the tabs, the agents and the avatar move into the menu. */
 export function TopBar({ slug }: { slug: string }) {
   return (
     <header className="flex h-bar-compact shrink-0 items-center gap-4 bg-surface pr-6 pl-16 wide:h-bar wide:gap-16 wide:px-20">
@@ -30,7 +31,7 @@ export function TopBar({ slug }: { slug: string }) {
       </HrefLink>
       <ProjectSwitcher slug={slug} />
       <NavTabs slug={slug} className={WIDE_ONLY} />
-      <span className="flex-1" />
+      <GoToIdControl slug={slug} className={WIDE_ONLY} />
       <div className={cn("flex", WIDE_ONLY)}>
         <AgentsControl slug={slug} />
       </div>

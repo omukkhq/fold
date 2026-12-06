@@ -289,6 +289,7 @@ function registerDaemon(): void {
   const known = (call: Call) => tasks.has(call.params.id ?? "");
   const missing = refuse(404, "task_not_found");
   daemon.on(`GET ${P}/:slug/board`, () => ok(board()));
+  daemon.on(`GET ${P}/:slug/tasks/:id/plan`, () => ok({ plan: null }));
   daemon.on(`GET ${P}/:slug/tasks/:id`, (call) =>
     known(call) ? ok(view(call.params.id ?? "")) : missing,
   );
@@ -487,6 +488,7 @@ function registerDaemon(): void {
         questions: [],
         answers: [],
         answers_ask: null,
+        ask: null,
         worker_question: false,
         recipients: [],
         body: body.body,
@@ -692,6 +694,7 @@ describe("the task dialog route", () => {
         questions: [],
         answers: [],
         answers_ask: null,
+        ask: null,
         worker_question: false,
         recipients: [
           {
@@ -1968,6 +1971,7 @@ describe("the task's messages", () => {
     questions: [],
     answers: [],
     answers_ask: null,
+    ask: null,
     worker_question: false,
     recipients: [],
     body: `message ${String(n)}`,

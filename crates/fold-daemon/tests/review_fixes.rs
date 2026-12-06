@@ -485,6 +485,28 @@ async fn the_fixes_name_exactly_the_files_that_changed() {
             "unchanged_count": 0,
         })
     );
+    for (reason, message, length) in [
+        (
+            "  ",
+            "fixes[0].reason is empty (0 characters); it must be one line of 1 to 500 characters",
+            0,
+        ),
+        (
+            " y returns 1\nand a test shows it ",
+            "fixes[0].reason has more than one line (31 characters); it must be one line of 1 to 500 characters",
+            31,
+        ),
+    ] {
+        let mut fixes = both_fixes();
+        fixes[0].reason = reason.to_owned();
+        let error = refusal(scene.fix(1, &fixes).await);
+        assert_eq!(error.code(), codes::INVALID_REQUEST);
+        assert_eq!(error.message(), message);
+        assert_eq!(
+            details(&error),
+            json!({"field": "fixes[0].reason", "length": length, "max_chars": 500})
+        );
+    }
     let mut extra = both_fixes();
     extra.push(fix("README.md", "not changed"));
     let error = refusal(scene.fix(1, &extra).await);
@@ -666,11 +688,29 @@ async fn the_edit_hook_admits_only_the_claim_holders_own_checkout_of_one_proposa
         .unwrap();
     let unclaimed = post(socket.clone(), &ask("review", ".fold/ws/review-p-1")).await;
     assert!(!allowed(&unclaimed));
+    let reason = unclaimed.1["reason"].as_str().unwrap();
     assert!(
-        unclaimed.1["reason"]
-            .as_str()
-            .unwrap()
-            .contains("claim_review")
+        reason.contains("your agent holds no review claim of this proposal"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("tell the review lead with send_message, then end your turn"),
+        "{reason}"
+    );
+    assert!(!reason.contains("claim_review"), "{reason}");
+
+    // The main agent claims the review again itself, so its step names claim_review.
+    let main = fx.agent("boss").await;
+    crate::common::roles::give_main_tag(&fx.handle.store, "boss").await;
+    reviews.claim_review(&main, p(1)).await.unwrap();
+    let main_checkout = reviews.create_review_checkout(&main, p(1)).await.unwrap();
+    reviews.release_review(&main, p(1), None).await.unwrap();
+    let released = post(socket.clone(), &ask("boss", &main_checkout.workspace.path)).await;
+    assert!(!allowed(&released));
+    let reason = released.1["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("call claim_review, then create_review_checkout"),
+        "{reason}"
     );
 
     fx.workspaces()

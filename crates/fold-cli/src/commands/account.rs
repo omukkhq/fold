@@ -30,6 +30,19 @@ pub struct AccountArgs {
     command: AccountCommand,
 }
 
+impl AccountArgs {
+    /// The folder that `fld account use --project` names.
+    pub(crate) fn project(&self) -> Option<&Path> {
+        match &self.command {
+            AccountCommand::Use(args) => args.project.as_deref(),
+            AccountCommand::Add(_)
+            | AccountCommand::List
+            | AccountCommand::Remove(_)
+            | AccountCommand::Update(_) => None,
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum AccountCommand {
     /// Add a Claude subscription under a new name, with the token that `claude setup-token` printed, read from stdin; one small Claude Code turn checks the token first

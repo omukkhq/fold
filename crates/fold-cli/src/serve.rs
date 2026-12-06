@@ -8,12 +8,14 @@ use std::time::Duration;
 use clap::Args;
 use fold_cli::claude_files;
 use fold_cli::daemon_client::{ClientConfig, ClientError};
-use fold_core::Clock;
 use fold_core::accounts::{ACCOUNT_ENV, OAUTH_TOKEN_ENV};
+use fold_core::policy::SharingSettings;
+use fold_core::{Clock, HumanName};
 use fold_daemon::config::{LOCK_FILE, SOCKET_FILE};
 use fold_daemon::projects::FolderFiles;
 use fold_daemon::services::agents::Launcher;
 use fold_daemon::services::projects::DEFAULT_SESSION_LIFETIME;
+use fold_daemon::services::projects::sharing::Sharing;
 use fold_daemon::services::reviews::checks::CheckSettings;
 use fold_daemon::{Daemon, DaemonConfig, DaemonError, SystemClock, shutdown_signal};
 use serde::Deserialize;
@@ -53,6 +55,12 @@ pub enum ServeError {
     },
     #[error("check_memory_gb = {0} is too large: its size in bytes does not fit in 64 bits")]
     CheckMemoryTooLarge(u64),
+    #[error(
+        "[sharing] group = {0:?} names no group in /etc/group; give the group's name or its number"
+    )]
+    UnknownGroup(String),
+    #[error("[sharing] humans holds {0:?}, which is not a valid human name")]
+    InvalidSharingHuman(String),
     #[error("cannot start the async runtime: {0}")]
     Runtime(io::Error),
     #[error("cannot listen for signals: {0}")]
@@ -83,11 +91,72 @@ pub(crate) struct FileConfig {
     pub(crate) check_runs: Option<NonZeroUsize>,
     /// The free memory, in GiB, a check run waits for before its commands start.
     pub(crate) check_memory_gb: Option<NonZeroU64>,
+    /// How many steps below the daemon's own priority check commands and worker processes start; 0 starts them at the daemon's priority.
+    pub(crate) nice: Option<u8>,
+    #[serde(default)]
+    pub(crate) sharing: SharingConfig,
+}
+
+/// The `[sharing]` section: whether the daemon shares group-writable project folders with the other users of their group, and with whom.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SharingConfig {
+    pub(crate) enabled: Option<bool>,
+    pub(crate) group: Option<Group>,
+    pub(crate) humans: Option<Vec<String>>,
+}
+
+/// A group by its number or by its name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Group {
+    Id(u32),
+    Name(String),
+}
+
+/// What the daemon gets of the `[sharing]` section; a key the section leaves out keeps the default of [`SharingSettings`]. `groups` is the text of `/etc/group`, where a group name is looked up.
+fn daemon_sharing(file: &FileConfig, groups: &str) -> Result<Sharing, ServeError> {
+    let section = &file.sharing;
+    let defaults = SharingSettings::default();
+    let group = match &section.group {
+        None => None,
+        Some(Group::Id(id)) => Some(*id),
+        Some(Group::Name(name)) => {
+            Some(group_id(groups, name).ok_or_else(|| ServeError::UnknownGroup(name.clone()))?)
+        }
+    };
+    let humans = section
+        .humans
+        .as_ref()
+        .map(|names| {
+            names
+                .iter()
+                .map(|name| {
+                    HumanName::parse(name)
+                        .map_err(|_| ServeError::InvalidSharingHuman(name.clone()))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    Ok(Sharing::new(SharingSettings {
+        enabled: section.enabled.unwrap_or(defaults.enabled),
+        group,
+        humans,
+    }))
+}
+
+/// The number of the group `name` in the text of `/etc/group`: the third field of the line whose first field is `name`.
+fn group_id(groups: &str, name: &str) -> Option<u32> {
+    groups.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next()? == name).then_some(())?;
+        fields.nth(1)?.parse().ok()
+    })
 }
 
 const BYTES_PER_GIB: u64 = 1024 * 1024 * 1024;
 
-/// The check run limits of the host. A key the file leaves out stays `None`, so the daemon picks its own default.
+/// The check run settings of the host. A key the file leaves out keeps the default of `CheckSettings`: no limit of its own for the runs and the memory, so the daemon picks one, and the default `nice` increment.
 fn check_settings(file: &FileConfig) -> Result<CheckSettings, ServeError> {
     let memory_floor = file
         .check_memory_gb
@@ -97,9 +166,11 @@ fn check_settings(file: &FileConfig) -> Result<CheckSettings, ServeError> {
                 .ok_or(ServeError::CheckMemoryTooLarge(gb.get()))
         })
         .transpose()?;
+    let defaults = CheckSettings::default();
     Ok(CheckSettings {
         max_runs: file.check_runs,
         memory_floor,
+        nice: file.nice.unwrap_or(defaults.nice),
     })
 }
 
@@ -304,6 +375,10 @@ pub fn run(args: &ServeArgs) -> Result<(), ServeError> {
     let file = read_file_config(&dirs.config_file()?)?;
     let config = build_config(args, &dirs, &file)?;
     let checks = check_settings(&file)?;
+    let sharing = daemon_sharing(
+        &file,
+        &std::fs::read_to_string("/etc/group").unwrap_or_default(),
+    )?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let (chosen, started_by) = crate::shell_env::from_host(clock.as_ref());
     crate::shell_env::log(&chosen.environment);
@@ -331,7 +406,7 @@ pub fn run(args: &ServeArgs) -> Result<(), ServeError> {
         .map_err(ServeError::Runtime)?;
     block_on_then_end(runtime, RUNTIME_END_LIMIT, async {
         let signals = shutdown_signal().map_err(ServeError::Signals)?;
-        let daemon = Daemon::start_with_checks(
+        let daemon = Daemon::start_with_sharing(
             config,
             clock,
             launcher,
@@ -339,6 +414,7 @@ pub fn run(args: &ServeArgs) -> Result<(), ServeError> {
             started_by,
             FolderFiles::new(move |root: &Path| write_skills(root, home.as_deref())),
             checks,
+            sharing,
         )
         .await?;
         signals.await;
@@ -546,7 +622,8 @@ mod tests {
             check_settings(&FileConfig::default()).unwrap(),
             CheckSettings {
                 max_runs: None,
-                memory_floor: None
+                memory_floor: None,
+                ..CheckSettings::default()
             }
         );
     }
@@ -580,6 +657,39 @@ mod tests {
             let error = parse_file_config(text).unwrap_err().to_string();
             let key = text.split(' ').next().unwrap();
             assert!(error.contains(key), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_nice_key_reaches_the_settings_and_its_absence_keeps_the_default() {
+        let absent = parse_file_config("check_runs = 2").unwrap();
+        assert_eq!(
+            check_settings(&absent).unwrap().nice,
+            CheckSettings::default().nice
+        );
+        assert_eq!(CheckSettings::default().nice, 10);
+        let off = parse_file_config("nice = 0").unwrap();
+        assert_eq!(check_settings(&off).unwrap().nice, 0);
+        let five = parse_file_config("nice = 5").unwrap();
+        let settings = check_settings(&five).unwrap();
+        assert_eq!(settings.nice, 5);
+        assert_eq!(settings.max_runs, None);
+        assert_eq!(settings.memory_floor, None);
+        let highest = parse_file_config("nice = 19").unwrap();
+        assert_eq!(check_settings(&highest).unwrap().nice, 19);
+    }
+
+    #[test]
+    fn a_negative_mistyped_or_too_large_nice_is_refused_by_key() {
+        for text in [
+            "nice = -1",
+            "nice = \"10\"",
+            "nice = 2.5",
+            "nice = true",
+            "nice = 256",
+        ] {
+            let error = parse_file_config(text).unwrap_err().to_string();
+            assert!(error.contains("nice"), "{text}: {error}");
         }
     }
 
@@ -622,6 +732,61 @@ mod tests {
         assert!(matches!(error, ServeError::NoHome));
         assert_eq!(error.code(), None);
         assert!(dirs.config_file().is_err());
+    }
+
+    const GROUPS: &str = "root:x:0:\nfold:x:2000:omukk,pptx704\nbroken\n";
+
+    #[test]
+    fn the_sharing_section_defaults_to_sharing_with_the_folders_group() {
+        let sharing = daemon_sharing(&parse_file_config("").unwrap(), GROUPS).unwrap();
+        assert_eq!(sharing.settings, SharingSettings::default());
+        let empty = daemon_sharing(&parse_file_config("[sharing]\n").unwrap(), GROUPS).unwrap();
+        assert_eq!(empty.settings, SharingSettings::default());
+        assert_eq!(sharing.owner_uid(), rustix::process::getuid().as_raw());
+    }
+
+    #[test]
+    fn the_sharing_keys_reach_the_daemons_settings() {
+        let file = parse_file_config(
+            "[sharing]\nenabled = false\ngroup = \"fold\"\nhumans = [\"pptx704\", \"ana\"]\n",
+        )
+        .unwrap();
+        let settings = daemon_sharing(&file, GROUPS).unwrap().settings;
+        assert_eq!(
+            settings,
+            SharingSettings {
+                enabled: false,
+                group: Some(2000),
+                humans: Some(vec![
+                    HumanName::parse("pptx704").unwrap(),
+                    HumanName::parse("ana").unwrap(),
+                ]),
+            }
+        );
+        let by_number = parse_file_config("[sharing]\ngroup = 3000\n").unwrap();
+        assert_eq!(
+            daemon_sharing(&by_number, "").unwrap().settings.group,
+            Some(3000)
+        );
+    }
+
+    #[test]
+    fn a_bad_sharing_section_stops_the_start() {
+        let unknown = parse_file_config("[sharing]\ngroup = \"staff\"\n").unwrap();
+        let error = daemon_sharing(&unknown, GROUPS).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "[sharing] group = \"staff\" names no group in /etc/group; give the group's name or its number"
+        );
+        let human = parse_file_config("[sharing]\nhumans = [\"a b\"]\n").unwrap();
+        assert_eq!(
+            daemon_sharing(&human, GROUPS).unwrap_err().to_string(),
+            "[sharing] humans holds \"a b\", which is not a valid human name"
+        );
+        assert!(parse_file_config("[sharing]\ngroups = 1\n").is_err());
+        assert!(parse_file_config("[sharing]\nenabled = \"yes\"\n").is_err());
+        assert_eq!(group_id(GROUPS, "root"), Some(0));
+        assert_eq!(group_id(GROUPS, "broken"), None);
     }
 
     #[test]

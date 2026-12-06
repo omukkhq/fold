@@ -15,7 +15,7 @@ describe("draftReasonText", () => {
     [
       "invalid_key",
       { position: 2 },
-      "Card 2 has a key fold does not accept. Use 1 to 32 letters, digits, - or _.",
+      "Card 2 has a key fold does not accept. Use 1 to 32 letters, digits, - or _, and not the form of a task id such as T-5.",
     ],
     ["duplicate_key", { key: "c1" }, "Two cards use the key c1."],
     ["empty_title", { key: "c1" }, "Card c1 needs a title."],
@@ -77,6 +77,17 @@ describe("describeFailure", () => {
     expect(describeFailure(err("request_too_large")).text).toMatch(
       /Remove a file/,
     );
+  });
+
+  it("names both key rules for the daemon's refusal of a card key", () => {
+    expect(
+      describeFailure(
+        err("invalid_draft", { reason: "invalid_key", position: 2 }),
+      ),
+    ).toEqual({
+      text: "Card 2 has a key fold does not accept. Use 1 to 32 letters, digits, - or _, and not the form of a task id such as T-5.",
+      code: "invalid_draft",
+    });
   });
 
   it("explains the attachment and state reasons of invalid_request", () => {

@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use fold_core::requests::Requester;
 use fold_core::text::shorten;
-use fold_core::{AgentName, FoldError, RequestId, TaskId, Timestamp, codes};
+use fold_core::{AgentName, RequestId, TaskId, Timestamp, codes};
 use fold_store::agents::{self, ClaimKind};
 use fold_store::messages;
 use fold_store::tasks::requests;
 
 use super::overview::OverviewFilter;
-use super::{AgentError, AgentService, TAKEN_OVER};
+use super::{AgentError, AgentService, taken_over_notice};
 use crate::services::tasks::TaskService;
 
 /// The longest context the session-start hook hands to Claude Code, in characters.
@@ -197,7 +197,7 @@ pub fn render(facts: &SessionFacts) -> String {
 }
 
 impl AgentService {
-    /// The session-start hook: stores the session's inbox socket when the hook sent one, then builds [`AgentService::session_context`]. A process whose main session a newer session took over gets no target and [`TAKEN_OVER`] as its context. For an agent the project does not know yet the socket only waits in memory, because the adapter registers the agent only when it connects, and that registration takes it.
+    /// The session-start hook: stores the session's inbox socket when the hook sent one, then builds [`AgentService::session_context`]. A process whose main session a newer session took over gets no target and [`taken_over_notice`] as its context. For an agent the project does not know yet the socket only waits in memory, because the adapter registers the agent only when it connects, and that registration takes it.
     pub async fn session_start(
         &self,
         project: &str,
@@ -206,29 +206,15 @@ impl AgentService {
         push: Option<(PathBuf, &str)>,
     ) -> Result<String, AgentError> {
         if let Some((socket, token)) = push {
+            if let Some(at) = self.main_role_lost_at(agent, &socket).await? {
+                return Ok(taken_over_notice(at));
+            }
             match self.register_push_target(agent, socket, token).await {
                 Ok(()) => {}
                 Err(AgentError::Fold(error)) if error.code() == codes::AGENT_NOT_REGISTERED => {}
-                Err(AgentError::Fold(error)) if error.code() == codes::MAIN_SESSION_TAKEN_OVER => {
-                    return Ok(TAKEN_OVER.to_owned());
-                }
                 Err(error) => return Err(error),
             }
         }
         self.session_context(project, agent, tasks).await
-    }
-
-    /// The unacknowledged messages of `agent`'s worker, for the stop hook.
-    pub async fn unread_of(&self, agent: &AgentName) -> Result<u64, AgentError> {
-        let row = agents::find_agent(self.store.read(), agent)
-            .await?
-            .ok_or_else(|| {
-                FoldError::new(
-                    codes::AGENT_NOT_REGISTERED,
-                    format!("agent {agent} is not registered"),
-                )
-                .with_hint("call register_agent")
-            })?;
-        Ok(messages::unread_count(self.store.read(), row.id).await?)
     }
 }

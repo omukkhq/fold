@@ -1,7 +1,7 @@
 use fold_core::events::types;
 use fold_core::{
     Actor, FoldError, HoldMark, HoldReason, LabelName, NewEvent, PolicyDenied, TaskId, TaskKind,
-    TaskStatus, codes, policy, policy::TaskStart,
+    TaskStatus, codes, policy, policy::Starter, policy::TaskStart,
 };
 use fold_store::tasks::{self, TaskRow, claims};
 use fold_store::{WriteTx, reviews, workspaces};
@@ -106,15 +106,17 @@ impl TaskService {
     }
 }
 
-/// What a named human may do now with the hold of a task and with the Done mark of a human task, as a task view offers it.
+/// What a named human may do now with the hold of a task, with the Done mark of a human task and with the two corrections of a task, as a task view offers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HumanTaskRights {
     pub set_hold: bool,
     pub clear_hold: bool,
     pub mark_done: bool,
+    pub send_back: bool,
+    pub reopen: bool,
 }
 
-/// The rights of a named human on `detail`; a request that names no human gets none. A human puts a task on hold when no agent has started it, takes the hold off a task that is not archived and marks a human task Done while it is open; `complete_task` still checks the prerequisites.
+/// The rights of a named human on `detail`; a request that names no human gets none. A human puts a task on hold when no agent has started it, takes the hold off a task that is not archived and marks a human task Done while it is open; `complete_task` still checks the prerequisites. A human sends a task back to To-do and reopens one when the checks of `back_to_todo` and `reopen_task` pass.
 pub fn human_task_rights(detail: &TaskDetail, named_human: bool) -> HumanTaskRights {
     let open = detail.task.archived_at.is_none();
     HumanTaskRights {
@@ -124,6 +126,12 @@ pub fn human_task_rights(detail: &TaskDetail, named_human: bool) -> HumanTaskRig
             && open
             && detail.task.kind == TaskKind::Human
             && detail.task.status != TaskStatus::Done,
+        send_back: named_human
+            && policy::can_return_task_to_todo(&Starter::Human, None).is_ok()
+            && detail.send_back_allowed,
+        reopen: named_human
+            && policy::can_reopen_human_task(&Starter::Human, None).is_ok()
+            && detail.reopen_allowed,
     }
 }
 

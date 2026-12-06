@@ -1428,7 +1428,7 @@ async fn the_agents_and_their_messages_show_who_a_notice_can_reach() {
     let agents = fixture.agents.clone();
     until(|| agents.push_reach(&name("lead")) == push::PushReach::Failing).await;
 
-    let thread = messages.thread_view(sent.id).await.unwrap();
+    let thread = messages.thread_view(sent.id, None).await.unwrap();
     let reach: Vec<(String, Option<bool>)> = thread.messages[0]
         .recipients
         .iter()
@@ -1494,7 +1494,7 @@ async fn recipient_times(
 ) -> Vec<(String, Option<i64>)> {
     tokio::time::timeout(WAIT, async {
         loop {
-            let thread = fixture.messages.thread_view(message).await.unwrap();
+            let thread = fixture.messages.thread_view(message, None).await.unwrap();
             let times: Vec<(String, Option<i64>)> = thread
                 .messages
                 .iter()
@@ -1569,7 +1569,7 @@ async fn a_notice_that_gets_through_records_its_push_time_on_the_agents_rows() {
         assert_eq!(event.data["message"], json!(sent.id.to_string()));
         assert_eq!(event.data["thread"], json!(sent.thread.to_string()));
         let agent = event.data["agent"].as_str().unwrap().to_owned();
-        let thread = fixture.messages.thread_view(sent.id).await.unwrap();
+        let thread = fixture.messages.thread_view(sent.id, None).await.unwrap();
         let row = thread.messages[0]
             .recipients
             .iter()

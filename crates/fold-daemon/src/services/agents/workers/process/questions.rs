@@ -3,18 +3,21 @@ use fold_core::messages::{
     MAX_CHOICE_DESCRIPTION_LEN, MAX_QUESTION_HEADER_LEN, MAX_QUESTION_LEN, MAX_SET_QUESTIONS,
     chosen_answer, short_line,
 };
-use fold_core::roles::{PermissionBehavior, ask_answer_turn, permission_answer_turn};
+use fold_core::roles::{
+    PermissionAnswer, PermissionBehavior, ask_answer_turn, permission_answer_turn,
+};
 use fold_core::text::shorten;
 use fold_core::{
     Actor, AgentName, Choice, Event, EventActor, FoldError, IdKind, MessageBody, MessageChoices,
     MessageId, NewEvent, PermissionQuestionId, QuestionSet, SetQuestion, WorkerName, WorkerState,
     codes, policy,
 };
-use fold_store::agents::{self, NewQuestion, QuestionKind, QuestionRow};
+use fold_store::agents::{self, AnswerWrite, NewQuestion, QuestionKind, QuestionRow};
 use fold_store::{StoreError, counters, messages, projects};
 use serde_json::{Value, json};
 
 use super::super::output::ToolRequest;
+use super::own_work::OwnWork;
 use super::{Input, Process, Supervisor, lock};
 use crate::services::agents::claude::{
     ASK_USER_QUESTION, AskUserQuestion, ClaudeInput, PermissionDecision,
@@ -22,6 +25,7 @@ use crate::services::agents::claude::{
 use crate::services::agents::{AgentError, AgentService, main_actor};
 use crate::services::events::EventBuffer;
 use crate::services::messages::{MessageError, WorkerQuestion, ask_humans_in_tx};
+use crate::services::projects::load_config;
 
 /// A live `can_use_tool` request of one process that waits for a question's answer.
 #[derive(Debug, Clone)]
@@ -497,7 +501,7 @@ impl Supervisor {
         Ok(Some((answers, by)))
     }
 
-    /// Sends an answered question's decision to every live request that waits for it. A worker whose process ended while it waited, at a daemon stop, resumes with the answer as its first turn, and its first repeat of the call takes the stored answer.
+    /// Sends an answered question's decision to every live request that waits for it. A worker whose process ended while it waited, at a daemon stop, resumes with the answer as its first turn, and its first repeat of the call takes the stored answer; the own work that came since its row's start follows the answer (see [`Supervisor::relaunch_told`]).
     pub(in crate::services::agents::workers) async fn deliver(
         &self,
         question: &QuestionRow,
@@ -551,16 +555,9 @@ impl Supervisor {
         {
             return Ok(());
         }
-        let now = self.inner.clock.now();
-        self.inner
-            .store
-            .write(async |tx| agents::restart_worker_process(tx, row.id, now).await)
-            .await?;
         self.replay(question);
-        if let Some(watch) = self.launch(&row, true, Some(turn)).await? {
-            tokio::spawn(self.clone().restart_lost(row.agent.clone(), watch, None));
-        }
-        Ok(())
+        self.relaunch_told(&row, Some(turn), None, &OwnWork::default())
+            .await
     }
 
     /// The newest question of the worker that a human answered at or after `paused_at`, which the worker never heard of because the pause had ended its process.
@@ -598,12 +595,22 @@ impl Supervisor {
             return Ok(None);
         };
         Ok(match question.kind {
-            QuestionKind::Tool => Some(permission_answer_turn(
-                &question.tool,
-                &question.input,
-                answer.behavior == PermissionBehavior::Allow,
-                answer.message.as_deref(),
-            )),
+            QuestionKind::Tool => {
+                let by = if answer.answered_by == EventActor::FOLD {
+                    // The wait a later config change set may differ from the one that ran out; without a readable config the turn names no minutes.
+                    let wait_minutes = load_config(&self.inner.paths)
+                        .await
+                        .ok()
+                        .map(|config| config.permission_wait_minutes);
+                    PermissionAnswer::WaitedOut { wait_minutes }
+                } else {
+                    PermissionAnswer::Human {
+                        allowed: answer.behavior == PermissionBehavior::Allow,
+                        note: answer.message.as_deref(),
+                    }
+                };
+                Some(permission_answer_turn(&question.tool, &question.input, by))
+            }
             QuestionKind::Ask => self
                 .ask_answers(question)
                 .await?
@@ -719,6 +726,7 @@ impl Supervisor {
             return Ok(());
         };
         let now = self.inner.clock.now();
+        // An answer that another reader stored first stays; either way the stored one is delivered.
         self.inner
             .store
             .write(async |tx| {
@@ -737,7 +745,7 @@ impl AgentService {
     pub async fn needs_you(
         &self,
     ) -> Result<Vec<crate::services::agents::NeedsYouItem>, AgentError> {
-        let mut items = crate::services::agents::needs_you(&self.store).await?;
+        let mut items = crate::services::agents::needs_you(&self.store, self.clock.now()).await?;
         self.offer_account_switches(&mut items).await;
         Ok(crate::services::agents::needs_you::with_stalls(
             items,
@@ -813,7 +821,7 @@ impl AgentService {
                 if !row.is_open() {
                     return Err(question_closed(question).into());
                 }
-                agents::insert_answer(
+                let written = agents::insert_answer(
                     tx,
                     row.id,
                     behavior,
@@ -822,6 +830,9 @@ impl AgentService {
                     now,
                 )
                 .await?;
+                if written == AnswerWrite::AlreadyAnswered {
+                    return Err(question_closed(question).into());
+                }
                 let event =
                     NewEvent::new(types::WORKER_PERMISSION_ANSWERED, EventActor::human(name))?
                         .data(json!({

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use fold_daemon::services::messages::SendMarks;
 use std::fs::{self, OpenOptions};
 use std::future::Future;
 use std::pin::Pin;
@@ -91,7 +92,7 @@ async fn the_workspace_routes_list_one_entry_with_its_attention() {
         fx.handle.bus.clone(),
         fx.handle.clock.clone(),
     )
-    .send_marked(
+    .send_with_marks(
         &agent("frontend"),
         SendMessage {
             to: Address::parse_all(&["human:tanim"]).unwrap(),
@@ -101,8 +102,10 @@ async fn the_workspace_routes_list_one_entry_with_its_attention() {
             reply_to: None,
         },
         None,
-        None,
-        true,
+        SendMarks {
+            asks_human: true,
+            ..SendMarks::default()
+        },
     )
     .await
     .unwrap();
@@ -331,6 +334,95 @@ async fn recorded_states_list_the_files_the_comparison_module_does() {
     }
     let (_, against_main) = fx.get(&format!("/diff?from=r1&to={changeset}")).await;
     assert_eq!(rows(&against_main["files"]), edited());
+}
+
+#[tokio::test]
+async fn a_changeset_or_checkpoint_alone_is_compared_with_its_recorded_base() {
+    let fx = Opened::new().await;
+    let (id, dir) = fx.create(1).await;
+    edit(&dir);
+    let checkpoint = fx
+        .workspaces()
+        .record_checkpoint(&agent("frontend"), id, None)
+        .await
+        .unwrap()
+        .id;
+    let changeset = fx
+        .workspaces()
+        .record_changes(&agent("frontend"), id, "edit the files")
+        .await
+        .unwrap()
+        .changeset;
+    fx.move_main(&[("README.md", b"# demo\nfrom main\n")]).await;
+
+    for to in [changeset.to_string(), checkpoint.to_string()] {
+        let (status, alone) = fx.get(&format!("/diff?to={to}")).await;
+        assert_eq!(status, StatusCode::OK, "{alone}");
+        let (_, named) = fx.get(&format!("/diff?from=r1&to={to}")).await;
+        assert_eq!(alone, named, "{to}");
+        assert_eq!(alone["source"], "recorded");
+        assert_eq!(alone["from"]["kind"], "revision");
+        assert_eq!(alone["from"]["id"], "r1");
+        assert_eq!(alone["to"]["base"], "r1");
+        assert_eq!(rows(&alone["files"]), edited());
+
+        let (status, file) = fx.get(&format!("/diff?to={to}&path=README.md")).await;
+        assert_eq!(status, StatusCode::OK, "{file}");
+        let (_, named) = fx
+            .get(&format!("/diff?from=r1&to={to}&path=README.md"))
+            .await;
+        assert_eq!(file, named, "{to}");
+        assert_eq!(file["view"], "file");
+        assert_eq!(file["change"], "modified");
+        assert_eq!(file["hunks"][0]["lines"][1]["text"], "more\n");
+    }
+}
+
+#[tokio::test]
+async fn a_comparison_without_from_is_refused_unless_the_base_is_recorded() {
+    let fx = Opened::new().await;
+    let (id, dir) = fx.create(1).await;
+    edit(&dir);
+    let recorded = fx
+        .workspaces()
+        .record_checkpoint(&agent("frontend"), id, None)
+        .await
+        .unwrap()
+        .id;
+    // A checkpoint made before checkpoints recorded their base revision.
+    crate::workspaces_support::exec(
+        fx.project.store(),
+        &format!(
+            "INSERT INTO checkpoints (number, workspace_id, tree_hash, kind, reason, created_at) SELECT 90, workspace_id, tree_hash, kind, reason, created_at FROM checkpoints WHERE number = {};",
+            recorded.number()
+        ),
+    )
+    .await;
+    let checkpoint = "ck-90";
+
+    for to in ["r1".to_owned(), id.to_string(), "ws-99".to_owned()] {
+        let (status, body) = fx.get(&format!("/diff?to={to}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{to}");
+        assert_eq!(code(&body), "invalid_request", "{to}");
+        assert_eq!(body["error"]["details"]["reason"], "from_required", "{to}");
+        assert_eq!(body["error"]["details"]["to"], to, "{to}");
+    }
+    let (status, body) = fx.get(&format!("/diff?to={checkpoint}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body), "invalid_request");
+    assert_eq!(body["error"]["details"]["reason"], "no_recorded_base");
+    let (status, body) = fx.get(&format!("/diff?from=r1&to={checkpoint}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["to"]["base"], Value::Null);
+
+    for to in ["C-99", "ck-99"] {
+        let (status, body) = fx.get(&format!("/diff?to={to}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{to}");
+        assert_eq!(code(&body), "not_found", "{to}");
+    }
+    let (status, body) = fx.get("/diff?to=T-1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body), "invalid_state_ref");
 }
 
 #[tokio::test]

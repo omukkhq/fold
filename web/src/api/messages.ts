@@ -7,6 +7,7 @@ type Schemas = components["schemas"];
 
 export type RecipientView = Schemas["RecipientView"];
 export type MessageView = Schemas["MessageView"];
+export type MessageAsk = Schemas["MessageAsk"];
 export type MessageChoice = Schemas["MessageChoice"];
 export type ThreadView = Schemas["ThreadView"];
 export type MessageLines = Schemas["MessageLines"];
@@ -104,6 +105,19 @@ export async function answerAsk(
       body: { answers },
     }),
   );
+}
+
+/**
+ * Reopens an answered or closed ask, so it waits for a human again, and answers with its id.
+ * Rejects with `ask_still_open` while the ask waits.
+ */
+export async function reopenAsk(slug: string, ask: string): Promise<string> {
+  const result = await unwrap(
+    api.POST("/api/v1/projects/{slug}/asks/{id}/reopen", {
+      params: { path: { slug, id: ask } },
+    }),
+  );
+  return result.reopened;
 }
 
 /** Marks the thread read for the signed-in human, their own recipient rows only, and answers with the ids it marked, none on a repeat. */

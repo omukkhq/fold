@@ -20,6 +20,7 @@ export type NeedsYouItem = Schemas["NeedsYouEntry"];
 export type NeedsYouKind = Schemas["NeedsYouItemKind"];
 export type WorkerOutput = Schemas["WorkerOutput"];
 export type ProjectAccount = Schemas["ProjectAccountEntry"];
+export type SetupPreflightAnswer = Schemas["SetupPreflightAnswer"];
 
 /** The areas in name order and every worker fold runs or ran, in start order. */
 export function listWorkers(slug: string): Promise<WorkerList> {
@@ -113,4 +114,26 @@ export async function listNeedsYou(slug: string): Promise<NeedsYouItem[]> {
     }),
   );
   return items;
+}
+
+/** A named human runs the `[setup]` of main's `fold-checks.toml` again in the background; it answers with the revision the setup runs on. Rejects with `setup_preflight_running` or `invalid_request` with reason `no_setup`. */
+export function runSetupPreflightAgain(
+  slug: string,
+): Promise<SetupPreflightAnswer> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/setup-preflight/runs", {
+      params: { path: { slug } },
+    }),
+  );
+}
+
+/** A named human lets task workers start although the newest setup preflight failed; it answers with the revision of that preflight. Rejects with `invalid_request` with reason `no_failed_preflight`. */
+export function overrideSetupPreflight(
+  slug: string,
+): Promise<SetupPreflightAnswer> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/setup-preflight/override", {
+      params: { path: { slug } },
+    }),
+  );
 }

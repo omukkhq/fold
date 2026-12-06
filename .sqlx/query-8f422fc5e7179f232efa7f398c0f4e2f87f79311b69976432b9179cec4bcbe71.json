@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(MAX(position), 0) AS \"last!: i64\" FROM task_plan_draft_tasks WHERE plan_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "last!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8f422fc5e7179f232efa7f398c0f4e2f87f79311b69976432b9179cec4bcbe71"
+}

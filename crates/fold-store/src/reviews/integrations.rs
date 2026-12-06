@@ -1,5 +1,5 @@
 use fold_core::merge::ConflictReport;
-use fold_core::reviews::{HumanReviewMark, ReviewFact};
+use fold_core::reviews::{HumanReviewMark, ReviewFact, VersionReviews, kept_human_approval};
 use fold_core::revision::StoredRevision;
 use fold_core::{
     ChangesetId, IntegrationId, ProposalId, ReviewBatchId, TaskId, TaskStatus, Timestamp,
@@ -22,6 +22,8 @@ pub struct IntegrationFacts {
     /// The reviews of the current version only.
     pub reviews: Vec<ReviewFact>,
     pub human_review: Option<HumanReviewMark>,
+    /// A human approval of an earlier version stands on the current version for the human review gate only, by [`human_approval_kept`].
+    pub human_approval_kept: bool,
     /// The task carries the label of the area Main.
     pub main_task: bool,
     pub prerequisites: Vec<(TaskId, TaskStatus)>,
@@ -44,6 +46,8 @@ pub async fn integration_facts(
         .await?
         .ok_or(StoreError::Corrupt("proposals.task_id"))?
         .human_review;
+    let human_approval_kept =
+        human_approval_kept(&mut *conn, proposal, human_review.as_ref()).await?;
     let main_task = tasks::labels_for_conn(&mut *conn, row.task)
         .await?
         .iter()
@@ -57,10 +61,57 @@ pub async fn integration_facts(
         target,
         reviews,
         human_review,
+        human_approval_kept,
         main_task,
         prerequisites,
         live_workspace,
     }))
+}
+
+/// Whether a human approval of an earlier version of `proposal` stands on its current version because every version since only resolves an integration conflict, as `fold_core::reviews::kept_human_approval` decides from the stored `conflict_only` flags and the reviews of each version. Without `mark` it reads nothing, and when the current version is not conflict-only it reads only the flags. The reviews are read from the newest version that is not conflict-only onward: the rule starts again at such a version, so the versions before it cannot change the result.
+pub async fn human_approval_kept(
+    conn: &mut SqliteConnection,
+    proposal: ProposalId,
+    mark: Option<&HumanReviewMark>,
+) -> Result<bool, StoreError> {
+    if mark.is_none() {
+        return Ok(false);
+    }
+    let number = proposal.to_db();
+    let flags = sqlx::query!(
+        r#"SELECT v.version AS "version!: i64", v.conflict_only AS "conflict_only!: bool"
+           FROM proposal_versions v
+           JOIN proposals p ON p.id = v.proposal_id
+           WHERE p.number = ?1
+           ORDER BY v.version"#,
+        number
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    if !flags.last().is_some_and(|last| last.conflict_only) {
+        return Ok(false);
+    }
+    let start = flags
+        .iter()
+        .rposition(|row| !row.conflict_only)
+        .unwrap_or(0);
+    let mut read = Vec::with_capacity(flags.len().saturating_sub(start));
+    for row in &flags[start..] {
+        let version = u32::try_from(row.version)
+            .map_err(|_| StoreError::Corrupt("proposal_versions.version"))?;
+        read.push((
+            review_facts(&mut *conn, proposal, version).await?,
+            row.conflict_only,
+        ));
+    }
+    let versions: Vec<VersionReviews<'_>> = read
+        .iter()
+        .map(|(reviews, conflict_only)| VersionReviews {
+            reviews,
+            conflict_only: *conflict_only,
+        })
+        .collect();
+    Ok(kept_human_approval(mark, &versions))
 }
 
 /// What an integration brings onto main: a version of a proposal, the newest commit of the Git remote, or a changeset of the main workspace with the Git commit message the main agent wrote. A proposal of a sync task carries the remote commit its task resolves, so the Git writers see it as merged.

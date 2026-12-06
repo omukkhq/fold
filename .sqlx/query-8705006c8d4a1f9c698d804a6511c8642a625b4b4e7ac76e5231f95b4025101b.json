@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.draft_task_id, c.text, c.checklist\n         FROM task_plan_draft_checklist_items c\n         JOIN task_plan_draft_tasks t ON t.id = c.draft_task_id\n         WHERE t.plan_id = ?\n         ORDER BY c.draft_task_id, c.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "draft_task_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_checklist_items",
+            "name": "draft_task_id"
+          }
+        }
+      },
+      {
+        "name": "text",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_checklist_items",
+            "name": "text"
+          }
+        }
+      },
+      {
+        "name": "checklist",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_checklist_items",
+            "name": "checklist"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "8705006c8d4a1f9c698d804a6511c8642a625b4b4e7ac76e5231f95b4025101b"
+}

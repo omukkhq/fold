@@ -42,6 +42,8 @@ pub struct IntegrateInput<'a> {
     /// The reviews of the current version only, because approvals belong to the version they reviewed.
     pub reviews: &'a [ReviewFact],
     pub human_review: Option<&'a HumanReviewMark>,
+    /// A human approval of an earlier version stands on the current version because every version since only resolves an integration conflict, as [`kept_human_approval`](crate::reviews::kept_human_approval) decides. It answers only the human review gate and never counts as an approval of the version, so the approval gate still needs an agent that decides reviews or a human to approve the conflict fix.
+    pub human_approval_kept: bool,
     /// The task is in the area Main: a human approves it without a reviewer agent first, and without the human review mark the main agent's approval of its own proposal counts.
     pub main_task: bool,
     /// The status of each direct prerequisite.
@@ -167,6 +169,8 @@ pub enum GateStatus {
     Met,
     Unmet(GateRefusal),
     CheckedAtIntegration,
+    /// The gate does not apply to the proposal: the human review gate of a task without the human review mark. It never blocks an integration.
+    NotRequired,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +193,13 @@ pub fn gate_report(input: &IntegrateInput<'_>) -> Vec<GateState> {
         .into_iter()
         .map(|(gate, refusal)| GateState {
             gate,
-            status: refusal.map_or(GateStatus::Met, GateStatus::Unmet),
+            status: match refusal {
+                Some(refusal) => GateStatus::Unmet(refusal),
+                None if gate == Gate::HumanReview && input.human_review.is_none() => {
+                    GateStatus::NotRequired
+                }
+                None => GateStatus::Met,
+            },
         })
         .chain([GateState {
             gate: Gate::Merge,
@@ -270,7 +280,9 @@ fn human_review(input: &IntegrateInput<'_>) -> Option<GateRefusal> {
         CallerFacts::Human(name) => Some(name),
         CallerFacts::Agent { .. } | CallerFacts::Automatic => None,
     };
-    if human_approval_standing(input.human_review, input.reviews, integrating) {
+    if input.human_approval_kept
+        || human_approval_standing(input.human_review, input.reviews, integrating)
+    {
         return None;
     }
     Some(GateRefusal::HumanApprovalMissing {
@@ -387,6 +399,7 @@ mod tests {
         expected_version: Option<u32>,
         reviews: Vec<ReviewFact>,
         mark: Option<HumanReviewMark>,
+        kept: bool,
         main_task: bool,
         prerequisites: Vec<(TaskId, TaskStatus)>,
     }
@@ -400,6 +413,7 @@ mod tests {
                 expected_version: None,
                 reviews: vec![review(Verdict::Approve, "decider", 1)],
                 mark: None,
+                kept: false,
                 main_task: false,
                 prerequisites: vec![(task(2), TaskStatus::Done)],
             }
@@ -417,6 +431,7 @@ mod tests {
                 expected_version: self.expected_version,
                 reviews: &self.reviews,
                 human_review: self.mark.as_ref(),
+                human_approval_kept: self.kept,
                 main_task: self.main_task,
                 prerequisites: &self.prerequisites,
             })
@@ -825,7 +840,9 @@ mod tests {
             let report = case.run(gate_report);
             let unmet = report.iter().find_map(|state| match &state.status {
                 GateStatus::Unmet(refusal) => Some(refusal.clone()),
-                GateStatus::Met | GateStatus::CheckedAtIntegration => None,
+                GateStatus::Met | GateStatus::CheckedAtIntegration | GateStatus::NotRequired => {
+                    None
+                }
             });
             assert_eq!(unmet.map_or(Ok(()), Err), expected, "{name} report");
         }
@@ -839,6 +856,7 @@ mod tests {
             expected_version: Some(1),
             reviews: Vec::new(),
             mark: Some(mark(None)),
+            kept: false,
             main_task: false,
             prerequisites: vec![(task(3), TaskStatus::Todo)],
         };
@@ -864,9 +882,41 @@ mod tests {
         assert!(
             report[..6]
                 .iter()
+                .filter(|state| state.gate != Gate::HumanReview)
                 .all(|state| state.status == GateStatus::Met)
         );
         assert_eq!(report[6].status, GateStatus::CheckedAtIntegration);
+    }
+
+    #[test]
+    fn the_human_review_gate_is_not_required_only_without_a_mark() {
+        let human_gate = |case: &Case| {
+            case.run(gate_report)
+                .into_iter()
+                .find(|state| state.gate == Gate::HumanReview)
+                .unwrap()
+                .status
+        };
+        let unmarked = Case::new();
+        assert_eq!(human_gate(&unmarked), GateStatus::NotRequired);
+        assert_eq!(unmarked.run(can_integrate), Ok(()));
+        let waiting = Case {
+            mark: Some(mark(None)),
+            ..Case::new()
+        };
+        assert_eq!(
+            human_gate(&waiting),
+            GateStatus::Unmet(GateRefusal::HumanApprovalMissing { reviewer: None })
+        );
+        let approved = Case {
+            mark: Some(mark(None)),
+            reviews: vec![
+                review(Verdict::Approve, "decider", 1),
+                review(Verdict::Approve, "human:tanim", 2),
+            ],
+            ..Case::new()
+        };
+        assert_eq!(human_gate(&approved), GateStatus::Met);
     }
 
     #[test]
@@ -1023,15 +1073,17 @@ mod tests {
             reviews(),
             mark_strategy(),
             prop::bool::weighted(0.3),
+            prop::bool::weighted(0.3),
             prop::collection::vec(status(), 0..3),
         )
             .prop_map(
-                |(caller, open, expected_version, reviews, mark, main_task, statuses)| Case {
+                |(caller, open, expected_version, reviews, mark, kept, main_task, statuses)| Case {
                     caller,
                     open,
                     expected_version,
                     reviews,
                     mark,
+                    kept,
                     main_task,
                     prerequisites: statuses
                         .into_iter()
@@ -1089,7 +1141,8 @@ mod tests {
             Some(_) if human_caller.is_some() && !agent_approved && !case.main_task => false,
             Some(mark) => {
                 let accepts = |who: &str| mark.reviewer.as_ref().is_none_or(|r| r.as_str() == who);
-                human_caller.is_some_and(accepts)
+                case.kept
+                    || human_caller.is_some_and(accepts)
                     || case.reviews.iter().filter(standing).any(|approval| {
                         matches!(&approval.approver, Approver::Human(h) if accepts(h.as_str()))
                     })
@@ -1118,6 +1171,7 @@ mod tests {
                 expected_version: Some(2),
                 reviews,
                 human_review: Some(&marked),
+                human_approval_kept: false,
                 main_task: false,
                 prerequisites: &[],
             })
@@ -1198,6 +1252,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_kept_human_approval_answers_only_the_human_review_gate() {
+        use Verdict::Approve;
+        let status = |case: &Case, wanted: Gate| {
+            case.run(gate_report)
+                .into_iter()
+                .find(|state| state.gate == wanted)
+                .unwrap()
+                .status
+        };
+        let kept = Case {
+            caller: CallerFacts::Automatic,
+            reviews: vec![review(Approve, "decider", 1)],
+            mark: Some(mark(Some("ana"))),
+            kept: true,
+            ..Case::new()
+        };
+        assert_eq!(kept.run(can_integrate), Ok(()));
+        assert_eq!(status(&kept, Gate::HumanReview), GateStatus::Met);
+        let not_kept = Case {
+            kept: false,
+            ..kept.clone()
+        };
+        assert_eq!(
+            not_kept.run(can_integrate),
+            Err(GateRefusal::HumanApprovalMissing {
+                reviewer: Some(name("ana"))
+            })
+        );
+        let no_agent_approval = Case {
+            reviews: vec![],
+            ..kept.clone()
+        };
+        assert_eq!(
+            no_agent_approval.run(can_integrate),
+            Err(GateRefusal::NotApproved)
+        );
+        assert_eq!(
+            status(&no_agent_approval, Gate::HumanReview),
+            GateStatus::Met
+        );
+        for flag in [false, true] {
+            let unmarked = Case {
+                mark: None,
+                kept: flag,
+                ..kept.clone()
+            };
+            assert_eq!(
+                status(&unmarked, Gate::HumanReview),
+                GateStatus::NotRequired
+            );
+        }
+    }
+
     proptest! {
         #[test]
         fn can_integrate_matches_the_oracle_and_the_report_agrees(case in case()) {
@@ -1207,9 +1315,22 @@ mod tests {
             prop_assert_eq!(report.len(), 7);
             let first_unmet = report.iter().find_map(|state| match &state.status {
                 GateStatus::Unmet(refusal) => Some(refusal.clone()),
-                GateStatus::Met | GateStatus::CheckedAtIntegration => None,
+                GateStatus::Met | GateStatus::CheckedAtIntegration | GateStatus::NotRequired => None,
             });
             prop_assert_eq!(first_unmet.map_or(Ok(()), Err), decided);
+        }
+
+        /// The kept human approval changes the human review gate only: every other gate reads the same with the flag set or cleared.
+        #[test]
+        fn the_kept_flag_changes_no_gate_but_human_review(case in case()) {
+            let with = Case { kept: true, ..case.clone() }.run(gate_report);
+            let without = Case { kept: false, ..case }.run(gate_report);
+            for (kept, not_kept) in with.iter().zip(&without) {
+                prop_assert_eq!(kept.gate, not_kept.gate);
+                if kept.gate != Gate::HumanReview {
+                    prop_assert_eq!(&kept.status, &not_kept.status);
+                }
+            }
         }
 
         /// The caller passes only the current version's reviews; reviews of other versions, filtered out the same way, never change the decision.

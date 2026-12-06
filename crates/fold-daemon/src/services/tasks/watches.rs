@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use fold_core::events::types;
@@ -6,18 +6,32 @@ use fold_core::{
     Actor, AddressedAs, FoldError, MessageBody, Recipient, Target, TaskId, TaskStatus, TaskTitle,
     WorkerName, codes,
 };
-use fold_store::{StoreError, tasks};
+use fold_store::{StoreError, agents, tasks};
 use serde_json::json;
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
 use super::{TaskError, TaskService};
 use crate::services::agents::{actor_worker, worker_not_found};
 use crate::services::events::{BusMessage, EventBuffer, EventBus};
-use crate::services::messages::{MessageError, send_from_fold_in_tx};
+use crate::services::messages::{
+    MessageError, send_from_fold_in_tx, send_no_reply_from_fold_in_tx,
+};
 use crate::support::lock;
 
 /// The most tasks one worker watches at a time, so a watch stays one short scan of the store.
 pub const MAX_WATCHED: usize = 100;
+
+/// A call that names more tasks than this, without a [`WatchNotify`], watches them with [`WatchNotify::Last`].
+pub const EACH_AT_MOST: usize = 3;
+
+/// How a watch tells its worker that a watched task is Done. Either way the last message says that every watched task is Done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchNotify {
+    /// One message for each Done task.
+    Each,
+    /// No message that needs a turn for each Done task: a main agent gets each in its digest of notices that need no action, as a message marked `no_reply`, and any other worker, which has no digest, gets none.
+    Last,
+}
 
 /// The task watches of one project's workers, in memory only: a daemon restart ends every watch. Each worker has at most one watch; a second `watch` adds to it.
 #[derive(Debug, Clone, Default)]
@@ -29,7 +43,8 @@ pub struct TaskWatches {
 
 #[derive(Debug, Default)]
 struct Watch {
-    pending: BTreeSet<TaskId>,
+    /// Each task the watch waits for, with how its Done is told.
+    pending: BTreeMap<TaskId, WatchNotify>,
     /// The watched tasks reported Done so far, in the order they were reported, which the last message names.
     done: Vec<TaskId>,
 }
@@ -49,14 +64,14 @@ impl TaskWatches {
     fn pending(&self) -> BTreeSet<TaskId> {
         lock(&self.watches)
             .values()
-            .flat_map(|watch| watch.pending.iter().copied())
+            .flat_map(|watch| watch.pending.keys().copied())
             .collect()
     }
 
     fn watching(&self, worker: &WorkerName) -> Vec<TaskId> {
         lock(&self.watches)
             .get(worker)
-            .map(|watch| watch.pending.iter().copied().collect())
+            .map(|watch| watch.pending.keys().copied().collect())
             .unwrap_or_default()
     }
 
@@ -65,11 +80,16 @@ impl TaskWatches {
         let mut watches = lock(&self.watches);
         let mut taken = Vec::new();
         watches.retain(|worker, watch| {
-            let done: Vec<TaskId> = watch.pending.intersection(finished).copied().collect();
+            let done: Vec<(TaskId, WatchNotify)> = watch
+                .pending
+                .iter()
+                .filter(|(task, _)| finished.contains(task))
+                .map(|(task, notify)| (*task, *notify))
+                .collect();
             watch
                 .pending
-                .retain(|task| !finished.contains(task) && !gone.contains(task));
-            watch.done.extend(done.iter().copied());
+                .retain(|task, _| !finished.contains(task) && !gone.contains(task));
+            watch.done.extend(done.iter().map(|(task, _)| *task));
             let ended = watch.pending.is_empty();
             if !done.is_empty() {
                 taken.push(Taken {
@@ -96,7 +116,9 @@ impl TaskWatches {
             {
                 watch.done = all.clone();
             }
-            watch.done.retain(|task| !one.done.contains(task));
+            watch
+                .done
+                .retain(|task| !one.done.iter().any(|(done, _)| done == task));
             watch.pending.extend(one.done.iter().copied());
         }
     }
@@ -105,7 +127,8 @@ impl TaskWatches {
 /// What one delivery pass sends to one worker.
 struct Taken {
     worker: WorkerName,
-    done: Vec<TaskId>,
+    /// The Done tasks of the pass, each with how its watch tells it.
+    done: Vec<(TaskId, WatchNotify)>,
     /// Every task the ended watch reported, when this pass ended it.
     all: Option<Vec<TaskId>>,
 }
@@ -139,17 +162,23 @@ fn listed(tasks: &[TaskId]) -> String {
 }
 
 impl TaskService {
-    /// Watches `tasks` for the actor's worker: fold sends the worker one message when each task is Done and a last one when every watched task is, and the watch then ends. A task that is Done already is reported at once. A watch the worker has already takes the new tasks too. An unknown task is refused with `task_not_found`, and an archived task that is not Done with `task_closed`, and nothing is watched; more than [`MAX_WATCHED`] tasks in the watch is refused with `invalid_request`.
+    /// Watches `tasks` for the actor's worker: fold tells the worker each Done task as `notify` says, [`WatchNotify::Last`] for more than [`EACH_AT_MOST`] tasks and [`WatchNotify::Each`] for fewer when it is `None`, and sends a last message when every watched task is Done, and the watch then ends. A task that is Done already is reported at once. A watch the worker has already takes the new tasks too, and a task it watches already takes the `notify` of this call. An unknown task is refused with `task_not_found`, and an archived task that is not Done with `task_closed`, and nothing is watched; more than [`MAX_WATCHED`] tasks in the watch is refused with `invalid_request`.
     pub async fn watch_tasks(
         &self,
         actor: &Actor,
         tasks: &[TaskId],
+        notify: Option<WatchNotify>,
     ) -> Result<WatchView, TaskError> {
         let worker = watcher(actor)?;
         if tasks.is_empty() {
             return Err(too_many_or_none("name at least one task to watch"));
         }
         let wanted: BTreeSet<TaskId> = tasks.iter().copied().collect();
+        let notify = notify.unwrap_or(if wanted.len() > EACH_AT_MOST {
+            WatchNotify::Last
+        } else {
+            WatchNotify::Each
+        });
         if let Actor::Agent(agent) = actor {
             let mut conn = self
                 .store
@@ -178,7 +207,11 @@ impl TaskService {
         {
             let mut watches = lock(&self.watches.watches);
             let watch = watches.entry(worker.clone()).or_default();
-            let total = watch.pending.union(&wanted).count();
+            let total = watch.pending.len()
+                + wanted
+                    .iter()
+                    .filter(|task| !watch.pending.contains_key(task))
+                    .count();
             if total > MAX_WATCHED {
                 if watch.pending.is_empty() {
                     watches.remove(&worker);
@@ -187,7 +220,9 @@ impl TaskService {
                     "a worker watches at most {MAX_WATCHED} tasks at a time"
                 )));
             }
-            watch.pending.extend(wanted.iter().copied());
+            watch
+                .pending
+                .extend(wanted.iter().map(|task| (*task, notify)));
         }
         self.deliver_watches().await?;
         let watching = self.watches.watching(&worker);
@@ -209,7 +244,7 @@ impl TaskService {
         let mut watches = lock(&self.watches.watches);
         if let Some(watch) = watches.get_mut(&worker) {
             match tasks {
-                Some(tasks) => watch.pending.retain(|task| !tasks.contains(task)),
+                Some(tasks) => watch.pending.retain(|task, _| !tasks.contains(task)),
                 None => watch.pending.clear(),
             }
             if watch.pending.is_empty() {
@@ -218,7 +253,7 @@ impl TaskService {
         }
         let watching = watches
             .get(&worker)
-            .map(|watch| watch.pending.iter().copied().collect())
+            .map(|watch| watch.pending.keys().copied().collect())
             .unwrap_or_default();
         Ok(WatchView {
             watching,
@@ -266,16 +301,37 @@ impl TaskService {
                             addressed_as: AddressedAs::Worker,
                         }]
                     };
-                    for task in &one.done {
+                    let has_digest = agents::standing(tx.conn(), &one.worker.agent())
+                        .await?
+                        .holds_main;
+                    for (task, notify) in &one.done {
+                        if *notify == WatchNotify::Last && !has_digest {
+                            continue;
+                        }
                         let title = titles.get(task).map(TaskTitle::as_str).unwrap_or_default();
                         let body = MessageBody::parse(format!(
                             "{task} is Done: {title}. You asked for this with watch_tasks."
                         ))?;
-                        send_from_fold_in_tx(tx, &mut buffer, to(), (*task, None), &body, now)
-                            .await
-                            .map_err(from_message)?;
+                        let links = (*task, None);
+                        match notify {
+                            WatchNotify::Each => {
+                                send_from_fold_in_tx(tx, &mut buffer, to(), links, &body, now).await
+                            }
+                            WatchNotify::Last => {
+                                send_no_reply_from_fold_in_tx(
+                                    tx,
+                                    &mut buffer,
+                                    to(),
+                                    links,
+                                    &body,
+                                    now,
+                                )
+                                .await
+                            }
+                        }
+                        .map_err(from_message)?;
                     }
-                    if let (Some(all), Some(last)) = (&one.all, one.done.last()) {
+                    if let (Some(all), Some((last, _))) = (&one.all, one.done.last()) {
                         let body = MessageBody::parse(format!(
                             "Every task you watched is Done: {}. The watch has ended.",
                             listed(all)
@@ -359,9 +415,11 @@ mod tests {
     fn watching(watches: &TaskWatches, tasks: &[u32]) {
         let mut map = lock(&watches.watches);
         let watch = map.entry(worker("main")).or_default();
-        watch
-            .pending
-            .extend(tasks.iter().map(|number| task(*number)));
+        watch.pending.extend(
+            tasks
+                .iter()
+                .map(|number| (task(*number), WatchNotify::Each)),
+        );
     }
 
     #[test]
@@ -373,7 +431,7 @@ mod tests {
         assert_eq!(watches.watching(&worker("main")), vec![task(1), task(2)]);
 
         let second = watches.take(&BTreeSet::from([task(1)]), &BTreeSet::new());
-        assert_eq!(second[0].done, vec![task(1)]);
+        assert_eq!(second[0].done, vec![(task(1), WatchNotify::Each)]);
         let last = watches.take(&BTreeSet::from([task(2)]), &BTreeSet::new());
         assert!(!watches.has_any());
         watches.restore(&last);

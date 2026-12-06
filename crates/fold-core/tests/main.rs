@@ -10,5 +10,6 @@ mod messages;
 mod policy;
 mod presence;
 mod projects;
+mod shared_props;
 mod status_props;
 mod tool_schemas;

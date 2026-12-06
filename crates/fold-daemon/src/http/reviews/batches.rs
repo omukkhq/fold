@@ -448,6 +448,21 @@ pub struct BatchIntegrationResult {
     pub run: Option<CheckRunId>,
     /// Each member's integration in the order it ran.
     pub members: Vec<BatchMemberResult>,
+    /// The members whose own integration fold refused, for `together` and `one_at_a_time`; they are not in `members` and stay open.
+    pub refused: Vec<BatchMemberRefusal>,
+}
+
+/// A member whose own integration fold refused.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BatchMemberRefusal {
+    #[schema(value_type = String, example = "P-3")]
+    pub proposal: ProposalId,
+    /// The stable error code of the refusal, or `internal_error`.
+    #[schema(example = "workspace_io")]
+    pub code: String,
+    /// The refusal's `details.reason`, when it has one.
+    #[schema(required = true, example = "fold_failed")]
+    pub reason: Option<String>,
 }
 
 fn member_result(member: MemberIntegration) -> Option<BatchMemberResult> {
@@ -469,7 +484,7 @@ fn member_result(member: MemberIntegration) -> Option<BatchMemberResult> {
     })
 }
 
-/// A named human integrates the approved members of a submitted batch together, once every member has its final state: one run of the integration checks on their merge with main, then one revision per member in one transaction. A member that conflicts goes back alone; a failed run integrates the members one at a time.
+/// A named human integrates the approved members of a submitted batch together, once every member has its final state: one run of the integration checks on their merge with main, then one revision per member in one transaction. A member that conflicts goes back alone; a failed run integrates the members one at a time. `refused` names each member whose own integration fold refused; when the call is `queued`, one message from fold names them, and the members that conflict, instead.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/reviews/batches/{id}/integrate",
@@ -498,22 +513,51 @@ pub async fn integrate_review_batch(
     let outcome = service(&state, &project)
         .integrate_review_batch(&human.actor(), batch)
         .await?;
-    let (result, run, members) = match outcome {
-        BatchIntegration::Together { members } => {
-            (BatchIntegrationResultKind::Together, None, members)
+    Ok(Json(integration_result(batch, outcome)))
+}
+
+fn integration_result(batch: ReviewBatchId, outcome: BatchIntegration) -> BatchIntegrationResult {
+    let (result, run, members, refused) = match outcome {
+        BatchIntegration::Together { members, refused } => {
+            (BatchIntegrationResultKind::Together, None, members, refused)
         }
-        BatchIntegration::OneAtATime { run, members } => {
-            (BatchIntegrationResultKind::OneAtATime, Some(run), members)
-        }
-        BatchIntegration::Nothing => (BatchIntegrationResultKind::Nothing, None, Vec::new()),
-        BatchIntegration::Queued => (BatchIntegrationResultKind::Queued, None, Vec::new()),
+        BatchIntegration::OneAtATime {
+            run,
+            members,
+            refused,
+        } => (
+            BatchIntegrationResultKind::OneAtATime,
+            Some(run),
+            members,
+            refused,
+        ),
+        BatchIntegration::Nothing => (
+            BatchIntegrationResultKind::Nothing,
+            None,
+            Vec::new(),
+            Vec::new(),
+        ),
+        BatchIntegration::Queued => (
+            BatchIntegrationResultKind::Queued,
+            None,
+            Vec::new(),
+            Vec::new(),
+        ),
     };
-    Ok(Json(BatchIntegrationResult {
+    BatchIntegrationResult {
         batch,
         result,
         run,
         members: members.into_iter().filter_map(member_result).collect(),
-    }))
+        refused: refused
+            .into_iter()
+            .map(|refusal| BatchMemberRefusal {
+                proposal: refusal.proposal,
+                code: refusal.code.to_owned(),
+                reason: refusal.reason,
+            })
+            .collect(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -713,4 +757,44 @@ pub async fn read_review_batch_file(
         .batch_merged_file(batch, &query.path)
         .await?;
     Ok(Json(content_view(query.path, content)))
+}
+
+#[cfg(test)]
+mod tests {
+    use fold_core::{FoldError, codes};
+    use serde_json::json;
+
+    use super::*;
+    use crate::services::reviews::MemberRefusal;
+
+    #[test]
+    fn a_batch_result_names_each_refused_member_with_its_code_and_reason() {
+        let p = |number| ProposalId::from_number(number).unwrap();
+        let batch = ReviewBatchId::from_number(1).unwrap();
+        let run = CheckRunId::from_number(9).unwrap();
+        let fault = FoldError::new(codes::WORKSPACE_IO, "fold could not run the checks")
+            .with_details([("reason", json!("fold_failed"))]);
+        let moved = FoldError::new(codes::HEAD_MOVED, "main moved");
+        let refused = vec![
+            MemberRefusal::new(p(2), &fault.into()),
+            MemberRefusal::new(p(3), &moved.into()),
+        ];
+        let body = integration_result(
+            batch,
+            BatchIntegration::OneAtATime {
+                run,
+                members: Vec::new(),
+                refused,
+            },
+        );
+        assert_eq!(
+            serde_json::to_value(body).unwrap()["refused"],
+            json!([
+                {"proposal": "P-2", "code": "workspace_io", "reason": "fold_failed"},
+                {"proposal": "P-3", "code": "head_moved", "reason": null},
+            ])
+        );
+        let nothing = integration_result(batch, BatchIntegration::Nothing);
+        assert_eq!(serde_json::to_value(nothing).unwrap()["refused"], json!([]));
+    }
 }

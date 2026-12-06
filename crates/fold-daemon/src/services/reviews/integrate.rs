@@ -6,13 +6,13 @@ use fold_core::object::ObjectHash;
 use fold_core::policy::{
     AgentStanding, CallerFacts, GateRefusal, IntegrateInput, ProposalFacts, can_integrate,
 };
-use fold_core::reviews::checks::{RunReason, Stage};
+use fold_core::reviews::checks::{RunReason, RunState, Stage};
 use fold_core::reviews::{Approver, ReviewFact, Verdict, latest_verdict};
 use fold_core::revision::{Revision, StoredRevision};
 use fold_core::{
-    Actor, AddressedAs, AgentActor, ChangesetId, CheckRunId, EventActor, EventError, FoldError,
-    HumanName, IdKind, IntegrationId, MessageBody, NewEvent, ProposalId, Recipient, ReviewBatchId,
-    RevisionId, Target, TaskId, Timestamp, WorkerName, WorkspaceId, codes, policy,
+    Actor, AddressedAs, ChangesetId, CheckRunId, EventActor, EventError, FoldError, HumanName,
+    IdKind, IntegrationId, MessageBody, NewEvent, ProposalId, Recipient, ReviewBatchId, RevisionId,
+    Target, TaskId, Timestamp, WorkerName, WorkspaceId, codes, policy,
 };
 use fold_store::reviews::checks;
 use fold_store::reviews::{
@@ -23,7 +23,7 @@ use fold_store::tasks::completions::{self, CompletionKind};
 use fold_store::workspaces::{
     Checkout, NewHumanChange, WorkspaceKind, WorkspaceRow, WorkspaceState,
 };
-use fold_store::{StoreError, WriteTx, agents, counters, tasks, workspaces};
+use fold_store::{StoreError, WriteTx, agents, counters, events, tasks, workspaces};
 use fold_vcs::integrate::MergeOutcome;
 use serde_json::json;
 
@@ -31,7 +31,7 @@ use super::batch_integration::{BatchHolds, BatchIntegration};
 use super::checks::{
     Checked, DirectIntegrating, HeldRequest, Integrating, IntegrationChecks, PassedRun,
     Verdict as RunVerdict, direct_fold_failed_refusal, end_run_in_tx, fold_failed_refusal,
-    next_version_run,
+    next_version_run, setup_failed_refusal,
 };
 use super::conflicts::FoundConflict;
 use super::lanes::lane_held_refusal;
@@ -41,6 +41,8 @@ use super::turns::TurnKind;
 use super::verdicts::update_refusal;
 use super::views::integration_conflicted;
 use super::{ReviewError, ReviewService};
+use crate::live::QueuedDirect;
+use crate::services::agents::worker_actor;
 use crate::services::events::EventBuffer;
 #[cfg(feature = "failpoints")]
 use crate::services::fired;
@@ -176,7 +178,11 @@ pub(super) enum IntegrationRequest<'a> {
         automatic: bool,
     },
     Pull(&'a PullIntegration),
-    Direct(&'a DirectChange),
+    Direct {
+        change: &'a DirectChange,
+        /// The submit's queued mark; `None` for a service without live state.
+        queued: Option<&'a QueuedDirect>,
+    },
     Record(&'a RecordIntegration),
 }
 
@@ -277,7 +283,7 @@ pub(super) enum AutomaticSkip {
     ChecksFailed,
     /// A review batch holds it back, or it is a lane member behind the front.
     Held,
-    /// fold failed to run its integration checks on this version and main.
+    /// fold failed to run its integration checks on this version and main, or their setup failed once in its check directory and no clean of the directory came after.
     FoldFailed,
     NextVersionRun,
     /// The proposal has no integration facts.
@@ -302,6 +308,7 @@ pub(super) fn decide(
         expected_version,
         reviews: &facts.reviews,
         human_review: facts.human_review.as_ref(),
+        human_approval_kept: facts.human_approval_kept,
         main_task: facts.main_task,
         prerequisites: &facts.prerequisites,
     })
@@ -524,11 +531,26 @@ impl ReviewService {
     }
 
     /// Tells the agent or the human that queued an integration why it did not happen.
-    async fn tell_queued_refusal(
+    pub(super) async fn tell_queued_refusal(
         &self,
         actor: &Actor,
         proposal: ProposalId,
         error: &ReviewError,
+    ) -> Result<(), ReviewError> {
+        let Some(row) = reviews::get_proposal(self.store.read(), proposal).await? else {
+            return Ok(());
+        };
+        let text = format!("fold did not integrate {proposal}: {}", refusal_text(error));
+        self.tell_queued_caller(actor, (row.task, Some(proposal)), text)
+            .await
+    }
+
+    /// Sends `text` from fold to the agent or the human that queued an integration, linked to `about`. The automatic integration has no caller, so nothing is sent for it.
+    pub(super) async fn tell_queued_caller(
+        &self,
+        actor: &Actor,
+        (task, proposal): (TaskId, Option<ProposalId>),
+        text: String,
     ) -> Result<(), ReviewError> {
         let to = match actor {
             Actor::Agent(agent) => Recipient {
@@ -541,32 +563,14 @@ impl ReviewService {
             },
             Actor::System => return Ok(()),
         };
-        let (ReviewError::Fold(refusal) | ReviewError::Task(TaskError::Fold(refusal))) = error
-        else {
-            return Ok(());
-        };
-        let Some(row) = reviews::get_proposal(self.store.read(), proposal).await? else {
-            return Ok(());
-        };
-        let body = MessageBody::parse(format!(
-            "fold did not integrate {proposal}: {}. {}",
-            refusal.message(),
-            refusal.hint().unwrap_or_default()
-        ))?;
+        let body = MessageBody::parse(text)?;
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         self.store
             .write(async |tx| {
-                send_from_fold_in_tx(
-                    tx,
-                    &mut buffer,
-                    vec![to],
-                    (row.task, Some(proposal)),
-                    &body,
-                    now,
-                )
-                .await
-                .map_err(ReviewError::from)
+                send_from_fold_in_tx(tx, &mut buffer, vec![to], (task, proposal), &body, now)
+                    .await
+                    .map_err(ReviewError::from)
             })
             .await?;
         self.bus.publish(buffer);
@@ -615,15 +619,23 @@ impl ReviewService {
         actor: &Actor,
         change: DirectChange,
     ) -> Result<DirectOutcome, ReviewError> {
-        // Waiting for the turn ends with the call, so a cancelled call gives up its place; once the turn is held, the integration and its checks finish in a task of their own.
+        // Only the main agent's submit shows as queued, so a caller that the integration would refuse is refused before it sets the mark.
+        main_agent(&self.store, actor)
+            .await
+            .map_err(ReviewError::from)?;
+        // Waiting for the turn ends with the call, so a cancelled call gives up its place; once the turn is held, the integration and its checks finish in a task of their own. The queued mark goes with them: the stored run releases it, and an integration that ends without one drops it before the caller reads the answer.
+        let queued = self.workspaces.queue_direct(change.changeset);
         let turn = self.integration.lock_as(TurnKind::First).await;
         let service = self.clone();
         let actor = actor.clone();
         let (answer, answered) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let integrated = service
-                .integrate_locked(&actor, IntegrationRequest::Direct(&change))
-                .await;
+            let request = IntegrationRequest::Direct {
+                change: &change,
+                queued: queued.as_ref(),
+            };
+            let integrated = service.integrate_locked(&actor, request).await;
+            drop(queued);
             drop(turn);
             if let Err(done) = answer.send(integrated) {
                 service.tell_direct_result(&actor, &change, &done).await;
@@ -733,7 +745,7 @@ impl ReviewService {
         Ok((turns, standings))
     }
 
-    /// The rule of the automatic integration for single proposals: each open proposal outside `passed` whose latest verdict on its current version is an approval, in number order, with its current version when it is ready, or the first reason the job skips it: flagged with a conflict or failed integration checks, held in `held`, the members a review batch holds back to integrate together and the members of a lane behind its front, fold's own failure to run its integration checks on this version and main, the checks of its next version running, or a gate the automatic caller does not pass. With `first_only` it stops at the first ready proposal, which is the one the job takes next.
+    /// The rule of the automatic integration for single proposals: each open proposal outside `passed` whose latest verdict on its current version is an approval, in number order, with its current version when it is ready, or the first reason the job skips it: flagged with a conflict or failed integration checks, held in `held`, the members a review batch holds back to integrate together and the members of a lane behind its front, fold's own failure to run its integration checks on this version and main or a first setup failure of this version with no clean of the check directory after it, the checks of its next version running, or a gate the automatic caller does not pass. With `first_only` it stops at the first ready proposal, which is the one the job takes next.
     pub(super) async fn automatic_standings(
         &self,
         passed: &HashSet<ProposalId>,
@@ -784,8 +796,25 @@ impl ReviewService {
             .await?
             .into_iter()
             .find(|run| run.stage == Stage::Integration);
-        if newest.is_some_and(|run| run.reason == Some(RunReason::FoldFailed) && run.base == head) {
+        if newest
+            .as_ref()
+            .is_some_and(|run| run.reason == Some(RunReason::FoldFailed) && run.base == head)
+        {
             return Ok(Err(AutomaticSkip::FoldFailed));
+        }
+        // A version whose setup failed once in fold's check directory, and so was not sent back, goes again on its own only after a clean of the directory; a caller's integrate runs it again at once.
+        if let Some(run) = newest.as_ref()
+            && run.batch.is_none()
+            && run.state == RunState::Failed
+            && run.reason == Some(RunReason::SetupFailed)
+        {
+            let cleaned = events::newest_at_of_type(&mut *read, types::CHECKS_DIR_CLEANED).await?;
+            let after_run = run
+                .finished_at
+                .is_some_and(|ended| cleaned.is_some_and(|at| at >= ended));
+            if !after_run {
+                return Ok(Err(AutomaticSkip::FoldFailed));
+            }
         }
         // An approval from before an update or a reviewer's fix started the checks of the next version waits for that run: integrating the older version would end it as workspace_changed.
         if next_version_run(read, row.task, row.id).await?.is_some() {
@@ -807,7 +836,7 @@ impl ReviewService {
         request: IntegrationRequest<'_>,
     ) -> Result<Integrated, ReviewError> {
         let kind = match request {
-            IntegrationRequest::Direct(_) => TurnKind::First,
+            IntegrationRequest::Direct { .. } => TurnKind::First,
             IntegrationRequest::Proposal { .. }
             | IntegrationRequest::Pull(_)
             | IntegrationRequest::Record(_) => TurnKind::Queued,
@@ -862,7 +891,7 @@ impl ReviewService {
                     .await?
             }
             IntegrationRequest::Pull(pull) => self.pull_plan(actor, pull).await?,
-            IntegrationRequest::Direct(change) => self.direct_plan(actor, change).await?,
+            IntegrationRequest::Direct { change, .. } => self.direct_plan(actor, change).await?,
             IntegrationRequest::Record(record) => record_plan(actor, record)?,
         };
         #[cfg(feature = "failpoints")]
@@ -959,6 +988,9 @@ impl ReviewService {
                 IntegrationChecks::FoldFailed(run) => {
                     return Err(Step::Failed(fold_failed_refusal(at, run).into()));
                 }
+                IntegrationChecks::SetupFailed(run) => {
+                    return Err(Step::Failed(setup_failed_refusal(at, run).into()));
+                }
                 IntegrationChecks::Held => return Ok(Integrated::Held),
             }
         }
@@ -968,8 +1000,14 @@ impl ReviewService {
             ..
         } = plan.subject
         {
+            let queued = if let IntegrationRequest::Direct { queued, .. } = request {
+                queued
+            } else {
+                None
+            };
             let at = DirectIntegrating {
                 changeset,
+                queued,
                 workspace,
                 head: head.number,
                 head_tree: head.tree_hash,
@@ -980,7 +1018,10 @@ impl ReviewService {
                 .await?
             {
                 IntegrationChecks::None | IntegrationChecks::Passed => {}
-                IntegrationChecks::Failed(run) => return Ok(Integrated::ChecksFailed(run)),
+                // Only a proposal's run keeps its place after a setup failure; a direct change's run is always Failed.
+                IntegrationChecks::Failed(run) | IntegrationChecks::SetupFailed(run) => {
+                    return Ok(Integrated::ChecksFailed(run));
+                }
                 IntegrationChecks::FoldFailed(run) => {
                     return Err(Step::Failed(direct_fold_failed_refusal(at, run).into()));
                 }
@@ -1281,11 +1322,7 @@ pub(crate) fn queued_actor(label: &str) -> Option<Actor> {
         return HumanName::parse(name).ok().map(Actor::human);
     }
     let worker = WorkerName::parse(actor.as_str()).ok()?;
-    Some(Actor::Agent(AgentActor {
-        agent: worker.agent(),
-        worker,
-        tags: Vec::new(),
-    }))
+    Some(worker_actor(&worker))
 }
 
 /// The refusal of an approval or an integration of a version whose integration checks failed: only a new version from its author can be approved and integrated.
@@ -1302,8 +1339,31 @@ pub(super) fn checks_failed_refusal(proposal: ProposalId, version: u32) -> FoldE
     .with_hint("the author sends a new version with update_proposal; call get_proposal to read the failed check run")
 }
 
+/// The typed refusal inside `error`, when it is one.
+pub(super) fn refusal_of(error: &ReviewError) -> Option<&FoldError> {
+    match error {
+        ReviewError::Fold(refusal) | ReviewError::Task(TaskError::Fold(refusal)) => Some(refusal),
+        _ => None,
+    }
+}
+
+/// What a message to a queued caller says of `error`: the refusal and what to do about it. A fault of fold's own gives only its code, since its text may name content.
+pub(super) fn refusal_text(error: &ReviewError) -> String {
+    match refusal_of(error) {
+        Some(refusal) => format!(
+            "{}. {}",
+            refusal.message(),
+            refusal.hint().unwrap_or_default()
+        ),
+        None => format!(
+            "fold met a fault of its own ({}). Integrate again once it is fixed; the daemon log names its code.",
+            error.log_code()
+        ),
+    }
+}
+
 /// The answer to an integration that main's invalid checks file holds, when no queued request keeps it.
-fn held_refusal(proposal: ProposalId) -> FoldError {
+pub(super) fn held_refusal(proposal: ProposalId) -> FoldError {
     FoldError::new(
         codes::CHECKS_FILE_INVALID,
         format!("fold-checks.toml on main is not valid, so fold did not integrate {proposal}"),
@@ -2050,4 +2110,23 @@ fn approved_last(reviews: &[ReviewFact], human: &HumanName) -> bool {
         latest.verdict == Verdict::Approve
             && matches!(&latest.approver, Approver::Human(name) if name == human)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use fold_core::{FoldError, codes};
+    use fold_store::StoreError;
+
+    use super::*;
+
+    #[test]
+    fn a_queued_caller_reads_a_refusal_in_words_and_a_fault_of_folds_own_by_its_code() {
+        let refusal = FoldError::new(codes::HEAD_MOVED, "main moved").with_hint("integrate again");
+        assert_eq!(refusal_text(&refusal.into()), "main moved. integrate again");
+        let fault = refusal_text(&ReviewError::Store(StoreError::Corrupt("tasks.number")));
+        assert!(
+            fault.contains("(internal_error)") && !fault.contains("tasks.number"),
+            "{fault}"
+        );
+    }
 }

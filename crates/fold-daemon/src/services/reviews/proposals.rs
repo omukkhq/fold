@@ -3,6 +3,7 @@ use fold_core::claims::stale_cutoff;
 use fold_core::events::types;
 use fold_core::merge::ConflictReport;
 use fold_core::object::ObjectHash;
+use fold_core::policy::AgentStanding;
 use fold_core::reviews::checks::Purpose;
 use fold_core::reviews::{HumanReviewMark, ReviewFact, Verdict, human_approval_standing};
 use fold_core::reviews::{MAX_REASON_CHARS, ProposalIntent, intent_coverage, proposal_intent};
@@ -22,13 +23,16 @@ use fold_vcs::restore::differs_from_latest;
 use serde_json::json;
 
 use super::batches::close_batch_of;
+use super::changes::ConflictOnly;
 use super::checks::{GateDecision, Waiting};
-use super::human_review::{awaiting_human_review_in, waiting_for};
+use super::human_review::{
+    awaiting_human_review_in, clear_since_last_proposal, tell_main_mark_cleared, waiting_for,
+};
 use super::{ReviewError, ReviewService};
 use crate::services::events::EventBuffer;
 use crate::services::page_limit;
 use crate::services::tasks::{
-    closed_refusal, proposal_kind_refusal, recompute, task_not_found, worker_row,
+    closed_refusal, proposal_kind_refusal, recompute, task_in_main_area, task_not_found, worker_row,
 };
 use crate::services::workspaces::{
     ArchiveReason, ProposalSnapshot, StateRef, archive_in_tx, auto_checkpoint_in_tx, file_path,
@@ -36,6 +40,9 @@ use crate::services::workspaces::{
 
 /// The longest proposal title, in characters.
 const MAX_TITLE_CHARS: usize = 200;
+
+/// The next step of `proposal_not_open` that every caller can take.
+const SEE_STATE: &str = "call get_proposal to see its state";
 
 /// Whose move it is on an open proposal. It follows the status rule, so a proposal `WithReviewer` is a task in Review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +74,38 @@ impl Turn {
     }
 }
 
+/// Where a task's human review mark stands on a proposal's current version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HumanApproval {
+    /// The task has no mark, so no human approval is asked for.
+    NotRequired,
+    /// The mark waits for an approval by a human it accepts.
+    Waiting,
+    /// A human the mark accepts approved, and no later `request_changes` withdrew it.
+    Approved,
+}
+
+impl HumanApproval {
+    /// `facts` are the reviews of the current version; `kept` is the human approval of an earlier version that stands on it because every version since only resolves an integration conflict.
+    pub fn of(mark: Option<&HumanReviewMark>, facts: &[ReviewFact], kept: bool) -> Self {
+        match mark {
+            None => HumanApproval::NotRequired,
+            Some(mark) if kept || human_approval_standing(Some(mark), facts, None) => {
+                HumanApproval::Approved
+            }
+            Some(_) => HumanApproval::Waiting,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HumanApproval::NotRequired => "not_required",
+            HumanApproval::Waiting => "waiting",
+            HumanApproval::Approved => "approved",
+        }
+    }
+}
+
 /// A proposal with public ids only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProposalSummary {
@@ -87,8 +126,10 @@ pub struct ProposalSummary {
     pub turn: Option<Turn>,
     /// The latest verdict on the current version; comments are not verdicts.
     pub latest_verdict: Option<Verdict>,
-    /// The human review mark is met on the current version, as the integration gate reads it for an agent; true without a mark. It tells an agent's approval that still waits for a human from a full one.
-    pub human_approved: bool,
+    /// Where the human review mark stands on the current version, as the integration gate reads it for an agent. It tells an agent's approval that still waits for a human from a full one.
+    pub human_approval: HumanApproval,
+    /// `human_approval` is `Approved` only because a human approval of an earlier version is kept on a conflict-only version: no human approved the current version itself.
+    pub human_approval_kept: bool,
     pub close_reason: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -96,13 +137,17 @@ pub struct ProposalSummary {
 }
 
 impl ProposalSummary {
-    /// `facts` are the reviews of the current version; a row without a human review mark needs none.
-    fn new(row: ProposalRow, facts: &[ReviewFact]) -> Self {
-        let human_approved = human_approval_standing(row.human_review.as_ref(), facts, None);
+    /// `facts` are the reviews of the current version and `kept` the kept human approval of [`HumanApproval::of`]; a row without a human review mark needs neither.
+    fn new(row: ProposalRow, facts: &[ReviewFact], kept: bool) -> Self {
+        let mark = row.human_review.as_ref();
+        let human_approval = HumanApproval::of(mark, facts, kept);
+        let human_approval_kept = human_approval == HumanApproval::Approved
+            && !human_approval_standing(mark, facts, None);
         Self {
             turn: Turn::of(&row),
             latest_verdict: row.latest_verdict,
-            human_approved,
+            human_approval,
+            human_approval_kept,
             id: row.id,
             task: row.task,
             title: row.title,
@@ -272,6 +317,9 @@ pub(super) struct VersionInput<'a> {
     pub intent: Option<&'a ProposalIntent>,
     /// The version adds, changes or removes the checks file, so it needs a human.
     pub checks_changed: bool,
+    /// Whether a new version only resolves the integration conflict of the version before it, decided before the write; `None` for a first version.
+    pub conflict_only: Option<ConflictOnly>,
+    /// The snapshot's time, for the checkpoint, the changeset and the events.
     pub now: Timestamp,
 }
 
@@ -290,6 +338,7 @@ impl ReviewService {
         let evidence = check_evidence(evidence);
         let read = self.store.read();
         let facts = OpenFacts {
+            standing: agents::standing_of(read, actor).await?,
             task: tasks::get_by_number(read, task).await?,
             holder: claims::unreleased_for_task(read, task).await?,
             open: reviews::open_for_task(read, task).await?,
@@ -330,12 +379,17 @@ impl ReviewService {
             evidence: evidence.as_deref(),
             intent: Some(&intent),
             checks_changed,
+            conflict_only: None,
             now: recorded.taken_at,
         };
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         let id = self
             .store
-            .write(async |tx| open_in_tx(tx, &mut buffer, task, title, &input).await)
+            .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
+                open_in_tx(tx, &mut buffer, task, title, &input, version_at).await
+            })
             .await?;
         drop(recorded);
         self.bus.publish(buffer);
@@ -402,6 +456,9 @@ impl ReviewService {
                     .await;
             }
         };
+        let conflict_only = self
+            .conflict_only_version(proposal, &current, workspace.base, recorded.tree)
+            .await?;
         let input = VersionInput {
             actor,
             snapped: &workspace,
@@ -409,11 +466,16 @@ impl ReviewService {
             evidence: evidence.as_deref(),
             intent: Some(&intent),
             checks_changed,
+            conflict_only: Some(conflict_only),
             now: recorded.taken_at,
         };
+        let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
         self.store
-            .write(async |tx| add_version_in_tx(tx, &mut buffer, proposal, &input).await)
+            .write(async |tx| {
+                let version_at = crate::services::start_ordered_now(tx, clock).await?;
+                add_version_in_tx(tx, &mut buffer, proposal, &input, version_at).await
+            })
             .await?;
         drop(recorded);
         self.bus.publish(buffer);
@@ -512,11 +574,14 @@ impl ReviewService {
         }
         let mut proposals = Vec::with_capacity(rows.len());
         for row in rows {
-            let facts = match row.human_review {
-                Some(_) => reviews::review_facts(&mut *tx, row.id, row.current_version).await?,
-                None => Vec::new(),
+            let (facts, kept) = match &row.human_review {
+                Some(mark) => (
+                    reviews::review_facts(&mut *tx, row.id, row.current_version).await?,
+                    reviews::human_approval_kept(&mut tx, row.id, Some(mark)).await?,
+                ),
+                None => (Vec::new(), false),
             };
-            proposals.push(ProposalSummary::new(row, &facts));
+            proposals.push(ProposalSummary::new(row, &facts, kept));
         }
         let waiting_for_human = match human {
             Some(human) => waiting_for(&awaiting_human_review_in(&mut tx).await?, human),
@@ -542,20 +607,26 @@ impl ReviewService {
     }
 }
 
-/// The writes of a new proposal in the caller's transaction: the refusals of `create_proposal` again, the automatic checkpoint and changeset, the proposal with version 1, `proposal.opened`, the mark of a changed checks file and the recalculated status.
+/// The writes of a new proposal in the caller's transaction: the refusals of `create_proposal` again, the automatic checkpoint and changeset, the proposal with version 1, `proposal.opened`, the mark of a changed checks file and the recalculated status. `version_at`, read on the writer, dates the proposal and its version; the snapshot's time dates the rest.
 pub(super) async fn open_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     task: TaskId,
     title: &str,
     input: &VersionInput<'_>,
+    version_at: Timestamp,
 ) -> Result<ProposalId, ReviewError> {
     let (actor, recorded, now) = (input.actor, input.recorded, input.now);
     let facts = OpenFacts {
+        standing: agents::standing_of(tx.conn(), actor).await?,
         task: tasks::fetch(tx.conn(), task).await?,
         holder: claims::unreleased_for_task(tx.conn(), task).await?,
         open: reviews::open_for_task(tx.conn(), task).await?,
         live: workspaces::live_task_workspace(tx.conn(), task).await?,
+    };
+    let unmarked_main = match &facts.task {
+        Some(row) if row.human_review.is_none() => task_in_main_area(tx.conn(), task).await?,
+        _ => false,
     };
     let (author, live) = open_checks(actor, task, facts)?;
     same_workspace(input.snapped, &live)?;
@@ -587,8 +658,9 @@ pub(super) async fn open_in_tx(
         intent: input.intent,
         created_by: worker.name.as_str(),
         fixed_in_checkout: None,
+        conflict_only: false,
     };
-    match reviews::open_proposal(tx, &new, &first, now).await {
+    match reviews::open_proposal(tx, &new, &first, version_at).await {
         Ok(()) => {}
         Err(error) if error.unique_violation() => {
             return match reviews::open_for_task(tx.conn(), task).await? {
@@ -598,6 +670,11 @@ pub(super) async fn open_in_tx(
         }
         Err(error) => return Err(error.into()),
     }
+    let cleared_by = if unmarked_main {
+        clear_since_last_proposal(tx.conn(), task).await?
+    } else {
+        None
+    };
     let event = NewEvent::new(types::PROPOSAL_OPENED, EventActor::worker(&worker.name))?
         .task(task)
         .proposal(id)
@@ -610,16 +687,22 @@ pub(super) async fn open_in_tx(
         }))?;
     buffer.append(tx, &event, now).await?;
     mark_checks_change(tx, buffer, task, input.checks_changed, now).await?;
+    if let Some(human) = cleared_by
+        && !input.checks_changed
+    {
+        tell_main_mark_cleared(tx, buffer, task, id, &human, now).await?;
+    }
     buffer.extend(recompute(tx, &[task], now).await?.events);
     Ok(id)
 }
 
-/// The writes of a new version in the caller's transaction: the refusals of `update_proposal` again, `version_unchanged` against the current version, the automatic checkpoint and changeset, the version, `proposal.version_added`, the mark of a changed checks file and the recalculated status. Returns the new version's number.
+/// The writes of a new version in the caller's transaction: the refusals of `update_proposal` again, `version_unchanged` against the current version, the automatic checkpoint and changeset, the version, `proposal.version_added`, the mark of a changed checks file and the recalculated status. Returns the new version's number. `version_at`, read on the writer, dates the version; the snapshot's time dates the rest.
 pub(super) async fn add_version_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     proposal: ProposalId,
     input: &VersionInput<'_>,
+    version_at: Timestamp,
 ) -> Result<u32, ReviewError> {
     let (actor, recorded, now) = (input.actor, input.recorded, input.now);
     let found = reviews::get_proposal(tx.conn(), proposal).await?;
@@ -665,8 +748,19 @@ pub(super) async fn add_version_in_tx(
         intent: intent.as_ref(),
         created_by: author.as_str(),
         fixed_in_checkout: None,
+        conflict_only: input
+            .conflict_only
+            .is_some_and(|decided| decided.holds(current.version, live.base, recorded.tree)),
     };
-    reviews::add_version(tx, proposal, version, &new, now).await?;
+    reviews::add_version(tx, proposal, version, &new, version_at).await?;
+    super::pending_fixes::drop_in_tx(
+        tx,
+        buffer,
+        proposal,
+        super::pending_fixes::DropReason::NewVersion,
+        now,
+    )
+    .await?;
     let event = NewEvent::new(types::PROPOSAL_VERSION_ADDED, EventActor::worker(&author))?
         .task(row.task)
         .proposal(proposal)
@@ -788,11 +882,14 @@ pub(super) async fn proposal_detail(
         .await?
         .ok_or(StoreError::Corrupt("proposals.task_id"))?
         .status;
-    let facts = match row.human_review {
-        Some(_) => reviews::review_facts(&mut *conn, row.id, row.current_version).await?,
-        None => Vec::new(),
+    let (facts, kept) = match &row.human_review {
+        Some(mark) => (
+            reviews::review_facts(&mut *conn, row.id, row.current_version).await?,
+            reviews::human_approval_kept(&mut *conn, row.id, Some(mark)).await?,
+        ),
+        None => (Vec::new(), false),
     };
-    let summary = ProposalSummary::new(row, &facts);
+    let summary = ProposalSummary::new(row, &facts, kept);
     Ok(ProposalDetail {
         summary,
         versions,
@@ -813,7 +910,7 @@ pub async fn retire_proposal(
 ) -> Result<TaskId, ReviewError> {
     let row = require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
     if !reviews::retire(tx, proposal, outcome.state(), outcome.close_reason(), now).await? {
-        return Err(not_open(&row));
+        return Err(not_open(&row, SEE_STATE));
     }
     if let Some(holder) = reviews::release_review_claim(tx, proposal, outcome.as_str(), now).await?
     {
@@ -836,8 +933,9 @@ pub async fn retire_proposal(
     Ok(row.task)
 }
 
-/// What decides whether a worker may open a proposal for a task, read on the read pool before the snapshot and again in the transaction.
+/// What decides whether a worker may open a proposal for a task, with the actor's standing for the hint of a refusal, read on the read pool before the snapshot and again in the transaction.
 struct OpenFacts {
+    standing: AgentStanding,
     task: Option<TaskRow>,
     holder: Option<claims::ClaimRow>,
     open: Option<ProposalId>,
@@ -855,12 +953,13 @@ fn open_checks(
         return Err(refusal.into());
     }
     let holder = facts.holder.map(|claim| claim.worker);
-    let author = policy::can_open_proposal(actor, holder.as_ref()).map_err(|denied| {
-        FoldError::from(denied).with_details([
-            ("task", json!(task.to_string())),
-            ("holder", json!(holder.as_ref().map(WorkerName::as_str))),
-        ])
-    })?;
+    let author =
+        policy::can_open_proposal(actor, facts.standing, holder.as_ref()).map_err(|denied| {
+            FoldError::from(denied).with_details([
+                ("task", json!(task.to_string())),
+                ("holder", json!(holder.as_ref().map(WorkerName::as_str))),
+            ])
+        })?;
     if let Some(open) = facts.open {
         return Err(proposal_exists(task, open));
     }
@@ -868,13 +967,22 @@ fn open_checks(
     Ok((author, workspace))
 }
 
-/// The refusals of `update_proposal` about the proposal itself: it exists, it is open, and the actor is its author's worker.
+/// The refusals of `update_proposal` about the proposal itself: it exists, it is open, and the actor is its author's worker. Only the author of a closed proposal is told to open a new one: an integration completes the task, which then takes no proposal.
 fn update_checks(
     actor: &Actor,
     proposal: ProposalId,
     found: Option<ProposalRow>,
 ) -> Result<ProposalRow, ReviewError> {
-    let row = require_open(found, proposal)?;
+    let opens_anew = found.as_ref().is_some_and(|row| {
+        row.state == ProposalState::Closed
+            && policy::can_update_proposal(actor, &row.author).is_ok()
+    });
+    let next_step = if opens_anew {
+        "call create_proposal to open a new proposal for the task"
+    } else {
+        SEE_STATE
+    };
+    let row = require_open_or(found, proposal, next_step)?;
     if let Err(denied) = policy::can_update_proposal(actor, &row.author) {
         return Err(FoldError::from(denied)
             .with_details([
@@ -1036,11 +1144,20 @@ pub(super) fn require_open(
     row: Option<ProposalRow>,
     proposal: ProposalId,
 ) -> Result<ProposalRow, ReviewError> {
+    require_open_or(row, proposal, SEE_STATE)
+}
+
+/// [`require_open`] for a caller with a `next_step` of its own.
+pub(super) fn require_open_or(
+    row: Option<ProposalRow>,
+    proposal: ProposalId,
+    next_step: &str,
+) -> Result<ProposalRow, ReviewError> {
     let row = row.ok_or_else(|| proposal_not_found(proposal))?;
     if row.state == ProposalState::Open {
         Ok(row)
     } else {
-        Err(not_open(&row))
+        Err(not_open(&row, next_step))
     }
 }
 
@@ -1072,7 +1189,7 @@ pub(crate) fn proposal_missing(proposal: ProposalId) -> FoldError {
     .with_hint("call list_proposals to see the proposals")
 }
 
-fn not_open(row: &ProposalRow) -> ReviewError {
+fn not_open(row: &ProposalRow, next_step: &str) -> ReviewError {
     FoldError::new(
         codes::PROPOSAL_NOT_OPEN,
         format!("{} is {}", row.id, row.state.as_str()),
@@ -1081,7 +1198,7 @@ fn not_open(row: &ProposalRow) -> ReviewError {
         ("proposal", json!(row.id.to_string())),
         ("state", json!(row.state.as_str())),
     ])
-    .with_hint("call create_proposal to open a new proposal for the task")
+    .with_hint(next_step)
     .into()
 }
 

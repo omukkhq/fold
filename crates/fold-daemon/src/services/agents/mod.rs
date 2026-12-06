@@ -45,24 +45,27 @@ pub use cost::{ProjectCost, cost_totals};
 pub use fold_core::worker_folders::{FolderDecision, FolderKeep};
 pub use folders::{WorkerFolder, collect_worker_folders};
 pub use needs_you::{
-    NeedsYouAction, NeedsYouGroup, NeedsYouItem, NeedsYouKind, Screen, for_the_main_agent,
-    needs_you, with_folder_attention,
+    MAIN_APPROVAL_REASON, NeedsYouAction, NeedsYouGroup, NeedsYouItem, NeedsYouKind, Screen,
+    for_the_main_agent, needs_you, next_timed_item, with_folder_attention,
 };
 pub use overview::{
     AgentAttention, AgentOverview, ClaimSummary, MAX_OVERVIEW_EVENTS, OverviewFilter,
     ProcessSummary, ProposalSummary, SessionSummary, WorkerOverview, WorkspaceSummary, waits_for,
 };
 pub use presence::SeenPresence;
-pub use takeover::{MainConnection, MainSessions, TAKEN_OVER};
+pub use takeover::{
+    LOST_WINDOW_KEEP, LOST_WINDOWS_KEPT, MainConnection, MainLink, MainSessions, taken_over_notice,
+};
 pub use workers::{
-    DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, Launcher, MCP_RETRY_TURN, PAUSE_TURN, PauseState,
-    ProjectAccount, QueueEntry, QueuedWorkerStart, RESTART_TURN, RestartOutcome, ResumeGroups,
-    StartOutcome, StartWorker, StartedWorker, StopTimeouts, StreamFacts, Supervisor,
-    WorkerLimitsChanged, WorkerStreams, follow_queued_starts, new_session_id,
+    DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, Launcher, MAX_PARK_TASKS, MCP_RETRY_TURN,
+    OWN_WORK_AGAIN, PAUSE_TURN, PauseState, ProjectAccount, QueueEntry, QueuedWorkerStart,
+    RESTART_TURN, RestartOutcome, ResumeGroups, SentBackToTodo, StartOutcome, StartWorker,
+    StartedWorker, StopTimeouts, StoppedWorker, StreamFacts, Supervisor, WorkerLimitsChanged,
+    WorkerStreams, follow_park_waits, follow_queued_starts, new_session_id,
 };
 #[cfg(feature = "dev-launcher")]
 pub use workers::{DEV_STUB_COMMAND, DEV_STUB_DIR};
-pub(crate) use workers::{code_of, named_area, starter_of};
+pub(crate) use workers::{code_of, named_area, ordered_starts, starter_in, starter_of};
 
 #[derive(Debug, Error)]
 pub enum AgentError {
@@ -150,6 +153,8 @@ pub struct AgentService {
     ops: Arc<WorkspaceLocks>,
     /// The project's review service, through which a stop, a park and a pause cancel the check runs nobody reads any more. Without it they cancel none.
     reviews: Option<ReviewService>,
+    /// The lock of the project's setup preflight, which a task worker start without `reviews` reads to wait while it is held.
+    preflight: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl std::fmt::Debug for AgentService {
@@ -173,7 +178,15 @@ impl AgentService {
             ops: Arc::new(WorkspaceLocks::default()),
             main_sessions: Arc::default(),
             reviews: None,
+            preflight: None,
         }
+    }
+
+    /// Lets a task worker start of a service without the review service refuse while the lock of the project's setup preflight is held.
+    #[must_use]
+    pub fn with_preflight_lock(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
+        self.preflight = Some(lock);
+        self
     }
 
     /// Lets a stop, a park and a pause cancel the open check runs they leave without a reader, through the cancel command of `reviews`.
@@ -643,6 +656,15 @@ async fn register_agent_in(
 
 fn main_actor(agent: &AgentName) -> EventActor {
     EventActor::worker(&WorkerName::main(agent))
+}
+
+/// The agent of `worker` as the actor of a command or a decision fold makes for that worker outside its own call. It carries no tags: every rule reads the agent's rights again from the database.
+pub(crate) fn worker_actor(worker: &WorkerName) -> Actor {
+    Actor::Agent(AgentActor {
+        agent: worker.agent(),
+        worker: worker.clone(),
+        tags: Vec::new(),
+    })
 }
 
 pub(crate) fn worker_not_found() -> FoldError {

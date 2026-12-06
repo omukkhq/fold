@@ -372,6 +372,7 @@ export function DecisionBar({
                   <HrefLink
                     href={detailHref(slug, proposal.summary.id, {
                       tab: "changes",
+                      version: current,
                     })}
                     className={LINK}
                   >

@@ -170,7 +170,14 @@ async fn a_daemon_start_runs_the_supervised_main_with_its_role_and_the_main_tag(
     let runs = fake.runs_of(MAIN);
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].env["GIT_DIR"], "/srv/kept/.git");
-    assert!(!runs[0].env.contains_key("GIT_CEILING_DIRECTORIES"));
+    // The main works in the project folder, so fold neither adds a ceiling nor removes an inherited one.
+    let fold_dir = std::path::Path::new(harness.root()).join(".fold");
+    let ceiling = runs[0].env.get("GIT_CEILING_DIRECTORIES");
+    assert_eq!(
+        ceiling.map(String::as_str),
+        std::env::var("GIT_CEILING_DIRECTORIES").ok().as_deref()
+    );
+    assert_ne!(ceiling.map(std::path::Path::new), Some(fold_dir.as_path()));
     assert!(runs[0].has("--session-id"));
     assert!(
         runs[0].stdin[1].contains("fold started you as main, the main agent of this project"),
@@ -607,6 +614,64 @@ async fn work_that_reaches_the_main_while_it_answers_starts_it_again_after_its_s
         "fold stopped the main once it answered, then started it for the task"
     );
     assert!(again.has("--resume"));
+}
+
+/// A message from `frontend` to the main agent marked `no_reply`, which waits in its digest.
+async fn send_no_reply(harness: &Harness) -> String {
+    harness
+        .send_with(
+            "frontend",
+            json!({"to": [MAIN], "body": "Noted: the fixture moved.", "no_reply": true}),
+        )
+        .await
+}
+
+const UNREAD_TURN: &str = "Unread messages to you";
+
+/// A stopped supervised main with only a `no_reply` row is not started again: neither for the message nor for a catch-up turn of unread messages. The task of main that comes next is the only start, and its turn names neither.
+#[tokio::test]
+async fn a_stopped_main_with_only_a_no_reply_message_is_not_started_again() {
+    let fake = FakeClaude::new("result");
+    let harness = supervised(&fake).await;
+    let quiet = send_no_reply(&harness).await;
+    stop_by_fold(&harness).await;
+    let task = main_task(&harness, "Add the checks").await;
+    until_told(&fake, &task).await;
+    until_state(&harness, MAIN, WorkerState::Idle).await;
+    let runs = fake.runs_of(MAIN);
+    assert_eq!(runs.len(), 2, "the first start and the start for the task");
+    for run in runs {
+        assert!(turns_with(&run, UNREAD_TURN).is_empty(), "{:?}", run.stdin);
+        assert!(turns_with(&run, &quiet).is_empty(), "{:?}", run.stdin);
+    }
+}
+
+#[tokio::test]
+async fn a_main_started_to_answer_stops_once_it_answered_with_a_no_reply_message_unread() {
+    let fake = FakeClaude::new("result");
+    let mut harness = supervised(&fake).await;
+    stop_by_fold(&harness).await;
+    let message = harness.send("frontend", &[MAIN], "Which checks?").await;
+    until_told(&fake, &message).await;
+    until_state(&harness, MAIN, WorkerState::Idle).await;
+    let quiet = send_no_reply(&harness).await;
+
+    connect_main(&mut harness, &fake).await;
+    harness
+        .send_with(
+            MAIN,
+            json!({"to": ["frontend"], "reply_to": message, "body": "Lint and tests."}),
+        )
+        .await;
+    harness.disconnect(MAIN).await;
+    until_state(&harness, MAIN, WorkerState::Stopped).await;
+    let unread = fold_store::messages::unread_count(
+        harness.handle.store.read(),
+        main_worker(&harness).await.agent_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(unread, 1, "the digest row {quiet} stays unread");
 }
 
 #[tokio::test]

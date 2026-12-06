@@ -2,12 +2,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
 
+use fold_core::policy::UserWords;
+use fold_core::tasks::decisions::DecisionLine;
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask};
 use fold_core::{
     Actor, AreaName, ChecklistItemId, ChecklistName, FoldError, HumanName, IdParseError,
     LabelColor, LabelName, StepText, TaskDescription, TaskId, TaskKind, TaskTitle, WorkerName,
     codes,
 };
+use fold_store::tasks::plans::{PlanAuthor, PlanState};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
 use rmcp::schemars::JsonSchema;
@@ -19,17 +22,23 @@ use super::{FoldServer, FooterCounts, FooterPart, FooterSource, footer};
 use super::{full_detail, parse};
 use crate::services::agents::{AgentService, SessionContext};
 use crate::services::tasks::{
-    ChecklistItemPatch, ClaimView, Claimed, CreateTask, DetailEdge, ItemContent, LabelView,
-    NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchView, item_content,
+    ChecklistItemPatch, ClaimView, Claimed, CreateTask, DecisionFilter, DetailEdge, ItemContent,
+    LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchNotify, WatchView,
+    item_content,
 };
+use crate::services::tasks::{PlanContent, PublishMode, Published, problem_json};
 
 pub mod requests;
 
 pub const GET_TASK_GRAPH: &str = "get_task_graph";
 pub const GET_READY_TASKS: &str = "get_ready_tasks";
 pub const GET_TASK: &str = "get_task";
+pub const LIST_DECISIONS: &str = "list_decisions";
 pub const CREATE_TASK: &str = "create_task";
 pub const CREATE_TASK_PLAN: &str = "create_task_plan";
+pub const PUBLISH_TASK_PLAN: &str = "publish_task_plan";
+pub const GET_TASK_PLAN: &str = "get_task_plan";
+pub const DISCARD_TASK_PLAN: &str = "discard_task_plan";
 pub const UPDATE_TASK: &str = "update_task";
 pub const DELETE_TASK: &str = "delete_task";
 pub const ARCHIVE_TASK: &str = "archive_task";
@@ -46,6 +55,8 @@ pub const TAKEOVER_CLAIM: &str = "takeover_claim";
 pub const REPORT_TASK: &str = "report_task";
 pub const COMPLETE_TASK: &str = "complete_task";
 pub const SEND_BACK_TASK: &str = "send_back_task";
+pub const BACK_TO_TODO: &str = "back_to_todo";
+pub const REOPEN_TASK: &str = "reopen_task";
 pub const SET_HOLD: &str = "set_hold";
 pub const CLEAR_HOLD: &str = "clear_hold";
 pub const WATCH_TASKS: &str = "watch_tasks";
@@ -82,12 +93,36 @@ pub struct TaskIdInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+pub struct UserCorrectionInput {
+    /// The task, such as T-12.
+    pub task: String,
+    /// The user's own instruction for this call, quoted as the user gave it, such as "T-12 is wrong, send it back to To-do": 1 to 2000 characters. The main agent needs it; fold stores it with the change.
+    #[serde(default)]
+    pub user_words: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 pub struct GetTaskInput {
     /// The task, such as T-12.
     pub id: String,
     /// all gives the newest 50 history entries. Leave it out for the newest 5, with history_count, the number of entries all would give.
     #[serde(default)]
     pub history: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ListDecisionsInput {
+    /// Words that each occur in a listed decision, in any case, such as "cache 80k". Leave it out for every decision.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Only the decisions of the tasks of this area, such as web: the tasks that carry its label. Leave it out for every area.
+    #[serde(default)]
+    pub area: Option<String>,
+    /// A date as YYYY-MM-DD: leaves out the entries of an earlier date. A line without the entry form has no date and stays. Leave it out for every date.
+    #[serde(default)]
+    pub since: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -117,6 +152,20 @@ pub struct CreateTaskInput {
 pub struct WatchTasksInput {
     /// The tasks to watch, such as ["T-12", "T-13"]: 1 to 100, each an existing task. A task named twice is watched once.
     pub tasks: Vec<String>,
+    /// How fold tells you that a watched task is Done: each or last. Leave it out for last when you name more than 3 tasks, else each. The last message, when every watched task is Done, comes either way. A task you watch already takes the notify of this call.
+    #[serde(default)]
+    pub notify: Option<WatchNotifyInput>,
+}
+
+/// How `watch_tasks` tells each Done task.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+pub enum WatchNotifyInput {
+    /// One message for each Done task.
+    Each,
+    /// No message for each Done task that starts a turn: the main agent gets each in its digest of notices that need no action, and every other agent gets none, only the last message.
+    Last,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -179,7 +228,7 @@ pub struct PlannedChecklistItemInput {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 pub struct PlannedTaskInput {
-    /// A unique plan-local key: 1 to 32 ASCII letters, digits, - or _, distinct from a public task id.
+    /// A unique plan-local key: 1 to 32 ASCII letters, digits, - or _, never in the form of a task id such as `T-5`.
     pub key: String,
     /// The task title: one line, not empty.
     pub title: String,
@@ -215,8 +264,45 @@ pub struct PlannedTaskInput {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
 pub struct CreateTaskPlanInput {
-    /// Between 1 and 100 tasks to publish together with their dependencies, parent links, human review marks and holds. Only the main agent, a human or the lead of each task's area may publish them. Any refusal leaves the entire plan uncreated.
+    /// Between 1 and 100 tasks with their dependencies, parent links, human review marks and holds. Only the main agent, a human or the lead of each task's area may publish them or add them to a draft. Any refusal leaves the entire call uncreated.
     pub tasks: Vec<PlannedTaskInput>,
+    /// The name of a draft plan, one line of 1 to 80 characters such as billing-v2. The tasks then go into that draft instead of the graph, and no agent sees them until publish_task_plan; the first call with a new name creates the draft. Needs and parents may name the keys of other parts of the same draft, and every key is unique in the draft. Leave it out to publish the tasks at once.
+    #[serde(default)]
+    pub draft: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct PublishTaskPlanInput {
+    /// The draft to publish, by the name create_task_plan gave it.
+    pub draft: String,
+    /// Set it to true before the user's OK: the call checks the whole draft, creates nothing and gives the task count and the problems, with ready true when there are none. Then show the user the plan summary. Leave it out to publish, which you do only after the user's OK.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// What the plan does, in a few lines, stored on the plan record. Needed unless dry_run.
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// The user's words that approved the plan, stored on the plan record. Needed unless dry_run.
+    #[serde(default)]
+    pub approval: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct GetTaskPlanInput {
+    /// The plan to read, a draft or a published plan. Leave it out to list every plan you can see.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct DiscardTaskPlanInput {
+    /// The draft to delete with all its tasks. A published plan stays.
+    pub draft: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -315,8 +401,13 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_TASK,
-            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), and for a no_proposal task its reports and lead checks. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
+            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), for a no_proposal task its reports and lead checks, and waits_for: what the task waits for (kind, item, since, next, position), or null. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
             schema_for_type::<GetTaskInput>(),
+        ),
+        Tool::new(
+            LIST_DECISIONS,
+            "List the entries of the Decisions section of every task, archived tasks too, in task order: each with its task, date, decision, by, source and replaces (left out when the entry has none). A line that does not have the entry form comes back as text. query, area and since narrow the list.",
+            schema_for_type::<ListDecisionsInput>(),
         ),
         Tool::new(
             CREATE_TASK,
@@ -325,8 +416,23 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CREATE_TASK_PLAN,
-            "Publish an approved plan atomically: create all tasks, dependencies, parent links, human review marks, holds and plain checklist items before workers receive ready notices. Each task has kind proposal, no_proposal or human. A refusal creates nothing. Re-read the graph before retrying an uncertain result.",
+            "Publish an approved plan atomically: create all tasks, dependencies, parent links, human review marks, holds and plain checklist items before workers receive ready notices. Each task has kind proposal, no_proposal or human. A refusal creates nothing. Re-read the graph before retrying an uncertain result. With draft, the tasks go into that draft plan instead, as one part of up to 100 tasks. A draft is no work yet, so add its parts before the user's OK; publish_task_plan checks and publishes the whole draft.",
             schema_for_type::<CreateTaskPlanInput>(),
+        ),
+        Tool::new(
+            PUBLISH_TASK_PLAN,
+            "Publish a draft plan of up to 1000 tasks in one step: check the whole draft, then create every task, dependency, parent link, human review mark, hold and checklist item, and store the plan record with the summary and the approval. Any problem creates nothing and keeps the draft (invalid_draft lists the problems). Call it with dry_run true before the user's OK to check the whole draft: it creates nothing and gives the task count and the problems. Then show the user the plan summary. Call it without dry_run, with summary and the user's words as approval, only after the user's OK to publish. The same planners as for create_task_plan may publish.",
+            schema_for_type::<PublishTaskPlanInput>(),
+        ),
+        Tool::new(
+            GET_TASK_PLAN,
+            "Read a plan by name: a draft with its planned tasks, or a published plan with its summary, approval and the task each key created. Leave name out to list the plans you can see.",
+            schema_for_type::<GetTaskPlanInput>(),
+        ),
+        Tool::new(
+            DISCARD_TASK_PLAN,
+            "Delete a draft plan with all its tasks, which frees its name. A published plan stays.",
+            schema_for_type::<DiscardTaskPlanInput>(),
         ),
         Tool::new(
             UPDATE_TASK,
@@ -409,6 +515,16 @@ pub fn tools() -> Vec<Tool> {
             schema_for_type::<TaskNoteInput>(),
         ),
         Tool::new(
+            BACK_TO_TODO,
+            "Main agent only, and only when the user told you to: send claimed work back to To-do. fold stops the claim holder's task worker when it runs, closes the task's open proposal, abandons its workspace (fold records its unrecorded files in a final checkpoint before it removes the folder) and releases the claim, so the task returns to To-do (or Backlog while a prerequisite is open). It works while the project is paused. The result names the released worker, whether a worker was stopped, and the closed proposal and abandoned workspace, if any. Refusals: main_agent_required (any other agent), user_words_required (no words, or words that show no text), invalid_request (words over 2000 characters), task_not_found, task_closed (a Done or archived task), invalid_request with details.reason reported (a report of a no_proposal task waits for a lead check: complete_task or send_back_task first), not_claimed (nobody holds the task).",
+            schema_for_type::<UserCorrectionInput>(),
+        ),
+        Tool::new(
+            REOPEN_TASK,
+            "Main agent only, and only when the user told you to: reopen a Done human task that a person marked Done by mistake. Its completion is reversed, so it leaves Done and its dependents wait for it again; mark it Done again with complete_task. Refusals: main_agent_required (any other agent), user_words_required, invalid_request (words over 2000 characters), task_not_found, task_kind_mismatch (not a human task), task_not_done (the task is open), task_closed (an archived task, or details.reason done_parent: the task is a linked checklist child of a Done task; create a new task for the missing work).",
+            schema_for_type::<UserCorrectionInput>(),
+        ),
+        Tool::new(
             SET_HOLD,
             "Put a task on hold with the reason it waits for a person, or change the reason. Only a task in Backlog or Todo that no agent has started can be put on hold: a task with a claim, a workspace or an open proposal is refused with task_hold_denied. While it is set, no agent claims the task, no lead starts a task worker for it and get_ready_tasks leaves it out; the status does not change. Only a human, the main agent or the lead of the task's area puts a task on hold.",
             schema_for_type::<SetHoldInput>(),
@@ -420,7 +536,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             WATCH_TASKS,
-            "Watch tasks without blocking your turn: fold sends you one message when each watched task is Done, and a last message when every one is, and the watch then ends. A task that is Done already is reported at once. A second call adds its tasks to your watch. Refused with task_not_found for an unknown task, with task_closed for an archived task that is not Done, and with invalid_request for more than 100 watched tasks. A watched task that is archived or deleted later leaves the watch without a message, and a watch whose last tasks leave that way ends without a last message. The watch lives in the daemon's memory: a restart of the daemon ends it, so call watch_tasks again after one.",
+            "Watch tasks without blocking your turn: with notify each, fold sends you one message when each watched task is Done; with notify last, it sends no such message that starts a turn (the main agent gets each in its digest, any other agent none). Without notify, a call that names more than 3 tasks watches them with last, else with each. Either way a last message comes when every watched task is Done, and the watch then ends. A task that is Done already is reported at once. A second call adds its tasks to your watch; each task keeps the notify of the last call that named it. Refused with task_not_found for an unknown task, with task_closed for an archived task that is not Done, and with invalid_request for more than 100 watched tasks. A watched task that is archived or deleted later leaves the watch without a message, and a watch whose last tasks leave that way ends without a last message. The watch lives in the daemon's memory: a restart of the daemon ends it, so call watch_tasks again after one.",
             schema_for_type::<WatchTasksInput>(),
         ),
         Tool::new(
@@ -608,8 +724,12 @@ async fn run(
         GET_TASK_GRAPH => get_task_graph(server, arguments).await?,
         GET_READY_TASKS => get_ready_tasks(server, arguments).await?,
         GET_TASK => get_task(server, arguments).await?,
+        LIST_DECISIONS => list_decisions(server, arguments).await?,
         CREATE_TASK => create_task(server, actor, arguments).await?,
         CREATE_TASK_PLAN => create_task_plan(server, actor, arguments).await?,
+        PUBLISH_TASK_PLAN => publish_task_plan(server, actor, arguments).await?,
+        GET_TASK_PLAN => get_task_plan(server, actor, arguments).await?,
+        DISCARD_TASK_PLAN => discard_task_plan(server, actor, arguments).await?,
         UPDATE_TASK => update_task(server, actor, arguments).await?,
         DELETE_TASK => delete_task(server, actor, arguments).await?,
         ARCHIVE_TASK => archive_task(server, actor, arguments).await?,
@@ -626,6 +746,8 @@ async fn run(
         REPORT_TASK => report_task(server, actor, arguments).await?,
         COMPLETE_TASK => complete_task(server, actor, arguments).await?,
         SEND_BACK_TASK => send_back_task(server, actor, arguments).await?,
+        BACK_TO_TODO => back_to_todo(server, actor, arguments).await?,
+        REOPEN_TASK => reopen_task(server, actor, arguments).await?,
         SET_HOLD => set_hold(server, actor, arguments).await?,
         CLEAR_HOLD => clear_hold(server, actor, arguments).await?,
         WATCH_TASKS => watch_tasks(server, actor, arguments).await?,
@@ -690,6 +812,36 @@ async fn get_ready_tasks(server: &FoldServer, arguments: &JsonObject) -> Result<
     Ok(json!({"tasks": tasks}))
 }
 
+async fn list_decisions(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
+    let input: ListDecisionsInput = parse(arguments)?;
+    let filter = DecisionFilter {
+        query: input.query.unwrap_or_default(),
+        area: input.area.as_deref().map(AreaName::parse).transpose()?,
+        since: input.since,
+    };
+    let decisions = server.tasks.decisions(&filter).await.map_err(from_task)?;
+    let decisions: Vec<Value> = decisions
+        .iter()
+        .map(|decision| match &decision.line {
+            DecisionLine::Entry(entry) => {
+                let mut value = json!({
+                    "task": decision.task,
+                    "date": entry.date,
+                    "decision": entry.decision,
+                    "by": entry.by,
+                    "source": entry.source,
+                });
+                if let Some(replaces) = &entry.replaces {
+                    value["replaces"] = json!(replaces);
+                }
+                value
+            }
+            DecisionLine::Text(text) => json!({"task": decision.task, "text": text}),
+        })
+        .collect();
+    Ok(json!({"decisions": decisions}))
+}
+
 async fn get_task(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let tasks = &server.tasks;
     let input: GetTaskInput = parse(arguments)?;
@@ -706,6 +858,21 @@ async fn get_task(server: &FoldServer, arguments: &JsonObject) -> Result<Value, 
     };
     let detail = tasks.get_view(id(&input.id)?).await.map_err(from_task)?;
     let mut value = detail_json(&detail, all_history);
+    if let Some(reviews) = &server.reviews {
+        let waits_for = reviews
+            .waits_for(detail.task.id)
+            .await
+            .map_err(super::error::from_review)?;
+        value["waits_for"] = waits_for.map_or(Value::Null, |wait| {
+            json!({
+                "kind": wait.kind.as_str(),
+                "item": wait.item,
+                "since": wait.since,
+                "next": wait.next,
+                "position": wait.position,
+            })
+        });
+    }
     // Names only: a worker reads the files through the links in its workspace.
     let shared = server
         .workspaces
@@ -753,8 +920,35 @@ async fn create_task_plan(
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: CreateTaskPlanInput = parse(arguments)?;
-    let plan = input
+    let plan = planned_tasks(input.tasks)?;
+    if let Some(draft) = input.draft {
+        let part = server
+            .tasks
+            .add_to_draft(actor, &draft, &plan)
+            .await
+            .map_err(from_task)?;
+        let mut value = json!({"draft": draft, "added": part.added, "total": part.total});
+        if part.created {
+            value["created"] = json!(true);
+        }
+        return Ok(value);
+    }
+    let registry = server
+        .reviews
+        .as_ref()
+        .and_then(crate::services::reviews::ReviewService::registry);
+    let created = server
         .tasks
+        .create_task_plan(actor, plan, registry)
+        .await
+        .map_err(from_task)?;
+    Ok(
+        json!({"tasks": created.into_iter().map(|(key, task)| json!({"key": key, "id": task.id, "status": task.status.as_str()})).collect::<Vec<_>>()}),
+    )
+}
+
+fn planned_tasks(tasks: Vec<PlannedTaskInput>) -> Result<Vec<PlannedTask>, FoldError> {
+    tasks
         .into_iter()
         .map(|task| {
             Ok(PlannedTask {
@@ -799,19 +993,136 @@ async fn create_task_plan(
                 main_approves: task.main_approves,
             })
         })
-        .collect::<Result<Vec<_>, FoldError>>()?;
+        .collect()
+}
+
+async fn publish_task_plan(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: PublishTaskPlanInput = parse(arguments)?;
+    let mode = if input.dry_run {
+        PublishMode::DryRun
+    } else {
+        PublishMode::Publish {
+            summary: input.summary.as_deref().unwrap_or_default(),
+            approval: input.approval.as_deref().unwrap_or_default(),
+        }
+    };
     let registry = server
         .reviews
         .as_ref()
         .and_then(crate::services::reviews::ReviewService::registry);
-    let created = server
+    let published = server
         .tasks
-        .create_task_plan(actor, plan, registry)
+        .publish_task_plan(actor, &input.draft, mode, registry)
         .await
         .map_err(from_task)?;
-    Ok(
-        json!({"tasks": created.into_iter().map(|(key, task)| json!({"key": key, "id": task.id, "status": task.status.as_str()})).collect::<Vec<_>>()}),
-    )
+    Ok(match published {
+        Published::DryRun { tasks, problems } => json!({
+            "draft": input.draft,
+            "tasks": tasks,
+            "ready": problems.is_empty(),
+            "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
+        }),
+        Published::Created(created) => json!({
+            "plan": input.draft,
+            "tasks": created.into_iter().map(|(key, id, status)| json!({"key": key, "id": id, "status": status.as_str()})).collect::<Vec<_>>(),
+        }),
+    })
+}
+
+async fn get_task_plan(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: GetTaskPlanInput = parse(arguments)?;
+    let Some(name) = input.name else {
+        let plans = server.tasks.task_plans(actor).await.map_err(from_task)?;
+        return Ok(json!({"plans": plans.iter().map(|summary| json!({
+            "name": summary.plan.name,
+            "state": plan_state(summary.plan.state),
+            "author": plan_author(&summary.plan.author),
+            "tasks": summary.tasks,
+        })).collect::<Vec<_>>()}));
+    };
+    let detail = server
+        .tasks
+        .task_plan(actor, &name)
+        .await
+        .map_err(from_task)?;
+    let plan = &detail.plan;
+    let mut value = json!({
+        "name": plan.name,
+        "state": plan_state(plan.state),
+        "author": plan_author(&plan.author),
+    });
+    if let Some(summary) = &plan.summary {
+        value["summary"] = json!(summary);
+    }
+    if let Some((approval, _)) = &plan.approval {
+        value["approval"] = json!(approval);
+    }
+    value["tasks"] = match &detail.content {
+        PlanContent::Draft(tasks) => tasks.iter().map(draft_task_json).collect(),
+        PlanContent::Published(tasks) => tasks
+            .iter()
+            .map(|(key, id)| json!({"key": key, "id": id}))
+            .collect(),
+    };
+    Ok(value)
+}
+
+/// A planned task of a draft in short form: an empty list or a missing parent is left out.
+fn draft_task_json(task: &PlannedTask) -> Value {
+    let mut value = json!({"key": task.key, "title": task.title.as_str()});
+    let reference = |reference: &PlanRef| match reference {
+        PlanRef::Existing(id) => id.to_string(),
+        PlanRef::Key(key) => key.clone(),
+    };
+    if !task.needs.is_empty() {
+        value["needs"] = task.needs.iter().map(reference).collect();
+    }
+    if let Some(parent) = &task.parent {
+        value["parent"] = json!(reference(parent));
+    }
+    if !task.labels.is_empty() {
+        value["labels"] = task.labels.iter().map(LabelName::as_str).collect();
+    }
+    if task.kind != TaskKind::Proposal {
+        value["kind"] = json!(task.kind.as_str());
+    }
+    value
+}
+
+fn plan_state(state: PlanState) -> &'static str {
+    match state {
+        PlanState::Drafting => "drafting",
+        PlanState::Published => "published",
+    }
+}
+
+fn plan_author(author: &PlanAuthor) -> String {
+    match author {
+        PlanAuthor::Agent(name) => name.to_string(),
+        PlanAuthor::Human(name) => format!("human:{name}"),
+    }
+}
+
+async fn discard_task_plan(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: DiscardTaskPlanInput = parse(arguments)?;
+    let discarded = server
+        .tasks
+        .discard_draft(actor, &input.draft)
+        .await
+        .map_err(from_task)?;
+    Ok(json!({"draft": input.draft, "discarded": discarded}))
 }
 
 async fn update_task(
@@ -1095,6 +1406,54 @@ async fn complete_task(
     Ok(json!({"id": view.id, "status": view.status.as_str()}))
 }
 
+/// The user's words of a correction, parsed when given; the policy refuses the main agent without them.
+fn user_words(input: &UserCorrectionInput) -> Result<Option<UserWords>, FoldError> {
+    input
+        .user_words
+        .as_deref()
+        .map(UserWords::parse)
+        .transpose()
+}
+
+async fn back_to_todo(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: UserCorrectionInput = parse(arguments)?;
+    let task = id(&input.task)?;
+    let words = user_words(&input)?;
+    let sent = server
+        .agents
+        .back_to_todo(actor, task, words.as_ref())
+        .await
+        .map_err(from_agent)?;
+    Ok(json!({
+        "task": sent.task,
+        "status": sent.status.as_str(),
+        "released": sent.released.as_str(),
+        "stopped": sent.stopped,
+        "workspace": sent.workspace,
+        "proposal": sent.proposal,
+    }))
+}
+
+async fn reopen_task(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: UserCorrectionInput = parse(arguments)?;
+    let task = id(&input.task)?;
+    let words = user_words(&input)?;
+    let view = server
+        .tasks
+        .reopen_task(actor, task, words.as_ref())
+        .await
+        .map_err(from_task)?;
+    Ok(json!({"task": view.id, "status": view.status.as_str()}))
+}
+
 async fn set_hold(
     server: &FoldServer,
     actor: &Actor,
@@ -1143,7 +1502,14 @@ async fn watch_tasks(
     let input: WatchTasksInput = parse(arguments)?;
     let view = server
         .tasks
-        .watch_tasks(actor, &task_ids(&input.tasks)?)
+        .watch_tasks(
+            actor,
+            &task_ids(&input.tasks)?,
+            input.notify.map(|notify| match notify {
+                WatchNotifyInput::Each => WatchNotify::Each,
+                WatchNotifyInput::Last => WatchNotify::Last,
+            }),
+        )
         .await
         .map_err(from_task)?;
     Ok(watch_json(&view))

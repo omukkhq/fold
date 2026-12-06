@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -161,6 +161,8 @@ struct Inner {
     recorder: OnceLock<Recorder>,
     /// The notices that need no action and wait for each main agent's next post.
     digests: Mutex<HashMap<AgentName, Digest>>,
+    /// The agents whose worker process fold started beyond the worker limits only to answer a message: no notice of owed work reaches them, see [`PushTargets::hold_owed_work`].
+    answer_only: Mutex<HashSet<AgentName>>,
 }
 
 /// The notices one main agent gets later: with its next notice that needs action, or alone once the oldest waited [`DIGEST_WAIT_MS`].
@@ -202,7 +204,7 @@ struct Pending {
     at: Timestamp,
 }
 
-/// The daemon's own folder for one project's kept targets, outside every project folder, so no workspace, check or tree of the project reaches it by a relative path. One lock serialises every file operation in it, so a removal never takes a file that a newer session wrote in the meantime.
+/// The daemon's own folder for one project's kept targets and the other records the daemon keeps next to them, outside every project folder, so no workspace, check or tree of the project reaches it by a relative path. One lock serialises every file operation in it, so a removal never takes a file that a newer session wrote in the meantime.
 #[derive(Clone)]
 struct TargetFiles {
     dir: PathBuf,
@@ -259,6 +261,7 @@ impl PushTargets {
                 files: OnceLock::new(),
                 recorder: OnceLock::new(),
                 digests: Mutex::new(HashMap::new()),
+                answer_only: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -288,6 +291,15 @@ impl PushTargets {
         {
             pending.remove(&oldest);
         }
+    }
+
+    /// Runs `work` on the blocking pool in the project's folder of kept targets while it holds the folder's lock, so other records of the daemon can live next to the targets; `None` without a folder from [`PushTargets::keep_files_in`].
+    pub(crate) async fn in_kept_folder<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    ) -> Option<io::Result<T>> {
+        let files = self.inner.files.get()?;
+        Some(files.run(work).await)
     }
 
     /// Writes the agent's socket and token to its file, in place of an earlier session's. A failure is logged with the agent alone and leaves the earlier file.
@@ -444,6 +456,19 @@ impl PushTargets {
                 record(&targets, &agent, &notice, &prepared).await;
             }
         });
+    }
+
+    /// Holds the notices of owed work from `agent` while its worker process answers beyond the worker limits: requested changes, a send-back, and fold's own message of work its proposal owes, which no notice or push carries to it (see [`crate::services::messages::is_owed_work_note`]). The work stays recorded, and the resume that fold owes the worker after its stop tells it. The supervisor ends the hold when the process ends.
+    pub fn hold_owed_work(&self, agent: &AgentName) {
+        lock(&self.inner.answer_only).insert(agent.clone());
+    }
+
+    pub fn release_owed_work(&self, agent: &AgentName) {
+        lock(&self.inner.answer_only).remove(agent);
+    }
+
+    pub fn holds_owed_work(&self, agent: &AgentName) -> bool {
+        lock(&self.inner.answer_only).contains(agent)
     }
 
     /// Drops the agent's stdin target, when its worker process has ended.
@@ -756,7 +781,11 @@ async fn prepare_own(
         return plain();
     };
     let shown = notice.about.map(|about| about.message);
-    match crate::services::messages::carry_for_push(&recorder.store, agent, head, shown).await {
+    let hold = targets
+        .upgrade()
+        .is_some_and(|inner| lock(&inner.answer_only).contains(agent));
+    match crate::services::messages::carry_for_push(&recorder.store, agent, head, shown, hold).await
+    {
         Ok(None) => None,
         Ok(Some(carried)) if postable(&carried.text, MAX_CARRIED_LEN) => {
             let mut messages = carried.messages;
@@ -1364,7 +1393,7 @@ async fn deliver_events(
             }
         };
         let (event, ctx) = loaded;
-        let notices = notice_for(&event, &ctx);
+        let notices = without_owed_work(&store, &targets, &event, notice_for(&event, &ctx)).await;
         let (later, now): (Vec<Notice>, Vec<Notice>) = notices.into_iter().partition(|notice| {
             ctx.main_agents.contains(&notice.agent) && needs_no_action(&event, notice)
         });
@@ -1378,21 +1407,69 @@ async fn deliver_events(
     }
 }
 
+/// `notices` without those that tell an agent whose owed work [`PushTargets::hold_owed_work`] holds of that work: requested changes, a send-back, and fold's own message of work its proposal owes. A held agent still gets every other notice, such as one of a message from a person or an agent. A fold message that cannot be read is held too, because the held agent only answers; the other agents keep their notices.
+async fn without_owed_work(
+    store: &Store,
+    targets: &PushTargets,
+    event: &Event,
+    notices: Vec<Notice>,
+) -> Vec<Notice> {
+    let kind = event.event_type;
+    let fold_message =
+        kind == types::MESSAGE_SENT && event.actor.as_str() == fold_core::EventActor::FOLD;
+    let mut kept = Vec::with_capacity(notices.len());
+    for notice in notices {
+        if !targets.holds_owed_work(&notice.agent) {
+            kept.push(notice);
+            continue;
+        }
+        let held = kind == types::REVIEW_SUBMITTED
+            || kind == types::TASK_SENT_BACK
+            || (fold_message && owed_work_note(store, &notice.agent, event).await);
+        if !held {
+            kept.push(notice);
+        }
+    }
+    kept
+}
+
+/// Whether fold's message of `event` is a note of work that its proposal owes `agent`; a read that fails counts as one.
+async fn owed_work_note(store: &Store, agent: &AgentName, event: &Event) -> bool {
+    let read = async {
+        let mut conn = store.read().acquire().await.map_err(StoreError::from)?;
+        crate::services::messages::is_owed_work_note(
+            &mut conn,
+            agent,
+            &fold_core::Sender::Fold,
+            event.proposal,
+        )
+        .await
+    };
+    match read.await {
+        Ok(owed) => owed,
+        Err(error) => {
+            tracing::warn!(%agent, seq = event.seq, code = error.log_code(), "session push could not read whether fold's message tells owed work");
+            true
+        }
+    }
+}
+
 /// The agent of a worker row's `started_by`, an event actor such as `web-lead`; `None` for a human and for fold.
 pub(crate) fn starter_agent(started_by: &str) -> Option<AgentName> {
     let actor = fold_core::EventActor::parse(started_by).ok()?;
     AgentName::parse(actor.agent()?).ok()
 }
 
-/// The event as its notice reads it, with its context. A new or escalated request's notice repeats the start of the request's body, which the stored event leaves out so that events hold names and ids only; the copy here carries as `excerpt` enough of it for the notice to cut it to its length and show the cut.
+/// The event as its notice reads it, with its context. A new or escalated request's notice repeats the start of the request's body, and the digest item of a message marked `no_reply` the first line of the message's body, which the stored event leaves out so that events hold names and ids only; the copy here carries as `excerpt` enough of it for the notice to cut it to its length and show the cut.
 pub(crate) async fn push_input<'a>(
     store: &Store,
     event: &'a Event,
 ) -> Result<(Cow<'a, Event>, PushContext), StoreError> {
     let (mut ctx, body) = loaded(store, event).await?;
     human_act(store, event, &mut ctx).await?;
-    let announces =
-        event.event_type == types::REQUEST_CREATED || event.event_type == types::REQUEST_ESCALATED;
+    let announces = event.event_type == types::REQUEST_CREATED
+        || event.event_type == types::REQUEST_ESCALATED
+        || event.event_type == types::MESSAGE_SENT;
     let Some(body) = body.filter(|_| announces) else {
         return Ok((Cow::Borrowed(event), ctx));
     };
@@ -1487,7 +1564,23 @@ async fn loaded(store: &Store, event: &Event) -> Result<(PushContext, Option<Str
         {
             ctx.recipients.remove(&asker);
         }
-        return Ok((ctx, None));
+        let no_reply = event
+            .data
+            .get("no_reply")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let Some(message) = message.filter(|_| no_reply) else {
+            return Ok((ctx, None));
+        };
+        ctx.main_agents = main_agents(store).await?;
+        if ctx.recipients.is_disjoint(&ctx.main_agents) {
+            return Ok((ctx, None));
+        }
+        let mut conn = store.read().acquire().await?;
+        let body = fold_store::messages::get(&mut conn, message)
+            .await?
+            .map(|row| row.body);
+        return Ok((ctx, body));
     }
     if kind.as_str().starts_with("request.")
         && let Some(request) = request_of(event)
@@ -1584,6 +1677,12 @@ async fn loaded(store: &Store, event: &Event) -> Result<(PushContext, Option<Str
         }
         return Ok((ctx, None));
     }
+    // Only the release of a review claim can leave work to a review lead.
+    if kind == types::CLAIM_RELEASED
+        && event.data.get("kind").and_then(serde_json::Value::as_str) != Some("review")
+    {
+        return Ok((ctx, None));
+    }
     if kind == fold_core::events::types::TASK_REPORTED {
         if let Some(task) = event.task {
             route(store, task, None, &mut ctx).await?;
@@ -1660,12 +1759,21 @@ async fn loaded(store: &Store, event: &Event) -> Result<(PushContext, Option<Str
             fold_core::events::types::PROPOSAL_OPENED,
             fold_core::events::types::PROPOSAL_VERSION_ADDED,
             fold_core::events::types::PROPOSAL_REVIEW_AGAIN_REQUESTED,
+            fold_core::events::types::CLAIM_RELEASED,
         ]
         .contains(&kind)
         {
             ctx.planned = reviews::plans::live_plan_of_proposal(store.read(), proposal)
                 .await?
                 .is_some();
+        }
+        // A released review claim leaves the proposal to the review lead only while its newest version has no verdict. The rule reads the main agents because a release by the main agent leaves nothing to a lead: it acts itself.
+        if kind == fold_core::events::types::CLAIM_RELEASED
+            && !ctx.retired
+            && row.latest_verdict.is_none()
+        {
+            ctx.unreviewed = vec![proposal];
+            ctx.main_agents = main_agents(store).await?;
         }
         let unclaimed_version =
             kind == fold_core::events::types::PROPOSAL_VERSION_ADDED && ctx.review_claim.is_none();
@@ -1765,12 +1873,19 @@ async fn unreviewed_of(
         return Ok(held);
     }
     let owed: std::collections::BTreeSet<fold_core::ProposalId> =
-        agents::reviews_owed_to_ended_reviewers(store.read(), None)
-            .await?
-            .into_iter()
-            .filter(|review| review.agent == *agent)
-            .map(|review| review.proposal)
-            .collect();
+        agents::reviews_owed_to_reviewers(
+            store.read(),
+            &[
+                fold_core::WorkerState::Stopped,
+                fold_core::WorkerState::Failed,
+            ],
+            None,
+        )
+        .await?
+        .into_iter()
+        .filter(|review| review.agent == *agent)
+        .map(|review| review.proposal)
+        .collect();
     // A reviewer that asked the humans about a proposal waits for their answer, which resumes it.
     let asked = crate::services::messages::asked_proposals(store, agent).await?;
     Ok(held

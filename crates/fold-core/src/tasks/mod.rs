@@ -12,15 +12,20 @@ pub mod areas;
 pub mod claims;
 pub mod container;
 pub mod dag;
+pub mod decisions;
 pub mod holds;
 mod plan;
+mod plan_keys;
 pub mod readiness;
 pub mod requests;
+pub mod similar;
 pub mod status;
 
 pub use plan::{
-    MAX_PLAN_TASKS, PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask, check_task_plan,
+    DraftFacts, MAX_DRAFT_TASKS, MAX_PLAN_TASKS, PlanRef, PlannedChecklistItem, PlannedReview,
+    PlannedTask, check_draft_plan, check_task_plan,
 };
+pub use plan_keys::replace_plan_keys;
 
 /// The messages never repeat the rejected text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

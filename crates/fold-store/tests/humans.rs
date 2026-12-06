@@ -81,7 +81,95 @@ async fn a_duplicate_name_is_refused_by_the_unique_index() {
             id,
             name: name("tanim"),
             created_at: at(10),
+            uid: None,
         })
+    );
+}
+
+#[tokio::test]
+async fn a_human_made_on_a_shared_socket_keeps_its_uid_and_another_has_none() {
+    let (_dir, store) = registry_store().await;
+    let shared = store
+        .write(async |tx| projects::insert_shared_human(tx, &name("ana"), 1001, at(10)).await)
+        .await
+        .unwrap();
+    assert_eq!(shared.uid, Some(1001));
+    store
+        .write(async |tx| projects::insert_human(tx, &name("bo"), at(20)).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        projects::find_human(store.read(), &name("ana"))
+            .await
+            .unwrap(),
+        Some(shared)
+    );
+    let other = projects::find_human(store.read(), &name("bo"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(other.uid, None);
+    let error = store
+        .write(async |tx| projects::insert_shared_human(tx, &name("bo"), 1002, at(30)).await)
+        .await
+        .unwrap_err();
+    assert!(error.unique_violation(), "{error}");
+    assert_eq!(
+        projects::find_human(store.read(), &name("bo"))
+            .await
+            .unwrap(),
+        Some(other),
+        "a refused insert leaves the stored human as it was"
+    );
+}
+
+#[tokio::test]
+async fn a_link_sets_the_uid_of_a_human_without_one_and_changes_no_human_that_has_one() {
+    let (_dir, store) = registry_store().await;
+    store
+        .write(async |tx| projects::insert_human(tx, &name("bo"), at(10)).await)
+        .await
+        .unwrap();
+    let shared = store
+        .write(async |tx| projects::insert_shared_human(tx, &name("ana"), 1001, at(20)).await)
+        .await
+        .unwrap();
+    let linked = store
+        .write(async |tx| projects::link_human_uid(tx, &name("bo"), 1002).await)
+        .await
+        .unwrap();
+    assert!(linked);
+    let bo = projects::find_human(store.read(), &name("bo"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((bo.uid, bo.created_at), (Some(1002), at(10)));
+    for (text, uid) in [("bo", 1003), ("bo", 1002), ("ana", 1004), ("cy", 1005)] {
+        let linked = store
+            .write(async |tx| projects::link_human_uid(tx, &name(text), uid).await)
+            .await
+            .unwrap();
+        assert!(!linked, "{text} {uid}");
+    }
+    assert_eq!(
+        projects::find_human(store.read(), &name("bo"))
+            .await
+            .unwrap(),
+        Some(bo),
+        "a second link leaves the first uid"
+    );
+    assert_eq!(
+        projects::find_human(store.read(), &name("ana"))
+            .await
+            .unwrap(),
+        Some(shared)
+    );
+    assert_eq!(
+        projects::find_human(store.read(), &name("cy"))
+            .await
+            .unwrap(),
+        None,
+        "a link makes no human"
     );
 }
 

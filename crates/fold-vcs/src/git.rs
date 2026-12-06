@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 use std::fmt;
+use std::fs::File;
 use std::io::{self, Read};
+use std::os::unix::fs::FileExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -8,6 +10,7 @@ use std::str::FromStr;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use fold_core::git_failure;
 use fold_core::{FoldError, codes};
 use serde_json::json;
 
@@ -68,9 +71,9 @@ impl Git {
         &self,
         mut command: Command,
         what: &'static str,
-    ) -> Result<(ExitStatus, Vec<u8>), FoldError> {
+    ) -> Result<(ExitStatus, Vec<u8>, Stderr), FoldError> {
         command.process_group(0);
-        let mut child = Self::spawn(&mut command, what)?;
+        let (mut child, stderr) = Self::spawn(&mut command, what)?;
         let deadline = Instant::now() + self.network_timeout;
         let stdout = match child.stdout.take() {
             None => Vec::new(),
@@ -90,7 +93,7 @@ impl Git {
                     }
                     Err(_) => {
                         kill_group(&mut child);
-                        return Err(timed_out(what, self.network_timeout));
+                        return Err(timed_out(what, self.network_timeout, &stderr));
                     }
                 }
             }
@@ -100,7 +103,7 @@ impl Git {
                 Ok(Some(status)) => break status,
                 Ok(None) if Instant::now() >= deadline => {
                     kill_group(&mut child);
-                    return Err(timed_out(what, self.network_timeout));
+                    return Err(timed_out(what, self.network_timeout, &stderr));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(10)),
                 Err(error) => {
@@ -109,7 +112,7 @@ impl Git {
                 }
             }
         };
-        Ok((status, stdout))
+        Ok((status, stdout, stderr))
     }
 
     /// The standard output of a network command that must succeed.
@@ -121,11 +124,11 @@ impl Git {
     ) -> Result<Vec<u8>, FoldError> {
         let mut command = self.command(repo);
         command.args(args).stdout(Stdio::piped());
-        let (status, stdout) = self.network_run(command, what)?;
+        let (status, stdout, stderr) = self.network_run(command, what)?;
         if status.success() {
             Ok(stdout)
         } else {
-            Err(failed(what, status))
+            Err(failed(what, status, &stderr))
         }
     }
 
@@ -135,13 +138,14 @@ impl Git {
         repo: &Path,
         args: &[S],
         what: &'static str,
-    ) -> Result<ExitStatus, FoldError> {
+    ) -> Result<(ExitStatus, Stderr), FoldError> {
         let mut command = self.command(repo);
         command.args(args);
-        Ok(self.network_run(command, what)?.0)
+        let (status, _, stderr) = self.network_run(command, what)?;
+        Ok((status, stderr))
     }
 
-    /// A command that runs in `repo` with no input and its output discarded; a caller that reads the output pipes it.
+    /// A command that runs in `repo` with no input and its output discarded; a caller that reads the output pipes it. [`Git::spawn`] keeps the standard error.
     pub(crate) fn command(&self, repo: &Path) -> Command {
         let mut command = Command::new(&self.program);
         // `ext::` runs any command it names and `fd::` talks over inherited descriptors. Command-line config outranks every config file and an `insteadOf` rewrite, and `GIT_ALLOW_PROTOCOL` would outrank it, so the variable goes.
@@ -167,8 +171,14 @@ impl Git {
         command
     }
 
-    pub(crate) fn spawn(command: &mut Command, what: &'static str) -> Result<Child, FoldError> {
-        command.spawn().map_err(|error| spawn_error(&error, what))
+    /// Starts `command` with its standard error going to an unnamed file, so Git never blocks on a full pipe and a failure can show the end of what Git said.
+    pub(crate) fn spawn(
+        command: &mut Command,
+        what: &'static str,
+    ) -> Result<(Child, Stderr), FoldError> {
+        let stderr = Stderr::attach(command);
+        let child = command.spawn().map_err(|error| spawn_error(&error, what))?;
+        Ok((child, stderr))
     }
 
     /// The standard output of a command that must succeed.
@@ -180,13 +190,14 @@ impl Git {
     ) -> Result<Vec<u8>, FoldError> {
         let mut command = self.command(repo);
         command.args(args).stdout(Stdio::piped());
-        let output = Self::spawn(&mut command, what)?
+        let (child, stderr) = Self::spawn(&mut command, what)?;
+        let output = child
             .wait_with_output()
             .map_err(|error| wait_error(&error, what))?;
         if output.status.success() {
             Ok(output.stdout)
         } else {
-            Err(failed(what, output.status))
+            Err(failed(what, output.status, &stderr))
         }
     }
 
@@ -196,12 +207,12 @@ impl Git {
         repo: &Path,
         args: &[S],
         what: &'static str,
-    ) -> Result<ExitStatus, FoldError> {
+    ) -> Result<(ExitStatus, Stderr), FoldError> {
         let mut command = self.command(repo);
         command.args(args);
-        Self::spawn(&mut command, what)?
-            .wait()
-            .map_err(|error| wait_error(&error, what))
+        let (mut child, stderr) = Self::spawn(&mut command, what)?;
+        let status = child.wait().map_err(|error| wait_error(&error, what))?;
+        Ok((status, stderr))
     }
 
     /// The standard output of a command that exits 0, or `None` when it exits 1, which the queries that use it give for an answer of "none"; any other exit is a failure.
@@ -213,13 +224,14 @@ impl Git {
     ) -> Result<Option<Vec<u8>>, FoldError> {
         let mut command = self.command(repo);
         command.args(args).stdout(Stdio::piped());
-        let output = Self::spawn(&mut command, what)?
+        let (child, stderr) = Self::spawn(&mut command, what)?;
+        let output = child
             .wait_with_output()
             .map_err(|error| wait_error(&error, what))?;
         match output.status.code() {
             Some(0) => Ok(Some(output.stdout)),
             Some(1) => Ok(None),
-            _ => Err(failed(what, output.status)),
+            _ => Err(failed(what, output.status, &stderr)),
         }
     }
 
@@ -230,11 +242,11 @@ impl Git {
         args: &[S],
         what: &'static str,
     ) -> Result<bool, FoldError> {
-        let status = self.status(repo, args, what)?;
+        let (status, stderr) = self.status(repo, args, what)?;
         match status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
-            _ => Err(failed(what, status)),
+            _ => Err(failed(what, status, &stderr)),
         }
     }
 
@@ -245,7 +257,7 @@ impl Git {
         args: &[S],
         what: &'static str,
     ) -> Result<bool, FoldError> {
-        Ok(self.status(repo, args, what)?.success())
+        Ok(self.status(repo, args, what)?.0.success())
     }
 
     /// The commit `rev` names in `repo`.
@@ -464,9 +476,11 @@ impl Git {
 
     fn run_query(mut command: Command, args: &[&str]) -> Result<Option<String>, FoldError> {
         command.args(args).stdout(Stdio::piped());
-        let output = Self::spawn(&mut command, "rev-parse")?
+        let (child, _) = Self::spawn(&mut command, "rev-parse")?;
+        let output = child
             .wait_with_output()
             .map_err(|error| wait_error(&error, "rev-parse"))?;
+        // A non-zero exit is the answer "no repository" here, so its message is not kept.
         if !output.status.success() {
             return Ok(None);
         }
@@ -558,23 +572,100 @@ fn kill_group(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn timed_out(what: &'static str, limit: Duration) -> FoldError {
-    FoldError::new(
-        codes::GIT_FAILED,
-        format!(
-            "git {what} did not finish within {} seconds",
-            limit.as_secs()
-        ),
-    )
-    .with_hint("check that the remote is reachable, then try again")
-    .with_details([("command", json!(what)), ("timed_out", json!(true))])
+fn timed_out(what: &'static str, limit: Duration, stderr: &Stderr) -> FoldError {
+    let kept = git_failure::tail(&stderr.read());
+    let mut message = format!(
+        "git {what} did not finish within {} seconds",
+        limit.as_secs()
+    );
+    if !kept.is_empty() {
+        message.push_str(":\n");
+        message.push_str(&kept);
+    }
+    FoldError::new(codes::GIT_FAILED, message)
+        .with_hint("check that the remote is reachable, then try again")
+        .with_details([("command", json!(what)), ("timed_out", json!(true))])
 }
 
-/// The exit status only: Git's own message can quote file content, so it is never kept.
-pub(crate) fn failed(what: &'static str, status: ExitStatus) -> FoldError {
-    FoldError::new(codes::GIT_FAILED, format!("git {what} failed ({status})"))
-        .with_hint("run the same git command in the repository to see why")
-        .with_details([("command", json!(what)), ("status", json!(status.code()))])
+/// The error of a Git command that exited with `status`. The end of Git's standard error, with credentials removed, goes into the message; a cause that fold names gets its own code and hint, any other failure keeps `git_failed`.
+pub(crate) fn failed(what: &'static str, status: ExitStatus, stderr: &Stderr) -> FoldError {
+    failure(what, status, &stderr.read(), daemon_user().as_deref())
+}
+
+fn failure(what: &'static str, status: ExitStatus, raw: &str, user: Option<&str>) -> FoldError {
+    let kept = git_failure::tail(raw);
+    let details = [("command", json!(what)), ("status", json!(status.code()))];
+    let error = match git_failure::classify(raw) {
+        Some(cause) => FoldError::new(
+            cause.code(),
+            with_tail(format!("git {what} failed: {}", cause.summary()), &kept),
+        )
+        .with_hint(cause.hint(user)),
+        None => FoldError::new(
+            codes::GIT_FAILED,
+            with_tail(format!("git {what} failed ({status})"), &kept),
+        )
+        .with_hint("run the same git command in the repository to see why"),
+    };
+    error.with_details(details)
+}
+
+fn with_tail(mut message: String, kept: &str) -> String {
+    if !kept.is_empty() {
+        message.push_str(":\n");
+        message.push_str(kept);
+    }
+    message
+}
+
+/// The user the daemon runs as, whose SSH key and `known_hosts` file Git uses: `USER`, else `LOGNAME`, of the daemon process, or `None` when both are absent or empty.
+pub fn daemon_user() -> Option<String> {
+    ["USER", "LOGNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+}
+
+/// How much of the end of Git's standard error is read back from the file.
+const STDERR_READ_BYTES: u64 = 64 * 1024;
+
+/// The standard error of one Git command, in an unnamed file that the command writes to. When no file can be made, Git's message is lost and a failure shows its status only.
+pub(crate) struct Stderr(Option<File>);
+
+impl Stderr {
+    fn attach(command: &mut Command) -> Self {
+        let made = tempfile::tempfile().and_then(|file| Ok((file.try_clone()?, file)));
+        match made {
+            Ok((kept, given)) => {
+                command.stderr(Stdio::from(given));
+                Self(Some(kept))
+            }
+            Err(_) => Self(None),
+        }
+    }
+
+    /// The whole lines in the last [`STDERR_READ_BYTES`] bytes as text. A line the read starts inside is left out, because redaction cannot recognise a credential whose start is cut off. The command and the reader share one offset, so the read is positional.
+    fn read(&self) -> String {
+        let Some(file) = &self.0 else {
+            return String::new();
+        };
+        let Ok(length) = file.metadata().map(|meta| meta.len()) else {
+            return String::new();
+        };
+        let start = length.saturating_sub(STDERR_READ_BYTES);
+        let mut bytes = vec![0; usize::try_from(length - start).unwrap_or(0)];
+        if file.read_exact_at(&mut bytes, start).is_err() {
+            return String::new();
+        }
+        let whole = if start == 0 {
+            &bytes[..]
+        } else {
+            match bytes.iter().position(|&byte| byte == b'\n') {
+                Some(end) => &bytes[end + 1..],
+                None => &[],
+            }
+        };
+        String::from_utf8_lossy(whole).into_owned()
+    }
 }
 
 fn spawn_error(error: &io::Error, what: &'static str) -> FoldError {
@@ -657,6 +748,104 @@ mod tests {
         assert_eq!(error.code(), codes::GIT_FAILED);
         let lost = wait_error(&io::Error::other("x"), "archive");
         assert_eq!(lost.code(), codes::GIT_FAILED);
+    }
+
+    fn exit(code: i32) -> ExitStatus {
+        std::os::unix::process::ExitStatusExt::from_raw(code << 8)
+    }
+
+    #[test]
+    fn a_named_cause_gets_its_code_hint_and_the_end_of_stderr() {
+        let stderr = "git@host.example: Permission denied (publickey).\nfatal: Could not read from remote repository.\n";
+        let error = failure("push", exit(128), stderr, Some("fold-daemon"));
+        assert_eq!(error.code(), codes::GIT_KEY_REFUSED);
+        assert!(error.message().contains("the remote refused the SSH key"));
+        assert!(error.message().contains("Permission denied (publickey)"));
+        assert!(error.hint().unwrap().contains("fold-daemon"));
+        assert_eq!(error.details().unwrap()["command"], "push");
+        assert_eq!(error.details().unwrap()["status"], 128);
+        let error = failure(
+            "ls-remote",
+            exit(128),
+            "Host key verification failed.\n",
+            None,
+        );
+        assert_eq!(error.code(), codes::GIT_HOST_KEY_UNKNOWN);
+        let error = failure("fetch", exit(128), "remote: Repository not found.\n", None);
+        assert_eq!(error.code(), codes::GIT_REPOSITORY_NOT_FOUND);
+        let error = failure(
+            "fetch",
+            exit(128),
+            "ssh: Could not resolve hostname x: Name or service not known\n",
+            None,
+        );
+        assert_eq!(error.code(), codes::GIT_NETWORK_UNREACHABLE);
+    }
+
+    #[test]
+    fn an_unknown_stderr_keeps_git_failed_and_the_end_of_stderr() {
+        let stderr: String = (1..=15).map(|n| format!("note {n}\n")).collect();
+        let error = failure("push", exit(1), &stderr, None);
+        assert_eq!(error.code(), codes::GIT_FAILED);
+        assert!(
+            error
+                .message()
+                .starts_with("git push failed (exit status: 1):\n")
+        );
+        assert!(error.message().ends_with("note 15"));
+        assert!(!error.message().contains("note 5\n"));
+        assert_eq!(
+            error.hint(),
+            Some("run the same git command in the repository to see why")
+        );
+        let quiet = failure("push", exit(1), "", None);
+        assert_eq!(quiet.message(), "git push failed (exit status: 1)");
+    }
+
+    #[test]
+    fn a_failure_never_shows_credentials() {
+        let stderr = "fatal: unable to access 'https://alice:ghp_SECRET9@host.example/a.git/': The requested URL returned error: 403\nAuthorization: Bearer SECRET9\n";
+        for status in [exit(128), exit(1)] {
+            let error = failure("fetch", status, stderr, None);
+            let all = format!("{error} {:?} {:?}", error.hint(), error.details());
+            assert!(!all.contains("SECRET9") && !all.contains("alice"), "{all}");
+        }
+    }
+
+    #[test]
+    fn standard_error_is_read_from_the_end_of_the_file() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "i=0; while [ $i -lt 20000 ]; do echo \"filler line $i\" >&2; i=$((i+1)); done; echo last words >&2; exit 3"]);
+        let (mut child, stderr) = Git::spawn(&mut command, "sh").unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+        let text = stderr.read();
+        assert!(text.len() <= 64 * 1024);
+        assert!(text.ends_with("last words\n"));
+        assert!(Stderr(None).read().is_empty());
+    }
+
+    #[test]
+    fn a_line_the_read_starts_inside_is_left_out() {
+        use std::io::Write as _;
+        let secret_line = "fatal: https://alice:SECRET9@host.example/x and Bearer SECRET9\n";
+        // The read starts in the middle of `secret_line`, after its scheme and its `Bearer`.
+        let cut = secret_line.len() - 10;
+        let padding = usize::try_from(STDERR_READ_BYTES).unwrap() - (secret_line.len() - cut);
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(secret_line.as_bytes()).unwrap();
+        file.write_all(&b"\n".repeat(padding - 11)).unwrap();
+        file.write_all(b"last words\n").unwrap();
+        let text = Stderr(Some(file)).read();
+        assert!(!text.contains("SECRET9"), "{text:?}");
+        assert!(text.ends_with("last words\n"));
+        assert!(!git_failure::tail(&text).contains("SECRET9"));
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"Bearer SECRET9").unwrap();
+        // The read starts inside `SECRET9`, and no line ends after it.
+        file.write_all(&b" ".repeat(usize::try_from(STDERR_READ_BYTES).unwrap() - 5))
+            .unwrap();
+        assert!(Stderr(Some(file)).read().is_empty());
     }
 
     #[test]

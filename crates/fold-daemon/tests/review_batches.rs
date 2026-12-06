@@ -756,6 +756,7 @@ async fn batch_commands_refuse_what_the_rules_forbid() {
 
     let one = refusal(reviews.create_review_batch(&scene.review, vec![p(1)]).await);
     assert_eq!(one.code(), codes::INVALID_REQUEST);
+    assert!(one.hint().unwrap_or_default().contains("claim_review"));
     let repeated = refusal(
         reviews
             .create_review_batch(&scene.review, vec![p(1), p(1)])
@@ -791,6 +792,25 @@ async fn batch_commands_refuse_what_the_rules_forbid() {
             .await,
     );
     assert_eq!(worker.code(), codes::WORKER_CLAIM_DENIED);
+    // The policy check of each member comes before the count, so an agent that may not make a batch reads its own refusal, never the main agent's steps for a group of the wrong size.
+    let short = refusal(reviews.create_review_batch(&checker, vec![p(1)]).await);
+    assert_eq!(short.code(), codes::WORKER_CLAIM_DENIED);
+    let alone = refusal(
+        reviews
+            .create_review_batch(&scene.authors[3], vec![p(2)])
+            .await,
+    );
+    assert_eq!(alone.code(), codes::INTEGRATOR_REQUIRED);
+    assert!(!alone.hint().unwrap_or_default().contains("claim_review"));
+    let empty = refusal(reviews.create_review_batch(&checker, Vec::new()).await);
+    assert_eq!(empty.code(), codes::INVALID_REQUEST);
+    assert!(
+        empty
+            .hint()
+            .unwrap_or_default()
+            .contains("tell the review lead"),
+        "{empty:?}"
+    );
     give_review_claim(
         &scene.fx.handle.store,
         "checker",

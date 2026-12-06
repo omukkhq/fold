@@ -144,6 +144,7 @@
   --width-skeleton-l: var(--width-skeleton-l);
   --width-diff-number: var(--width-diff-number);
   --width-search: var(--width-search);
+  --width-search-min: var(--width-search-min);
   --width-file-list: var(--width-file-list);
   --width-side-panel: var(--width-side-panel);
   --width-history: var(--width-history);

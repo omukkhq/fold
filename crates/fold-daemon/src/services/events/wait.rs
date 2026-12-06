@@ -107,16 +107,14 @@ impl EventService {
         started: Timestamp,
     ) -> Result<Waiter, EventsError> {
         let agent = worker.name.agent();
-        let claimant = agents::standing(self.store().read(), &agent)
-            .await?
-            .claims_requests()
-            .then(|| agent.clone());
+        let standing = agents::standing(self.store().read(), &agent).await?;
+        let claimant = standing.claims_requests().then(|| agent.clone());
         let wakes = Wakes {
             claimant,
             told: Some(agent),
         };
-        self.start_wait(worker, Some(wake_of(worker, started)), wakes, query)
-            .await
+        let wake = wake_of(worker, started, standing.holds_main);
+        self.start_wait(worker, Some(wake), wakes, query).await
     }
 
     /// The messages of `page` that wait for the wait of `worker` that started at `started`, by the rule that wakes it, so a page that the filter matched names no message the worker has read, acknowledged or sent.
@@ -135,7 +133,11 @@ impl EventService {
         if seqs.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(events::waiting_messages(self.store().read(), &seqs, wake_of(worker, started)).await?)
+        let main = agents::standing(self.store().read(), &worker.name.agent())
+            .await?
+            .holds_main;
+        let wake = wake_of(worker, started, main);
+        Ok(events::waiting_messages(self.store().read(), &seqs, wake).await?)
     }
 
     async fn start_wait(
@@ -423,11 +425,13 @@ impl WaitPage {
     }
 }
 
-fn wake_of(worker: &WorkerRow, since: Timestamp) -> MessageWake {
+/// The wake of a wait of `worker` that started at `since`. The main agent gets a message marked `no_reply` in its digest of notices that need no action, so such a message does not end its wait.
+fn wake_of(worker: &WorkerRow, since: Timestamp, main: bool) -> MessageWake {
     MessageWake {
         event_type: types::MESSAGE_SENT,
         worker_id: worker.id,
         since,
+        skip_no_reply: main,
     }
 }
 

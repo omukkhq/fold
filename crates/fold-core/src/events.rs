@@ -186,6 +186,16 @@ define_event_types! {
     WORKER_START_QUEUED = "worker.start_queued",
     WORKER_QUEUED_START_DROPPED = "worker.queued_start_dropped",
     CHECKS_FLAKY = "checks.flaky",
+    SETUP_PREFLIGHT_FINISHED = "setup.preflight_finished",
+    SETUP_PREFLIGHT_OVERRIDDEN = "setup.preflight_overridden",
+    CHECKS_OUTPUT = "checks.output",
+    DIRECT_CHANGE_QUEUE_CHANGED = "direct_change.queue_changed",
+    NEEDS_YOU_CHANGED = "needs_you.changed",
+    CHECKS_DIR_CLEANED = "checks.dir_cleaned",
+    TASK_REOPENED = "task.reopened",
+    PROPOSAL_REVIEW_FIX_PENDING = "proposal.review_fix_pending",
+    PROPOSAL_REVIEW_FIX_DROPPED = "proposal.review_fix_dropped",
+    MESSAGE_ASK_REOPENED = "message.ask_reopened",
 }
 
 /// Types that record what the machinery does, not what the work needs: sessions, workers, claims, checkpoints, workspace upkeep and acknowledgements. They never concern an agent, even on one of its tasks.
@@ -236,12 +246,15 @@ impl EventType {
         LIFECYCLE.contains(&self.0)
     }
 
-    /// `workspace.changed`, `agent.presence_changed`, `worker.output` and `message.pushed` are the live types: they are sent on the bus and never stored.
+    /// `workspace.changed`, `agent.presence_changed`, `worker.output`, `message.pushed`, `checks.output`, `direct_change.queue_changed` and `needs_you.changed` are the live types: they are sent on the bus and never stored.
     pub fn is_live(self) -> bool {
         self == types::WORKSPACE_CHANGED
             || self == types::AGENT_PRESENCE_CHANGED
             || self == types::WORKER_OUTPUT
             || self == types::MESSAGE_PUSHED
+            || self == types::CHECKS_OUTPUT
+            || self == types::DIRECT_CHANGE_QUEUE_CHANGED
+            || self == types::NEEDS_YOU_CHANGED
     }
 }
 
@@ -685,6 +698,14 @@ mod tests {
             assert!(EventType::parse(name).is_ok(), "{name} is not declared");
             assert!(seen.insert(*name), "{name} is listed twice");
         }
+    }
+
+    #[test]
+    fn a_clean_of_the_check_directory_is_a_stored_checks_event() {
+        let cleaned = EventType::parse("checks.dir_cleaned").unwrap();
+        assert_eq!(cleaned, types::CHECKS_DIR_CLEANED);
+        assert!(!cleaned.is_live());
+        assert!(NewEvent::new(cleaned, EventActor::fold()).is_ok());
     }
 
     #[test]

@@ -52,7 +52,10 @@ describe("commentNote", () => {
       ).toEqual({
         kind: "note",
         text: "This is v1. Comments go on the current version, v2.",
-        link: { label: "Open v2", search: { path: "a.toml" } },
+        link: {
+          label: "Open v2",
+          search: { tab: "changes", version: 2, path: "a.toml" },
+        },
       });
     }
   });

@@ -14,6 +14,7 @@ import {
   removeEdge,
   updateCard,
   type DraftForm,
+  validKey,
 } from "./draft";
 
 const form = (
@@ -94,6 +95,37 @@ describe("checkDraft", () => {
     expect(
       checkDraft(form(undefined, [{ dependent: "c2", prerequisite: "c1" }])),
     ).toBeNull();
+  });
+
+  it("refuses a card key in the form of a task id and says why", () => {
+    const f = form([card("c1"), card("T-5")]);
+    expect(refusal(f)).toEqual(["invalid_key", { position: 2 }]);
+    const found = checkDraft(f);
+    expect(found && refusalText(found)).toBe(
+      "Card 2 has a key fold does not accept. Use 1 to 32 letters, digits, - or _, and not the form of a task id such as T-5.",
+    );
+  });
+
+  it.each(["T-5", "T-4294967295", "", "c 1", "é", "a".repeat(33)])(
+    "does not take %j as a card key",
+    (key) => {
+      expect(validKey(key)).toBe(false);
+    },
+  );
+
+  it.each([
+    "t5",
+    "d1",
+    "c-1",
+    "t-5",
+    "T-0",
+    "T-05",
+    "T-4294967296",
+    "T-5-",
+    "P-3",
+    "a".repeat(32),
+  ])("takes %j as a card key", (key) => {
+    expect(validKey(key)).toBe(true);
   });
 
   it("refuses in the daemon's order with its reasons", () => {

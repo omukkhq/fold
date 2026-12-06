@@ -53,6 +53,12 @@ pub enum ClientError {
     Http(#[from] hyper::Error),
     #[error("the daemon answered with a body that is not JSON")]
     Body,
+    #[error("the process that listens on {} runs as uid {uid}, not as uid {expected}, so fold sent it nothing", path.display())]
+    ForeignPeer {
+        path: PathBuf,
+        uid: u32,
+        expected: u32,
+    },
 }
 
 impl ClientError {
@@ -360,13 +366,33 @@ impl Response {
 #[derive(Debug, Clone)]
 pub struct DaemonClient {
     config: ClientConfig,
-    human: Option<String>,
+    caller: Caller,
+}
+
+/// How the daemon learns the human behind a request.
+#[derive(Debug, Clone)]
+enum Caller {
+    /// The human header names the human, on the daemon owner's own socket.
+    Named(Option<String>),
+    /// A shared project's socket takes the human from the kernel's peer uid, so the client names none. The client talks only to a listener of `server_uid`, the owner of the project, which the kernel names for the connected socket: a check of the socket file before the connect cannot rule out a file that another member of the group put there in between.
+    Peer { server_uid: u32 },
 }
 
 impl DaemonClient {
     /// The human is checked only once a daemon answers the connection, so a command that finds no daemon never needs one.
     pub fn new(config: ClientConfig, human: Option<String>) -> Self {
-        Self { config, human }
+        Self {
+            config,
+            caller: Caller::Named(human),
+        }
+    }
+
+    /// A client of a shared project's socket: it sends no human header and so never claims a name, and it sends nothing to a listener that does not run as `server_uid`.
+    pub fn peer(config: ClientConfig, server_uid: u32) -> Self {
+        Self {
+            config,
+            caller: Caller::Peer { server_uid },
+        }
     }
 
     pub async fn request(
@@ -376,10 +402,30 @@ impl DaemonClient {
         body: Option<&Value>,
     ) -> Result<Response, ClientError> {
         let stream = connect(&self.config).await?;
-        let human = self.human.as_deref().ok_or(ClientError::HumanUnknown)?;
-        let human =
-            HeaderValue::from_bytes(human.as_bytes()).map_err(|_| ClientError::HumanInvalid)?;
-        send(stream, method, path, Some(human), body).await
+        let human = match &self.caller {
+            Caller::Named(human) => {
+                let human = human.as_deref().ok_or(ClientError::HumanUnknown)?;
+                Some(
+                    HeaderValue::from_bytes(human.as_bytes())
+                        .map_err(|_| ClientError::HumanInvalid)?,
+                )
+            }
+            Caller::Peer { server_uid } => {
+                let uid = stream
+                    .peer_cred()
+                    .map_err(io_error("read the owner of the daemon socket"))?
+                    .uid();
+                if uid != *server_uid {
+                    return Err(ClientError::ForeignPeer {
+                        path: self.config.socket.clone(),
+                        uid,
+                        expected: *server_uid,
+                    });
+                }
+                None
+            }
+        };
+        send(stream, method, path, human, body).await
     }
 }
 

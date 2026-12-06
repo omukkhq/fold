@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use fold_core::Actor;
+use fold_core::{Actor, AgentActor, Tag, WorkerName};
 use fold_daemon::services::reviews::DirectChange;
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
@@ -27,20 +27,7 @@ async fn approved(h: &Harness, id: &str) {
 
 /// The main agent writes `files` in its main workspace, records them and submits the changeset; returns the result.
 async fn direct_change(h: &Harness, files: &[(&str, &str)], message: &str) -> Value {
-    let opened = h.call(MAIN, "open_main_workspace", json!({})).await;
-    let dir = Path::new(h.root()).join(opened["path"].as_str().unwrap());
-    for (path, text) in files {
-        let at = dir.join(path);
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::fs::write(at, text).unwrap();
-    }
-    let recorded = h
-        .call(
-            MAIN,
-            "record_changes",
-            json!({"ws": opened["workspace"], "message": message}),
-        )
-        .await;
+    let recorded = h.record_on_main(MAIN, files, message).await;
     h.call(
         MAIN,
         "submit_main_change",
@@ -180,12 +167,18 @@ async fn acceptance_75_a_cancelled_direct_change_does_not_block_the_queue() {
     h.connect_tagged(MAIN, &["main"]).await;
     let queue = queue(&h).await;
     let reviews = h.handle.reviews(&h.state.registry);
+    let worker = WorkerName::parse(MAIN).unwrap();
+    let main = Actor::Agent(AgentActor {
+        agent: worker.agent(),
+        worker,
+        tags: vec![Tag::parse("main").unwrap()],
+    });
     let change = DirectChange {
         changeset: "C-999".parse().unwrap(),
         message: "Never integrates".to_owned(),
     };
     tokio::select! {
-        ended = reviews.integrate_direct(&Actor::System, change) => {
+        ended = reviews.integrate_direct(&main, change) => {
             panic!("the direct change took a turn while A held the mutex: {ended:?}")
         }
         () = waiting_first(&h, 1) => {}

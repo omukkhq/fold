@@ -3,7 +3,7 @@ use fold_core::{HumanName, ProposalId, Timestamp};
 use crate::error::StoreError;
 use crate::store::WriteTx;
 
-/// Copies onto version `to` every agent approval that stands on version `from` of the proposal: an approval by a worker after the last `request_changes` of that version that still counts. Each copy names the approval it copies, has the same reviewer and an empty body, and is written at `now`, so a later `request_changes` on `to` withdraws it as it would any approval. A human approval is never kept, so a human approves the edited version again. A human edit keeps its source's approvals only this way; every other new version starts without approvals. Returns how many approvals were kept.
+/// Copies onto version `to` every agent approval that stands on version `from` of the proposal: an approval by a worker after the last `request_changes` of that version that still counts. Each copy names the approval it copies, has the same reviewer and an empty body, and is written at `now`, so a later `request_changes` on `to` withdraws it as it would any approval. A human approval is never kept, so a human approves the edited version again. A human edit keeps its source's approvals only this way; no other new version gets a copy of an approval. Returns how many approvals were kept.
 pub async fn keep_approvals(
     tx: &mut WriteTx,
     proposal: ProposalId,

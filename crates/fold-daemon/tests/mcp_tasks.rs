@@ -545,7 +545,7 @@ async fn bad_input_is_refused_with_a_code() {
 #[test]
 fn every_task_tool_input_field_has_a_description() {
     let tools = fold_daemon::mcp::tasks::tools();
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 31);
     for tool in &tools {
         assert!(tool.description.is_some(), "{}", tool.name);
         let properties = tool
@@ -562,6 +562,45 @@ fn every_task_tool_input_field_has_a_description() {
             assert!(described, "{}.{field} has no description", tool.name);
         }
     }
+}
+
+#[test]
+fn the_publish_tool_puts_the_dry_run_before_the_ok_and_the_publication_after_it() {
+    let tools = fold_daemon::mcp::tasks::tools();
+    let publish = tools
+        .iter()
+        .find(|tool| tool.name == "publish_task_plan")
+        .unwrap();
+    let in_order = |text: &str, steps: &[&str]| {
+        let places: Vec<usize> = steps
+            .iter()
+            .map(|step| {
+                text.find(step)
+                    .unwrap_or_else(|| panic!("no {step:?} in {text}"))
+            })
+            .collect();
+        assert!(places.is_sorted(), "{text}");
+    };
+    in_order(
+        publish.description.as_deref().unwrap(),
+        &[
+            "dry_run true before the user's OK",
+            "task count and the problems",
+            "show the user the plan summary",
+            "with summary and the user's words as approval, only after the user's OK",
+        ],
+    );
+    in_order(
+        publish.input_schema["properties"]["dry_run"]["description"]
+            .as_str()
+            .unwrap(),
+        &[
+            "true before the user's OK",
+            "task count and the problems",
+            "show the user the plan summary",
+            "to publish, which you do only after the user's OK",
+        ],
+    );
 }
 
 #[tokio::test]
@@ -1085,6 +1124,39 @@ async fn only_a_planner_publishes_a_plan_and_a_lead_only_for_its_own_area() {
         );
     }
     assert!(fx.tasks.graph(true).await.unwrap().tasks.is_empty());
+}
+
+#[tokio::test]
+async fn a_task_worker_that_releases_an_unclaimed_task_is_told_to_read_it() {
+    let fx = Fixture::new().await;
+    let lead = fx.connect("lead").await;
+    give_role(fx.project.store(), "lead", Role::AreaLead, None).await;
+    let task_worker = fx.connect("task-worker").await;
+    give_role(fx.project.store(), "task-worker", Role::TaskWorker, None).await;
+    ok(
+        &lead,
+        "create_task",
+        json!({"title": "Form", "labels": ["work"]}),
+    )
+    .await;
+    give_claim(
+        fx.project.store(),
+        "task-worker",
+        "T-1".parse().unwrap(),
+        fx.project.clock().now(),
+    )
+    .await;
+    ok(&task_worker, "release_task", json!({"id": "T-1"})).await;
+
+    let again = err(&task_worker, "release_task", json!({"id": "T-1"})).await;
+    assert_eq!(again["code"], "claim_not_found");
+    assert_eq!(again["message"], "T-1 has no claim to release");
+    assert_eq!(
+        again["hint"],
+        "the task has no claim, so nothing is released: call get_task to see its state"
+    );
+    let task = ok(&task_worker, "get_task", json!({"id": "T-1"})).await;
+    assert_eq!(task["claim"], Value::Null);
 }
 
 #[tokio::test]

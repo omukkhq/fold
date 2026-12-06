@@ -29,7 +29,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Args, Debug, Clone)]
 pub struct InitArgs {
-    /// A new directory for the project, which fold creates; without it the project is the working directory. With --with-git, also an existing Git repository or fold project. With --refresh, a directory of the project, by default the working directory
+    /// A new directory for the project, which fold creates; without it the project is the working directory. With --with-git, also an existing Git repository or fold project. With --refresh or --reset, a directory of the project, by default the working directory
     pub(crate) dir: Option<PathBuf>,
     /// The project name; defaults to the directory name
     #[arg(long)]
@@ -49,6 +49,9 @@ pub struct InitArgs {
     /// The email for the project's own Git config, instead of asking for it; only a new Git repository gets one
     #[arg(long, requires = "with_git", conflicts_with = "refresh")]
     pub(crate) git_email: Option<String>,
+    /// Start the existing project again with its setup: the workers stop, the old .fold/ data moves into a new dated backup folder in .fold/, and a new project starts at main, keeping .fold/config.toml with the remotes and the account, the exclude patterns, the shared paths, the role prompts and the Git commits. It says so and asks on a terminal first; without a terminal it is refused
+    #[arg(long, conflicts_with_all = ["name", "with_git", "refresh", "git_name", "git_email"])]
+    pub(crate) reset: bool,
 }
 
 #[derive(Debug, Error)]
@@ -802,6 +805,7 @@ mod tests {
             with_git: false,
             socket: None,
             refresh: false,
+            reset: false,
             git_name: None,
             git_email: None,
         };
@@ -822,6 +826,7 @@ mod tests {
             with_git: false,
             socket: None,
             refresh: false,
+            reset: false,
             git_name: None,
             git_email: None,
         };
@@ -846,6 +851,7 @@ mod tests {
             with_git: false,
             socket: None,
             refresh: false,
+            reset: false,
             git_name: None,
             git_email: None,
         };

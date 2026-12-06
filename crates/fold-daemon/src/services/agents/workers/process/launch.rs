@@ -36,7 +36,7 @@ use crate::services::agents::workers::code_of;
 use crate::services::agents::{AgentError, accounts};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
-use crate::support::{confine_git, remove_daemon_context};
+use crate::support::{confine_git, lower_priority, remove_daemon_context};
 
 impl Supervisor {
     /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
@@ -224,6 +224,7 @@ impl Supervisor {
             // The worker leads a process group of its own, so the signals of a stop reach the commands its tools started too.
             .process_group(0)
             .kill_on_drop(true);
+        lower_priority(&mut command, launcher.nice);
         #[cfg(feature = "failpoints")]
         fail::fail_point!("worker_launch_before_spawn");
         let mut child = match command.spawn() {
@@ -252,6 +253,7 @@ impl Supervisor {
         let detached = Arc::new(AtomicBool::new(false));
         let reaped = Arc::new(AtomicBool::new(false));
         let open_turns = Arc::new(AtomicU64::new(0));
+        let park_ended = Arc::new(AtomicBool::new(false));
         let (session, sessions) = watch::channel(None);
         let process = Process {
             id: row.id,
@@ -263,6 +265,7 @@ impl Supervisor {
             session: Arc::new(session),
             stderr: StderrTail::read(stderr),
             open_turns: Arc::clone(&open_turns),
+            park_ended: Arc::clone(&park_ended),
             confined: start.is_some(),
         };
         let start = StartWatch {
@@ -278,6 +281,7 @@ impl Supervisor {
             reaped: Arc::clone(&reaped),
             open_turns,
             account: account.map(|(stamp, _)| stamp),
+            park_ended,
         };
         lock(&self.inner.running).insert(row.agent.clone(), run.clone());
         lock(&self.inner.dormant).remove(&row.agent);

@@ -21,6 +21,7 @@ use crate::mcp;
 use crate::projects::{FolderFiles, Projects, queue_workers};
 use crate::services::agents::environment::WorkerEnvironment;
 use crate::services::agents::{Launcher, accounts};
+use crate::services::projects::sharing::Sharing;
 use crate::services::reviews::checks::{CheckPermits, CheckSettings};
 use crate::shutdown;
 use crate::socket::SocketServer;
@@ -165,7 +166,7 @@ impl Daemon {
         .await
     }
 
-    /// Takes the host lock, opens the registry, binds the HTTP listener, opens every registered project through its start-up sequence, binds the socket, queues the workers of every project in the shared resume groups, starts the jobs and the HTTP server, and only then runs the first group, so a resumed worker's adapter finds the socket; the live job runs each later group once its gap has passed. A failed bind leaves no socket file, no worker and no open project database behind. `clock` goes to every project handle; `launcher` names the programs every worker process runs, and `environment` what the caller found about the environment they run in, and `started_by` what started this process; `folder_files` writes the program's own files into each project folder as the project opens; `checks` limits the check runs of every project.
+    /// [`Daemon::start_with_sharing`] with the default sharing settings: every group-writable project folder of the daemon's owner is shared with its group.
     pub async fn start_with_checks(
         config: DaemonConfig,
         clock: Arc<dyn Clock>,
@@ -175,15 +176,46 @@ impl Daemon {
         folder_files: FolderFiles,
         checks: CheckSettings,
     ) -> Result<RunningDaemon, DaemonError> {
+        Self::start_with_sharing(
+            config,
+            clock,
+            launcher,
+            environment,
+            started_by,
+            folder_files,
+            checks,
+            Sharing::default(),
+        )
+        .await
+    }
+
+    /// Takes the host lock, opens the registry, binds the HTTP listener, opens every registered project through its start-up sequence, binds the socket, queues the workers of every project in the shared resume groups, starts the jobs and the HTTP server, and only then runs the first group, so a resumed worker's adapter finds the socket; the live job runs each later group once its gap has passed. A failed bind leaves no socket file, no worker and no open project database behind. `clock` goes to every project handle; `launcher` names the programs every worker process runs, and `environment` what the caller found about the environment they run in, and `started_by` what started this process; `folder_files` writes the program's own files into each project folder as the project opens; `checks` limits the check runs of every project and sets how much lower than the daemon's priority every check and worker process starts; `sharing` decides which projects get a shared socket in their `.fold/` and who may use it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the caller fills each from its own source: flags, daemon.toml and what it found on the host"
+    )]
+    pub async fn start_with_sharing(
+        config: DaemonConfig,
+        clock: Arc<dyn Clock>,
+        launcher: Launcher,
+        environment: WorkerEnvironment,
+        started_by: StartedBy,
+        folder_files: FolderFiles,
+        checks: CheckSettings,
+        sharing: Sharing,
+    ) -> Result<RunningDaemon, DaemonError> {
         let start = DaemonStart {
             started_at: clock.now(),
             pid: std::process::id(),
             started_by,
         };
         raise_open_file_limit();
-        let launcher = launcher
-            .with_own_binary()
-            .with_tools(crate::mcp::tool_schema_hashes());
+        let launcher = Launcher {
+            nice: checks.nice,
+            ..launcher
+                .with_own_binary()
+                .with_tools(crate::mcp::tool_schema_hashes())
+        };
         if let Some(dir) = launcher.accounts.clone() {
             let removed =
                 tokio::task::spawn_blocking(move || accounts::remove_leftovers(&dir)).await;
@@ -230,7 +262,8 @@ impl Daemon {
                 .with_notify_dir(config.notify_dir())
                 .with_closing_dir(config.closing_dir())
                 .with_folder_files(folder_files)
-                .with_check_permits(CheckPermits::from_settings(checks)),
+                .with_check_permits(CheckPermits::from_settings(checks))
+                .with_sharing(sharing),
             registry,
             clock: clock.clone(),
             assets: config
@@ -240,6 +273,7 @@ impl Daemon {
             listen: http_addr,
             session_lifetime: config.session_lifetime,
         });
+        state.projects.serve_shared_sockets(&state);
         let rows = match fold_store::projects::list_projects(state.registry.read()).await {
             Ok(rows) => rows,
             Err(error) => {
@@ -293,6 +327,15 @@ impl Daemon {
             jobs::REQUEST_ESCALATION_TICK,
             stopped.clone(),
         );
+        let ask_notices =
+            jobs::spawn_ask_notices(state.clone(), jobs::ASK_NOTICE_TICK, stopped.clone());
+        let permission_waits = jobs::spawn_permission_waits(
+            state.clone(),
+            jobs::PERMISSION_WAIT_TICK,
+            stopped.clone(),
+        );
+        let needs_you_clock =
+            jobs::spawn_needs_you_clock(state.clone(), jobs::NEEDS_YOU_TICK, stopped.clone());
         let http = tokio::spawn(serve_http(listener, http::router(state.clone()), stopped));
         state
             .projects
@@ -317,6 +360,9 @@ impl Daemon {
             notify,
             plan_deadlines,
             request_escalations,
+            ask_notices,
+            permission_waits,
+            needs_you_clock,
             stop,
             _lock: lock,
         })
@@ -359,6 +405,9 @@ pub struct RunningDaemon {
     notify: Job,
     plan_deadlines: Job,
     request_escalations: Job,
+    ask_notices: Job,
+    permission_waits: Job,
+    needs_you_clock: Job,
     stop: watch::Sender<bool>,
     /// The advisory lock lives as long as this file is open.
     _lock: File,
@@ -381,7 +430,7 @@ impl RunningDaemon {
         &self.socket
     }
 
-    /// Stops accepting and stops the jobs, ends the worker processes while their sessions are still served (their rows keep their state, so the next start resumes them), closes every project's bus, which ends the event streams, the waits and the commit writers, drains the socket and HTTP connections, then ends open sessions, checkpoints every WAL and removes the socket file.
+    /// Stops accepting and stops the jobs, ends the worker processes while their sessions are still served (their rows keep their state, so the next start resumes them), closes every project's bus, which ends the event streams, the waits and the commit writers, drains the socket and HTTP connections and closes every shared project socket, then ends open sessions, checkpoints every WAL and removes the socket file.
     pub async fn shutdown(self) {
         let _ = self.stop.send(true);
         tokio::join!(
@@ -396,6 +445,9 @@ impl RunningDaemon {
             self.notify.stopped(DRAIN_TIMEOUT),
             self.plan_deadlines.stopped(DRAIN_TIMEOUT),
             self.request_escalations.stopped(DRAIN_TIMEOUT),
+            self.ask_notices.stopped(DRAIN_TIMEOUT),
+            self.permission_waits.stopped(DRAIN_TIMEOUT),
+            self.needs_you_clock.stopped(DRAIN_TIMEOUT),
         );
         let handles = self.state.projects.handles();
         // The projects end their workers at the same time, so the stop that systemd and `fld restart` wait for does not grow with the number of projects.
@@ -410,7 +462,15 @@ impl RunningDaemon {
         }
         let socket_abort = self.socket.abort_handle();
         let http_abort = self.http.abort_handle();
-        let (socket, http) = tokio::join!(
+        let shared_sockets = async {
+            let mut closes = tokio::task::JoinSet::new();
+            for handle in &handles {
+                let handle = Arc::clone(handle);
+                closes.spawn(async move { handle.shared_socket.close().await });
+            }
+            while closes.join_next().await.is_some() {}
+        };
+        let (socket, http, _) = tokio::join!(
             shutdown::within(
                 "socket",
                 None,
@@ -418,6 +478,12 @@ impl RunningDaemon {
                 self.socket.stopped()
             ),
             shutdown::within("http", None, DRAIN_TIMEOUT, self.http),
+            shutdown::within(
+                "shared_sockets",
+                None,
+                shutdown::SOCKET_LIMIT,
+                shared_sockets
+            ),
         );
         if socket.is_none() {
             socket_abort.abort();

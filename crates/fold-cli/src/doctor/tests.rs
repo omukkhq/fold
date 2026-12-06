@@ -1,7 +1,9 @@
 use std::os::unix::net::UnixListener;
 
 use fold_core::events::types::WORKSPACE_WATCH_DEGRADED;
+use fold_core::object::ObjectHash;
 use fold_core::{EventActor, NewEvent};
+use fold_store::reviews::preflight::{PreflightResult, PreflightRow};
 use fold_store::{Store, StoreError, events};
 use tempfile::TempDir;
 
@@ -1004,6 +1006,7 @@ fn a_healthy_project_is_all_ok_and_nothing_changes_on_disk() {
             "claude files",
             "role prompts",
             "models",
+            "setup preflight",
             "claude md"
         ]
     );
@@ -1031,6 +1034,7 @@ fn a_project_without_git_sync_gets_no_git_check() {
             "claude files",
             "role prompts",
             "models",
+            "setup preflight",
             "claude md"
         ]
     );
@@ -1289,6 +1293,7 @@ fn the_database_facts_map_to_issues() {
         degraded_watches: Vec::new(),
         git_sync: Some(true),
         area_models: Vec::new(),
+        preflight: None,
     };
     assert!(database_issues(&healthy).is_empty());
     let unknown_journal = DatabaseFacts {
@@ -1540,7 +1545,10 @@ fn the_claude_files_warn_for_each_missing_fold_entry() {
             ".claude/skills/fold/BATCHES.md is missing",
             ".claude/skills/fold/INTEGRATION.md is missing",
             ".claude/skills/fold/PROJECT_FOLDER.md is missing",
-            ".claude/skills/fold/SHARED.md is missing"
+            ".claude/skills/fold/SHARED.md is missing",
+            ".claude/skills/fold/DIRECT_CHANGE.md is missing",
+            ".claude/skills/fold/DRAFT_PLANS.md is missing",
+            ".claude/skills/fold/MAIN_SESSION.md is missing"
         ]
     );
     assert_eq!(
@@ -2314,4 +2322,288 @@ fn doctor_reads_the_identity_and_the_upstream_from_the_project_repository() {
     let checks = project_report(&host, &root, at(1_000));
     assert_eq!(find(&checks, "git identity").message, NOT_APPLICABLE);
     assert_eq!(find(&checks, "git upstream").message, NOT_APPLICABLE);
+}
+
+fn preflight(
+    result: PreflightResult,
+    exit_code: Option<i32>,
+    log: &str,
+    by: Option<&str>,
+) -> PreflightRow {
+    PreflightRow {
+        revision: fold_core::RevisionId::from_number(12).unwrap(),
+        checks_file: Some(ObjectHash::from_bytes([7; 32])),
+        result,
+        exit_code,
+        log: log.to_owned(),
+        started_at: at(10),
+        finished_at: at(20),
+        overridden_by: by.map(str::to_owned),
+        overridden_at: by.map(|_| at(30)),
+    }
+}
+
+/// Main's checks file as the rows above record it.
+fn same_file() -> Option<Option<ObjectHash>> {
+    Some(Some(ObjectHash::from_bytes([7; 32])))
+}
+
+#[test]
+fn a_passed_or_unneeded_or_missing_preflight_is_ok() {
+    let none = preflight::preflight_verdict(None, same_file());
+    assert_eq!(none.status, Status::Ok);
+    assert!(none.message.contains("no result yet"), "{}", none.message);
+    let passed = preflight::preflight_verdict(
+        Some(&preflight(PreflightResult::Passed, None, "", None)),
+        same_file(),
+    );
+    assert_eq!(passed, Check::ok("setup preflight", "passed on r12"));
+    let no_setup = preflight::preflight_verdict(
+        Some(&preflight(PreflightResult::NoSetup, None, "", None)),
+        None,
+    );
+    assert_eq!(no_setup.status, Status::Ok);
+    assert_eq!(
+        no_setup.message,
+        "not needed: main's fold-checks.toml had no [setup] on r12"
+    );
+    assert!(no_setup.log.is_empty());
+}
+
+#[test]
+fn a_row_for_another_checks_file_than_mains_says_so() {
+    let row = preflight(PreflightResult::Passed, None, "", None);
+    for main_file in [Some(Some(ObjectHash::from_bytes([8; 32]))), Some(None)] {
+        assert_eq!(
+            preflight::preflight_verdict(Some(&row), main_file).message,
+            "passed on r12 for an older fold-checks.toml than main's"
+        );
+    }
+    assert_eq!(
+        preflight::preflight_verdict(Some(&row), None).message,
+        "passed on r12",
+        "an unknown main file says nothing"
+    );
+}
+
+#[test]
+fn a_failed_preflight_fails_with_the_end_of_its_log_and_names_the_needs_you_actions() {
+    let log: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    let failed = preflight::preflight_verdict(
+        Some(&preflight(PreflightResult::Failed, Some(2), &log, None)),
+        same_file(),
+    );
+    assert_eq!(failed.status, Status::Fail);
+    assert_eq!(
+        failed.message,
+        "failed on r12 with exit code 2, so fold starts no task worker; the end of its log:"
+    );
+    assert_eq!(failed.log.len(), 15);
+    assert_eq!(failed.log.first().map(String::as_str), Some("line 6"));
+    assert_eq!(failed.log.last().map(String::as_str), Some("line 20"));
+    let fix = failed.fix.as_deref().unwrap();
+    assert!(
+        fix.contains("Run setup again") && fix.contains("Let starts continue"),
+        "{fix}"
+    );
+
+    let killed = preflight::preflight_verdict(
+        Some(&preflight(PreflightResult::Failed, None, "", None)),
+        same_file(),
+    );
+    assert_eq!(
+        killed.message,
+        "failed on r12 without an exit code, so fold starts no task worker"
+    );
+    assert!(killed.log.is_empty());
+
+    let escaped = preflight::preflight_verdict(
+        Some(&preflight(
+            PreflightResult::Failed,
+            Some(1),
+            "\u{1b}[2Jgone\n",
+            None,
+        )),
+        same_file(),
+    );
+    assert_eq!(escaped.log, ["\\u{1b}[2Jgone"]);
+}
+
+#[test]
+fn a_failed_preflight_a_human_let_pass_only_warns() {
+    let warned = preflight::preflight_verdict(
+        Some(&preflight(
+            PreflightResult::Failed,
+            Some(1),
+            "no .env\n",
+            Some("human:ana"),
+        )),
+        same_file(),
+    );
+    assert_eq!(warned.status, Status::Warn);
+    assert_eq!(
+        warned.message,
+        "failed on r12 with exit code 1; @ana let task workers start anyway; the end of its log:"
+    );
+    assert_eq!(warned.log, ["no .env"]);
+    assert!(warned.fix.as_deref().unwrap().contains("next change"));
+}
+
+#[test]
+fn the_report_prints_the_log_lines_under_the_message_and_the_summary_only_the_fix() {
+    let sections = vec![Section {
+        title: "project /p".to_owned(),
+        checks: vec![preflight::preflight_verdict(
+            Some(&preflight(
+                PreflightResult::Failed,
+                Some(3),
+                "npm ERR! missing .env\nexit 3\n",
+                None,
+            )),
+            same_file(),
+        )],
+    }];
+    let mut out = Vec::new();
+    write_report(&sections, &mut out).unwrap();
+    write_summary(&sections, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "project /p");
+    assert!(
+        lines[1].starts_with("  fail setup preflight: failed on r12 with exit code 3"),
+        "{text}"
+    );
+    assert_eq!(lines[2], "       | npm ERR! missing .env");
+    assert_eq!(lines[3], "       | exit 3");
+    assert!(lines[4].starts_with("       fix: "), "{text}");
+    assert_eq!(text.matches("npm ERR!").count(), 1, "{text}");
+    assert!(text.contains("summary: 1 failed, 0 warned"), "{text}");
+}
+
+const MAIN_CHECKS: &[u8] = b"[setup]\nrun = \"make deps\"\n";
+
+/// Stores main at r2 with a tree that holds [`MAIN_CHECKS`] as fold-checks.toml, then the preflight rows: a failure on r1 that read `failed_file`, and a pass on r2 for main's file when `passed`.
+fn store_preflights(root: &Path, failed_file: &[u8], passed: bool) {
+    use fold_core::object::ObjectKind;
+    use fold_core::tree::{EntryKind, Tree, TreeEntry};
+    use fold_store::reviews::preflight::{NewPreflight, insert_preflight};
+    let paths = ProjectPaths::new(root);
+    let objects = fold_vcs::objects::ObjectStore::open_existing(&paths.fold_dir()).unwrap();
+    let main_file = objects.write(ObjectKind::Blob, MAIN_CHECKS).unwrap();
+    let older_file = objects.write(ObjectKind::Blob, failed_file).unwrap();
+    let tree = Tree {
+        entries: vec![TreeEntry {
+            name: b"fold-checks.toml".to_vec(),
+            kind: EntryKind::File,
+            hash: main_file,
+        }],
+    };
+    let tree = objects
+        .write(ObjectKind::Tree, &tree.encode().unwrap())
+        .unwrap()
+        .to_string();
+    rt().block_on(async {
+        let store = Store::open_project(&paths).await.unwrap();
+        store
+            .write::<_, StoreError>(async |tx| {
+                sqlx::query(
+                    "INSERT INTO revisions (id, number, hash, tree_hash, parent_id, created_at) VALUES (1, 1, ?2, ?1, NULL, 0), (2, 2, ?3, ?1, 1, 0)",
+                )
+                .bind(&tree)
+                .bind(ObjectHash::from_bytes([1; 32]).to_string())
+                .bind(ObjectHash::from_bytes([2; 32]).to_string())
+                .execute(tx.conn())
+                .await?;
+                fold_store::workspaces::create_main(tx, fold_core::RevisionId::from_number(2).unwrap())
+                    .await?;
+                let mut results = vec![(1, older_file, PreflightResult::Failed, Some(4), "no .env\n")];
+                if passed {
+                    results.push((2, main_file, PreflightResult::Passed, None, ""));
+                }
+                for (revision, file, result, exit_code, log) in results {
+                    insert_preflight(
+                        tx,
+                        &NewPreflight {
+                            revision: fold_core::RevisionId::from_number(revision).unwrap(),
+                            checks_file: Some(file),
+                            result,
+                            exit_code,
+                            log,
+                            started_at: at(10),
+                            finished_at: at(20),
+                        },
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+    });
+}
+
+#[test]
+fn doctor_reads_the_newest_preflight_of_the_project_database() {
+    let fixture = Fixture::new();
+    let host = fixture.bare_host();
+    let empty = fixture.plain_project("empty");
+    let checks = project_report(&host, &empty, at(0));
+    assert_eq!(find(&checks, "setup preflight").status, Status::Ok);
+
+    let failed = fixture.plain_project("failed");
+    store_preflights(&failed, MAIN_CHECKS, false);
+    let checks = project_report(&host, &failed, at(0));
+    let check = find(&checks, "setup preflight");
+    assert_eq!(check.status, Status::Fail);
+    assert!(
+        check.message.starts_with("failed on r1 with exit code 4"),
+        "{}",
+        check.message
+    );
+    assert_eq!(check.log, ["no .env"]);
+
+    let older = fixture.plain_project("older");
+    store_preflights(&older, b"[setup]\nrun = \"false\"\n", false);
+    let checks = project_report(&host, &older, at(0));
+    let check = find(&checks, "setup preflight");
+    assert!(
+        check
+            .message
+            .starts_with("failed on r1 for an older fold-checks.toml than main's with exit code 4"),
+        "{check:?}"
+    );
+
+    let passed = fixture.plain_project("passed");
+    store_preflights(&passed, b"[setup]\nrun = \"false\"\n", true);
+    let checks = project_report(&host, &passed, at(0));
+    assert_eq!(
+        find(&checks, "setup preflight"),
+        &Check::ok("setup preflight", "passed on r2")
+    );
+}
+
+#[test]
+fn a_database_without_the_preflight_table_shows_no_preflight_line() {
+    let fixture = Fixture::new();
+    let host = fixture.bare_host();
+    let root = fixture.plain_project("older");
+    rt().block_on(async {
+        let store = Store::open_project(&ProjectPaths::new(&root))
+            .await
+            .unwrap();
+        store
+            .write::<_, StoreError>(async |tx| {
+                sqlx::query("DROP TABLE setup_preflights")
+                    .execute(tx.conn())
+                    .await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+    });
+    let checks = project_report(&host, &root, at(0));
+    assert!(checks.iter().all(|check| check.name != "setup preflight"));
+    assert!(checks.iter().any(|check| check.name == "database"));
 }

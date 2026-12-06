@@ -36,7 +36,7 @@ fn context_window(windows: &[(String, u64)], model: Option<&str>) -> u64 {
 }
 
 impl Supervisor {
-    /// After each turn of a long-lived worker: a note of its session starts it fresh; otherwise a context past its role's `handoff_at`, or a lead's session that started under another fold, asks once for a note, and a lead that let [`fold_core::roles::HANDOFF_TURNS`] turns pass since the ask without one starts fresh with the fold summary alone. A worker that fold started to answer a message stops once it has answered, a reviewer that waits only for a person's answer is parked (see [`Supervisor::park_if_asking`]), and a worker whose process started with another account than the project's continues with the project's.
+    /// After each turn of a long-lived worker: a note of its session starts it fresh; otherwise a context past its role's `handoff_at`, or a lead's session that started under another fold, asks once for a note, and a lead that let [`fold_core::roles::HANDOFF_TURNS`] turns pass since the ask without one starts fresh with the fold summary alone. A worker that fold started to answer a message stops once it has answered, a task worker that fold kept for a wait of its own stops once its work is still done (see [`Supervisor::stop_if_done`]), a reviewer that waits only for a person's answer is parked (see [`Supervisor::park_if_asking`]), and a worker whose process started with another account than the project's continues with the project's.
     pub(super) async fn after_turn(&self, agent: &AgentName, windows: &[(String, u64)]) {
         lock(&self.inner.windows).extend(
             windows
@@ -48,6 +48,7 @@ impl Supervisor {
             tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not check a worker's context size");
         }
         self.stop_if_answered(agent).await;
+        self.stop_if_done(agent).await;
         self.park_if_asking(agent).await;
         self.switch_soon(agent);
     }
@@ -231,12 +232,13 @@ impl Supervisor {
                 .await;
         }
         let session = new_session()?;
-        let now = self.inner.clock.now();
+        let clock = &*self.inner.clock;
         let mut buffer = EventBuffer::new();
         let refreshed = self
             .inner
             .store
             .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
                 let Some(current) = agents::find_worker_process(tx.conn(), agent).await? else {
                     return Ok::<_, AgentError>(None);
                 };
@@ -251,7 +253,7 @@ impl Supervisor {
                 if current.state == WorkerState::Stopping {
                     agents::record_exit(tx, current.id, ProcessEnd::Stopped, None, now).await?;
                     buffer
-                        .append(tx, &stopped_event(&current, None)?, now)
+                        .append(tx, &stopped_event(&current, None, false)?, now)
                         .await?;
                     return Ok(None);
                 }

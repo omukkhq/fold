@@ -24,8 +24,11 @@ This skill is the index of fold's workflow and the skill of a session opened by 
 - `BUILDING.md`, next to this file: building a task, for the main agent's tasks of `main`.
 - `REVIEWING.md`, next to this file: reviewing and the review scope, for the main agent's own reviews.
 - `BATCHES.md`, next to this file: review batches, for the main agent and a reviewer.
-- `INTEGRATION.md`, next to this file: integration of proposals, batches and serial lanes.
+- `INTEGRATION.md`, next to this file: integration of proposals, batches and serial lanes, and fixing an integration conflict.
 - `PROJECT_FOLDER.md`, next to this file: the human's changes in the project folder, excluded paths and shared paths, for the main agent.
+- `DIRECT_CHANGE.md`, next to this file: the steps of a direct change to main, for the main agent.
+- `DRAFT_PLANS.md`, next to this file: draft plans of more than 100 tasks, for the main agent and an area lead.
+- `MAIN_SESSION.md`, next to this file: the hand-off and the takeover of the main session, for the main agent.
 - `SHARED.md`, next to this file: the shared rules in full, for every agent.
 
 Each role skill names the files next to this one that its role reads, with when to read each.

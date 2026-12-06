@@ -33,6 +33,8 @@ mod launch;
 mod lines;
 mod main;
 mod message;
+mod own_work;
+mod permission_waits;
 mod project_claude;
 mod questions;
 mod refresh;
@@ -45,7 +47,7 @@ mod waits;
 mod watch;
 
 pub use groups::ResumeGroups;
-pub use restart::{MCP_RETRY_TURN, PAUSE_TURN, RESTART_TURN};
+pub use restart::{MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, RESTART_TURN};
 pub use stop::Park;
 
 /// The folder below a project's `.fold/` that, in a build for development, makes every worker of the project run fld's scripted stand-in for Claude Code instead of `claude`. It holds one script per agent, `<agent>.json`; the development seed writes it.
@@ -72,6 +74,8 @@ pub struct Launcher {
     pub tools: BTreeMap<String, String>,
     /// The folder of the host's Claude accounts, whose token a worker of a project that names an account starts with; `None` knows no account, so such a worker cannot start.
     pub accounts: Option<PathBuf>,
+    /// The `nice` increment over the daemon's priority that every worker process starts with; the daemon's start sets it from the host's [`crate::services::reviews::checks::CheckSettings::nice`].
+    pub nice: u8,
 }
 
 impl Default for Launcher {
@@ -83,6 +87,7 @@ impl Default for Launcher {
             fingerprints: BTreeMap::new(),
             tools: BTreeMap::new(),
             accounts: None,
+            nice: crate::services::reviews::checks::DEFAULT_NICE,
         }
     }
 }
@@ -184,6 +189,8 @@ struct Running {
     open_turns: Arc<AtomicU64>,
     /// The account whose token the process started with, `None` for Claude Code's own login. A process whose account is no longer the project's continues in its own session with the project's account once it is idle.
     account: Option<AccountStamp>,
+    /// Set by a plain stop that ended the park of the stopping row, so the `worker.stopped` of the exit says so.
+    park_ended: Arc<AtomicBool>,
 }
 
 /// The worker processes of one project, in memory, with the task that stops a short-lived worker once its work is done. Every process is spawned with `kill_on_drop`, so none outlives the handle.
@@ -222,10 +229,14 @@ struct Inner {
     registry: Mutex<Option<Store>>,
     /// The workers whose session was gone and whose fresh start a pause refused, with the starter's instructions; the resume of the pause starts each fresh.
     held_lost: Mutex<HashMap<AgentName, Option<String>>>,
+    /// The own work that the latest `--resume` start of each worker added to its turn and marked served. When that session turns out to be gone, the start of the new session tells it again, because the new session never read the turn; once the session runs its turn, the entry is dropped.
+    resumed_own_work: Mutex<HashMap<AgentName, own_work::OwnWork>>,
     /// Set when the daemon started while the project was paused, so the resume of the pause resumes the workers that could not reach fold, as the daemon start would have.
     unreachable_owed: AtomicBool,
     /// The workers that fold started again to answer a message, which stop once they have answered.
     answering: Mutex<HashSet<AgentName>>,
+    /// The workers whose work was done when fold looked, but that kept their place for a check run, an ask or a permission question of their own, or for a turn waiting in their stdin; a task worker among them stops once its turn ends or that wait ends with its work still done.
+    kept_waiting: Mutex<HashSet<AgentName>>,
     /// The workers whose start for a message is under way, so two events start one.
     message_starts: Mutex<HashSet<AgentName>>,
     /// Who runs the main agent now: the interactive main sessions and a start of the supervised main.
@@ -234,6 +245,8 @@ struct Inner {
     main_waking: Mutex<Option<main::MainWaking>>,
     /// Wakes the project's removal of closed workspace directories, which follows only stored events: the supervised main's turn ends with none, and its closed workspaces become due once it is idle.
     cleanup_due: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// Told the agent of each worker whose turn ended, so the review service applies the pending review fixes of that author.
+    turn_ends: Mutex<Option<tokio::sync::mpsc::UnboundedSender<AgentName>>>,
     /// The workers' tool calls that can write files, which place a change of the project folder in a worker's call.
     tool_windows: Arc<ToolWindows>,
     /// What each running process wrote last and which of its calls are open, for the stall rule.
@@ -281,6 +294,8 @@ struct Process {
     stderr: stderr::StderrTail,
     /// Shared with [`Running::open_turns`].
     open_turns: Arc<AtomicU64>,
+    /// Shared with [`Running::park_ended`].
+    park_ended: Arc<AtomicBool>,
     /// The worker runs in its own start folder, apart from the project folder, so its tool calls place the project folder's changes (see [`ToolWindows`]); `false` for the supervised main, which works in the project folder.
     confined: bool,
 }
@@ -314,12 +329,15 @@ impl Supervisor {
                 replays: Mutex::new(HashMap::new()),
                 registry: Mutex::new(None),
                 held_lost: Mutex::new(HashMap::new()),
+                resumed_own_work: Mutex::new(HashMap::new()),
                 unreachable_owed: AtomicBool::new(false),
                 answering: Mutex::new(HashSet::new()),
+                kept_waiting: Mutex::new(HashSet::new()),
                 message_starts: Mutex::new(HashSet::new()),
                 main_gate: Mutex::new(main::MainGate::default()),
                 main_waking: Mutex::new(None),
                 cleanup_due: Mutex::new(None),
+                turn_ends: Mutex::new(None),
                 tool_windows: Arc::default(),
                 streams: Arc::default(),
                 switching: Mutex::new(HashSet::new()),
@@ -409,6 +427,18 @@ impl Supervisor {
     /// The notifier of the project's removal of closed workspace directories, which the end of each turn of the supervised main wakes.
     pub fn set_cleanup_due(&self, due: Arc<tokio::sync::Notify>) {
         *lock(&self.inner.cleanup_due) = Some(due);
+    }
+
+    /// Where the end of each worker's turn is told, by the worker's agent: the review service applies the pending review fixes of that author.
+    pub fn set_turn_ends(&self, ends: tokio::sync::mpsc::UnboundedSender<AgentName>) {
+        *lock(&self.inner.turn_ends) = Some(ends);
+    }
+
+    /// Tells the receiver of [`Supervisor::set_turn_ends`] that `agent`'s turn ended.
+    fn turn_ended(&self, agent: &AgentName) {
+        if let Some(ends) = lock(&self.inner.turn_ends).as_ref() {
+            let _ = ends.send(agent.clone());
+        }
     }
 
     /// Where the workers' Claude Code keeps the transcript of each session of `sessions`, each an id with the agent and role of its worker, in the order of `sessions`: the folder of the launcher's environment, a relative one in the folder where the worker runs, which is followed to its real path as Claude Code names it. A worker that starts apart from the project folder runs in its start folder; a session it began in the project folder, before fold started workers there, keeps its transcript in the project folder's. Each is `None` when fold cannot tell; see [`transcript_path`].

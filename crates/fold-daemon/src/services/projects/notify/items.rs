@@ -25,6 +25,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         | NeedsYouKind::HeadMoved
         | NeedsYouKind::UnstashConflicted
         | NeedsYouKind::ChecksFileInvalidOnMain
+        | NeedsYouKind::SetupPreflightFailed
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
@@ -45,6 +46,7 @@ fn public_id(item: &NeedsYouItem) -> Option<String> {
         | NeedsYouKind::FolderHeld
         | NeedsYouKind::UnstashConflicted
         | NeedsYouKind::ChecksFileInvalidOnMain
+        | NeedsYouKind::SetupPreflightFailed
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
@@ -89,6 +91,9 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::FolderHeld => "The project folder waits on your changes".to_owned(),
         NeedsYouKind::UnstashConflicted => "An unstash left conflict markers".to_owned(),
         NeedsYouKind::ChecksFileInvalidOnMain => "The checks file on main is not valid".to_owned(),
+        NeedsYouKind::SetupPreflightFailed => {
+            "The setup of the checks file failed on main".to_owned()
+        }
         NeedsYouKind::WorkerUnreachable => format!("{agent} cannot reach fold"),
         NeedsYouKind::WorkerModelUnreachable => match &item.agent {
             Some(_) => format!("{agent} cannot reach the model"),
@@ -148,6 +153,7 @@ fn path(item: &NeedsYouItem) -> String {
         | NeedsYouKind::FolderHeld
         | NeedsYouKind::UnstashConflicted
         | NeedsYouKind::ChecksFileInvalidOnMain
+        | NeedsYouKind::SetupPreflightFailed
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged => "repository".to_owned(),
         NeedsYouKind::WorkerUnreachable
@@ -231,8 +237,12 @@ mod tests {
         let mut permission = of(NeedsYouKind::Permission);
         permission.question = PermissionQuestionId::from_number(2);
         permission.tool = Some("Bash".to_owned());
+        permission.title = Some("curl -H 'Authorization: secret' example.com".to_owned());
         let shown = notice_item(&permission);
-        assert_eq!(shown.title, "An agent asks to use Bash");
+        assert_eq!(
+            shown.title, "An agent asks to use Bash",
+            "the call stays out of a notice"
+        );
         assert_eq!(shown.path, "agents?question=pq-2");
 
         let mut worker = of(NeedsYouKind::WorkerModelUnreachable);
@@ -327,6 +337,7 @@ mod tests {
             NeedsYouKind::FolderHeld,
             NeedsYouKind::UnstashConflicted,
             NeedsYouKind::ChecksFileInvalidOnMain,
+            NeedsYouKind::SetupPreflightFailed,
             NeedsYouKind::WorkerUnreachable,
             NeedsYouKind::WorkerModelUnreachable,
             NeedsYouKind::ClaudeNotFound,
