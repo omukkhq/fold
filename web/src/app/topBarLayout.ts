@@ -30,3 +30,14 @@ export function menuAlert(
 export function menuLabel(alert: { label: string } | null): string {
   return alert === null ? "Menu" : `Menu, ${alert.label}`;
 }
+
+/** The narrowest the Go to ID box gets, in px: the placeholder and an id such as RQ-1234 in full. The token `--width-search-min` holds the same number. */
+export const GO_TO_ID_MIN = 104;
+
+/** The Go to ID control is the full box or, when the bar has no room for the box, an icon button that opens it. */
+export type GoToIdForm = "box" | "icon";
+
+/** The form from the width in px that the bar leaves to the control; a control not measured yet or not shown (null) is the box. */
+export function goToIdForm(room: number | null): GoToIdForm {
+  return room === null || room >= GO_TO_ID_MIN ? "box" : "icon";
+}

@@ -79,6 +79,8 @@
   --width-skeleton-l: 120px;
   --width-diff-number: 44px;
   --width-search: 240px;
+  /* The narrowest the Go to ID box gets: the placeholder and an id such as RQ-1234 in full. `GO_TO_ID_MIN` in app/topBarLayout.ts holds the same number. */
+  --width-search-min: 104px;
   --width-file-list: 280px;
   --width-side-panel: 300px;
   --width-content: 1120px;
