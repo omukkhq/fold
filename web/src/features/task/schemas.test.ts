@@ -39,7 +39,7 @@ describe("titleSchema", () => {
 
 describe("newTaskSchema", () => {
   it("takes the kind, the area and the labels with the title and refuses an unknown kind", () => {
-    const rest = { area: "web", labels: ["bug"] };
+    const rest = { area: "web", labels: ["bug"], model: "opus" };
     expect(
       newTaskSchema.parse({
         title: " Verify it ",
@@ -54,6 +54,24 @@ describe("newTaskSchema", () => {
         description: "",
         kind: "design",
         ...rest,
+      }).success,
+    ).toBe(false);
+    expect(
+      newTaskSchema.parse({
+        title: "x",
+        description: "",
+        kind: "human",
+        ...rest,
+        model: " sonnet ",
+      }).model,
+    ).toBe("sonnet");
+    expect(
+      newTaskSchema.safeParse({
+        title: "x",
+        description: "",
+        kind: "human",
+        ...rest,
+        model: "opus 4",
       }).success,
     ).toBe(false);
   });

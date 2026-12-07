@@ -61,6 +61,7 @@ import { heldTasks } from "./held";
 import { holdControls, holdView } from "./humanTask";
 import { useAreas } from "./LabelFields";
 import { LabelsSide } from "./LabelsSide";
+import { ModelSide } from "./ModelSide";
 import { recordedCheckpoints } from "./liveStrip";
 import { proposalPath, revisionPath } from "./links";
 import {
@@ -1106,6 +1107,7 @@ export function TaskSide({ slug, task, live, now }: Props) {
     >
       <SideCard title="People">
         <LabelsSide slug={slug} task={task} />
+        <ModelSide slug={slug} task={task} />
         <Responsible slug={slug} task={task} now={now} />
         <HumanReview slug={slug} task={task} />
         <NothingYet text={nothingText(peopleGaps(task))} />

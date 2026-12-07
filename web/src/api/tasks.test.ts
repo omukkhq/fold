@@ -37,6 +37,7 @@ import {
   sendFeedback,
   setDescription,
   setLabels,
+  setModel,
   setTitle,
   taskMessagesQuery,
   taskQuery,
@@ -141,6 +142,30 @@ describe("writes to a task", () => {
       { title: "Draw it", description: "", kind: "no_proposal" },
       { title: "Build it", description: "" },
       { title: "Verify it", description: "", kind: "human" },
+    ]);
+  });
+
+  it("sends the model of a new task", async () => {
+    daemon.on(`POST ${P}/tasks`, ok(taskView("T-20"), 201));
+    await createTask("demo", {
+      title: "Fix it",
+      description: "",
+      model: "opus",
+    });
+    expect(bodyOf(`POST ${P}/tasks`)).toEqual({
+      title: "Fix it",
+      description: "",
+      model: "opus",
+    });
+  });
+
+  it("sets or clears the model with one key", async () => {
+    daemon.on(`PATCH ${P}/tasks/T-2`, ok(taskView("T-2")));
+    await setModel("demo", "T-2", { model: "opus" });
+    await setModel("demo", "T-2", { clear_model: true });
+    expect(daemon.made(`PATCH ${P}/tasks/T-2`).map((c) => c.body)).toEqual([
+      { model: "opus" },
+      { clear_model: true },
     ]);
   });
 

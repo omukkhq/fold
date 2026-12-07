@@ -97,6 +97,7 @@ export async function createTask(
     description: string;
     kind?: TaskKind;
     labels?: readonly string[];
+    model?: string;
   },
 ): Promise<string> {
   const { kind, labels, ...fields } = input;
@@ -207,6 +208,15 @@ export function setDescription(
 /** Replaces the task's whole label set in one write, so an area changes without a moment with two areas or none. */
 export function setLabels(slug: string, task: string, labels: string[]) {
   return update(slug, task, { labels });
+}
+
+/** Sets the task's model, or clears it: one of the two keys, never both. */
+export function setModel(
+  slug: string,
+  task: string,
+  change: { model: string } | { clear_model: true },
+) {
+  return update(slug, task, change);
 }
 
 export async function listLabels(slug: string): Promise<BoardLabel[]> {

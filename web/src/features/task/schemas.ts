@@ -2,6 +2,7 @@ import { z } from "zod";
 import { MAX_TEXT_CHARS, charCount } from "@/format/text";
 import { LABEL_NAMES } from "@/components/label/labelColors";
 import { parseTypedTaskId } from "@/format/ids";
+import { modelField } from "./model";
 
 /** The daemon's limit on one text body, counted in characters as it counts them. */
 function textLimit(noun: string): [(value: string) => boolean, string] {
@@ -42,6 +43,8 @@ export const newTaskSchema = z.object({
   /** An area name, or empty to let the main agent choose. */
   area: z.string(),
   labels: z.array(z.string()),
+  /** A model name, or empty to follow the area, the role and the default. */
+  model: modelField,
 });
 export type NewTaskForm = z.infer<typeof newTaskSchema>;
 

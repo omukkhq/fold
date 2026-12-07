@@ -17,6 +17,7 @@ import { MentionField } from "@/mentions/MentionField";
 import { NO_AREA, areaOptions, createLabels } from "./areas";
 import { DialogFrame } from "./DialogFrame";
 import { KIND_OPTIONS } from "./humanTask";
+import { createModel, describeModelError, MODEL_HINT } from "./model";
 import { AreaField, LabelsField, useAreas } from "./LabelFields";
 import { submit, WriteError } from "./parts";
 import { newTaskSchema, type NewTaskForm } from "./schemas";
@@ -70,10 +71,16 @@ export function NewTaskDialog({
   const { areas, labels } = useAreas(slug);
   const [requesting, setRequesting] = useState(false);
   const create = useMutation({
-    mutationFn: async ({ area, labels: chosen, ...values }: NewTaskForm) => {
+    mutationFn: async ({
+      area,
+      labels: chosen,
+      model,
+      ...values
+    }: NewTaskForm) => {
       const task = await createTask(slug, {
         ...values,
         labels: createLabels(areas ?? [], area, chosen),
+        model: createModel(model),
       });
       await queryClient.invalidateQueries({ queryKey: keys.board(slug) });
       return task;
@@ -88,6 +95,7 @@ export function NewTaskDialog({
       kind: "proposal",
       area: NO_AREA,
       labels: [],
+      model: "",
     },
   });
   return (
@@ -174,6 +182,16 @@ export function NewTaskDialog({
               )}
             />
           </div>
+          <TextField
+            label="Model"
+            hint={MODEL_HINT}
+            placeholder="opus"
+            autoCapitalize="none"
+            spellCheck={false}
+            disabled={create.isPending}
+            error={form.formState.errors.model?.message}
+            {...form.register("model")}
+          />
           <Controller
             control={form.control}
             name="kind"
@@ -216,7 +234,7 @@ export function NewTaskDialog({
               </fieldset>
             )}
           />
-          <WriteError error={create.error} />
+          <WriteError error={create.error} describe={describeModelError} />
           <div className="flex gap-8">
             <Button
               type="submit"

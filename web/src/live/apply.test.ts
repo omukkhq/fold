@@ -1264,6 +1264,16 @@ describe("invalidation rules", () => {
     }
   });
 
+  it("reads the task again when a task.updated names the model among its fields", () => {
+    applyEvent(
+      client,
+      slug,
+      ev("task.updated", { task: "T-3", data: { fields: ["model"] } }),
+    );
+    expect(refreshes(keys.task(slug, "T-3"))).toBe(true);
+    expect(refreshes(keys.board(slug))).toBe(true);
+  });
+
   it("reads the task list again when a task is created, changed, archived, held or marked", () => {
     for (const type of [
       "task.created",
