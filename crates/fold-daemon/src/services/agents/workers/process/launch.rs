@@ -12,7 +12,8 @@ use fold_core::layout::{
     worker_settings,
 };
 use fold_core::roles::{
-    CLAUDE_NOT_FOUND, FLD_MISSING, area_prompt, needs_restart, needs_update_note, reload_note,
+    CLAUDE_NOT_FOUND, FLD_MISSING, area_prompt, model_of_tasks, needs_restart, needs_update_note,
+    reload_note, resolve_advisor, resolve_model,
 };
 use fold_core::tool_schemas::changed_tools;
 use fold_core::{
@@ -26,12 +27,11 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{mpsc, watch};
 
-use super::super::output::real_model;
 use super::project_claude;
 use super::stderr::StderrTail;
 use super::{Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary};
 use crate::push::StdinSink;
-use crate::services::agents::claude::{ClaudeInput, OutgoingRequest};
+use crate::services::agents::claude::{ClaudeInput, OutgoingRequest, advisor_supported};
 use crate::services::agents::workers::code_of;
 use crate::services::agents::{AgentError, accounts};
 use crate::services::events::EventBuffer;
@@ -39,7 +39,7 @@ use crate::services::projects::load_config;
 use crate::support::{confine_git, lower_priority, remove_daemon_context};
 
 impl Supervisor {
-    /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
+    /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. Each launch reads the model again with [`resolve_model`], from the row's requested model, the model of a task worker's tasks, the area's profile and the role's settings, never from the model the row shows, and gives the advisor of [`resolve_advisor`] only to a Claude Code that takes one. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
     pub(in crate::services::agents::workers) async fn launch(
         &self,
         row: &WorkerProcessRow,
@@ -67,13 +67,20 @@ impl Supervisor {
         } else {
             None
         };
-        let mut settings = config.role(row.role);
+        let role_settings = config.role(row.role);
+        let mut settings = role_settings.clone();
         let mut area_instructions = None;
+        let mut area_profile = None;
         if let Some(area) = &row.area {
             match agents::find_area(self.inner.store.read(), area).await {
                 Ok(Some(area)) => {
                     settings = settings.with_area(&area.profile);
-                    area_instructions = area.profile.instructions.map(|text| (area.name, text));
+                    area_instructions = area
+                        .profile
+                        .instructions
+                        .clone()
+                        .map(|text| (area.name, text));
+                    area_profile = Some(area.profile);
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -93,7 +100,26 @@ impl Supervisor {
                 }
             }
         }
+        let task_model = match task_model(self.inner.store.read(), row).await {
+            Ok(model) => model,
+            Err(error) => {
+                tracing::warn!(agent = %row.agent, code = error.log_code(), "could not read the models of a task worker's tasks");
+                self.fail(row.id, &row.agent, "config").await?;
+                return Ok(None);
+            }
+        };
+        let model = resolve_model(
+            row.role,
+            row.requested_model.as_deref(),
+            task_model.as_deref(),
+            area_profile.as_ref(),
+            &role_settings,
+        )
+        .map(str::to_owned);
         let launcher = lock(&self.inner.launcher).clone();
+        let advisor = resolve_advisor(row.role, area_profile.as_ref(), &role_settings)
+            .filter(|_| advisor_supported(launcher.claude_version))
+            .map(str::to_owned);
         let account = match config.account.as_ref() {
             None => None,
             Some(name) => match account_token(&launcher, name).await {
@@ -122,6 +148,7 @@ impl Supervisor {
             &launcher,
             row,
             &settings,
+            advisor.as_deref(),
             area_instructions,
         )
         .await;
@@ -159,13 +186,7 @@ impl Supervisor {
         } else {
             command.arg("--session-id").arg(&row.session_id);
         }
-        // A row can hold a model Claude Code made up, which no start asked for; the area's or role's model stands in for it.
-        let model = row
-            .model
-            .as_deref()
-            .and_then(real_model)
-            .or_else(|| row.model.as_ref().and(settings.model.as_deref()));
-        if let Some(model) = model {
+        if let Some(model) = &model {
             command.arg("--model").arg(model);
         }
         command
@@ -593,6 +614,38 @@ fn with_deny_rules(mut settings: Value, rules: &[String]) -> Value {
     settings
 }
 
+/// The settings with the advisor model as `advisorModel`. fold never passes Claude Code's `--advisor` flag: the flag ends a `-p` start with an error when the advisor needs the user's consent or the main model takes no advisor, where the setting only shows a notice. No advisor leaves the settings as they are.
+fn with_advisor(mut settings: Value, advisor: Option<&str>) -> Value {
+    if let Some(advisor) = advisor {
+        settings[ADVISOR_SETTING] = json!(advisor);
+    }
+    settings
+}
+
+/// The Claude Code setting that names the advisor model.
+const ADVISOR_SETTING: &str = "advisorModel";
+
+/// The model of a task worker's tasks: that of the lowest task number that sets one. Another role takes no task model.
+async fn task_model(
+    pool: &fold_store::SqlitePool,
+    row: &WorkerProcessRow,
+) -> Result<Option<String>, StoreError> {
+    if row.role != Role::TaskWorker {
+        return Ok(None);
+    }
+    let mut conn = pool.acquire().await.map_err(StoreError::from)?;
+    let mut models = Vec::new();
+    for task in &row.tasks {
+        if let Some(found) = fold_store::tasks::fetch(&mut conn, *task).await? {
+            models.push((*task, found.model));
+        }
+    }
+    Ok(
+        model_of_tasks(models.iter().map(|(task, model)| (*task, model.as_deref())))
+            .map(str::to_owned),
+    )
+}
+
 /// Whether a worker of `role` starts in its own start folder instead of the project folder. Every role but the main agent changes files only in a workspace, so none of its commands needs the project folder as its working directory.
 pub(in crate::services::agents::workers) fn starts_apart(role: Role) -> bool {
     role != Role::Main
@@ -658,6 +711,7 @@ async fn write_files(
     launcher: &Launcher,
     row: &WorkerProcessRow,
     settings: &RoleSettings,
+    advisor: Option<&str>,
     area_instructions: Option<(AreaName, String)>,
 ) -> Result<WorkerFiles, FilesError> {
     let dir = paths.worker_dir(&row.agent);
@@ -670,6 +724,7 @@ async fn write_files(
     let prompt_text = row.role.prompt();
     let limit = settings.mcp.clone();
     let deny_rules = settings.deny_commands.clone();
+    let advisor = advisor.map(str::to_owned);
     let claude = launcher.claude.clone();
     let root = paths.root().to_owned();
     let start = starts_apart(role).then(|| paths.worker_start_dir(&row.agent));
@@ -725,7 +780,10 @@ async fn write_files(
             }
             None => session_settings(),
         };
-        let worker_settings = with_deny_rules(worker_settings, &deny_rules);
+        let worker_settings = with_advisor(
+            with_deny_rules(worker_settings, &deny_rules),
+            advisor.as_deref(),
+        );
         write_new_file(
             &own_settings,
             worker_settings.to_string().as_bytes(),

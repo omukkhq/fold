@@ -2,8 +2,27 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::services::agents::Launcher;
+use crate::services::agents::environment::claude_output;
+
 /// The oldest Claude Code that fold drives. It knows the Opus, Sonnet and Haiku 5.5 models that leads choose for workers (Haiku 5.5 from 2.1.293), sends a headless background subagent's permission request to `--permission-prompt-tool` instead of denying it (2.1.285), and attaches a subfolder's `AGENTS.md` when a file under it is @-mentioned (2.1.290). 2.1.299 fixes a headless session's MCP tool call that failed or ran twice when a background reconnect closed its connection, and the regression of 2.1.296 to 2.1.298 that ran an approved tool call twice when a message arrived as a session resumed after a restart. The headless wire format was probed on 2.1.301.
 pub const MIN_CLAUDE_VERSION: ClaudeVersion = ClaudeVersion::new(2, 1, 299);
+
+/// The oldest Claude Code that fold gives an advisor, through the `advisorModel` setting of the worker's settings file. 2.1.335, 2.1.336 and 2.1.337 accept the setting and the `--advisor` flag; no older version was probed, so an older one runs without an advisor.
+pub const MIN_ADVISOR_VERSION: ClaudeVersion = ClaudeVersion::new(2, 1, 335);
+
+/// Whether fold gives the workers of a Claude Code of `version` an advisor: only a version it knows, from [`MIN_ADVISOR_VERSION`]. An unknown version, such as one that `claude --version` did not give, runs without one, so a start never fails on an advisor that its Claude Code does not take.
+pub fn advisor_supported(version: Option<ClaudeVersion>) -> bool {
+    version.is_some_and(|version| version >= MIN_ADVISOR_VERSION)
+}
+
+/// The version of the launcher's `claude`, from `claude --version` run with the environment a worker gets; `None` when it is missing, does not start, does not end in time or prints no version fold can read.
+pub async fn installed_version(launcher: &Launcher) -> Option<ClaudeVersion> {
+    claude_output(launcher, &["--version"])
+        .await
+        .as_deref()
+        .and_then(ClaudeVersion::parse)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClaudeVersion {

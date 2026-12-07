@@ -130,6 +130,7 @@ main_agent_required
 worker_start_denied
 worker_stop_denied
 task_outside_area
+task_models_differ
 worker_limit_reached
 worker_exists
 worker_process_not_found

@@ -5,7 +5,7 @@ use fold_core::policy::{self, Starter};
 use fold_core::reviews::ScopeChoice;
 use fold_core::roles::{
     AreaProfile, AreaProfileChange, CacheTtl, StartFacts, check_model, default_worker_name,
-    first_turn, outside_area, session_uuid,
+    first_turn, model_of_tasks, outside_area, resolve_model, session_uuid, task_models_differ,
 };
 use fold_core::tasks::areas::{check_led_area, check_new_area};
 use fold_core::{
@@ -307,7 +307,7 @@ impl AgentService {
         Ok(area)
     }
 
-    /// Changes the profile of area `name`. Running workers keep what they started with; the next start of a lead or a task worker of the area gets the new profile.
+    /// Changes the profile of area `name`. Running workers keep what they started with; the next start, restart or resume of a lead or a task worker of the area gets the new profile.
     pub async fn update_area(
         &self,
         actor: &Actor,
@@ -482,7 +482,7 @@ impl AgentService {
         Ok(held)
     }
 
-    /// Starts a worker agent: the agent and its main worker, its process row in state `starting`, its binding and its claims, in one transaction with `worker.started`; then its Claude Code process with its first turn. Only a lead claims, so the start gives the new worker its work: a task worker the implementation claim on each of its tasks (see [`assign_in_tx`]), a reviewer the review claim on its one proposal or a batch of its two or more (see [`assign_reviews_in_tx`]); a reviewer started for a review plan gets the plan's open proposals, the plan's waiting tasks leave it, and the plan records the reviewer and the batch with `review.plan_started`. A claim that cannot be given refuses the whole start, so no worker runs without its claims. A task worker is refused for a human task (`task_needs_human`) and for a task on hold (`task_on_hold`). A task worker's start is refused at once with `setup_preflight_pending` while the setup preflight of main runs or has no result for main's checks file, which the start then runs in the background, and with `setup_preflight_failed` while the newest result is a failure that no human let pass. An agent's start of a task worker or a reviewer that would take a place a resume fold owes waits for is refused with `worker_limit_reached` and the reason `owed_resume_waits`, so the owed resumes go first; a person's start obeys only the limits. A lead whose area or role already has a stopped or failed lead resumes that lead instead, under its own name whatever name the start asked for, and starts it in a new session when its old one is gone; [`StartedWorker`] says so.
+    /// Starts a worker agent: the agent and its main worker, its process row in state `starting`, its binding and its claims, in one transaction with `worker.started`; then its Claude Code process with its first turn. Only a lead claims, so the start gives the new worker its work: a task worker the implementation claim on each of its tasks (see [`assign_in_tx`]), a reviewer the review claim on its one proposal or a batch of its two or more (see [`assign_reviews_in_tx`]); a reviewer started for a review plan gets the plan's open proposals, the plan's waiting tasks leave it, and the plan records the reviewer and the batch with `review.plan_started`. A claim that cannot be given refuses the whole start, so no worker runs without its claims. A task worker is refused for a human task (`task_needs_human`) and for a task on hold (`task_on_hold`). A task worker's start is refused at once with `setup_preflight_pending` while the setup preflight of main runs or has no result for main's checks file, which the start then runs in the background, and with `setup_preflight_failed` while the newest result is a failure that no human let pass. An agent's start of a task worker or a reviewer that would take a place a resume fold owes waits for is refused with `worker_limit_reached` and the reason `owed_resume_waits`, so the owed resumes go first; a person's start obeys only the limits. A task worker whose tasks name different models is refused with `task_models_differ`. The start's `model` becomes the worker's requested model, which each later launch runs before the model of its tasks, area and role. A lead whose area or role already has a stopped or failed lead resumes that lead instead, under its own name whatever name the start asked for, with the start's `model` as its requested model or, without one, the request it has, and starts it in a new session when its old one is gone; [`StartedWorker`] says so.
     pub async fn start_worker(
         &self,
         actor: &Actor,
@@ -515,7 +515,7 @@ impl AgentService {
             check_model(model)?;
         }
         let config = load_config(supervisor.paths()).await?;
-        let role_model = config.role(role).model;
+        let role_config = config.role(role);
         let session = new_session()?;
         let by = actor.event_actor();
         let clock = &*self.clock;
@@ -549,21 +549,17 @@ impl AgentService {
                     ),
                     None => None,
                 };
-                let model = request.model.clone().or_else(|| {
-                    area_row
-                        .as_ref()
-                        .and_then(|area| area.profile.model.clone())
-                        .or_else(|| role_model.clone())
-                });
+                let requested = request.model.as_deref();
+                let mut task_models = Vec::new();
                 match role {
                     Role::AreaLead => {
                         if let Some(lead) = area_row.as_ref().and_then(|area| area.lead.clone()) {
-                            return existing_lead(tx, lead).await;
+                            return existing_lead(tx, lead, requested).await;
                         }
                     }
                     Role::ReviewLead => {
                         if let Some(lead) = agents::review_lead(tx.conn()).await? {
-                            return existing_lead(tx, lead).await;
+                            return existing_lead(tx, lead, requested).await;
                         }
                     }
                     Role::TaskWorker => {
@@ -587,6 +583,11 @@ impl AgentService {
                                 .map(|label| label.name)
                                 .collect();
                             facts.push((*task, labels));
+                            task_models.push((*task, row.model));
+                        }
+                        if task_models_differ(task_models.iter().map(|(_, model)| model.as_deref()))
+                        {
+                            return Err(models_differ(&task_models).into());
                         }
                         if let Some(row) =
                             fold_store::reviews::preflight::latest_preflight(tx.conn()).await?
@@ -609,6 +610,19 @@ impl AgentService {
                     }
                     Role::Reviewer | Role::Main => {}
                 }
+                let task_model = model_of_tasks(
+                    task_models
+                        .iter()
+                        .map(|(task, model)| (*task, model.as_deref())),
+                );
+                let model = resolve_model(
+                    role,
+                    requested,
+                    task_model,
+                    area_row.as_ref().map(|area| &area.profile),
+                    &role_config,
+                )
+                .map(str::to_owned);
                 let turn = match queued {
                     Some(_) => limits::Turn::Owed {
                         agent: None,
@@ -665,6 +679,7 @@ impl AgentService {
                     },
                 )
                 .await?;
+                agents::set_requested_model(tx, id, requested).await?;
                 if let Some(queued) = queued {
                     queue::mark_started(tx, queued, id, now).await?;
                 }
@@ -1079,8 +1094,12 @@ fn binding_area(
     }
 }
 
-/// A lead that exists: a running one refuses the start, a stopped or failed one resumes.
-async fn existing_lead(tx: &mut WriteTx, lead: AgentName) -> Result<Started, AgentError> {
+/// A lead that exists: a running one refuses the start and keeps its model until its next restart; a stopped or failed one resumes, with the start's `model` as its request. A start without `model` keeps the request the lead has, because a request lasts until the next start that names a model.
+async fn existing_lead(
+    tx: &mut WriteTx,
+    lead: AgentName,
+    model: Option<&str>,
+) -> Result<Started, AgentError> {
     let row = agents::find_worker_process(tx.conn(), &lead)
         .await?
         .ok_or(StoreError::Corrupt("areas.lead_agent_id"))?;
@@ -1090,14 +1109,36 @@ async fn existing_lead(tx: &mut WriteTx, lead: AgentName) -> Result<Started, Age
         } else {
             codes::WORKER_EXISTS
         };
+        let hint = if model.is_some() {
+            "the running lead keeps its model until its next restart; to change it, call stop_worker for it, then start_worker with model to resume it; else message the lead"
+        } else {
+            "call list_workers; message the lead instead"
+        };
         return Err(
             FoldError::new(code, format!("lead {lead} is already running"))
                 .with_details([("agent", json!(lead.as_str()))])
-                .with_hint("call list_workers; message the lead instead")
+                .with_hint(hint)
                 .into(),
         );
     }
+    if model.is_some() {
+        agents::set_requested_model(tx, row.id, model).await?;
+    }
     Ok(Started::Resume(lead))
+}
+
+/// The refusal of a task worker start whose tasks name different models, with each task that names one: one Claude Code process runs one model.
+fn models_differ(tasks: &[(TaskId, Option<String>)]) -> FoldError {
+    let named: serde_json::Map<String, serde_json::Value> = tasks
+        .iter()
+        .filter_map(|(task, model)| Some((task.to_string(), json!(model.as_deref()?))))
+        .collect();
+    FoldError::new(
+        codes::TASK_MODELS_DIFFER,
+        "the tasks of this start name different models, and one worker runs one model",
+    )
+    .with_details([("models", serde_json::Value::Object(named))])
+    .with_hint("start one task worker for each model: pass in tasks only the tasks that name the same model or none, or give the tasks one model with update_task")
 }
 
 async fn free_name(

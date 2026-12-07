@@ -398,7 +398,8 @@ impl Supervisor {
         if let Some(refusal) = self.main_refusal(&config) {
             return Err(refusal);
         }
-        let model = config.role(Role::Main).model;
+        let main_config = config.role(Role::Main);
+        let model = fold_core::roles::resolve_model(Role::Main, None, None, None, &main_config);
         let session = new_session()?;
         let agent = self.main_agent().await?;
         let by = EventActor::fold();
@@ -454,7 +455,7 @@ impl Supervisor {
                         agent_id,
                         role: Role::Main,
                         area_id: None,
-                        model: model.as_deref(),
+                        model,
                         session_id: &session,
                         started_by: by.as_str(),
                         now,

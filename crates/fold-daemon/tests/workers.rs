@@ -2858,11 +2858,15 @@ async fn a_synthetic_error_message_never_becomes_the_workers_model() {
         )
         .await;
     let runs = until_runs(&fake, &lead, 2, 2).await;
-    assert_eq!(runs[1].flag("--model"), Some("claude-haiku-5-5"));
+    // The resume runs the role's model, never the one Claude Code reported.
+    assert_eq!(
+        runs[1].flag("--model"),
+        Some(fold_core::roles::DEFAULT_LEAD_MODEL)
+    );
 }
 
 #[tokio::test]
-async fn a_row_that_holds_a_synthetic_model_launches_without_it_and_forgets_it() {
+async fn a_row_that_holds_a_synthetic_model_launches_with_the_roles_model_and_forgets_it() {
     let fake = FakeClaude::new("result");
     let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
     harness.make_main(MAIN).await;
@@ -2886,7 +2890,12 @@ async fn a_row_that_holds_a_synthetic_model_launches_without_it_and_forgets_it()
         )
         .await;
     let runs = until_runs(&fake, &lead, 2, 2).await;
-    assert!(!runs[1].has("--model"), "{:?}", runs[1].args);
+    assert_eq!(
+        runs[1].flag("--model"),
+        Some(fold_core::roles::DEFAULT_LEAD_MODEL),
+        "{:?}",
+        runs[1].args
+    );
     let healed = eventually(WAIT, async || {
         let row = worker(&harness, &lead).await;
         if row.state == WorkerState::Idle && row.turns == 2 {

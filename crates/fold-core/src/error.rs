@@ -146,6 +146,7 @@ define_codes! {
     WORKER_START_DENIED = "worker_start_denied",
     WORKER_STOP_DENIED = "worker_stop_denied",
     TASK_OUTSIDE_AREA = "task_outside_area",
+    TASK_MODELS_DIFFER = "task_models_differ",
     WORKER_LIMIT_REACHED = "worker_limit_reached",
     WORKER_EXISTS = "worker_exists",
     WORKER_PROCESS_NOT_FOUND = "worker_process_not_found",

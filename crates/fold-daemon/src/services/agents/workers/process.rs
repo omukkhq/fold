@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 
 use super::WorkerStreams;
 use crate::push::PushTargets;
-use crate::services::agents::claude::{LOCATION_ENV, env_value, transcript_path};
+use crate::services::agents::claude::{ClaudeVersion, LOCATION_ENV, env_value, transcript_path};
 use crate::services::events::EventBus;
 use crate::services::projects::ToolWindows;
 use crate::support::lock;
@@ -76,6 +76,8 @@ pub struct Launcher {
     pub accounts: Option<PathBuf>,
     /// The `nice` increment over the daemon's priority that every worker process starts with; the daemon's start sets it from the host's [`crate::services::reviews::checks::CheckSettings::nice`].
     pub nice: u8,
+    /// The version of `claude`, read once by [`Launcher::with_claude_version`]; `None` when nobody read it or it could not be read, so the workers run without an advisor (see [`crate::services::agents::claude::advisor_supported`]).
+    pub claude_version: Option<ClaudeVersion>,
 }
 
 impl Default for Launcher {
@@ -88,11 +90,24 @@ impl Default for Launcher {
             tools: BTreeMap::new(),
             accounts: None,
             nice: crate::services::reviews::checks::DEFAULT_NICE,
+            claude_version: None,
         }
     }
 }
 
 impl Launcher {
+    /// The launcher with the version of its `claude`, read once at the daemon's start, so no worker start runs `claude --version`. A `claude` that is missing, does not start or prints no version fold can read leaves no version and logs a warning; the daemon starts all the same and its workers run without an advisor.
+    #[must_use]
+    pub async fn with_claude_version(mut self) -> Self {
+        self.claude_version = crate::services::agents::claude::installed_version(&self).await;
+        if self.claude_version.is_none() {
+            tracing::warn!(
+                "could not read the version of claude, so workers run without an advisor"
+            );
+        }
+        self
+    }
+
     /// The launcher with `fold` set to the daemon's own binary when it names none. The path is read once, at the daemon's start: an installer that replaces fld while the daemon runs leaves the running binary's link as `<path> (deleted)`, and the path without that suffix names the newly installed fld.
     #[must_use]
     pub fn with_own_binary(mut self) -> Self {

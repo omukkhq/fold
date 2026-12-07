@@ -151,7 +151,7 @@ pub struct RoleEntry {
     /// The prompt cache time of the role's workers, `1h` or `5m`.
     #[schema(example = "1h")]
     pub cache_ttl: String,
-    /// The model of the role's workers from `[roles.<role>] model`; null when the role sets none and Claude Code picks.
+    /// The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
     #[schema(required = true, example = "sonnet")]
     pub model: Option<String>,
 }
@@ -279,9 +279,13 @@ pub struct WorkerEntry {
     #[schema(required = true, example = "web")]
     pub area: Option<String>,
     pub state: WorkerProcessState,
-    /// The model Claude Code reported, or the one fold asked for; null for Claude Code's default before the first turn.
+    /// The model Claude Code reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none.
     #[schema(required = true)]
     pub model: Option<String>,
+    /// The model of the latest `start_worker` call that named one, which each later start, restart and resume of the worker runs; left out when the worker follows the model of its tasks, area, role and fold's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, example = "opus")]
+    pub requested_model: Option<String>,
     /// The tasks a task worker is bound to.
     pub tasks: Vec<String>,
     /// The proposals a reviewer is bound to.
@@ -420,6 +424,7 @@ impl WorkerEntry {
             area: row.area.map(|area| area.to_string()),
             state: row.state.into(),
             model: row.model,
+            requested_model: row.requested_model,
             tasks: row.tasks.iter().map(ToString::to_string).collect(),
             proposals: row.proposals.iter().map(ToString::to_string).collect(),
             started_by: row.started_by,
@@ -478,7 +483,7 @@ pub struct StartWorkerBody {
     /// The area of an area lead.
     #[serde(default)]
     pub area: Option<String>,
-    /// The Claude Code model; leave it out for the role's model from `.fold/config.toml`.
+    /// The Claude Code model, which the worker keeps through its restarts and resumes until a start names another; leave it out to keep a resumed lead's earlier model, else for the area's model, else the role's model from `.fold/config.toml`, else fold's default for the role.
     #[serde(default)]
     pub model: Option<String>,
     /// Added to the worker's first turn.

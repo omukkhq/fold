@@ -6364,7 +6364,7 @@ export interface components {
              */
             cache_ttl: string;
             /**
-             * @description The model of the role's workers from `[roles.<role>] model`; null when the role sets none and Claude Code picks.
+             * @description The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
              * @example sonnet
              */
             model: string | null;
@@ -6590,7 +6590,7 @@ export interface components {
             area?: string | null;
             /** @description Added to the worker's first turn. */
             instructions?: string | null;
-            /** @description The Claude Code model; leave it out for the role's model from `.fold/config.toml`. */
+            /** @description The Claude Code model, which the worker keeps through its restarts and resumes until a start names another; leave it out to keep a resumed lead's earlier model, else for the area's model, else the role's model from `.fold/config.toml`, else fold's default for the role. */
             model?: string | null;
             /** @description Leave it out for a name from the role and area, such as `web-lead`. */
             name?: string | null;
@@ -7503,7 +7503,7 @@ export interface components {
              * @description UTC milliseconds of `last_error`; null without one.
              */
             last_error_at: number | null;
-            /** @description The model Claude Code reported, or the one fold asked for; null for Claude Code's default before the first turn. */
+            /** @description The model Claude Code reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none. */
             model: string | null;
             /** @description The worker's turns failed often enough in a row without reaching the model that it cannot work until a human fixes Claude Code; the daemon decides it, and the human's list of what waits for them holds an item for it. */
             model_unreachable: boolean;
@@ -7519,6 +7519,11 @@ export interface components {
             previous_sessions: components["schemas"]["PreviousSessionEntry"][];
             /** @description The proposals a reviewer is bound to. */
             proposals: string[];
+            /**
+             * @description The model of the latest `start_worker` call that named one, which each later start, restart and resume of the worker runs; left out when the worker follows the model of its tasks, area, role and fold's default.
+             * @example opus
+             */
+            requested_model?: string | null;
             role: components["schemas"]["WorkerRole"];
             /** @description The worker's current Claude Code session, whose transcript Claude Code keeps under this id. */
             session_id: string;

@@ -58,7 +58,7 @@ pub struct DefineAreaInput {
     /// What every worker of the area must know about its kind of work, such as "draw screens in Pencil", at most 8000 characters. fold adds it to the system prompt of the area lead and the task workers. Leave it out for none.
     #[serde(default)]
     pub instructions: Option<String>,
-    /// The Claude Code model of the area's lead and task workers, such as opus. A start_worker model comes first. Leave it out for the role's model from .fold/config.toml.
+    /// The Claude Code model of the area's lead and task workers, such as opus. A start_worker model and a task's model come first. Leave it out for the role's model from .fold/config.toml, else fold's default for the role.
     #[serde(default)]
     pub model: Option<String>,
     /// The advisor model of the area's lead and task workers, such as fable: a name without spaces. Leave it out for the role's advisor from .fold/config.toml.
@@ -132,7 +132,7 @@ pub struct StartWorkerInput {
     /// For a reviewer's revised proposals: the scope of the review you choose for some of them, each with its reason, when fold's suggested_scope from get_proposal_diff does not fit. The other proposals follow the suggestion, and the reviewer follows the scope it gets.
     #[serde(default)]
     pub scopes: Vec<super::reviews::ScopeChoiceInput>,
-    /// The Claude Code model, such as sonnet. Leave it out for the area's model, else the role's model from .fold/config.toml.
+    /// The Claude Code model, such as sonnet, which the worker keeps through its restarts and resumes until a start_worker call names another. Leave it out to keep a resumed lead's earlier model, else for the model of its tasks (a task worker), else the area's model, else the role's model from .fold/config.toml, else fold's default for the role. Task workers whose tasks name different models are refused with task_models_differ.
     #[serde(default)]
     pub model: Option<String>,
     /// What the worker should know beyond its role and its tasks; fold adds it to the worker's first turn.
@@ -254,12 +254,12 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             UPDATE_AREA,
-            "As the main agent, change the profile of an area: its instructions, model, advisor and MCP servers. The next start of the area's lead or task workers gets the new profile; a running worker keeps what it started with.",
+            "As the main agent, change the profile of an area: its instructions, model, advisor and MCP servers. The next start, restart or resume of the area's lead or task workers gets the new profile; a running worker keeps what it started with.",
             schema_for_type::<UpdateAreaInput>(),
         ),
         Tool::new(
             START_WORKER,
-            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area, the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names. A task worker's or reviewer's start waits in the queue instead by default (pass queue false to be refused; a limit of 0 always refuses a start that leaves queue out) and gives queued with its position, and fold starts it when a place frees and tells you; priority true puts it at the head of the queue, after the resumes fold owes. fold runs the [setup] of main's fold-checks.toml before task workers start: while its result is not there yet, a task worker's start with queue false is refused at once with setup_preflight_pending, and while it failed, with setup_preflight_failed until a human runs the setup again with a pass or lets starts continue; a start that queues waits for that instead. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, and says resumed with its session.",
+            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area, the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names. A task worker's or reviewer's start waits in the queue instead by default (pass queue false to be refused; a limit of 0 always refuses a start that leaves queue out) and gives queued with its position, and fold starts it when a place frees and tells you; priority true puts it at the head of the queue, after the resumes fold owes. fold runs the [setup] of main's fold-checks.toml before task workers start: while its result is not there yet, a task worker's start with queue false is refused at once with setup_preflight_pending, and while it failed, with setup_preflight_failed until a human runs the setup again with a pass or lets starts continue; a start that queues waits for that instead. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, runs it with model (or with its earlier requested model when model is left out), and says resumed with its session. A running worker keeps its model until its next restart.",
             schema_for_type::<StartWorkerInput>(),
         ),
         Tool::new(
@@ -318,7 +318,7 @@ fn area_json(area: &AreaRow) -> Value {
     })
 }
 
-/// A failed worker also names why it failed, and a worker whose turns fail names Claude Code's error.
+/// `model` is the model the worker last ran with, and `requested_model`, only when set, the model of the latest `start_worker` call that named one, which its next start or resume runs with. A failed worker also names why it failed, and a worker whose turns fail names Claude Code's error.
 fn worker_process_json(row: &WorkerProcessRow) -> Value {
     let mut value = json!({
         "name": row.agent.as_str(),
@@ -332,6 +332,9 @@ fn worker_process_json(row: &WorkerProcessRow) -> Value {
         "cost_micro_usd": row.cost_micro_usd,
         "context_tokens": row.context_tokens,
     });
+    if let Some(requested) = &row.requested_model {
+        value["requested_model"] = json!(requested);
+    }
     if let Some(reason) = &row.failed_reason {
         value["failed_reason"] = json!(reason);
     }

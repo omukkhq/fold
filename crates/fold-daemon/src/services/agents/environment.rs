@@ -172,7 +172,7 @@ pub async fn ask_claude(launcher: &Launcher) -> ClaudeAnswers {
 }
 
 /// The stdout of `claude <args>`, with the variables a worker process gets and loses; `None` when it cannot run, ends after [`CLAUDE_TIMEOUT`], which kills it, or prints text that is not UTF-8.
-async fn claude_output(launcher: &Launcher, args: &[&str]) -> Option<String> {
+pub(crate) async fn claude_output(launcher: &Launcher, args: &[&str]) -> Option<String> {
     let mut command = Command::new(&launcher.claude);
     command.args(args);
     remove_daemon_context(&mut command);
