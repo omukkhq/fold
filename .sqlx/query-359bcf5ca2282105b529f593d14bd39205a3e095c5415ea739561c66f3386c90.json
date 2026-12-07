@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT p.number AS \"proposal!: i64\", t.number AS \"task!: i64\", t.title AS \"title!: String\"\n           FROM proposals p JOIN tasks t ON t.id = p.task_id\n           WHERE p.number IN (SELECT value FROM json_each(?1))",
+  "query": "SELECT p.number AS \"proposal!: i64\", t.number AS \"task!: i64\", t.title AS \"title!: String\",\n                  p.title AS \"proposal_title!: String\"\n           FROM proposals p JOIN tasks t ON t.id = p.task_id\n           WHERE p.number IN (SELECT value FROM json_each(?1))",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "title"
           }
         }
+      },
+      {
+        "name": "proposal_title!: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "title"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +54,9 @@
     "nullable": [
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "3df7b93b104512652ecbc64d51c1972f038aa53c227c6174b4db6dd580a95b14"
+  "hash": "359bcf5ca2282105b529f593d14bd39205a3e095c5415ea739561c66f3386c90"
 }

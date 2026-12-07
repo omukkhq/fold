@@ -38,8 +38,9 @@ pub mod memory;
 mod runner;
 mod setup;
 
-pub use cancel::{CancelCause, CancelTarget};
+pub use cancel::CancelTarget;
 pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS, UnreadablePath};
+pub use fold_core::reviews::checks::CancelCause;
 pub(crate) use integration::{
     Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
     direct_fold_failed_refusal, fold_failed_refusal, setup_failed_refusal,
@@ -1672,25 +1673,6 @@ mod tests {
             ),
             "{text}"
         );
-    }
-
-    #[test]
-    fn a_cancel_cause_reads_back_from_its_event_data() {
-        let stop = CancelCause::WorkerStop(fold_core::AgentName::parse("core-worker-42").unwrap());
-        for cause in [stop, CancelCause::ProjectPause] {
-            assert_eq!(
-                CancelCause::from_event_data(&cause.event_data()),
-                Some(cause)
-            );
-        }
-        for data in [
-            serde_json::json!({ "by": "core-lead" }),
-            serde_json::json!({ "cause": "worker_stop" }),
-            serde_json::json!({ "cause": "worker_stop", "stopped_worker": "not a name" }),
-            serde_json::json!({ "cause": "unknown" }),
-        ] {
-            assert_eq!(CancelCause::from_event_data(&data), None, "{data}");
-        }
     }
 
     #[test]

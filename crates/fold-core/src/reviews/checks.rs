@@ -5,8 +5,12 @@ use std::time::Duration;
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::EventActor;
+use crate::agents::AgentName;
 use crate::error::{FoldError, codes};
+use crate::messages::{FIRST_LINE_LEN, first_line};
 use crate::tasks::define_names;
+use crate::text::shorten;
 use crate::tree::FlatEntry;
 
 /// The checks file at the root of a tree. The checks that run on a tree are the ones its own copy of the file names, so a proposal changes its checks together with its code.
@@ -589,6 +593,97 @@ fn files_pattern(pattern: &str, at: &str) -> Result<Regex, FoldError> {
         .map_err(|_| invalid(format!("{at} is not a valid regular expression")))
 }
 
+/// The raw texts a check run's title is chosen from; the store gathers them in one read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunTitleParts<'a> {
+    /// The titles of the members of the review batch the run checked or will check, in member order; empty for any other run.
+    pub batch_titles: &'a [String],
+    /// The message of the changeset a direct change's run checks.
+    pub changeset_message: Option<&'a str>,
+    /// The title of the proposal the run checks, or of the proposal its passing creates.
+    pub proposal_title: Option<&'a str>,
+    /// The title of the run's task.
+    pub task_title: Option<&'a str>,
+}
+
+/// The separator between the member titles of a batch run.
+const BATCH_TITLE_SEPARATOR: &str = " · ";
+
+/// The title a list of runs shows for a run: the member titles of a review batch joined with ` · `, else the first line of the changeset message of a direct change, else the proposal title, else the task title. A text that is empty after trimming counts as absent, and a result has at most [`FIRST_LINE_LEN`] characters. `None` when no part gives a title.
+pub fn run_title(parts: &RunTitleParts<'_>) -> Option<String> {
+    let members: Vec<&str> = parts
+        .batch_titles
+        .iter()
+        .map(|title| title.trim())
+        .filter(|title| !title.is_empty())
+        .collect();
+    if !members.is_empty() {
+        return Some(shorten(
+            &members.join(BATCH_TITLE_SEPARATOR),
+            FIRST_LINE_LEN,
+        ));
+    }
+    let single = |text: Option<&str>| {
+        let text = text?.trim();
+        (!text.is_empty()).then(|| shorten(text, FIRST_LINE_LEN))
+    };
+    parts
+        .changeset_message
+        .map(first_line)
+        .filter(|line| !line.is_empty())
+        .or_else(|| single(parts.proposal_title))
+        .or_else(|| single(parts.task_title))
+}
+
+/// Why fold cancelled a run when the actor did not cancel the run itself: `checks.finished` stores it as `cause` (and `stopped_worker`) next to `by`, and the notice to the run's owner names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelCause {
+    /// The actor stopped or parked this worker, or sent its task back, and the run lost its reader.
+    WorkerStop(AgentName),
+    /// The actor paused the project.
+    ProjectPause,
+}
+
+impl CancelCause {
+    /// The `cause` value of `checks.finished`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::WorkerStop(_) => "worker_stop",
+            Self::ProjectPause => "project_pause",
+        }
+    }
+
+    /// The cause and the actor in words, such as `the stop of core-worker-42 by core-lead`.
+    pub fn describe(&self, by: &EventActor) -> String {
+        match self {
+            Self::WorkerStop(agent) => format!("the stop of {agent} by {}", by.as_str()),
+            Self::ProjectPause => format!("the pause of the project by {}", by.as_str()),
+        }
+    }
+
+    /// The keys that `checks.finished` adds for the cause.
+    pub fn event_data(&self) -> serde_json::Value {
+        match self {
+            Self::WorkerStop(agent) => {
+                serde_json::json!({ "cause": self.as_str(), "stopped_worker": agent.as_str() })
+            }
+            Self::ProjectPause => serde_json::json!({ "cause": self.as_str() }),
+        }
+    }
+
+    /// The cause that `checks.finished` data holds, if any.
+    pub fn from_event_data(data: &serde_json::Value) -> Option<Self> {
+        match data.get("cause")?.as_str()? {
+            "worker_stop" => {
+                let agent = data.get("stopped_worker")?.as_str()?;
+                AgentName::parse(agent).ok().map(Self::WorkerStop)
+            }
+            "project_pause" => Some(Self::ProjectPause),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1114,5 +1209,146 @@ paths = ["Cargo.lock", "web/bun.lock", "crates/fold-store/migrations/project/*.s
         let file = ChecksFile::parse(&text).unwrap();
         assert_eq!(file.checks[0].name, "m");
         assert_eq!(file.lanes[0].name, "m");
+    }
+
+    fn titles(items: &[&str]) -> Vec<String> {
+        items.iter().map(|title| (*title).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_run_title_prefers_the_batch_then_the_changeset_then_the_proposal_then_the_task() {
+        let members = titles(&["Add queue", "Fix café"]);
+        let all = RunTitleParts {
+            batch_titles: &members,
+            changeset_message: Some("Direct\n\nbody"),
+            proposal_title: Some("Proposal"),
+            task_title: Some("Task"),
+        };
+        assert_eq!(run_title(&all).unwrap(), "Add queue · Fix café");
+        let no_batch = RunTitleParts {
+            batch_titles: &[],
+            ..all
+        };
+        assert_eq!(run_title(&no_batch).unwrap(), "Direct");
+        let no_message = RunTitleParts {
+            changeset_message: None,
+            ..no_batch
+        };
+        assert_eq!(run_title(&no_message).unwrap(), "Proposal");
+        let only_task = RunTitleParts {
+            proposal_title: None,
+            ..no_message
+        };
+        assert_eq!(run_title(&only_task).unwrap(), "Task");
+        assert_eq!(run_title(&RunTitleParts::default()), None);
+    }
+
+    #[test]
+    fn a_changeset_message_gives_its_first_line_and_an_empty_one_falls_through() {
+        let parts = |message| RunTitleParts {
+            changeset_message: Some(message),
+            task_title: Some("Task"),
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&parts("Subject\r\n\r\nbody")).unwrap(), "Subject");
+        assert_eq!(run_title(&parts("\n  \nSecond")).unwrap(), "Second");
+        assert_eq!(run_title(&parts("")).unwrap(), "Task");
+        assert_eq!(run_title(&parts(" \r\n ")).unwrap(), "Task");
+    }
+
+    #[test]
+    fn an_empty_batch_or_empty_titles_fall_through_and_blank_members_are_skipped() {
+        let blank = titles(&["", "  "]);
+        let parts = RunTitleParts {
+            batch_titles: &blank,
+            proposal_title: Some("Proposal"),
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&parts).unwrap(), "Proposal");
+        let some = titles(&["", " one ", "two"]);
+        let parts = RunTitleParts {
+            batch_titles: &some,
+            ..parts
+        };
+        assert_eq!(run_title(&parts).unwrap(), "one · two");
+    }
+
+    #[test]
+    fn a_run_title_is_cut_at_120_characters_never_inside_a_character() {
+        let long = "é".repeat(130);
+        let single = RunTitleParts {
+            proposal_title: Some(&long),
+            ..RunTitleParts::default()
+        };
+        let cut = run_title(&single).unwrap();
+        assert_eq!(cut.chars().count(), 120);
+        assert!(cut.ends_with('…') && cut.starts_with("éé"));
+        let members = titles(&["日本語".repeat(30).as_str(), "日本語".repeat(30).as_str()]);
+        let batch = RunTitleParts {
+            batch_titles: &members,
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&batch).unwrap().chars().count(), 120);
+        let exact = "x".repeat(120);
+        let fits = RunTitleParts {
+            task_title: Some(&exact),
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&fits).unwrap(), exact);
+        let message = format!("{}\nrest", "ü".repeat(200));
+        let direct = RunTitleParts {
+            changeset_message: Some(&message),
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&direct).unwrap().chars().count(), 120);
+    }
+
+    #[test]
+    fn a_cancel_cause_reads_back_from_the_event_data_it_writes() {
+        let stop = CancelCause::WorkerStop(AgentName::parse("core-worker-42").unwrap());
+        for cause in [stop, CancelCause::ProjectPause] {
+            assert_eq!(
+                CancelCause::from_event_data(&cause.event_data()),
+                Some(cause)
+            );
+        }
+    }
+
+    #[test]
+    fn a_cancel_cause_describes_the_stop_or_the_pause_with_its_actor() {
+        let lead = EventActor::parse("core-lead").unwrap();
+        let stop = CancelCause::WorkerStop(AgentName::parse("core-worker-42").unwrap());
+        assert_eq!(
+            stop.describe(&lead),
+            "the stop of core-worker-42 by core-lead"
+        );
+        assert_eq!(
+            CancelCause::ProjectPause.describe(&lead),
+            "the pause of the project by core-lead"
+        );
+    }
+
+    #[test]
+    fn a_cancel_cause_reads_from_event_data() {
+        use serde_json::json;
+        let worker = json!({ "cause": "worker_stop", "stopped_worker": "core-worker-1" });
+        assert_eq!(
+            CancelCause::from_event_data(&worker),
+            Some(CancelCause::WorkerStop(
+                AgentName::parse("core-worker-1").unwrap()
+            ))
+        );
+        assert_eq!(
+            CancelCause::from_event_data(&json!({ "cause": "project_pause" })),
+            Some(CancelCause::ProjectPause)
+        );
+        for data in [
+            json!({}),
+            json!({ "cause": "worker_stop" }),
+            json!({ "cause": "worker_stop", "stopped_worker": "NOT A NAME" }),
+            json!({ "cause": "other" }),
+        ] {
+            assert_eq!(CancelCause::from_event_data(&data), None, "{data}");
+        }
     }
 }

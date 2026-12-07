@@ -1,7 +1,8 @@
 use fold_core::object::ObjectHash;
-use fold_core::reviews::checks::{Outcome, Purpose, RunReason, RunState, Stage};
+use fold_core::reviews::checks::{CancelCause, Outcome, Purpose, RunReason, RunState, Stage};
 use fold_core::{
-    ChangesetId, CheckRunId, ProposalId, ReviewBatchId, RevisionId, TaskId, Timestamp, WorkspaceId,
+    AgentName, ChangesetId, CheckRunId, ProposalId, ReviewBatchId, RevisionId, TaskId, Timestamp,
+    WorkspaceId,
 };
 use fold_store::reviews::batches;
 use fold_store::reviews::checks::{
@@ -214,7 +215,7 @@ async fn with_runs() -> (tempfile::TempDir, Store) {
 }
 
 #[cfg(test)]
-async fn numbers(store: &Store, filter: RunFilter) -> Vec<u32> {
+async fn numbers(store: &Store, filter: RunFilter<'_>) -> Vec<u32> {
     let page = checks::list_runs(store.read(), &filter, None, None)
         .await
         .unwrap();
@@ -232,7 +233,7 @@ async fn every_filter_narrows_the_page_and_they_combine() {
         numbers(&store, RunFilter::default()).await,
         [6, 5, 4, 3, 2, 1]
     );
-    let by = |filter: RunFilter| numbers(&store, filter);
+    let by = |filter: RunFilter<'static>| numbers(&store, filter);
     assert_eq!(
         by(RunFilter {
             state: Some(RunState::Failed),
@@ -490,7 +491,7 @@ async fn batch_request_at(store: &Store, millis: i64) {
 #[cfg(test)]
 async fn queued(
     store: &Store,
-    filter: RunFilter,
+    filter: RunFilter<'_>,
     before: Option<CheckRunId>,
 ) -> Vec<(String, u32, QueuedWait)> {
     checks::list_runs(store.read(), &filter, before, None)
@@ -770,5 +771,274 @@ async fn a_running_batch_run_is_not_queued_and_the_other_requests_wait_behind_it
         )
         .await
         .is_empty()
+    );
+}
+
+/// `with_runs` plus the members of `rb-1` (`P-2` first, then `P-1`) and the versions run 4 checked together.
+#[cfg(test)]
+async fn with_batch_members() -> (tempfile::TempDir, Store) {
+    let (dir, store) = with_runs().await;
+    exec(
+        &store,
+        "INSERT INTO review_batch_members (batch_id, proposal_id, version_id, position, released_at, release_reason) VALUES (1, 2, 2, 1, 5, 'submitted'), (1, 1, 1, 2, 5, 'submitted')",
+    )
+    .await
+    .unwrap();
+    store
+        .write(async |tx| checks::insert_run_members(tx, run_id(4), &[1, 2]).await)
+        .await
+        .unwrap();
+    (dir, store)
+}
+
+#[cfg(test)]
+async fn listed(store: &Store, number: u32) -> checks::ListedRun {
+    let page = checks::list_runs(store.read(), &RunFilter::default(), None, None)
+        .await
+        .unwrap();
+    page.runs
+        .into_iter()
+        .find(|listed| listed.run.id == run_id(number))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_run_is_titled_by_what_it_checks_and_names_its_starter_and_base() {
+    let (_dir, store) = with_batch_members().await;
+    for (number, expected, why) in [
+        (1, "one", "a check of a task"),
+        (2, "two", "a check of a task"),
+        (3, "p", "an integration run"),
+        (4, "q · p", "a batch run, in member order"),
+        (5, "m", "a direct change"),
+        (6, "p", "a review fix"),
+    ] {
+        let title = listed(&store, number).await.title;
+        assert_eq!(title.as_deref(), Some(expected), "{why}");
+    }
+    let row = listed(&store, 3).await.run;
+    assert_eq!(row.actor, "fold");
+    assert_eq!(row.base, RevisionId::from_number(1).unwrap());
+}
+
+#[tokio::test]
+async fn a_create_run_takes_its_own_title_before_a_proposal_exists() {
+    let (_dir, store) = seeded().await;
+    insert(
+        &store,
+        &NewCheckRun {
+            purpose: Purpose::CreateProposal,
+            title: Some("Brand new"),
+            ..base_run(1)
+        },
+    )
+    .await;
+    assert_eq!(listed(&store, 1).await.title.as_deref(), Some("Brand new"));
+}
+
+#[tokio::test]
+async fn a_direct_run_is_titled_by_the_first_line_of_its_changeset_message_and_names_its_submitter()
+{
+    let (_dir, store) = seeded().await;
+    exec(
+        &store,
+        "INSERT INTO changesets (id, number, workspace_id, task_id, base_revision_id, tree_hash, message, stats, created_by, created_at) VALUES (3, 3, 3, NULL, 1, 't4', 'Add the “café” list' || char(13) || char(10) || char(13) || char(10) || 'More text', '{\"files_added\":1,\"files_modified\":0,\"files_deleted\":0}', 'main', 0)",
+    )
+    .await
+    .unwrap();
+    insert(
+        &store,
+        &NewCheckRun {
+            stage: Stage::Integration,
+            purpose: Purpose::IntegrateDirect,
+            task: None,
+            workspace: None,
+            worker_id: None,
+            actor: "main",
+            changeset: ChangesetId::from_number(3),
+            ..base_run(1)
+        },
+    )
+    .await;
+    let row = listed(&store, 1).await;
+    assert_eq!(row.title.as_deref(), Some("Add the “café” list"));
+    assert_eq!(row.run.actor, "main");
+    assert_eq!(row.task_title, None);
+}
+
+#[tokio::test]
+async fn a_cancelled_run_names_who_cancelled_it_and_why() {
+    let (_dir, store) = seeded().await;
+    for number in 1..=4 {
+        insert(
+            &store,
+            &NewCheckRun {
+                workspace: WorkspaceId::from_number(1),
+                ..base_run(number)
+            },
+        )
+        .await;
+        let reason = if number == 4 {
+            RunReason::CheckFailed
+        } else {
+            RunReason::Cancelled
+        };
+        store
+            .write(async |tx| {
+                checks::finish_run(tx, run_id(number), RunState::Failed, Some(reason), at(5)).await
+            })
+            .await
+            .unwrap();
+    }
+    for data in [
+        r#"{"run":"cr-1","by":"core-lead","cause":"worker_stop","stopped_worker":"backend"}"#,
+        r#"{"run":"cr-2","by":"human:tanim","cause":"project_pause"}"#,
+        r#"{"run":"cr-3","by":"backend"}"#,
+        r#"{"run":"cr-4","by":"someone"}"#,
+    ] {
+        exec(
+            &store,
+            &format!(
+                "INSERT INTO events (type, actor, task_id, data, created_at) VALUES ('checks.finished', 'fold', 1, '{data}', 0)"
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    let page = checks::list_runs(store.read(), &RunFilter::default(), None, None)
+        .await
+        .unwrap();
+    let by_run = |number: u32| {
+        let row = page
+            .runs
+            .iter()
+            .find(|listed| listed.run.id == run_id(number))
+            .unwrap();
+        (row.cancelled_by.clone(), row.cancel_cause.clone())
+    };
+    assert_eq!(
+        by_run(1),
+        (
+            Some("core-lead".to_string()),
+            Some(CancelCause::WorkerStop(
+                AgentName::parse("backend").unwrap()
+            ))
+        )
+    );
+    assert_eq!(
+        by_run(2),
+        (
+            Some("human:tanim".to_string()),
+            Some(CancelCause::ProjectPause)
+        )
+    );
+    assert_eq!(by_run(3), (Some("backend".to_string()), None), "on purpose");
+    assert_eq!(by_run(4), (None, None), "a run that was not cancelled");
+}
+
+#[tokio::test]
+async fn a_queued_row_has_the_same_title_as_its_run_will() {
+    let (_dir, store) = with_batch_members().await;
+    request_at(&store, 1, 10).await;
+    batch_request_at(&store, 20).await;
+    let page = checks::list_runs(store.read(), &RunFilter::default(), None, None)
+        .await
+        .unwrap();
+    let titles: Vec<_> = page
+        .queued
+        .iter()
+        .map(|row| (label(&row.subject), row.title.as_deref()))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            ("P-1".to_string(), Some("p")),
+            ("rb-1".to_string(), Some("q · p"))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_queued_batch_without_titled_members_has_no_title() {
+    let (_dir, store) = seeded().await;
+    batch_request_at(&store, 20).await;
+    let page = checks::list_runs(store.read(), &RunFilter::default(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(page.queued[0].title, None);
+}
+
+#[tokio::test]
+async fn the_actor_and_base_filters_return_only_matching_runs_and_combine() {
+    let (_dir, store) = with_runs().await;
+    exec(
+        &store,
+        "INSERT INTO revisions (id, number, hash, tree_hash, parent_id, created_at) VALUES (2, 2, 'h2', 't9', 1, 0)",
+    )
+    .await
+    .unwrap();
+    insert(
+        &store,
+        &NewCheckRun {
+            actor: "human:tanim",
+            base: RevisionId::from_number(2).unwrap(),
+            task: task(2),
+            workspace: WorkspaceId::from_number(2),
+            ..base_run(7)
+        },
+    )
+    .await;
+    let by = |actor, base: Option<u32>, state| {
+        numbers(
+            &store,
+            RunFilter {
+                actor,
+                base: base.and_then(RevisionId::from_number),
+                state,
+                ..RunFilter::default()
+            },
+        )
+    };
+    assert_eq!(by(Some("human:tanim"), None, None).await, [7]);
+    assert_eq!(by(Some("fold"), None, None).await, [5, 4, 3]);
+    assert_eq!(by(Some("nobody"), None, None).await, Vec::<u32>::new());
+    assert_eq!(by(None, Some(2), None).await, [7]);
+    assert_eq!(by(None, Some(1), None).await, [6, 5, 4, 3, 2, 1]);
+    assert_eq!(by(None, Some(9), None).await, Vec::<u32>::new());
+    assert_eq!(by(Some("fold"), Some(1), Some(RunState::Failed)).await, [3]);
+    assert_eq!(
+        by(Some("human:tanim"), Some(1), None).await,
+        Vec::<u32>::new()
+    );
+}
+
+#[tokio::test]
+async fn a_queued_row_follows_the_actor_filter_and_no_base_filter() {
+    let (_dir, store) = seeded().await;
+    request(&store, 1).await;
+    batch_request_at(&store, 20).await;
+    let by = |actor, base: Option<u32>| {
+        queued(
+            &store,
+            RunFilter {
+                actor,
+                base: base.and_then(RevisionId::from_number),
+                ..RunFilter::default()
+            },
+            None,
+        )
+    };
+    assert_eq!(
+        by(Some("human:ana"), None).await,
+        [("P-1".to_string(), 1, QueuedWait::Next)]
+    );
+    assert_eq!(
+        by(Some("human:bo"), None).await,
+        [("rb-1".to_string(), 2, QueuedWait::BehindQueue)]
+    );
+    assert!(by(Some("nobody"), None).await.is_empty());
+    assert!(
+        by(None, Some(1)).await.is_empty(),
+        "a request has no base revision yet"
     );
 }

@@ -1,0 +1,83 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.number AS \"number!: i64\", t.title AS \"task_title?: String\",\n                  (SELECT json_group_array(s.name ORDER BY s.position) FROM check_results s\n                   WHERE s.run_id = c.id AND s.outcome IN ('failed', 'timed_out')) AS \"failed!: String\",\n                  COALESCE(c.title, p.title) AS \"proposal_title?: String\",\n                  m.message AS \"changeset_message?: String\",\n                  (SELECT json_group_array(pr.title ORDER BY bm.position)\n                   FROM check_run_members rm\n                   JOIN proposal_versions mv ON mv.id = rm.version_id\n                   JOIN proposals pr ON pr.id = mv.proposal_id\n                   JOIN review_batch_members bm\n                     ON bm.batch_id = c.review_batch_id AND bm.proposal_id = pr.id\n                   WHERE rm.run_id = c.id) AS \"batch_titles!: String\",\n                  (SELECT e.data FROM events e\n                   WHERE c.reason = 'cancelled' AND e.task_id = c.task_id\n                     AND e.type = 'checks.finished' AND json_extract(e.data, '$.run') = 'cr-' || c.number\n                   ORDER BY e.seq DESC LIMIT 1) AS \"cancel_data?: String\"\n           FROM check_runs c\n           LEFT JOIN tasks t ON t.id = c.task_id\n           LEFT JOIN proposals p ON p.id = c.proposal_id\n           LEFT JOIN changesets m ON m.id = c.changeset_id\n           WHERE c.number IN (SELECT value FROM json_each(?1))",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "check_runs",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "task_title?: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "failed!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "proposal_title?: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "changeset_message?: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "changesets",
+            "name": "message"
+          }
+        }
+      },
+      {
+        "name": "batch_titles!: String",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "cancel_data?: String",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "data"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "a40e5ca58778c469655fff9960c22f46371a0f242252c077539c3f4d5cd5a3b1"
+}

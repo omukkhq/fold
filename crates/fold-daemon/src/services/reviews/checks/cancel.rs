@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use fold_core::reviews::checks::{RunReason, RunState, Stage};
+use fold_core::reviews::checks::{CancelCause, RunReason, RunState, Stage};
 use fold_core::{
     Actor, AgentName, CheckRunId, EventActor, FoldError, LabelName, TaskId, codes, policy,
 };
@@ -39,55 +39,6 @@ impl CancelTarget {
             Self::Worker(agent) => Some(CancelCause::WorkerStop(agent.clone())),
             Self::Pause => Some(CancelCause::ProjectPause),
             Self::Run(_) | Self::Task(_) | Self::All => None,
-        }
-    }
-}
-
-/// Why fold cancelled a run when the actor did not cancel the run itself: `checks.finished` stores it as `cause` (and `stopped_worker`) next to `by`, and the notice to the run's owner names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CancelCause {
-    /// The actor stopped or parked this worker, or sent its task back, and the run lost its reader.
-    WorkerStop(AgentName),
-    /// The actor paused the project.
-    ProjectPause,
-}
-
-impl CancelCause {
-    /// The `cause` value of `checks.finished`.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::WorkerStop(_) => "worker_stop",
-            Self::ProjectPause => "project_pause",
-        }
-    }
-
-    /// The cause and the actor in words, such as `the stop of core-worker-42 by core-lead`.
-    pub(super) fn describe(&self, by: &EventActor) -> String {
-        match self {
-            Self::WorkerStop(agent) => format!("the stop of {agent} by {}", by.as_str()),
-            Self::ProjectPause => format!("the pause of the project by {}", by.as_str()),
-        }
-    }
-
-    /// The keys that `checks.finished` adds for the cause.
-    pub(super) fn event_data(&self) -> serde_json::Value {
-        match self {
-            Self::WorkerStop(agent) => {
-                json!({ "cause": self.as_str(), "stopped_worker": agent.as_str() })
-            }
-            Self::ProjectPause => json!({ "cause": self.as_str() }),
-        }
-    }
-
-    /// The cause that `checks.finished` data holds, if any.
-    pub(super) fn from_event_data(data: &serde_json::Value) -> Option<Self> {
-        match data.get("cause")?.as_str()? {
-            "worker_stop" => {
-                let agent = data.get("stopped_worker")?.as_str()?;
-                AgentName::parse(agent).ok().map(Self::WorkerStop)
-            }
-            "project_pause" => Some(Self::ProjectPause),
-            _ => None,
         }
     }
 }

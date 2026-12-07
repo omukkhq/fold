@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT b.number AS \"batch!: i64\",\n                  json_group_array(pr.title ORDER BY bm.position) AS \"titles!: String\"\n           FROM review_batches b\n           JOIN review_batch_members bm ON bm.batch_id = b.id AND bm.release_reason = 'submitted'\n           JOIN proposals pr ON pr.id = bm.proposal_id\n           WHERE b.number IN (SELECT value FROM json_each(?1))\n           GROUP BY b.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "batch!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "review_batches",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "titles!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e83486cc18f2fd96520db3dea739542929fb0d135ad33775c21eca8303ae10aa"
+}
