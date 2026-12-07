@@ -14,6 +14,7 @@ mod batch_integration_schema;
 mod changesets;
 mod check_runs_direct_schema;
 mod check_runs_intent_schema;
+mod check_runs_list;
 mod check_runs_schema;
 mod checklists;
 mod checkpoints;

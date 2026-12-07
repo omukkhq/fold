@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.number AS \"number!: i64\", t.title AS \"task_title?: String\",\n                  (SELECT json_group_array(s.name ORDER BY s.position) FROM check_results s\n                   WHERE s.run_id = c.id AND s.outcome IN ('failed', 'timed_out')) AS \"failed!: String\"\n           FROM check_runs c LEFT JOIN tasks t ON t.id = c.task_id\n           WHERE c.number IN (SELECT value FROM json_each(?1))",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "check_runs",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "task_title?: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "failed!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "f71ff41b8c86a2e9417116adf71d8cf737292dad39d938b54fc4aeaafec03431"
+}

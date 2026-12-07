@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT q.id AS \"id!: i64\", b.number AS \"batch!: i64\", q.actor\n           FROM review_batch_requests q JOIN review_batches b ON b.id = q.batch_id\n           WHERE q.ended_at IS NULL\n           ORDER BY q.id",
+  "query": "SELECT q.id AS \"id!: i64\", b.number AS \"batch!: i64\", q.actor, q.created_at\n           FROM review_batch_requests q JOIN review_batches b ON b.id = q.batch_id\n           WHERE q.ended_at IS NULL\n           ORDER BY q.id",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "actor"
           }
         }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "review_batch_requests",
+            "name": "created_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +54,9 @@
     "nullable": [
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "ad8c6d708951aad47e978ee1f7b4483543809eb72c99795ed310b6eeb2cdffe7"
+  "hash": "2710c4fa65ec8909ec14c936c0bacc742ad30d8d7bc7adf944d6d7fb62f98ab6"
 }
