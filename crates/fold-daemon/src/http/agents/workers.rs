@@ -172,6 +172,10 @@ pub struct AreaEntry {
     /// The model of the area's lead and task workers; null when the role's model applies.
     #[schema(required = true, example = "opus")]
     pub model: Option<String>,
+    /// The advisor model of the area's lead and task workers; left out when the role's advisor applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, example = "fable")]
+    pub advisor: Option<String>,
     /// The MCP servers the area's lead and task workers load; null when the role's servers apply.
     #[schema(required = true, example = json!(["fold", "pencil"]))]
     pub mcp: Option<Vec<String>>,
@@ -457,6 +461,7 @@ impl From<AreaRow> for AreaEntry {
             lead: area.lead.map(|lead| lead.to_string()),
             instructions: area.profile.instructions,
             model: area.profile.model,
+            advisor: area.profile.advisor,
             mcp: area.profile.mcp,
             deny_commands: area.profile.deny_commands,
         }
@@ -494,6 +499,9 @@ pub struct DefineAreaBody {
     /// The model of the area's lead and task workers; leave it out for the role's model.
     #[serde(default)]
     pub model: Option<String>,
+    /// The advisor model of the area's lead and task workers, a name without spaces; leave it out for the role's advisor.
+    #[serde(default)]
+    pub advisor: Option<String>,
     /// The MCP servers of the area's lead and task workers, by name; leave it out for the role's servers.
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
@@ -509,6 +517,9 @@ pub struct UpdateAreaBody {
     pub instructions: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// The new advisor model, a name without spaces.
+    #[serde(default)]
+    pub advisor: Option<String>,
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
     /// The new denied commands; they replace the old list.
@@ -520,6 +531,9 @@ pub struct UpdateAreaBody {
     /// True gives the area's workers the role's model again.
     #[serde(default)]
     pub clear_model: bool,
+    /// True gives the area's workers the role's advisor again.
+    #[serde(default)]
+    pub clear_advisor: bool,
     /// True gives the area's workers the role's MCP servers again.
     #[serde(default)]
     pub clear_mcp: bool,
@@ -748,9 +762,10 @@ pub async fn define_area(
 ) -> Result<(StatusCode, Json<AreaEntry>), ApiError> {
     let name = fold(AreaName::parse(&body.name))?;
     let label = fold(LabelName::parse(&body.label))?;
-    let profile = fold(AreaProfile::from_request(
+    let profile = fold(AreaProfile::from_request_with_advisor(
         body.instructions,
         body.model,
+        body.advisor,
         body.mcp,
         body.deny_commands,
     ))?;
@@ -789,16 +804,20 @@ pub async fn update_area(
     ApiJson(body): ApiJson<UpdateAreaBody>,
 ) -> Result<Json<AreaEntry>, ApiError> {
     let name = fold(AreaName::parse(&name))?;
-    let change = fold(AreaProfileChange::from_request(AreaProfileRequest {
-        instructions: body.instructions,
-        model: body.model,
-        mcp: body.mcp,
-        deny_commands: body.deny_commands,
-        clear_instructions: body.clear_instructions,
-        clear_model: body.clear_model,
-        clear_mcp: body.clear_mcp,
-        clear_deny_commands: body.clear_deny_commands,
-    }))?;
+    let change = fold(AreaProfileChange::from_request_with_advisor(
+        AreaProfileRequest {
+            instructions: body.instructions,
+            model: body.model,
+            mcp: body.mcp,
+            deny_commands: body.deny_commands,
+            clear_instructions: body.clear_instructions,
+            clear_model: body.clear_model,
+            clear_mcp: body.clear_mcp,
+            clear_deny_commands: body.clear_deny_commands,
+        },
+        body.advisor,
+        body.clear_advisor,
+    ))?;
     let area = project
         .0
         .agents()

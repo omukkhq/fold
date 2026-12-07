@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
 
 use fold_core::policy::UserWords;
+use fold_core::roles::check_model;
 use fold_core::tasks::decisions::DecisionLine;
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask};
 use fold_core::{
@@ -24,7 +26,7 @@ use crate::services::agents::{AgentService, SessionContext};
 use crate::services::tasks::{
     ChecklistItemPatch, ClaimView, Claimed, CreateTask, DecisionFilter, DetailEdge, ItemContent,
     LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchNotify, WatchView,
-    item_content,
+    item_content, model_change,
 };
 use crate::services::tasks::{PlanContent, PublishMode, Published, problem_json};
 
@@ -145,6 +147,9 @@ pub struct CreateTaskInput {
     /// proposal (the default), no_proposal or human. A no_proposal task is for work that changes no project file, such as designs made through an MCP server: its task worker claims it, does the work without a workspace and calls report_task, and a lead check completes it. A human task is work only a person can do outside every agent, such as verifying an app with a provider: no agent claims it, and a human, or the main agent when the user says so, marks it Done with complete_task. Only the main agent, a human or the lead of the task's area creates a no_proposal or human task.
     #[serde(default)]
     pub kind: Option<String>,
+    /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -258,6 +263,9 @@ pub struct PlannedTaskInput {
     /// For a task with the label main only: true when the user said with this plan that you approve the task's proposal yourself. fold then leaves the task's human review mark off; without it a human approves every task of main. Never set it on your own judgement, and do not combine it with human_review.
     #[serde(default)]
     pub main_approves: bool,
+    /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model. Not in a draft: a plan with draft and a task with model is refused with invalid_request (details.reason model_in_draft); publish the draft, then call update_task with model.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -319,6 +327,12 @@ pub struct UpdateTaskInput {
     /// The whole new label set, by name. Leave it out to keep the labels; pass an empty list to remove them all. At most one may be the label of an area (two_areas); on a task that get_task marks with areas_conflict, a new label set must keep at most one.
     #[serde(default)]
     pub labels: Option<Vec<String>>,
+    /// The new Claude Code model of the task's task worker, such as opus: a name without spaces. A worker that runs gets it at its next restart. Leave it out to keep the model.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// True removes the task's model, so its task worker follows the area, role and default model again. Do not combine it with model.
+    #[serde(default)]
+    pub clear_model: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -411,7 +425,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CREATE_TASK,
-            "Create a task, with its dependencies and its parent link in the same step. A refused dependency, such as a cycle, creates nothing. Pass kind no_proposal for work that changes no project file, and kind human for work only a person can do.",
+            "Create a task, with its dependencies and its parent link in the same step. A refused dependency, such as a cycle, creates nothing. Pass kind no_proposal for work that changes no project file, and kind human for work only a person can do. Pass model only when the task's complexity needs another model for its task worker.",
             schema_for_type::<CreateTaskInput>(),
         ),
         Tool::new(
@@ -436,7 +450,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             UPDATE_TASK,
-            "Change the title, the description or the labels of a task.",
+            "Change the title, the description, the labels or the model of a task, or clear its model with clear_model. A new model reaches a running task worker at its next restart.",
             schema_for_type::<UpdateTaskInput>(),
         ),
         Tool::new(
@@ -683,6 +697,9 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
     if task.areas_conflict {
         value["areas_conflict"] = json!(true);
     }
+    if let Some(model) = &task.model {
+        value["model"] = json!(model);
+    }
     if task.kind == TaskKind::NoProposal {
         value["reports"] = detail
             .reports
@@ -908,7 +925,7 @@ async fn create_task(
         None => TaskKind::Proposal,
     };
     let view = tasks
-        .create_task_of_kind(actor, create, kind, &needs, parent)
+        .create_task_of_kind(actor, create, kind, &needs, parent, input.model.as_deref())
         .await
         .map_err(from_task)?;
     Ok(json!({"id": view.id, "status": view.status.as_str()}))
@@ -920,6 +937,7 @@ async fn create_task_plan(
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: CreateTaskPlanInput = parse(arguments)?;
+    let models = planned_models(&input.tasks, input.draft.is_some())?;
     let plan = planned_tasks(input.tasks)?;
     if let Some(draft) = input.draft {
         let part = server
@@ -939,12 +957,40 @@ async fn create_task_plan(
         .and_then(crate::services::reviews::ReviewService::registry);
     let created = server
         .tasks
-        .create_task_plan(actor, plan, registry)
+        .create_task_plan(actor, plan, &models, registry)
         .await
         .map_err(from_task)?;
     Ok(
         json!({"tasks": created.into_iter().map(|(key, task)| json!({"key": key, "id": task.id, "status": task.status.as_str()})).collect::<Vec<_>>()}),
     )
+}
+
+/// The model of each planned task that names one, by its key, each checked with `check_model`. A draft keeps no model, so a draft part with a model is refused whole.
+fn planned_models(
+    tasks: &[PlannedTaskInput],
+    draft: bool,
+) -> Result<BTreeMap<String, String>, FoldError> {
+    let mut models = BTreeMap::new();
+    for (index, task) in tasks.iter().enumerate() {
+        let Some(model) = &task.model else {
+            continue;
+        };
+        if draft {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "a task of a draft plan takes no model",
+            )
+            .with_details([
+                ("reason", json!("model_in_draft")),
+                ("key", json!(task.key)),
+                ("position", json!(index + 1)),
+            ])
+            .with_hint("publish the draft, then call update_task with model"));
+        }
+        check_model(model)?;
+        models.insert(task.key.clone(), model.clone());
+    }
+    Ok(models)
 }
 
 fn planned_tasks(tasks: Vec<PlannedTaskInput>) -> Result<Vec<PlannedTask>, FoldError> {
@@ -1136,6 +1182,7 @@ async fn update_task(
         title: input.title.as_deref().map(TaskTitle::parse).transpose()?,
         description: input.description.map(TaskDescription::new),
         labels: input.labels.as_deref().map(label_names).transpose()?,
+        model: model_change(input.model, input.clear_model)?,
     };
     let view = tasks
         .update_task(actor, id(&input.id)?, patch)

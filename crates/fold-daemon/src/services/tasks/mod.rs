@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fold_core::events::types;
+use fold_core::roles::check_model;
 use fold_core::tasks::areas::{areas_conflict, check_one_area, in_main_area};
 use fold_core::{
     Actor, AreaName, ChecklistName, Clock, DependencyOrigin, EventError, FoldError, HoldMark,
@@ -139,6 +140,28 @@ pub struct TaskPatch {
     pub title: Option<TaskTitle>,
     pub description: Option<TaskDescription>,
     pub labels: Option<Vec<LabelName>>,
+    /// `Some(None)` clears the task's model; build it with [`model_change`].
+    pub model: Option<Option<String>>,
+}
+
+/// The model change of an `update_task` call from its `model` and `clear_model` inputs: `None` keeps the model, `Some(None)` clears it and `Some(Some(_))` sets a name that `check_model` accepts. Both inputs at once are refused with `invalid_request`.
+pub fn model_change(
+    model: Option<String>,
+    clear: bool,
+) -> Result<Option<Option<String>>, FoldError> {
+    match (model, clear) {
+        (Some(_), true) => Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            "model cannot be set and cleared in one call",
+        )
+        .with_hint("pass model or clear_model, not both")),
+        (Some(model), false) => {
+            check_model(&model)?;
+            Ok(Some(Some(model)))
+        }
+        (None, true) => Ok(Some(None)),
+        (None, false) => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +189,8 @@ pub struct TaskView {
     /// `None` while the task is not on hold.
     pub hold: Option<HoldMark>,
     pub labels: Vec<LabelView>,
+    /// The model the task asks its task worker to use; `None` follows the area, role and default model.
+    pub model: Option<String>,
     /// The labels hold two or more areas' labels. Every write refuses such a label set, but the database can hold one; such a task's title and description change freely, and each change of its labels must leave at most one area label.
     pub areas_conflict: bool,
 }
@@ -262,7 +287,7 @@ impl TaskService {
         self.create_linked_task(actor, input, &[], None).await
     }
 
-    /// [`TaskService::create_task_of_kind`] for a task with a proposal.
+    /// [`TaskService::create_task_of_kind`] for a task with a proposal and no model.
     pub async fn create_linked_task(
         &self,
         actor: &Actor,
@@ -270,11 +295,11 @@ impl TaskService {
         needs: &[TaskId],
         parent: Option<TaskId>,
     ) -> Result<TaskView, TaskError> {
-        self.create_task_of_kind(actor, input, TaskKind::Proposal, needs, parent)
+        self.create_task_of_kind(actor, input, TaskKind::Proposal, needs, parent, None)
             .await
     }
 
-    /// Creates a task of `kind` with a direct edge to each task in `needs` and, with a `parent`, a linked item on the parent's `Subtasks` checklist, so the parent needs the new task. Everything is one transaction: a refusal of any edge, such as a cycle, leaves nothing behind. A task named twice in `needs` gets one edge. A `no_proposal` or `human` task is created only by whoever plans the work (`policy::can_choose_no_proposal`), judged by the areas of its labels.
+    /// Creates a task of `kind` with a direct edge to each task in `needs` and, with a `parent`, a linked item on the parent's `Subtasks` checklist, so the parent needs the new task. Everything is one transaction: a refusal of any edge, such as a cycle, leaves nothing behind. A task named twice in `needs` gets one edge. A `no_proposal` or `human` task is created only by whoever plans the work (`policy::can_choose_no_proposal`), judged by the areas of its labels. A `model`, which `check_model` checks, is stored on the task for its task worker.
     pub async fn create_task_of_kind(
         &self,
         actor: &Actor,
@@ -282,7 +307,11 @@ impl TaskService {
         kind: TaskKind,
         needs: &[TaskId],
         parent: Option<TaskId>,
+        model: Option<&str>,
     ) -> Result<TaskView, TaskError> {
+        if let Some(model) = model {
+            check_model(model)?;
+        }
         let now = self.clock.now();
         let mut needs = needs.to_vec();
         let mut seen = BTreeSet::new();
@@ -297,6 +326,9 @@ impl TaskService {
                     policy::can_choose_no_proposal(&starter, &areas).map_err(FoldError::from)?;
                 }
                 let id = create_in_tx(tx, &mut buffer, actor, &input, kind, now).await?;
+                if model.is_some() {
+                    tasks::set_model(tx, id, model, now).await?;
+                }
                 for need in &needs {
                     add_edge_in_tx(
                         tx,
@@ -473,6 +505,7 @@ fn view(
         human_review: row.human_review,
         hold: row.hold,
         labels: labels.into_iter().map(label_view).collect(),
+        model: row.model,
     }
 }
 
@@ -632,6 +665,7 @@ async fn update_in_tx(
         }
         None => None,
     };
+    let model = patch.model.as_ref().filter(|model| **model != row.model);
     let mut fields = Vec::new();
     if title.is_some() {
         fields.push("title");
@@ -641,6 +675,9 @@ async fn update_in_tx(
     }
     if new_labels.is_some() {
         fields.push("labels");
+    }
+    if model.is_some() {
+        fields.push("model");
     }
     if fields.is_empty() {
         return Ok(());
@@ -657,8 +694,11 @@ async fn update_in_tx(
             now,
         )
         .await?;
-    } else {
+    } else if model.is_none() {
         tasks::touch(tx, id, now).await?;
+    }
+    if let Some(model) = model {
+        tasks::set_model(tx, id, model.as_deref(), now).await?;
     }
     if let Some(names) = new_labels {
         tasks::replace_labels(tx, id, names).await?;

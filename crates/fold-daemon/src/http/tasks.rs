@@ -598,6 +598,10 @@ pub struct TaskView {
     pub labels: Vec<Label>,
     /// True when the task carries the labels of two or more areas. Every write refuses such a label set, but the database can hold one; such a task's title and description change freely, and each change of its labels must leave at most one area label.
     pub areas_conflict: bool,
+    /// The Claude Code model the task's task worker uses; left out when the area, role and default model apply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, example = "opus")]
+    pub model: Option<String>,
     /// The first checklist is `Subtasks` when the task was split.
     pub checklists: Vec<Checklist>,
     pub progress: ChecklistCounts,
@@ -957,6 +961,7 @@ impl From<service::TaskDetail> for TaskView {
             updated_at: task.updated_at.as_millis(),
             areas_conflict: task.areas_conflict,
             labels: labels(task.labels),
+            model: task.model,
             checklists: detail
                 .checklists
                 .into_iter()
@@ -1110,6 +1115,9 @@ pub struct CreateTaskBody {
     /// `proposal` when left out. A `no_proposal` task is for work that changes no project file: its task worker reports the work and a lead check completes it. A `human` task is work only a person can do: no agent takes it and a human marks it Done.
     #[serde(default)]
     pub kind: Option<TaskKind>,
+    /// The Claude Code model of the task's task worker, such as `opus`: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// The note a send-back gives the task worker of the task.
@@ -1136,6 +1144,12 @@ pub struct UpdateTaskBody {
     /// The whole new label set, by name; at most one of them is the label of an area.
     #[serde(default)]
     pub labels: Option<Vec<String>>,
+    /// The new model of the task's task worker, a name without spaces; a running worker gets it at its next restart.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// True removes the task's model; not with `model`.
+    #[serde(default)]
+    pub clear_model: bool,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1312,7 +1326,14 @@ pub async fn create_task(
     let tasks = &project.0.tasks;
     let kind = body.kind.map_or(fold_core::TaskKind::Proposal, Into::into);
     let created = tasks
-        .create_task_of_kind(&human.actor(), create, kind, &needs, parent)
+        .create_task_of_kind(
+            &human.actor(),
+            create,
+            kind,
+            &needs,
+            parent,
+            body.model.as_deref(),
+        )
         .await?;
     let view = read_task(&project, created.id, Some(&human)).await?;
     Ok((StatusCode::CREATED, Json(view)))
@@ -1412,7 +1433,7 @@ pub async fn task_readers(
     }))
 }
 
-/// Changes the title, the description or the label set.
+/// Changes the title, the description, the label set or the model, or clears the model.
 #[utoipa::path(
     patch,
     path = "/api/v1/projects/{slug}/tasks/{id}",
@@ -1443,6 +1464,7 @@ pub async fn update_task(
         title: fold(body.title.as_deref().map(TaskTitle::parse).transpose())?,
         description: body.description.map(TaskDescription::new),
         labels: body.labels.as_deref().map(label_names).transpose()?,
+        model: fold(service::model_change(body.model, body.clear_model))?,
     };
     let tasks = &project.0.tasks;
     tasks.update_task(&human.actor(), task, patch).await?;

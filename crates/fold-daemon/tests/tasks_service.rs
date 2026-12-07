@@ -192,6 +192,7 @@ async fn update_changes_fields_and_names_them_in_one_event() {
                 title: Some(TaskTitle::parse("New").unwrap()),
                 description: None,
                 labels: Some(vec![label("b")]),
+                model: None,
             },
         )
         .await
@@ -297,6 +298,7 @@ async fn an_update_that_changes_nothing_writes_nothing() {
                 title: Some(TaskTitle::parse("Same").unwrap()),
                 description: Some(task.description.clone()),
                 labels: Some(vec![label("b"), label("a")]),
+                model: Some(None),
             },
         )
         .await

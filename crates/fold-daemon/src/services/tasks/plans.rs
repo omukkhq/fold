@@ -20,11 +20,12 @@ use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
 
 impl TaskService {
-    /// Creates a plan's tasks, edges, parent links, review marks, holds and plain checklist items in one transaction, so a planned hold is on before any lead can start the task. A task that names the same prerequisite twice gets one edge. Notices are published only after all task statuses have been calculated. `registry` names the humans eligible for a named review mark.
+    /// Creates a plan's tasks, edges, parent links, review marks, holds and plain checklist items in one transaction, so a planned hold is on before any lead can start the task. A task that names the same prerequisite twice gets one edge. Notices are published only after all task statuses have been calculated. `registry` names the humans eligible for a named review mark. `models` maps the key of a planned task to the model that task stores for its task worker, each a name the caller checked with `check_model`.
     pub async fn create_task_plan(
         &self,
         actor: &Actor,
         plan: Vec<PlannedTask>,
+        models: &BTreeMap<String, String>,
         registry: Option<&Store>,
     ) -> Result<Vec<(String, TaskView)>, TaskError> {
         check_task_plan(&plan)?;
@@ -37,7 +38,7 @@ impl TaskService {
             .store
             .write(async |tx| {
                 let starter = starter_of(tx, actor).await?;
-                insert_plan_in_tx(
+                let created = insert_plan_in_tx(
                     tx,
                     &mut buffer,
                     actor,
@@ -45,7 +46,13 @@ impl TaskService {
                     &plan,
                     now,
                 )
-                .await
+                .await?;
+                for (key, id) in &created {
+                    if let Some(model) = models.get(key) {
+                        tasks::set_model(tx, *id, Some(model), now).await?;
+                    }
+                }
+                Ok::<_, TaskError>(created)
             })
             .await?;
         self.bus.publish(buffer);

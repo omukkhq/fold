@@ -259,7 +259,9 @@ impl AreaProfileChange {
                 codes::INVALID_REQUEST,
                 "update_area needs a field to change",
             )
-            .with_hint("pass instructions, model, mcp or deny_commands, or clear one of them"));
+            .with_hint(
+                "pass instructions, model, advisor, mcp or deny_commands, or clear one of them",
+            ));
         }
         Ok(change)
     }
@@ -700,6 +702,11 @@ mod tests {
     fn a_change_of_nothing_or_a_set_and_clear_is_refused() {
         let nothing = AreaProfileChange::from_request(AreaProfileRequest::default()).unwrap_err();
         assert_eq!(nothing.code(), codes::INVALID_REQUEST);
+        assert_eq!(nothing.message(), "update_area needs a field to change");
+        assert_eq!(
+            nothing.hint(),
+            Some("pass instructions, model, advisor, mcp or deny_commands, or clear one of them")
+        );
         let both = AreaProfileChange::from_request(AreaProfileRequest {
             model: Some("opus".to_owned()),
             clear_model: true,

@@ -1819,7 +1819,7 @@ export interface paths {
         delete: operations["delete_task"];
         options?: never;
         head?: never;
-        /** Changes the title, the description or the label set. */
+        /** Changes the title, the description, the label set or the model, or clears the model. */
         patch: operations["update_task"];
         trace?: never;
     };
@@ -2556,6 +2556,11 @@ export interface components {
         };
         /** @description A part of the project that one area lead owns through one task label. */
         AreaEntry: {
+            /**
+             * @description The advisor model of the area's lead and task workers; left out when the role's advisor applies.
+             * @example fable
+             */
+            advisor?: string | null;
             /**
              * @description The Claude Code Bash rules the area's workers and the reviewers of its proposals get as `permissions.deny`, after the project's; null for none.
              * @example [
@@ -3442,6 +3447,8 @@ export interface components {
             kind?: components["schemas"]["TaskKind"] | null;
             /** @description Names of existing labels; at most one of them is the label of an area. */
             labels?: string[];
+            /** @description The Claude Code model of the task's task worker, such as `opus`: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model. */
+            model?: string | null;
             /** @description Tasks the new task needs; each adds one direct edge. */
             needs?: string[];
             /** @description The task to split: the new task becomes a linked item of its `Subtasks` checklist. */
@@ -3533,6 +3540,8 @@ export interface components {
             decisions: components["schemas"]["DecisionItem"][];
         };
         DefineAreaBody: {
+            /** @description The advisor model of the area's lead and task workers, a name without spaces; leave it out for the role's advisor. */
+            advisor?: string | null;
             /** @description Claude Code Bash rules, such as `Bash(psql:*)`, that the area's workers may never run; leave it out for none. */
             deny_commands?: string[] | null;
             /** @description What every worker of the area must know about its kind of work, at most 8000 characters. */
@@ -6977,6 +6986,11 @@ export interface components {
             integration: components["schemas"]["TaskIntegration"] | null;
             kind: components["schemas"]["TaskKind"];
             labels: components["schemas"]["Label"][];
+            /**
+             * @description The Claude Code model the task's task worker uses; left out when the area, role and default model apply.
+             * @example opus
+             */
+            model?: string | null;
             progress: components["schemas"]["ChecklistCounts"];
             proposal: components["schemas"]["TaskProposal"] | null;
             /** @description The task worker's reports on a `no_proposal` task, newest first; the first one without a resolution waits for a lead check. */
@@ -7250,6 +7264,10 @@ export interface components {
         };
         /** @description A change of an area's profile; a field left out and not cleared stays as it is. */
         UpdateAreaBody: {
+            /** @description The new advisor model, a name without spaces. */
+            advisor?: string | null;
+            /** @description True gives the area's workers the role's advisor again. */
+            clear_advisor?: boolean;
             /** @description True removes the area's denied commands. */
             clear_deny_commands?: boolean;
             /** @description True removes the instructions. */
@@ -7266,9 +7284,13 @@ export interface components {
         };
         /** @description Fields left out stay as they are. */
         UpdateTaskBody: {
+            /** @description True removes the task's model; not with `model`. */
+            clear_model?: boolean;
             description?: string | null;
             /** @description The whole new label set, by name; at most one of them is the label of an area. */
             labels?: string[] | null;
+            /** @description The new model of the task's task worker, a name without spaces; a running worker gets it at its next restart. */
+            model?: string | null;
             title?: string | null;
         };
         /**

@@ -1,4 +1,5 @@
 use fold_core::Clock as _;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -905,7 +906,12 @@ async fn a_plan_links_existing_work_and_validates_named_human_review() {
     };
     let base = fx
         .tasks
-        .create_task_plan(&human, vec![task("root"), task("base")], None)
+        .create_task_plan(
+            &human,
+            vec![task("root"), task("base")],
+            &BTreeMap::new(),
+            None,
+        )
         .await
         .unwrap();
     let mut child = task("child");
@@ -918,7 +924,7 @@ async fn a_plan_links_existing_work_and_validates_named_human_review() {
     for registry in [None, Some(fx.project.registry())] {
         assert_eq!(
             fx.tasks
-                .create_task_plan(&human, vec![child.clone()], registry)
+                .create_task_plan(&human, vec![child.clone()], &BTreeMap::new(), registry)
                 .await
                 .unwrap_err()
                 .code(),
@@ -930,7 +936,12 @@ async fn a_plan_links_existing_work_and_validates_named_human_review() {
         .unwrap();
     let created = fx
         .tasks
-        .create_task_plan(&human, vec![child], Some(fx.project.registry()))
+        .create_task_plan(
+            &human,
+            vec![child],
+            &BTreeMap::new(),
+            Some(fx.project.registry()),
+        )
         .await
         .unwrap();
     assert_eq!(created[0].1.status, TaskStatus::Backlog);
@@ -1356,4 +1367,151 @@ async fn reviewers_other_leads_and_the_system_change_no_checklist_and_a_parent_n
     .await;
     let task = ok(&task_worker, "get_task", json!({"id": "T-1"})).await;
     assert_eq!(task["progress"], json!({"done": 0, "total": 2}));
+}
+
+/// The `fields` of each `task.updated` event, oldest first.
+#[cfg(test)]
+async fn updated_fields(fx: &Fixture) -> Vec<Value> {
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT data FROM events WHERE type = 'task.updated' ORDER BY seq")
+            .fetch_all(fx.project.store().read())
+            .await
+            .unwrap();
+    rows.iter()
+        .map(|data| serde_json::from_str::<Value>(data).unwrap()["fields"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_task_model_is_set_shown_changed_and_cleared_and_a_bad_name_is_refused() {
+    let fx = Fixture::new().await;
+    let client = fx.connect("frontend").await;
+    fx.make_main("frontend").await;
+    let created = ok(
+        &client,
+        "create_task",
+        json!({"title": "Hard work", "model": "opus"}),
+    )
+    .await;
+    assert_eq!(created["id"], "T-1");
+    assert_eq!(
+        ok(&client, "get_task", json!({"id": "T-1"})).await["model"],
+        "opus"
+    );
+    ok(&client, "create_task", json!({"title": "Plain work"})).await;
+    let plain = ok(&client, "get_task", json!({"id": "T-2"})).await;
+    assert!(plain.get("model").is_none(), "{plain}");
+
+    ok(
+        &client,
+        "update_task",
+        json!({"id": "T-1", "model": "sonnet"}),
+    )
+    .await;
+    assert_eq!(
+        ok(&client, "get_task", json!({"id": "T-1"})).await["model"],
+        "sonnet"
+    );
+    ok(
+        &client,
+        "update_task",
+        json!({"id": "T-1", "model": "sonnet"}),
+    )
+    .await;
+    ok(
+        &client,
+        "update_task",
+        json!({"id": "T-1", "clear_model": true}),
+    )
+    .await;
+    let cleared = ok(&client, "get_task", json!({"id": "T-1"})).await;
+    assert!(cleared.get("model").is_none(), "{cleared}");
+    ok(
+        &client,
+        "update_task",
+        json!({"id": "T-1", "clear_model": true}),
+    )
+    .await;
+    assert_eq!(
+        updated_fields(&fx).await,
+        [json!(["model"]), json!(["model"])],
+        "a change that keeps the model appends no event"
+    );
+
+    for bad in [
+        json!({"id": "T-1", "model": "two words"}),
+        json!({"id": "T-1", "model": "-x"}),
+        json!({"id": "T-1", "model": "opus", "clear_model": true}),
+    ] {
+        let refused = err(&client, "update_task", bad).await;
+        assert_eq!(refused["code"], "invalid_request");
+        assert!(refused["hint"].is_string());
+    }
+    let refused = err(
+        &client,
+        "create_task",
+        json!({"title": "Bad", "model": "two words"}),
+    )
+    .await;
+    assert_eq!(refused["code"], "invalid_request");
+    assert!(refused["hint"].is_string());
+    assert_eq!(
+        ok(&client, "create_task", json!({"title": "Next"})).await["id"],
+        "T-3",
+        "the refused create used no task number"
+    );
+}
+
+#[tokio::test]
+async fn a_plan_sets_each_task_model_and_a_draft_with_a_model_is_refused_whole() {
+    let fx = Fixture::new().await;
+    let lead = fx.connect("lead").await;
+    give_role(fx.project.store(), "lead", Role::AreaLead, None).await;
+    let bad = err(
+        &lead,
+        "create_task_plan",
+        json!({"tasks": [
+            {"key": "a", "title": "A", "description": "A", "labels": ["work"]},
+            {"key": "b", "title": "B", "description": "B", "labels": ["work"], "model": "two words"}
+        ]}),
+    )
+    .await;
+    assert_eq!(bad["code"], "invalid_request");
+    assert!(fx.tasks.graph(true).await.unwrap().tasks.is_empty());
+
+    let created = ok(&lead, "create_task_plan", json!({"tasks": [
+        {"key": "hard", "title": "Hard", "description": "Check the hard part", "labels": ["work"], "model": "opus"},
+        {"key": "easy", "title": "Easy", "description": "Check the easy part", "labels": ["work"]}
+    ]}))
+    .await;
+    assert_eq!(created["tasks"][0]["id"], "T-1");
+    assert_eq!(
+        ok(&lead, "get_task", json!({"id": "T-1"})).await["model"],
+        "opus"
+    );
+    assert!(
+        ok(&lead, "get_task", json!({"id": "T-2"}))
+            .await
+            .get("model")
+            .is_none()
+    );
+
+    let draft = err(&lead, "create_task_plan", json!({"draft": "later", "tasks": [
+        {"key": "c", "title": "C", "description": "Check C", "labels": ["work"]},
+        {"key": "d", "title": "D", "description": "Check D", "labels": ["work"], "model": "opus"}
+    ]}))
+    .await;
+    assert_eq!(draft["code"], "invalid_request");
+    assert_eq!(draft["details"]["reason"], "model_in_draft");
+    assert_eq!(draft["details"]["key"], "d");
+    assert_eq!(draft["details"]["position"], 2);
+    assert_eq!(
+        draft["hint"],
+        "publish the draft, then call update_task with model"
+    );
+    assert_eq!(
+        err(&lead, "get_task_plan", json!({"name": "later"})).await["code"],
+        "not_found"
+    );
+    assert_eq!(fx.tasks.graph(true).await.unwrap().tasks.len(), 2);
 }

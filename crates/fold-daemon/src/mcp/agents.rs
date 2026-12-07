@@ -61,6 +61,9 @@ pub struct DefineAreaInput {
     /// The Claude Code model of the area's lead and task workers, such as opus. A start_worker model comes first. Leave it out for the role's model from .fold/config.toml.
     #[serde(default)]
     pub model: Option<String>,
+    /// The advisor model of the area's lead and task workers, such as fable: a name without spaces. Leave it out for the role's advisor from .fold/config.toml.
+    #[serde(default)]
+    pub advisor: Option<String>,
     /// The MCP servers the area's lead and task workers load, by name: fold and servers of the project's .mcp.json, such as ["fold", "pencil"]. Leave it out for the role's servers.
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
@@ -80,6 +83,9 @@ pub struct UpdateAreaInput {
     /// The new Claude Code model of the area's lead and task workers, such as opus. Leave it out to keep it.
     #[serde(default)]
     pub model: Option<String>,
+    /// The new advisor model of the area's lead and task workers, such as fable: a name without spaces. Leave it out to keep it.
+    #[serde(default)]
+    pub advisor: Option<String>,
     /// The new MCP server list of the area's lead and task workers, such as ["fold", "pencil"]. Leave it out to keep it.
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
@@ -92,6 +98,9 @@ pub struct UpdateAreaInput {
     /// True removes the area's model, so its workers get the role's model again. Do not combine it with model.
     #[serde(default)]
     pub clear_model: bool,
+    /// True removes the area's advisor, so its workers get the role's advisor again. Do not combine it with advisor.
+    #[serde(default)]
+    pub clear_advisor: bool,
     /// True removes the area's MCP server list, so its workers get the role's servers again. Do not combine it with mcp.
     #[serde(default)]
     pub clear_mcp: bool,
@@ -240,12 +249,12 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             DEFINE_AREA,
-            "As the main agent, define an area: a part of the project that one area lead owns through one task label. Give it a profile for its kind of work: instructions, a model and MCP servers that its area lead and task workers start with.",
+            "As the main agent, define an area: a part of the project that one area lead owns through one task label. Give it a profile for its kind of work: instructions, a model, an advisor and MCP servers that its area lead and task workers start with.",
             schema_for_type::<DefineAreaInput>(),
         ),
         Tool::new(
             UPDATE_AREA,
-            "As the main agent, change the profile of an area: its instructions, model and MCP servers. The next start of the area's lead or task workers gets the new profile; a running worker keeps what it started with.",
+            "As the main agent, change the profile of an area: its instructions, model, advisor and MCP servers. The next start of the area's lead or task workers gets the new profile; a running worker keeps what it started with.",
             schema_for_type::<UpdateAreaInput>(),
         ),
         Tool::new(
@@ -260,7 +269,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             LIST_WORKERS,
-            "List the areas with their leads, models and MCP servers, and the workers that run or failed, each with its role, state, bound tasks or proposals, turns, cost, context size, newest hand-off note (its session, time and length; pass include_handoffs true for the start of its text) and, for a worker that had earlier sessions, the newest three of them and their count. A worker whose turns fail also has last_error, Claude Code's error text, and failed_turns, the turns in a row that reached no model; one that cannot reach the model has a hint for the human. A worker whose last turn ended because Claude Code could not reach the model or reached a usage limit, or whose login the API refused, has waits_for, network, usage_limit or login: fold runs that turn again in its session once the cause has passed (for login, once a person gives the account a working token or switches the account), so do not restart or replace it. stopped_count counts the stopped workers; pass include_stopped true to list them, such as to read a finished worker's sessions, and include_instructions true for each area's instructions. queue lists the worker starts that wait for a place, in the order fold runs them. A reviewer that fixes a member of a serial lane on main, after a conflict or failed integration checks once the lane moved, has lane_fix: each proposal with its lane name, position and held reason.",
+            "List the areas with their leads, models, advisors and MCP servers, and the workers that run or failed, each with its role, state, bound tasks or proposals, turns, cost, context size, newest hand-off note (its session, time and length; pass include_handoffs true for the start of its text) and, for a worker that had earlier sessions, the newest three of them and their count. A worker whose turns fail also has last_error, Claude Code's error text, and failed_turns, the turns in a row that reached no model; one that cannot reach the model has a hint for the human. A worker whose last turn ended because Claude Code could not reach the model or reached a usage limit, or whose login the API refused, has waits_for, network, usage_limit or login: fold runs that turn again in its session once the cause has passed (for login, once a person gives the account a working token or switches the account), so do not restart or replace it. stopped_count counts the stopped workers; pass include_stopped true to list them, such as to read a finished worker's sessions, and include_instructions true for each area's instructions. queue lists the worker starts that wait for a place, in the order fold runs them. A reviewer that fixes a member of a serial lane on main, after a conflict or failed integration checks once the lane moved, has lane_fix: each proposal with its lane name, position and held reason.",
             schema_for_type::<ListWorkersInput>(),
         ),
         Tool::new(
@@ -303,6 +312,7 @@ fn area_json(area: &AreaRow) -> Value {
         "lead": area.lead.as_ref().map(AgentName::as_str),
         "instructions": area.profile.instructions,
         "model": area.profile.model,
+        "advisor": area.profile.advisor,
         "mcp": area.profile.mcp,
         "deny_commands": area.profile.deny_commands,
     })
@@ -368,9 +378,10 @@ pub async fn define_area(server: &FoldServer, arguments: &JsonObject) -> Result<
     let input: DefineAreaInput = parse(arguments)?;
     let name = AreaName::parse(&input.name)?;
     let label = LabelName::parse(&input.label)?;
-    let profile = AreaProfile::from_request(
+    let profile = AreaProfile::from_request_with_advisor(
         input.instructions,
         input.model,
+        input.advisor,
         input.mcp,
         input.deny_commands,
     )?;
@@ -386,16 +397,20 @@ pub async fn define_area(server: &FoldServer, arguments: &JsonObject) -> Result<
 pub async fn update_area(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let input: UpdateAreaInput = parse(arguments)?;
     let name = AreaName::parse(&input.name)?;
-    let change = AreaProfileChange::from_request(AreaProfileRequest {
-        instructions: input.instructions,
-        model: input.model,
-        mcp: input.mcp,
-        deny_commands: input.deny_commands,
-        clear_instructions: input.clear_instructions,
-        clear_model: input.clear_model,
-        clear_mcp: input.clear_mcp,
-        clear_deny_commands: input.clear_deny_commands,
-    })?;
+    let change = AreaProfileChange::from_request_with_advisor(
+        AreaProfileRequest {
+            instructions: input.instructions,
+            model: input.model,
+            mcp: input.mcp,
+            deny_commands: input.deny_commands,
+            clear_instructions: input.clear_instructions,
+            clear_model: input.clear_model,
+            clear_mcp: input.clear_mcp,
+            clear_deny_commands: input.clear_deny_commands,
+        },
+        input.advisor,
+        input.clear_advisor,
+    )?;
     let actor = server.actor().await?;
     let area = server
         .agents

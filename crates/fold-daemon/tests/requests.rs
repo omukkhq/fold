@@ -1042,6 +1042,7 @@ async fn an_approved_card_that_needs_an_existing_task_waits_for_it_and_a_human_c
             TaskKind::Human,
             &[],
             None,
+            None,
         )
         .await
         .unwrap()
@@ -1149,6 +1150,7 @@ async fn a_needed_task_cannot_be_deleted_and_an_archived_one_refuses_the_approva
             },
             TaskKind::Human,
             &[],
+            None,
             None,
         )
         .await
