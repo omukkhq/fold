@@ -107,8 +107,13 @@ export function openingStep(run: CheckRun): StepRef | null {
   return step ? { run: run.id, step: step.name } : null;
 }
 
+/** The newest run that still runs; `items` is newest first. */
+export function runningItem(items: readonly RunItem[]): RunItem | undefined {
+  return items.find((item) => item.run.state === "running");
+}
+
 /**
- * The step the tab shows: the one the address names when its run has it, the opening step of the run the address names, else the failed step of the newest failed run, else the opening step of the newest run.
+ * The step the tab shows: the one the address names when its run has it, the opening step of the run the address names, else the opening step of the newest run in progress (none while it has no command yet), else the failed step of the newest failed run, else the opening step of the newest run.
  */
 export function chosenStep(
   items: readonly RunItem[],
@@ -119,10 +124,22 @@ export function chosenStep(
     const step = runSteps(named).find((s) => s.name === search.step);
     return step ? { run: named.id, step: step.name } : openingStep(named);
   }
+  const running = runningItem(items)?.run;
+  if (running) return openingStep(running);
   const failed = items.find((item) => item.run.results.some(broke))?.run;
   if (failed) return openingStep(failed);
   const newest = items[0]?.run;
   return newest ? openingStep(newest) : null;
+}
+
+/** The run whose wait the log area shows when `chosenStep` opens no step: the run the address names while it runs, else, without a named run, the newest run in progress. */
+export function waitingItem(
+  items: readonly RunItem[],
+  search: { run?: string },
+): RunItem | undefined {
+  const named = items.find((item) => item.run.id === search.run);
+  if (named) return named.run.state === "running" ? named : undefined;
+  return runningItem(items);
 }
 
 /** One numbered line of a stored log, marked when it reads as an error. */

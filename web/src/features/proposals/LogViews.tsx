@@ -61,8 +61,11 @@ export function ReadFailure({
 /** The output so far of the running command. It stays at its newest line until the reader scrolls up. */
 export function LiveLog({
   running,
+  wait,
 }: {
   running: NonNullable<CheckRun["running"]>;
+  /** Why the command has written nothing: the wait before it starts. */
+  wait: string | null;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -73,7 +76,7 @@ export function LiveLog({
   if (text.lines.length === 0) {
     return (
       <EmptyPanel title="No output yet">
-        The command has written nothing so far.
+        {wait ?? "The command has written nothing so far."}
       </EmptyPanel>
     );
   }

@@ -55,6 +55,15 @@ export function waitLine(run: CheckRun): string | null {
   return "Waits for a free build slot on the machine.";
 }
 
+/** The line in the log area of a running run that waits before a command starts: for a free build slot, or for free memory. Null while it waits for neither, or once it ended. */
+export function startWaitLine(run: CheckRun): string | null {
+  if (run.state !== "running") return null;
+  if (run.waiting_for_memory_since != null) {
+    return "Waits for free memory on the machine before its commands start.";
+  }
+  return waitLine(run);
+}
+
 function seconds(ms: number): string {
   return ms < 1000 ? `${String(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 }

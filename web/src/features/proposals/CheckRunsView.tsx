@@ -18,7 +18,13 @@ import { cn } from "@/lib/cn";
 import { ActorText } from "@/people/ActorText";
 import { focusRing } from "@/lib/focus";
 import { runTime } from "./checkRunTime";
-import { outcomeText, resultOf, runReasonLine, waitLine } from "./checkRuns";
+import {
+  outcomeText,
+  resultOf,
+  runReasonLine,
+  startWaitLine,
+  waitLine,
+} from "./checkRuns";
 import {
   broke,
   chosenStep,
@@ -27,6 +33,7 @@ import {
   runDetail,
   runTitle,
   stepMeta,
+  waitingItem,
   withLiveRuns,
   type RunItem,
 } from "./runList";
@@ -179,7 +186,7 @@ function LogPanel({
             />
           ) : null}
           {running ? (
-            <LiveLog running={running} />
+            <LiveLog running={running} wait={startWaitLine(query.data)} />
           ) : failed ? (
             <FailedLog
               slug={slug}
@@ -198,11 +205,26 @@ function LogPanel({
   );
 }
 
+/** The log area of a running run that has no command yet: it shows what the run waits for. */
+function WaitPanel({ item }: { item: RunItem }) {
+  const line = startWaitLine(item.run);
+  return (
+    <section
+      aria-label={`Log of ${item.run.id}`}
+      className="flex min-w-0 flex-1 flex-col gap-12"
+    >
+      <EmptyPanel title="No command has started">
+        {line ?? "The run has not started a command yet."}
+      </EmptyPanel>
+    </section>
+  );
+}
+
 export interface CheckRunsViewProps {
   slug: string;
   /** At least one run, newest first. */
   items: readonly RunItem[];
-  /** The run and step the address names; the view opens the failed step of the newest failed run without them. */
+  /** The run and step the address names; the view opens the running step of the newest run in progress, else the failed step of the newest failed run, without them. */
   search: { run?: string; step?: string };
   /** The address of a step of a run, which the step rows link to. */
   stepHref: (run: string, step: string) => string;
@@ -234,6 +256,7 @@ export function CheckRunsView({
   const shown = withLiveRuns(items, reads);
   const chosen = chosenStep(shown, search);
   const chosenItem = shown.find((item) => item.run.id === chosen?.run);
+  const waiting = chosen === null ? waitingItem(shown, search) : undefined;
   return (
     <div className="flex min-w-0 flex-col gap-24 px-16 pt-20 pb-28 md:px-24 lg:flex-row lg:items-start">
       <nav
@@ -310,8 +333,8 @@ export function CheckRunsView({
         })}
         {items.length > 1 ? (
           <p className="px-6 text-13 leading-normal text-text-2">
-            Newest run first. The failed step of the newest failed run opens on
-            its own.
+            Newest run first. The running step of the newest run in progress
+            opens on its own, else the failed step of the newest failed run.
           </p>
         ) : null}
       </nav>
@@ -322,6 +345,8 @@ export function CheckRunsView({
           item={chosenItem}
           step={chosen.step}
         />
+      ) : waiting ? (
+        <WaitPanel item={waiting} />
       ) : null}
     </div>
   );

@@ -2950,6 +2950,158 @@ describe("Checks", () => {
     expect(within(log).queryByRole("tab")).toBeNull();
   });
 
+  it("opens the live log of a run in progress, not the log of an older failed run", async () => {
+    const failed = {
+      ...passed,
+      name: "unit",
+      outcome: "failed" as const,
+      exit_code: 1,
+      log: "old failure\n",
+    };
+    update("P-4", (p) => ({
+      ...p,
+      checks: [
+        checkRun("cr-7", {
+          state: "failed",
+          created_at: 100,
+          results: [failed],
+        }),
+        checkRun("cr-9", {
+          state: "running",
+          created_at: 200,
+          finished_at: null,
+          results: [],
+        }),
+      ],
+    }));
+    let output = "";
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", (call) =>
+      ok(
+        call.params.id === "cr-7"
+          ? checkRun("cr-7", { state: "failed", results: [failed] })
+          : checkRun("cr-9", {
+              state: "running",
+              finished_at: null,
+              results: [],
+              running: {
+                name: "e2e",
+                position: 1,
+                setup: false,
+                log: output,
+                log_bytes: output.length,
+              },
+            }),
+      ),
+    );
+    const { queryClient } = renderAt("/p/demo/proposals/P-4?tab=checks");
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    expect(screen.queryByRole("region", { name: "Log of unit" })).toBeNull();
+    output = "compiling\n";
+    act(() => {
+      applyEvent(queryClient, "demo", {
+        kind: "checks_output",
+        run: "cr-9",
+        position: 1,
+        name: "e2e",
+        setup: false,
+        log_bytes: output.length,
+        running: true,
+      });
+    });
+    expect(await within(log).findByText("compiling")).toBeTruthy();
+    expect(screen.queryByText("old failure")).toBeNull();
+  });
+
+  it("opens the failed log of an older run when the address names it, though a run is in progress", async () => {
+    const failed = {
+      ...passed,
+      name: "unit",
+      outcome: "failed" as const,
+      exit_code: 1,
+      log: "old failure\n",
+    };
+    update("P-4", (p) => ({
+      ...p,
+      checks: [
+        checkRun("cr-7", {
+          state: "failed",
+          created_at: 100,
+          results: [failed],
+        }),
+        checkRun("cr-9", {
+          state: "running",
+          created_at: 200,
+          finished_at: null,
+          results: [],
+        }),
+      ],
+    }));
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", (call) =>
+      ok(
+        call.params.id === "cr-7"
+          ? checkRun("cr-7", { state: "failed", results: [failed] })
+          : checkRun("cr-9", {
+              state: "running",
+              finished_at: null,
+              results: [],
+            }),
+      ),
+    );
+    renderAt("/p/demo/proposals/P-4?tab=checks&run=cr-7&step=unit");
+    const log = await screen.findByRole("region", { name: "Log of unit" });
+    expect(await within(log).findByText("old failure")).toBeTruthy();
+  });
+
+  it("shows the wait line in the log area while the command waits for memory", async () => {
+    const waiting = {
+      state: "running" as const,
+      finished_at: null,
+      results: [],
+      waiting_for_memory_since: 5,
+    };
+    update("P-4", (p) => ({ ...p, checks: [checkRun("cr-9", waiting)] }));
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", () =>
+      ok(
+        checkRun("cr-9", {
+          ...waiting,
+          results: [passed],
+          running: {
+            name: "e2e",
+            position: 1,
+            setup: false,
+            log: "",
+            log_bytes: 0,
+          },
+        }),
+      ),
+    );
+    renderAt("/p/demo/proposals/P-4?tab=checks");
+    const log = await screen.findByRole("region", { name: "Log of e2e" });
+    expect(
+      await within(log).findByText(
+        "Waits for free memory on the machine before its commands start.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the wait line in a panel when a run has no command yet", async () => {
+    const waiting = checkRun("cr-9", {
+      state: "running",
+      finished_at: null,
+      results: [],
+      waiting_for_memory_since: 5,
+    });
+    update("P-4", (p) => ({ ...p, checks: [waiting] }));
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", () => ok(waiting));
+    renderAt("/p/demo/proposals/P-4?tab=checks");
+    const log = await screen.findByRole("region", { name: "Log of cr-9" });
+    expect(
+      within(log).getByText(
+        "Waits for free memory on the machine before its commands start.",
+      ),
+    ).toBeTruthy();
+  });
+
   /** A failed run whose one command keeps `assertion failed` as the end of its log. */
   function failedRun(
     lines: (query: URLSearchParams) => Record<string, unknown> | null,

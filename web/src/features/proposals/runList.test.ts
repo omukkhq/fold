@@ -8,9 +8,11 @@ import {
   logLines,
   openingStep,
   runDetail,
+  runningItem,
   runSteps,
   runTitle,
   stepMeta,
+  waitingItem,
   withLiveRuns,
 } from "./runList";
 
@@ -143,6 +145,103 @@ describe("chosenStep", () => {
     expect(chosenStep(items, { run: "cr-99" })).toEqual({
       run: "cr-82",
       step: "web",
+    });
+  });
+
+  describe("with a run in progress beside an older failed run", () => {
+    const running = checkRun(90, {
+      state: "running",
+      created_at: 900,
+      finished_at: null,
+      results: [checkResult("setup")],
+      running: {
+        name: "web",
+        position: 1,
+        setup: false,
+        log: "compiling\n",
+        log_bytes: 10,
+      },
+    });
+    const both = allRuns(
+      new Map([
+        [1, [failedV1]],
+        [2, [running]],
+      ]),
+    );
+
+    it("opens the running step, not the older failed one", () => {
+      expect(chosenStep(both, {})).toEqual({ run: "cr-90", step: "web" });
+    });
+
+    it("opens the newest running run when two run", () => {
+      const older = checkRun(89, {
+        state: "running",
+        created_at: 800,
+        finished_at: null,
+        results: [],
+        running: {
+          name: "docker",
+          position: 1,
+          setup: false,
+          log: "",
+          log_bytes: 0,
+        },
+      });
+      const items = allRuns(new Map([[2, [older, running, failedV1]]]));
+      expect(chosenStep(items, {})).toEqual({ run: "cr-90", step: "web" });
+    });
+
+    it("opens no step while the run in progress has no command yet", () => {
+      const waiting = { ...running, results: [], running: null };
+      const items = allRuns(
+        new Map([
+          [1, [failedV1]],
+          [2, [waiting]],
+        ]),
+      );
+      expect(chosenStep(items, {})).toBeNull();
+      expect(runningItem(items)?.run.id).toBe("cr-90");
+      expect(runningItem(allRuns(new Map([[1, [failedV1]]])))).toBeUndefined();
+    });
+
+    it("waits on the run the address names, and on none when that run has ended", () => {
+      const named = checkRun(89, {
+        state: "running",
+        created_at: 800,
+        finished_at: null,
+        results: [],
+      });
+      const waiting = { ...running, results: [], running: null };
+      const items = allRuns(new Map([[2, [named, waiting, failedV1]]]));
+      expect(waitingItem(items, {})?.run.id).toBe("cr-90");
+      expect(waitingItem(items, { run: "cr-89" })?.run.id).toBe("cr-89");
+      expect(waitingItem(items, { run: "cr-82" })).toBeUndefined();
+      expect(waitingItem(items, { run: "cr-99" })?.run.id).toBe("cr-90");
+    });
+
+    it("still opens what the address names", () => {
+      expect(chosenStep(both, { run: "cr-82" })).toEqual({
+        run: "cr-82",
+        step: "web",
+      });
+      expect(chosenStep(both, { run: "cr-82", step: "setup" })).toEqual({
+        run: "cr-82",
+        step: "setup",
+      });
+      expect(chosenStep(both, { run: "cr-90", step: "setup" })).toEqual({
+        run: "cr-90",
+        step: "setup",
+      });
+    });
+
+    it("opens the failed run again once the running run has ended", () => {
+      const ended = allRuns(
+        new Map([
+          [1, [failedV1]],
+          [2, [{ ...running, state: "passed" as const, running: null }]],
+        ]),
+      );
+      expect(chosenStep(ended, {})).toEqual({ run: "cr-82", step: "web" });
     });
   });
 

@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createMemoryHistory } from "@tanstack/react-router";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -14,6 +21,7 @@ import {
 } from "vitest";
 import { createQueryClient } from "@/app/queryClient";
 import { createAppRouter } from "@/app/router";
+import { applyEvent } from "@/live/apply";
 import { daemon, ok, refuse } from "@/test/daemon";
 import { checkResult, checkRun } from "@/test/proposals";
 import { ThemeProvider } from "@/theme/ThemeProvider";
@@ -75,7 +83,7 @@ function renderAt(path: string) {
       </QueryClientProvider>
     </ThemeProvider>,
   );
-  return { router };
+  return { router, queryClient };
 }
 
 const direct = checkRun(5, {
@@ -180,5 +188,66 @@ describe("the check run screen", () => {
     expect(
       await screen.findByRole("navigation", { name: "Check runs" }, WAIT),
     ).toBeTruthy();
+  });
+});
+
+describe("the check run screen of a run in progress", () => {
+  it("reads the run again after a checks_output frame and follows the newest line until the reader scrolls up", async () => {
+    let output = "one\n";
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", () =>
+      ok(
+        checkRun(5, {
+          state: "running",
+          finished_at: null,
+          results: [checkResult("setup")],
+          running: {
+            name: "web",
+            position: 1,
+            setup: false,
+            log: output,
+            log_bytes: output.length,
+          },
+        }),
+      ),
+    );
+    const { queryClient } = renderAt("/p/demo/runs/cr-5");
+    const log = await screen.findByRole("region", { name: "Log of web" }, WAIT);
+    const box = await within(log).findByLabelText("Output of web so far");
+    expect(within(box).getByText("one")).toBeTruthy();
+    let top = 0;
+    Object.defineProperties(box, {
+      scrollHeight: { configurable: true, value: 1_000 },
+      clientHeight: { configurable: true, value: 200 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+        },
+      },
+    });
+    const frame = () => {
+      act(() => {
+        applyEvent(queryClient, "demo", {
+          kind: "checks_output",
+          run: "cr-5",
+          position: 1,
+          name: "web",
+          setup: false,
+          log_bytes: output.length,
+          running: true,
+        });
+      });
+    };
+    output = "one\ntwo\n";
+    frame();
+    expect(await within(box).findByText("two")).toBeTruthy();
+    expect(top).toBe(1_000);
+    top = 100;
+    fireEvent.scroll(box);
+    output = "one\ntwo\nthree\n";
+    frame();
+    expect(await within(box).findByText("three")).toBeTruthy();
+    expect(top).toBe(100);
   });
 });
