@@ -224,7 +224,7 @@ export interface CheckRunsViewProps {
   slug: string;
   /** At least one run, newest first. */
   items: readonly RunItem[];
-  /** The run and step the address names; the view opens the running step of the newest run in progress, else the failed step of the newest failed run, without them. */
+  /** The run and step the address names; without them the view opens the running step of the newest run in progress, else the failed step of the newest failed run when no passed run is newer than it, else the newest run. */
   search: { run?: string; step?: string };
   /** The address of a step of a run, which the step rows link to. */
   stepHref: (run: string, step: string) => string;
@@ -334,7 +334,8 @@ export function CheckRunsView({
         {items.length > 1 ? (
           <p className="px-6 text-13 leading-normal text-text-2">
             Newest run first. The running step of the newest run in progress
-            opens on its own, else the failed step of the newest failed run.
+            opens on its own, else the failed step of a failed run when no
+            passed run is newer, else the newest run.
           </p>
         ) : null}
       </nav>

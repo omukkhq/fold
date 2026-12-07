@@ -129,10 +129,6 @@ describe("chosenStep", () => {
     ]),
   );
 
-  it("opens the failed step of the newest failed run", () => {
-    expect(chosenStep(items, {})).toEqual({ run: "cr-82", step: "web" });
-  });
-
   it("opens the step the address names, or the opening step of its run", () => {
     expect(chosenStep(items, { run: "cr-83", step: "web" })).toEqual({
       run: "cr-83",
@@ -143,8 +139,8 @@ describe("chosenStep", () => {
       step: "setup",
     });
     expect(chosenStep(items, { run: "cr-99" })).toEqual({
-      run: "cr-82",
-      step: "web",
+      run: "cr-83",
+      step: "setup",
     });
   });
 
@@ -234,14 +230,90 @@ describe("chosenStep", () => {
       });
     });
 
-    it("opens the failed run again once the running run has ended", () => {
+    it("keeps the run once it has passed, and does not jump to the older failure", () => {
       const ended = allRuns(
         new Map([
           [1, [failedV1]],
           [2, [{ ...running, state: "passed" as const, running: null }]],
         ]),
       );
-      expect(chosenStep(ended, {})).toEqual({ run: "cr-82", step: "web" });
+      expect(chosenStep(ended, {})).toEqual({ run: "cr-90", step: "setup" });
+    });
+
+    it("opens the failed step of the run once it has failed", () => {
+      const ended = allRuns(
+        new Map([
+          [1, [failedV1]],
+          [
+            2,
+            [
+              {
+                ...running,
+                state: "failed" as const,
+                running: null,
+                results: [
+                  checkResult("setup"),
+                  checkResult("web", { outcome: "failed", exit_code: 1 }),
+                ],
+              },
+            ],
+          ],
+        ]),
+      );
+      expect(chosenStep(ended, {})).toEqual({ run: "cr-90", step: "web" });
+    });
+  });
+
+  it("opens the newer passed run, not an older failed run", () => {
+    expect(chosenStep(items, {})).toEqual({ run: "cr-83", step: "setup" });
+  });
+
+  it("opens a failed run that no passed run is newer than", () => {
+    const failedLater = checkRun(95, {
+      state: "failed",
+      created_at: 600,
+      results: [checkResult("setup", { outcome: "failed", exit_code: 1 })],
+    });
+    const later = allRuns(
+      new Map([
+        [1, [failedV1]],
+        [4, [passedV4]],
+        [5, [failedLater]],
+      ]),
+    );
+    expect(chosenStep(later, {})).toEqual({ run: "cr-95", step: "setup" });
+  });
+
+  describe("with a newest run that stopped without a verdict", () => {
+    const stopped = checkRun(96, {
+      state: "stopped",
+      created_at: 700,
+      results: [
+        checkResult("setup"),
+        checkResult("web", { outcome: "not_run" }),
+      ],
+    });
+
+    it("opens the stopped run when a passed run is newer than the failure", () => {
+      const runs = allRuns(
+        new Map([
+          [1, [failedV1]],
+          [4, [passedV4]],
+          [5, [stopped]],
+        ]),
+      );
+      expect(chosenStep(runs, {})).toEqual({ run: "cr-96", step: "setup" });
+    });
+
+    it("opens the failed run when no passed run is newer than it", () => {
+      const passedFirst = checkRun(81, { created_at: 50 });
+      const runs = allRuns(
+        new Map([
+          [1, [passedFirst, failedV1]],
+          [5, [stopped]],
+        ]),
+      );
+      expect(chosenStep(runs, {})).toEqual({ run: "cr-82", step: "web" });
     });
   });
 

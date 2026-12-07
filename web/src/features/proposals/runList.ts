@@ -113,7 +113,7 @@ export function runningItem(items: readonly RunItem[]): RunItem | undefined {
 }
 
 /**
- * The step the tab shows: the one the address names when its run has it, the opening step of the run the address names, else the opening step of the newest run in progress (none while it has no command yet), else the failed step of the newest failed run, else the opening step of the newest run.
+ * The step the tab shows: the one the address names when its run has it, the opening step of the run the address names, else the opening step of the newest run in progress (none while it has no command yet), else the failed step of the newest failed run when no passed run is newer than it, else the opening step of the newest run.
  */
 export function chosenStep(
   items: readonly RunItem[],
@@ -126,10 +126,11 @@ export function chosenStep(
   }
   const running = runningItem(items)?.run;
   if (running) return openingStep(running);
-  const failed = items.find((item) => item.run.results.some(broke))?.run;
-  if (failed) return openingStep(failed);
-  const newest = items[0]?.run;
-  return newest ? openingStep(newest) : null;
+  const failedAt = items.findIndex((item) => item.run.results.some(broke));
+  const passedAt = items.findIndex((item) => item.run.state === "passed");
+  const failed = failedAt !== -1 && (passedAt === -1 || failedAt < passedAt);
+  const opened = failed ? items[failedAt] : items[0];
+  return opened ? openingStep(opened.run) : null;
 }
 
 /** The run whose wait the log area shows when `chosenStep` opens no step: the run the address names while it runs, else, without a named run, the newest run in progress. */
