@@ -29,6 +29,8 @@ pub(crate) struct WorkerEnvironment {
     pub(crate) claude: Option<String>,
     pub(crate) git: Option<String>,
     pub(crate) version: Option<String>,
+    /// The version the daemon read at its start; an absent field reads as null.
+    pub(crate) launch_version: Option<String>,
     pub(crate) signed_in: Option<bool>,
     pub(crate) sign_in_variables: Vec<String>,
 }
@@ -190,9 +192,41 @@ pub(crate) fn daemon_claude_verdict(report: &DaemonReport, terminal: &BTreeSet<S
     }
 }
 
+/// What the advisor line says about the workers' `claude`, from the version it prints now and the version the daemon read at its start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdvisorState {
+    /// The daemon read the installed version at its start, and it takes the advisor.
+    Takes(ClaudeVersion),
+    /// The installed version takes the advisor, but the daemon read another one, or none, at its start: only a restart makes the workers match the installed `claude`.
+    RestartOwed {
+        live: ClaudeVersion,
+        launch: Option<ClaudeVersion>,
+    },
+    /// The installed version is older than [`MIN_ADVISOR_VERSION`].
+    TooOld(ClaudeVersion),
+    /// `claude --version` gave no version fold can read.
+    Unreadable,
+}
+
+/// Decides the advisor state of `live`, the version of the `claude` now, against `launch`, the version the daemon read at its start. Only a launch version equal to the live one that takes the advisor is `Takes`.
+fn advisor_state(live: Option<ClaudeVersion>, launch: Option<ClaudeVersion>) -> AdvisorState {
+    match live {
+        Some(live) if advisor_supported(Some(live)) => {
+            if launch == Some(live) {
+                AdvisorState::Takes(live)
+            } else {
+                AdvisorState::RestartOwed { live, launch }
+            }
+        }
+        Some(live) => AdvisorState::TooOld(live),
+        None => AdvisorState::Unreadable,
+    }
+}
+
 /// Whether the workers get their advisor model: fold gives it only to a Claude Code from [`MIN_ADVISOR_VERSION`], read from the `claude` and the environment of the workers. The daemon reads that version once at its start, so its fix ends with a restart.
 pub(crate) fn advisor_verdict(report: &DaemonReport) -> Check {
     const FIX: &str = "claude update, then `fld restart`, so the daemon reads the new version";
+    const RESTART: &str = "`fld restart`, so the daemon reads the installed version";
     let environment = match report {
         DaemonReport::NotRunning => {
             return Check::ok(
@@ -214,25 +248,43 @@ pub(crate) fn advisor_verdict(report: &DaemonReport) -> Check {
             "the daemon finds no claude for its workers; the daemon claude line names the fix",
         );
     }
-    match environment
+    let live = environment
         .version
         .as_deref()
-        .and_then(ClaudeVersion::parse)
-    {
-        Some(version) if advisor_supported(Some(version)) => Check::ok(
+        .and_then(ClaudeVersion::parse);
+    let launch = environment
+        .launch_version
+        .as_deref()
+        .and_then(ClaudeVersion::parse);
+    match advisor_state(live, launch) {
+        AdvisorState::Takes(version) => Check::ok(
             ADVISOR_NAME,
             format!(
                 "workers run claude {version}, which takes the advisor model; the daemon reads the version at its start, so run `fld restart` after claude update"
             ),
         ),
-        Some(version) => Check::warn(
+        AdvisorState::RestartOwed { live, launch } => {
+            let read = match launch {
+                None => "the daemon read no claude version at its start, so the workers run without an advisor".to_owned(),
+                Some(launch) if !advisor_supported(Some(launch)) => format!(
+                    "the daemon read claude {launch} at its start, older than {MIN_ADVISOR_VERSION}, so the workers run without an advisor"
+                ),
+                Some(launch) => format!("the daemon read claude {launch} at its start"),
+            };
+            Check::warn(
+                ADVISOR_NAME,
+                format!("claude {live} is installed now, but {read}"),
+                RESTART,
+            )
+        }
+        AdvisorState::TooOld(version) => Check::warn(
             ADVISOR_NAME,
             format!(
                 "workers run claude {version}, older than {MIN_ADVISOR_VERSION}, so they run without an advisor"
             ),
             FIX,
         ),
-        None => Check::warn(
+        AdvisorState::Unreadable => Check::warn(
             ADVISOR_NAME,
             "the workers' claude gives the daemon no version fold can read, so they run without an advisor",
             FIX,
@@ -362,6 +414,7 @@ mod tests {
             claude: Some("/home/ana/.local/bin/claude".to_owned()),
             git: Some("/usr/bin/git".to_owned()),
             version: Some("2.1.301".to_owned()),
+            launch_version: Some("2.1.301".to_owned()),
             signed_in: Some(true),
             sign_in_variables: vec!["ANTHROPIC_API_KEY".to_owned(), "HOME".to_owned()],
         };
@@ -466,12 +519,74 @@ mod tests {
         assert!(!check.message.contains("PATH"));
     }
 
+    fn advisor_report(live: Option<&str>, launch: Option<&str>) -> DaemonReport {
+        report(|environment| {
+            environment.version = live.map(str::to_owned);
+            environment.launch_version = launch.map(str::to_owned);
+        })
+    }
+
+    const RESTART_FIX: Option<&str> =
+        Some("`fld restart`, so the daemon reads the installed version");
+
     #[test]
-    fn the_advisor_line_reads_the_version_of_the_workers_claude() {
+    fn the_advisor_line_is_ok_when_the_daemon_read_the_installed_version_that_takes_it() {
+        let min = MIN_ADVISOR_VERSION.to_string();
+        let check = advisor_verdict(&advisor_report(Some(&min), Some(&min)));
+        assert_eq!(
+            (check.status, check.fix.as_deref()),
+            (Status::Ok, None),
+            "{check:?}"
+        );
+        assert!(
+            check
+                .message
+                .starts_with(&format!("workers run claude {min}, which takes")),
+            "{check:?}"
+        );
+    }
+
+    #[test]
+    fn the_advisor_line_warns_of_a_restart_when_the_daemon_read_an_older_version() {
+        let check = advisor_verdict(&advisor_report(Some("2.1.340"), Some("2.1.334")));
+        assert_eq!(
+            (check.status, check.fix.as_deref()),
+            (Status::Warn, RESTART_FIX)
+        );
+        assert_eq!(
+            check.message,
+            format!(
+                "claude 2.1.340 is installed now, but the daemon read claude 2.1.334 at its start, older than {MIN_ADVISOR_VERSION}, so the workers run without an advisor"
+            )
+        );
+        let newer = advisor_verdict(&advisor_report(Some("2.1.350"), Some("2.1.340")));
+        assert_eq!(
+            (newer.status, newer.fix.as_deref()),
+            (Status::Warn, RESTART_FIX)
+        );
+        assert_eq!(
+            newer.message,
+            "claude 2.1.350 is installed now, but the daemon read claude 2.1.340 at its start"
+        );
+    }
+
+    #[test]
+    fn the_advisor_line_warns_of_a_restart_when_the_daemon_read_no_version() {
+        let expected = "claude 2.1.340 is installed now, but the daemon read no claude version at its start, so the workers run without an advisor";
+        for launch in [None, Some("no version here")] {
+            let check = advisor_verdict(&advisor_report(Some("2.1.340"), launch));
+            assert_eq!(
+                (check.status, check.fix.as_deref()),
+                (Status::Warn, RESTART_FIX)
+            );
+            assert_eq!(check.message, expected, "{launch:?}");
+        }
+    }
+
+    #[test]
+    fn the_advisor_line_keeps_its_text_when_the_installed_version_does_not_take_the_advisor() {
         let fix = Some("claude update, then `fld restart`, so the daemon reads the new version");
-        let old = advisor_verdict(&report(|environment| {
-            environment.version = Some("2.1.334".to_owned());
-        }));
+        let old = advisor_verdict(&advisor_report(Some("2.1.334"), Some("2.1.334")));
         assert_eq!((old.status, old.fix.as_deref()), (Status::Warn, fix));
         assert_eq!(
             old.message,
@@ -479,27 +594,32 @@ mod tests {
                 "workers run claude 2.1.334, older than {MIN_ADVISOR_VERSION}, so they run without an advisor"
             )
         );
-        let unreadable = advisor_verdict(&report(|environment| {
-            environment.version = Some("no version here".to_owned());
-        }));
+        for launch in [None, Some("2.1.340")] {
+            let check = advisor_verdict(&advisor_report(Some("2.1.334"), launch));
+            assert_eq!(check.status, Status::Warn, "{launch:?}");
+            assert_eq!(check.message, old.message);
+        }
+    }
+
+    #[test]
+    fn the_advisor_line_warns_of_an_unreadable_version_and_stays_quiet_without_a_claude() {
+        let unreadable = advisor_verdict(&advisor_report(Some("no version here"), Some("2.1.340")));
         assert_eq!(
             (unreadable.status, unreadable.fix.as_deref()),
-            (Status::Warn, fix)
+            (
+                Status::Warn,
+                Some("claude update, then `fld restart`, so the daemon reads the new version")
+            )
         );
         assert!(
             unreadable.message.contains("without an advisor"),
             "{unreadable:?}"
         );
-        let current = advisor_verdict(&report(|environment| {
-            environment.version = Some(format!("{MIN_ADVISOR_VERSION} (Claude Code)"));
-        }));
+        let current = advisor_verdict(&advisor_report(
+            Some(&format!("{MIN_ADVISOR_VERSION} (Claude Code)")),
+            Some(&MIN_ADVISOR_VERSION.to_string()),
+        ));
         assert_eq!(current.status, Status::Ok, "{current:?}");
-        assert!(
-            current.message.starts_with(&format!(
-                "workers run claude {MIN_ADVISOR_VERSION}, which takes"
-            )),
-            "{current:?}"
-        );
         for quiet in [
             DaemonReport::NotRunning,
             DaemonReport::Unknown,
