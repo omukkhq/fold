@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn version_line_names_the_workspace_version() {
-        assert_eq!(version_line(), "fld 0.10.0");
+        assert_eq!(version_line(), "fld 0.10.1");
     }
 
     #[test]
