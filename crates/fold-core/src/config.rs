@@ -85,6 +85,9 @@ pub struct RoleConfig {
     /// The Claude Code model name or alias, passed as `--model`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The advisor model, a model name like `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<CacheTtl>,
     /// Only for the short-lived roles.
@@ -152,6 +155,7 @@ mod handoff_value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleSettings {
     pub model: Option<String>,
+    pub advisor: Option<String>,
     pub cache_ttl: CacheTtl,
     /// `None` for a long-lived role, which never stops for being idle.
     pub idle_minutes: Option<u64>,
@@ -276,6 +280,7 @@ impl ProjectConfig {
         let section = self.roles.get(role.as_str()).cloned().unwrap_or_default();
         RoleSettings {
             model: section.model,
+            advisor: section.advisor,
             cache_ttl: section.cache_ttl.unwrap_or(role.default_cache_ttl()),
             idle_minutes: (!role.is_long_lived())
                 .then(|| section.idle_minutes.unwrap_or(DEFAULT_IDLE_MINUTES)),
@@ -577,7 +582,7 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
         for (key, value) in fields {
             let name = format!("{section}.{key}");
             match key.as_str() {
-                "model" => match value.as_str() {
+                "model" | "advisor" => match value.as_str() {
                     Some(model) if plain_word(model) => {}
                     _ => return Err(refused(&name, "must be a model name such as sonnet")),
                 },
@@ -832,7 +837,7 @@ mod tests {
     #[test]
     fn the_workers_and_roles_sections_set_limits_and_role_settings() {
         let config = ProjectConfig::from_toml(
-            "[workers]\ntask_worker = 5\nreviewer = 2\nmax_per_area = 1\n[roles.task_worker]\nmodel = \"sonnet\"\ncache_ttl = \"1h\"\nidle_minutes = 3\nmcp = [\"fold\", \"pencil\"]\n[roles.area_lead]\ncache_ttl = \"5m\"\n",
+            "[workers]\ntask_worker = 5\nreviewer = 2\nmax_per_area = 1\n[roles.task_worker]\nmodel = \"sonnet\"\nadvisor = \"opus\"\ncache_ttl = \"1h\"\nidle_minutes = 3\nmcp = [\"fold\", \"pencil\"]\n[roles.area_lead]\ncache_ttl = \"5m\"\n",
         )
         .unwrap();
         assert_eq!(
@@ -857,6 +862,7 @@ mod tests {
         );
         let task_worker = config.role(Role::TaskWorker);
         assert_eq!(task_worker.model.as_deref(), Some("sonnet"));
+        assert_eq!(task_worker.advisor.as_deref(), Some("opus"));
         assert_eq!(task_worker.cache_ttl, CacheTtl::OneHour);
         assert_eq!(task_worker.idle_minutes, Some(3));
         assert_eq!(
@@ -880,6 +886,7 @@ mod tests {
         let lead = defaults.role(Role::ReviewLead);
         assert_eq!(lead.idle_minutes, None);
         assert_eq!(lead.model, None);
+        assert_eq!(lead.advisor, None);
         assert_eq!(
             defaults.role(Role::TaskWorker).cache_ttl,
             CacheTtl::FiveMinutes
@@ -995,6 +1002,18 @@ mod tests {
                 "roles.task_worker.model",
             ),
             ("[roles.task_worker]\nmodel = 3", "roles.task_worker.model"),
+            (
+                "[roles.task_worker]\nadvisor = \"-x\"",
+                "roles.task_worker.advisor",
+            ),
+            (
+                "[roles.reviewer]\nadvisor = \"two words\"",
+                "roles.reviewer.advisor",
+            ),
+            (
+                "[roles.task_worker]\nadvisor = 3",
+                "roles.task_worker.advisor",
+            ),
             (
                 "[roles.task_worker]\ncache_ttl = \"2h\"",
                 "roles.task_worker.cache_ttl",

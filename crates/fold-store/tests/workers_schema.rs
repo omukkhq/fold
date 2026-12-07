@@ -198,6 +198,7 @@ async fn an_area_profile_changes_while_its_lead_stays_set_once() {
     let design = AreaProfile {
         instructions: Some("draw screens in Pencil".to_owned()),
         model: Some("opus".to_owned()),
+        advisor: None,
         mcp: Some(vec!["pencil".to_owned(), "fold".to_owned()]),
         deny_commands: Some(vec![
             "Bash(psql:*)".to_owned(),

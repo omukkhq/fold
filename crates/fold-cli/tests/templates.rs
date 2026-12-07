@@ -1873,6 +1873,7 @@ fn config_keys() -> BTreeSet<(String, String)> {
         "task_worker".to_owned(),
         RoleConfig {
             model: Some("sonnet".to_owned()),
+            advisor: Some("opus".to_owned()),
             cache_ttl: Some(fold_core::roles::CacheTtl::FiveMinutes),
             idle_minutes: Some(1),
             mcp: Some(vec!["fold".to_owned()]),

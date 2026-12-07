@@ -118,6 +118,7 @@ supervised = false                   # true: fold runs the main agent as a super
 
 [roles.task_worker]                  # also area_lead, review_lead, reviewer and main
 model = "sonnet"                     # passed to Claude Code as --model
+advisor = "claude-fable-5-2"         # the advisor model of the role, a model name like model
 cache_ttl = "5m"                     # "1h" or "5m": "1h" for leads and "5m" for reviewers and task workers by default
 idle_minutes = 15                    # task_worker and reviewer only: an idle worker stops after this long
 mcp = ["fold", "pencil"]             # the servers the role may load: fold and servers of the project's .mcp.json

@@ -8,6 +8,7 @@ use crate::tasks::{LabelName, define_names};
 mod answers;
 mod handoff;
 mod message_start;
+mod model;
 mod owed;
 mod profile;
 mod update;
@@ -23,6 +24,10 @@ pub use handoff::{
     default_handoff_percent, handoff_due, handoff_overdue, handoff_reask_due, refresh_turn,
 };
 pub use message_start::{BoundTask, MessageStart, MessageStartFacts, message_start};
+pub use model::{
+    DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL, default_advisor, default_model,
+    model_of_tasks, resolve_advisor, resolve_model, task_models_differ,
+};
 pub use owed::{
     OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead, owed_resume_hint, waits_for_place,
 };

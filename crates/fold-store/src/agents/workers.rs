@@ -184,6 +184,7 @@ fn area_row(raw: RawArea) -> Result<AreaRow, StoreError> {
         profile: AreaProfile {
             instructions: raw.instructions,
             model: raw.model,
+            advisor: None,
             mcp: (!mcp.is_empty()).then_some(mcp),
             deny_commands: (!deny.is_empty()).then_some(deny),
         },

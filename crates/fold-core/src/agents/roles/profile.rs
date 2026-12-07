@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
+use super::model::first_set;
 use super::{check_model, is_command_word};
 use crate::agents::AreaName;
 use crate::config::RoleSettings;
@@ -15,6 +16,8 @@ pub const MAX_AREA_INSTRUCTIONS_CHARS: usize = 8000;
 pub struct AreaProfile {
     pub instructions: Option<String>,
     pub model: Option<String>,
+    /// The advisor model of the area's workers, checked like `model`.
+    pub advisor: Option<String>,
     /// Never empty: `["fold"]` limits the workers to the fold server alone.
     pub mcp: Option<Vec<String>>,
     /// Never empty: the rules of [`check_deny_rules`] that the area's workers and the reviewers of its proposals get as `permissions.deny`, after the project's own list.
@@ -29,12 +32,24 @@ impl AreaProfile {
         mcp: Option<Vec<String>>,
         deny_commands: Option<Vec<String>>,
     ) -> Result<Self, FoldError> {
+        Self::from_request_with_advisor(instructions, model, None, mcp, deny_commands)
+    }
+
+    /// [`Self::from_request`] with an advisor, which [`check_model`] checks like the model.
+    pub fn from_request_with_advisor(
+        instructions: Option<String>,
+        model: Option<String>,
+        advisor: Option<String>,
+        mcp: Option<Vec<String>>,
+        deny_commands: Option<Vec<String>>,
+    ) -> Result<Self, FoldError> {
         Ok(Self {
             instructions: instructions
                 .as_deref()
                 .map(check_instructions)
                 .transpose()?,
             model: model.map(checked_model).transpose()?,
+            advisor: advisor.map(checked_model).transpose()?,
             mcp: mcp.map(check_servers).transpose()?,
             deny_commands: deny_commands.map(check_area_denies).transpose()?,
         })
@@ -43,18 +58,20 @@ impl AreaProfile {
     pub fn is_empty(&self) -> bool {
         self.instructions.is_none()
             && self.model.is_none()
+            && self.advisor.is_none()
             && self.mcp.is_none()
             && self.deny_commands.is_none()
     }
 }
 
 impl RoleSettings {
-    /// The settings a worker of an area gets: the area's model and MCP servers where the profile sets them, the role's otherwise, and the area's denied commands after the project's.
+    /// The settings a worker of an area gets: the area's model, advisor and MCP servers where the profile sets them, the role's otherwise, and the area's denied commands after the project's. The area's model and advisor come before the role's, the order of [`super::resolve_model`] and [`super::resolve_advisor`].
     #[must_use]
     pub fn with_area(mut self, profile: &AreaProfile) -> Self {
-        if let Some(model) = &profile.model {
-            self.model = Some(model.clone());
-        }
+        self.model =
+            first_set([profile.model.as_deref(), self.model.as_deref()]).map(str::to_owned);
+        self.advisor =
+            first_set([profile.advisor.as_deref(), self.advisor.as_deref()]).map(str::to_owned);
         if let Some(mcp) = &profile.mcp {
             self.mcp = Some(mcp.clone());
         }
@@ -201,6 +218,7 @@ pub struct AreaProfileRequest {
 pub struct AreaProfileChange {
     pub instructions: FieldChange<String>,
     pub model: FieldChange<String>,
+    pub advisor: FieldChange<String>,
     pub mcp: FieldChange<Vec<String>>,
     pub deny_commands: FieldChange<Vec<String>>,
 }
@@ -208,6 +226,15 @@ pub struct AreaProfileChange {
 impl AreaProfileChange {
     /// Refuses a request that changes nothing or that both sets and clears one field, with `invalid_request`.
     pub fn from_request(request: AreaProfileRequest) -> Result<Self, FoldError> {
+        Self::from_request_with_advisor(request, None, false)
+    }
+
+    /// [`Self::from_request`] with the advisor to set and whether to clear it; the advisor is checked like the model.
+    pub fn from_request_with_advisor(
+        request: AreaProfileRequest,
+        advisor: Option<String>,
+        clear_advisor: bool,
+    ) -> Result<Self, FoldError> {
         let change = Self {
             instructions: field(
                 "instructions",
@@ -219,6 +246,7 @@ impl AreaProfileChange {
                 request.model.map(checked_model),
                 request.clear_model,
             )?,
+            advisor: field("advisor", advisor.map(checked_model), clear_advisor)?,
             mcp: field("mcp", request.mcp.map(check_servers), request.clear_mcp)?,
             deny_commands: field(
                 "deny_commands",
@@ -241,6 +269,7 @@ impl AreaProfileChange {
         AreaProfile {
             instructions: self.instructions.apply(profile.instructions.as_ref()),
             model: self.model.apply(profile.model.as_ref()),
+            advisor: self.advisor.apply(profile.advisor.as_ref()),
             mcp: self.mcp.apply(profile.mcp.as_ref()),
             deny_commands: self.deny_commands.apply(profile.deny_commands.as_ref()),
         }
@@ -251,6 +280,7 @@ impl AreaProfileChange {
         [
             ("instructions", self.instructions.changes()),
             ("model", self.model.changes()),
+            ("advisor", self.advisor.changes()),
             ("mcp", self.mcp.changes()),
             ("deny_commands", self.deny_commands.changes()),
         ]
@@ -587,10 +617,40 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_checks_its_advisor_like_its_model() {
+        let profile = AreaProfile::from_request_with_advisor(
+            None,
+            None,
+            Some("fable".to_owned()),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(profile.advisor.as_deref(), Some("fable"));
+        assert!(!profile.is_empty());
+        for bad in ["", "-x", "two words"] {
+            let refused = AreaProfile::from_request_with_advisor(
+                None,
+                None,
+                Some(bad.to_owned()),
+                None,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(refused.code(), codes::INVALID_REQUEST, "{bad:?}");
+        }
+        assert_eq!(
+            AreaProfile::from_request(None, None, None, None).unwrap(),
+            AreaProfile::default()
+        );
+    }
+
+    #[test]
     fn a_change_sets_clears_and_keeps_each_field() {
         let profile = AreaProfile {
             instructions: Some("draw".to_owned()),
             model: Some("opus".to_owned()),
+            advisor: Some("fable".to_owned()),
             mcp: Some(names(&["pencil"])),
             deny_commands: None,
         };
@@ -606,10 +666,25 @@ mod tests {
             AreaProfile {
                 instructions: Some("draw".to_owned()),
                 model: Some("sonnet".to_owned()),
+                advisor: Some("fable".to_owned()),
                 mcp: None,
                 deny_commands: None,
             }
         );
+        let advisor = AreaProfileChange::from_request_with_advisor(
+            AreaProfileRequest::default(),
+            Some("opus".to_owned()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(advisor.fields(), ["advisor"]);
+        assert_eq!(advisor.apply(&profile).advisor.as_deref(), Some("opus"));
+        let cleared =
+            AreaProfileChange::from_request_with_advisor(AreaProfileRequest::default(), None, true)
+                .unwrap();
+        assert_eq!(cleared.fields(), ["advisor"]);
+        assert_eq!(cleared.apply(&profile).advisor, None);
+        assert_eq!(cleared.apply(&profile).model, profile.model);
         let instructions = AreaProfileChange::from_request(AreaProfileRequest {
             instructions: Some(" write tests ".to_owned()),
             ..AreaProfileRequest::default()
@@ -633,6 +708,21 @@ mod tests {
         .unwrap_err();
         assert_eq!(both.code(), codes::INVALID_REQUEST);
         assert!(both.hint().unwrap().contains("clear_model"));
+        let both_advisor = AreaProfileChange::from_request_with_advisor(
+            AreaProfileRequest::default(),
+            Some("opus".to_owned()),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(both_advisor.code(), codes::INVALID_REQUEST);
+        assert!(both_advisor.hint().unwrap().contains("clear_advisor"));
+        let bad_advisor = AreaProfileChange::from_request_with_advisor(
+            AreaProfileRequest::default(),
+            Some("-x".to_owned()),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(bad_advisor.code(), codes::INVALID_REQUEST);
         let bad = AreaProfileChange::from_request(AreaProfileRequest {
             mcp: Some(Vec::new()),
             ..AreaProfileRequest::default()
@@ -651,11 +741,13 @@ mod tests {
         let area = AreaProfile {
             instructions: None,
             model: Some("opus".to_owned()),
+            advisor: Some("fable".to_owned()),
             mcp: Some(names(&["pencil"])),
             deny_commands: None,
         };
         let settings = role.clone().with_area(&area);
         assert_eq!(settings.model.as_deref(), Some("opus"));
+        assert_eq!(settings.advisor.as_deref(), Some("fable"));
         assert_eq!(settings.mcp, Some(names(&["pencil"])));
         assert_eq!(settings.idle_minutes, Some(3));
         assert_eq!(role.clone().with_area(&AreaProfile::default()), role);
