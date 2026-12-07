@@ -34,7 +34,10 @@ pub struct WorkerProcessRow {
     pub role: Role,
     pub area_id: Option<i64>,
     pub area: Option<AreaName>,
+    /// The model the row shows, for display, cost and the context window: the model Claude Code reported at the newest turn start, or before the first turn the start's model. It is never a request.
     pub model: Option<String>,
+    /// The model that the latest `start_worker` call asked for, written only by [`set_requested_model`]. `None` follows the task, area, role and default model.
+    pub requested_model: Option<String>,
     pub session_id: String,
     pub pid: Option<i64>,
     pub state: WorkerState,
@@ -111,6 +114,7 @@ pub struct NewWorkerProcess<'a> {
     pub agent_id: i64,
     pub role: Role,
     pub area_id: Option<i64>,
+    /// The model the row shows until a turn start reports one. The insert leaves `requested_model` empty; the start sets a request with [`set_requested_model`].
     pub model: Option<&'a str>,
     pub session_id: &'a str,
     pub started_by: &'a str,
@@ -161,6 +165,7 @@ struct RawArea {
     lead: Option<String>,
     instructions: Option<String>,
     model: Option<String>,
+    advisor: Option<String>,
     mcp: String,
     deny_commands: String,
     created_by: String,
@@ -184,7 +189,7 @@ fn area_row(raw: RawArea) -> Result<AreaRow, StoreError> {
         profile: AreaProfile {
             instructions: raw.instructions,
             model: raw.model,
-            advisor: None,
+            advisor: raw.advisor,
             mcp: (!mcp.is_empty()).then_some(mcp),
             deny_commands: (!deny.is_empty()).then_some(deny),
         },
@@ -237,7 +242,7 @@ pub async fn find_area(
     let row = sqlx::query_as!(
         RawArea,
         r#"SELECT a.id AS "id!: i64", a.name, a.label_id, l.name AS label, g.name AS "lead?: String",
-                  a.instructions, a.model,
+                  a.instructions, a.model, a.advisor,
                   (SELECT json_group_array(m.name ORDER BY m.position) FROM area_mcp_servers m
                    WHERE m.area_id = a.id) AS "mcp!: String",
                   (SELECT json_group_array(d.rule ORDER BY d.position) FROM area_deny_commands d
@@ -257,7 +262,7 @@ pub async fn list_areas(executor: impl SqliteExecutor<'_>) -> Result<Vec<AreaRow
     let rows = sqlx::query_as!(
         RawArea,
         r#"SELECT a.id AS "id!: i64", a.name, a.label_id, l.name AS label, g.name AS "lead?: String",
-                  a.instructions, a.model,
+                  a.instructions, a.model, a.advisor,
                   (SELECT json_group_array(m.name ORDER BY m.position) FROM area_mcp_servers m
                    WHERE m.area_id = a.id) AS "mcp!: String",
                   (SELECT json_group_array(d.rule ORDER BY d.position) FROM area_deny_commands d
@@ -271,16 +276,17 @@ pub async fn list_areas(executor: impl SqliteExecutor<'_>) -> Result<Vec<AreaRow
     rows.into_iter().map(area_row).collect()
 }
 
-/// Replaces the area's profile: its instructions, its model, and its MCP servers and denied commands in their order.
+/// Replaces the area's profile: its instructions, its model, its advisor, and its MCP servers and denied commands in their order.
 pub async fn set_area_profile(
     tx: &mut WriteTx,
     area_id: i64,
     profile: &AreaProfile,
 ) -> Result<(), StoreError> {
     sqlx::query!(
-        "UPDATE areas SET instructions = ?, model = ? WHERE id = ?",
+        "UPDATE areas SET instructions = ?, model = ?, advisor = ? WHERE id = ?",
         profile.instructions,
         profile.model,
+        profile.advisor,
         area_id
     )
     .execute(tx.conn())
@@ -430,6 +436,7 @@ struct RawProcess {
     area_id: Option<i64>,
     area: Option<String>,
     model: Option<String>,
+    requested_model: Option<String>,
     session_id: String,
     pid: Option<i64>,
     state: String,
@@ -511,6 +518,7 @@ impl RawProcess {
                 .map(|area| AreaName::parse(&area).map_err(|_| StoreError::Corrupt("areas.name")))
                 .transpose()?,
             model: self.model,
+            requested_model: self.requested_model,
             session_id: self.session_id,
             pid: self.pid,
             state: WorkerState::parse(&self.state)
@@ -556,7 +564,7 @@ macro_rules! select_processes {
         sqlx::query_as!(
             RawProcess,
             r#"SELECT w.id AS "id!: i64", w.agent_id, g.name AS agent, w.role, w.area_id, a.name AS "area?: String",
-                      w.model, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
+                      w.model, w.requested_model, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
                       w.idle_since, w.turns, w.cost_micro_usd, w.cache_read_tokens, w.cache_write_tokens,
                       w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,
                       w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,
@@ -1145,7 +1153,7 @@ pub async fn clear_worker_pid(tx: &mut WriteTx, id: i64, pid: u32) -> Result<(),
     Ok(())
 }
 
-/// The model Claude Code reports, which can resolve an alias, and the context size of its newest request.
+/// The model Claude Code reports, which can resolve an alias, and the context size of its newest request. It never changes `requested_model`.
 pub async fn set_worker_context(
     tx: &mut WriteTx,
     id: i64,
@@ -1159,6 +1167,22 @@ pub async fn set_worker_context(
         id,
         model,
         context
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Sets the model that the latest `start_worker` call asked for, or clears it with `None`, so the worker follows the task, area, role and default model.
+pub async fn set_requested_model(
+    tx: &mut WriteTx,
+    id: i64,
+    requested_model: Option<&str>,
+) -> Result<(), StoreError> {
+    sqlx::query!(
+        "UPDATE worker_processes SET requested_model = ?2 WHERE id = ?1",
+        id,
+        requested_model
     )
     .execute(tx.conn())
     .await?;

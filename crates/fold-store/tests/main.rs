@@ -31,6 +31,7 @@ mod humans;
 mod integrations_schema;
 mod main_workspaces_schema;
 mod messages_schema;
+mod model_columns_schema;
 mod notify_outbox;
 mod owed_starts;
 mod pending_review_fixes_schema;

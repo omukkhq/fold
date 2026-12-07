@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE areas SET instructions = ?, model = ?, advisor = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "6c1f4e71a721b06946310bd0704649b9c015f40d7bb991a21d34a2a6cd612333"
+}

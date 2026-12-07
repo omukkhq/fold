@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.id AS \"id!: i64\", a.name, a.label_id, l.name AS label, g.name AS \"lead?: String\",\n                  a.instructions, a.model,\n                  (SELECT json_group_array(m.name ORDER BY m.position) FROM area_mcp_servers m\n                   WHERE m.area_id = a.id) AS \"mcp!: String\",\n                  (SELECT json_group_array(d.rule ORDER BY d.position) FROM area_deny_commands d\n                   WHERE d.area_id = a.id) AS \"deny_commands!: String\",\n                  a.created_by, a.created_at\n           FROM areas a JOIN labels l ON l.id = a.label_id LEFT JOIN agents g ON g.id = a.lead_agent_id\n           ORDER BY a.name",
+  "query": "SELECT a.id AS \"id!: i64\", a.name, a.label_id, l.name AS label, g.name AS \"lead?: String\",\n                  a.instructions, a.model, a.advisor,\n                  (SELECT json_group_array(m.name ORDER BY m.position) FROM area_mcp_servers m\n                   WHERE m.area_id = a.id) AS \"mcp!: String\",\n                  (SELECT json_group_array(d.rule ORDER BY d.position) FROM area_deny_commands d\n                   WHERE d.area_id = a.id) AS \"deny_commands!: String\",\n                  a.created_by, a.created_at\n           FROM areas a JOIN labels l ON l.id = a.label_id LEFT JOIN agents g ON g.id = a.lead_agent_id\n           ORDER BY a.name",
   "describe": {
     "columns": [
       {
@@ -81,20 +81,31 @@
         }
       },
       {
-        "name": "mcp!: String",
+        "name": "advisor",
         "ordinal": 7,
         "type_info": "Text",
-        "origin": "Expression"
+        "origin": {
+          "Table": {
+            "table": "areas",
+            "name": "advisor"
+          }
+        }
       },
       {
-        "name": "deny_commands!: String",
+        "name": "mcp!: String",
         "ordinal": 8,
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "name": "created_by",
+        "name": "deny_commands!: String",
         "ordinal": 9,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "created_by",
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -105,7 +116,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -128,9 +139,10 @@
       true,
       true,
       true,
+      true,
       false,
       false
     ]
   },
-  "hash": "c4696bed02ed82a4dd84cdd08669fd58fe6f9f509feaa1ead0230793efd50e33"
+  "hash": "e9299a58d78bec31ad8e8858f0603035d12de88eac64ea23f8a5982a4d3cc49c"
 }

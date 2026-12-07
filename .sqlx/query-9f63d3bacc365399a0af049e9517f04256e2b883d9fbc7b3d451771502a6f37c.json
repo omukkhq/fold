@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT number, title, description, created_by, created_at, updated_at, archived_at,\n                      human_review AS \"human_review: bool\", human_reviewer, human_review_reason,\n                      human_review_set_by, status, blocked AS \"blocked: bool\", kind,\n                      hold_reason, hold_set_by, hold_set_at\n               FROM tasks\n               WHERE number = ?",
+  "query": "SELECT number, title, description, created_by, created_at, updated_at, archived_at,\n                      human_review AS \"human_review: bool\", human_reviewer, human_review_reason,\n                      human_review_set_by, status, blocked AS \"blocked: bool\", kind,\n                      hold_reason, hold_set_by, hold_set_at, model\n               FROM tasks\n               WHERE ?1 OR archived_at IS NULL ORDER BY number",
   "describe": {
     "columns": [
       {
@@ -189,6 +189,17 @@
             "name": "hold_set_at"
           }
         }
+      },
+      {
+        "name": "model",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "model"
+          }
+        }
       }
     ],
     "parameters": {
@@ -211,8 +222,9 @@
       false,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "3284afc9c6a6efec16570898f41d419f4aeb6af17b1a8a8f35c24c7f11fe0692"
+  "hash": "9f63d3bacc365399a0af049e9517f04256e2b883d9fbc7b3d451771502a6f37c"
 }
