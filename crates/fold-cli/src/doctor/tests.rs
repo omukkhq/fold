@@ -1091,6 +1091,53 @@ fn a_role_model_that_claude_would_not_take_warns() {
 }
 
 #[test]
+fn an_advisor_name_that_claude_would_not_take_warns() {
+    let fixture = Fixture::new();
+    let host = fixture.linux_host(524_288);
+    let root = fixture.plain_project("advisors");
+    let config = ProjectPaths::new(&root).config();
+    let mut text = std::fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("\n[roles.reviewer]\nmodel = \"opus\"\nadvisor = \"gpt-5\"\n[roles.area_lead]\nadvisor = \"fable\"\n");
+    std::fs::write(&config, text).unwrap();
+    rt().block_on(async {
+        use fold_core::roles::AreaProfile;
+        use fold_core::{AreaName, LabelName};
+        use fold_store::{agents, tasks};
+        let store = Store::open_project(&ProjectPaths::new(&root))
+            .await
+            .unwrap();
+        store
+            .write::<_, StoreError>(async |tx| {
+                for (name, advisor) in [("web", Some("fabel")), ("api", Some("claude-fable-5-2"))] {
+                    let label = LabelName::parse(name).unwrap();
+                    tasks::insert_label(tx, &label, fold_core::LabelColor::Sage, at(0)).await?;
+                    let label_id = agents::label_id(tx.conn(), &label).await?.unwrap();
+                    let area = AreaName::parse(name).unwrap();
+                    let id = agents::insert_area(tx, &area, label_id, "main", at(0)).await?;
+                    let profile = AreaProfile {
+                        advisor: advisor.map(str::to_owned),
+                        ..AreaProfile::default()
+                    };
+                    agents::set_area_profile(tx, id, &profile).await?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+    });
+    let checks = project_report(&host, &root, at(1_000));
+    let models = find(&checks, "models");
+    assert_eq!(models.status, Status::Warn, "{models:?}");
+    assert!(
+        models.message.starts_with(
+            "gpt-5 (advisor of roles.reviewer), fabel (advisor of area web) is neither"
+        ),
+        "{models:?}"
+    );
+}
+
+#[test]
 fn a_git_history_without_the_last_mapped_commit_names_the_repair() {
     let fixture = Fixture::new();
     let mut host = fixture.bare_host();
@@ -1293,6 +1340,7 @@ fn the_database_facts_map_to_issues() {
         degraded_watches: Vec::new(),
         git_sync: Some(true),
         area_models: Vec::new(),
+        area_advisors: Vec::new(),
         preflight: None,
     };
     assert!(database_issues(&healthy).is_empty());

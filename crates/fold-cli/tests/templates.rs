@@ -212,7 +212,7 @@ const FOLD_TOOLS: [&str; 114] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 210] = [
+const FOLD_ERROR_CODES: [&str; 211] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -347,6 +347,7 @@ const FOLD_ERROR_CODES: [&str; 210] = [
     "task_outside_area",
     "worker_limit_reached",
     "worker_exists",
+    "task_models_differ",
     "worker_process_not_found",
     "main_tag_denied",
     "handoff_denied",
@@ -429,7 +430,7 @@ const FOLD_ERROR_CODES: [&str; 210] = [
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 21] = [
+const INVALID_REQUEST_REASONS: [&str; 22] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -451,9 +452,10 @@ const INVALID_REQUEST_REASONS: [&str; 21] = [
     "folder_held",
     "shared_path",
     "not_an_ask",
+    "model_in_draft",
 ];
 
-const NON_TOOL_NAMES: [&str; 110] = [
+const NON_TOOL_NAMES: [&str; 112] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -485,6 +487,8 @@ const NON_TOOL_NAMES: [&str; 110] = [
     "last_reviewed",
     "clear_instructions",
     "clear_model",
+    "clear_advisor",
+    "requested_model",
     "clear_mcp",
     "deny_commands",
     "clear_deny_commands",
@@ -1581,6 +1585,53 @@ fn every_on_demand_file_is_named_by_a_role_skill_and_every_named_file_is_written
                 "{role} names {path}, which its On-demand files list leaves out"
             );
         }
+    }
+}
+
+/// The model order, the defaults and the advisor's Claude Code version come from the daemon's constants, so the text and the code stay in step; the requested model lasts until the next `start_worker` call with a model.
+#[test]
+fn the_templates_describe_the_model_and_advisor_rules() {
+    use fold_core::roles::{DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL};
+    use fold_daemon::services::agents::claude::MIN_ADVISOR_VERSION;
+    for text in [
+        format!(
+            "fold's default: `{DEFAULT_TASK_WORKER_MODEL}` for a task worker, `{DEFAULT_LEAD_MODEL}` for a reviewer"
+        ),
+        format!("else fold's default `{DEFAULT_ADVISOR}` for every role but the supervised main"),
+        format!("only when the installed Claude Code is {MIN_ADVISOR_VERSION} or later"),
+        format!("older than {MIN_ADVISOR_VERSION} or gives no version fold can read"),
+        "it lasts until the next `start_worker` call with a model; a call without `model` keeps it"
+            .to_owned(),
+        "the `model` of its tasks: the lowest task number that sets one".to_owned(),
+        "a running worker keeps its model and advisor until then".to_owned(),
+    ] {
+        assert!(REFERENCE.contains(&text), "{text}");
+    }
+    let lead = role_reading(Role::AreaLead);
+    for text in [
+        "Leave `model` out for the model of the tasks (the lowest task number that sets one)",
+        "Tasks that name different models refuse the start with `task_models_differ`",
+        "`create_task(title, description?, labels?, needs?, parent?, kind?, model?)`",
+        "remove the model with `clear_model`",
+    ] {
+        assert!(lead.contains(text), "{text}");
+    }
+    let main = role_reading(Role::Main);
+    for text in [
+        "`define_area(name, label, instructions?, model?, advisor?, mcp?, deny_commands?)`",
+        "clear_advisor?",
+        "reason `model_in_draft`, so publish the draft, then call `update_task` with `model`",
+        "A running lead keeps its model until its next restart or resume: to change it, call `stop_worker` for it, then `start_worker` with `model`",
+    ] {
+        assert!(main.contains(text), "{text}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    for row in ["| `task_models_differ` |", "| `worker_exists` |"] {
+        assert!(errors.contains(row), "{row}");
+    }
+    assert!(errors.contains("With `model_in_draft` from `create_task_plan`"));
+    for file in skill_files() {
+        assert!(!file.1.contains("first model"), "{}", file.0);
     }
 }
 

@@ -3,7 +3,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use fold_cli::daemon_client::{ClientConfig, DaemonClient};
-use fold_daemon::services::agents::claude::{ClaudeVersion, MIN_CLAUDE_VERSION};
+use fold_daemon::services::agents::claude::{
+    ClaudeVersion, MIN_ADVISOR_VERSION, MIN_CLAUDE_VERSION, advisor_supported,
+};
 use fold_daemon::services::agents::environment::is_sign_in_variable;
 use hyper::Method;
 use serde::Deserialize;
@@ -15,6 +17,7 @@ use crate::shell_env::SHELL_TIMEOUT;
 const DAEMON_TIMEOUT: Duration = Duration::from_secs(15);
 
 const CLAUDE_NAME: &str = "daemon claude";
+const ADVISOR_NAME: &str = "advisor";
 const ENV_NAME: &str = "daemon environment";
 const MODELS_NAME: &str = "models";
 
@@ -187,6 +190,56 @@ pub(crate) fn daemon_claude_verdict(report: &DaemonReport, terminal: &BTreeSet<S
     }
 }
 
+/// Whether the workers get their advisor model: fold gives it only to a Claude Code from [`MIN_ADVISOR_VERSION`], read from the `claude` and the environment of the workers. The daemon reads that version once at its start, so its fix ends with a restart.
+pub(crate) fn advisor_verdict(report: &DaemonReport) -> Check {
+    const FIX: &str = "claude update, then `fld restart`, so the daemon reads the new version";
+    let environment = match report {
+        DaemonReport::NotRunning => {
+            return Check::ok(
+                ADVISOR_NAME,
+                "no daemon answers on the socket; this check runs while one does",
+            );
+        }
+        DaemonReport::Unknown => {
+            return Check::ok(
+                ADVISOR_NAME,
+                "the running daemon does not say which claude its workers run; the daemon claude line names the fix",
+            );
+        }
+        DaemonReport::Report(environment) => environment,
+    };
+    if environment.claude.is_none() {
+        return Check::ok(
+            ADVISOR_NAME,
+            "the daemon finds no claude for its workers; the daemon claude line names the fix",
+        );
+    }
+    match environment
+        .version
+        .as_deref()
+        .and_then(ClaudeVersion::parse)
+    {
+        Some(version) if advisor_supported(Some(version)) => Check::ok(
+            ADVISOR_NAME,
+            format!(
+                "workers run claude {version}, which takes the advisor model; the daemon reads the version at its start, so run `fld restart` after claude update"
+            ),
+        ),
+        Some(version) => Check::warn(
+            ADVISOR_NAME,
+            format!(
+                "workers run claude {version}, older than {MIN_ADVISOR_VERSION}, so they run without an advisor"
+            ),
+            FIX,
+        ),
+        None => Check::warn(
+            ADVISOR_NAME,
+            "the workers' claude gives the daemon no version fold can read, so they run without an advisor",
+            FIX,
+        ),
+    }
+}
+
 /// The sign-in variables that `terminal` sets and the workers' environment lacks, as a clause of the check's message; empty when it lacks none.
 fn lacking(environment: &WorkerEnvironment, terminal: &BTreeSet<String>) -> String {
     let workers = sign_in_names(environment.sign_in_variables.iter().map(String::as_str));
@@ -270,7 +323,7 @@ pub(crate) fn is_claude_model(model: &str) -> bool {
     MODEL_ALIASES.contains(&alias) || model.to_ascii_lowercase().contains("claude")
 }
 
-/// Warns about each model of the project's role settings and area profiles, given as `(where, model)`, that has no form Claude Code takes. A gateway that names its own models can take others, so it is a warning.
+/// Warns about each model and advisor of the project's role settings and area profiles, given as `(where, model)`, that has no form Claude Code takes. A gateway that names its own models can take others, so it is a warning.
 pub(crate) fn model_names_verdict(models: &[(String, String)]) -> Check {
     let odd: Vec<String> = models
         .iter()
@@ -281,7 +334,7 @@ pub(crate) fn model_names_verdict(models: &[(String, String)]) -> Check {
         return Check::ok(
             MODELS_NAME,
             match models.len() {
-                0 => "no role or area names a model".to_owned(),
+                0 => "no role or area names a model or an advisor".to_owned(),
                 1 => "the one model name has a form claude takes".to_owned(),
                 count => format!("all {count} model names have a form claude takes"),
             },
@@ -411,6 +464,50 @@ mod tests {
             "claude 2.1.301 at /home/ana/.local/bin/claude is not signed in with the environment that fld setup saved, so every worker turn fails; the workers lack CLAUDE_CODE_OAUTH_TOKEN, which this terminal sets; the workers lack your login shell's environment, because your login shell took longer than 10 s"
         );
         assert!(!check.message.contains("PATH"));
+    }
+
+    #[test]
+    fn the_advisor_line_reads_the_version_of_the_workers_claude() {
+        let fix = Some("claude update, then `fld restart`, so the daemon reads the new version");
+        let old = advisor_verdict(&report(|environment| {
+            environment.version = Some("2.1.334".to_owned());
+        }));
+        assert_eq!((old.status, old.fix.as_deref()), (Status::Warn, fix));
+        assert_eq!(
+            old.message,
+            format!(
+                "workers run claude 2.1.334, older than {MIN_ADVISOR_VERSION}, so they run without an advisor"
+            )
+        );
+        let unreadable = advisor_verdict(&report(|environment| {
+            environment.version = Some("no version here".to_owned());
+        }));
+        assert_eq!(
+            (unreadable.status, unreadable.fix.as_deref()),
+            (Status::Warn, fix)
+        );
+        assert!(
+            unreadable.message.contains("without an advisor"),
+            "{unreadable:?}"
+        );
+        let current = advisor_verdict(&report(|environment| {
+            environment.version = Some(format!("{MIN_ADVISOR_VERSION} (Claude Code)"));
+        }));
+        assert_eq!(current.status, Status::Ok, "{current:?}");
+        assert!(
+            current.message.starts_with(&format!(
+                "workers run claude {MIN_ADVISOR_VERSION}, which takes"
+            )),
+            "{current:?}"
+        );
+        for quiet in [
+            DaemonReport::NotRunning,
+            DaemonReport::Unknown,
+            report(|environment| environment.claude = None),
+        ] {
+            let check = advisor_verdict(&quiet);
+            assert_eq!((check.status, check.fix), (Status::Ok, None), "{quiet:?}");
+        }
     }
 
     #[test]
