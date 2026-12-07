@@ -10,6 +10,7 @@ use fold_daemon::http::host::CLIENT_HEADER;
 use fold_daemon::http::{router, socket_router};
 use fold_daemon::projects::{ProjectHandle, Projects};
 use fold_daemon::services::agents::AgentService;
+use fold_daemon::services::agents::claude::ClaudeVersion;
 use fold_daemon::services::tasks::CreateTask;
 use fold_store::events;
 use fold_store::projects::{self as registry, ProjectRow};
@@ -637,18 +638,19 @@ async fn an_invalid_configuration_fails_the_overview_and_leaves_the_project_open
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-/// The worker environment is told only over the socket, also to a loopback client, and holds the names of the sign-in variables, never their values.
-#[tokio::test]
-async fn the_worker_environment_answers_only_on_the_socket_and_names_no_value() {
+/// A state whose launcher and environment name a stand-in `claude` that prints `2.1.301` and is signed in, with `launch_version` as the version the launcher read at its start.
+#[cfg(test)]
+async fn worker_environment_state(
+    project: &TestProject,
+    bin: &std::path::Path,
+    launch_version: Option<ClaudeVersion>,
+) -> (AppState, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
 
     use fold_daemon::services::agents::Launcher;
     use fold_daemon::services::agents::environment::{EnvSource, WorkerEnvironment};
 
-    const SECRET: &str = "sk-ant-fold-test-secret";
-    let project = TestProject::new().await;
-    let bin = tempfile::TempDir::new().unwrap();
-    let claude = bin.path().join("claude");
+    let claude = bin.join("claude");
     std::fs::write(
         &claude,
         "#!/bin/sh\ncase \"$1\" in\n  --version) echo '2.1.301 (Claude Code)' ;;\n  auth) echo '{\"loggedIn\": true}' ;;\nesac\n",
@@ -659,6 +661,7 @@ async fn the_worker_environment_answers_only_on_the_socket_and_names_no_value() 
         claude: claude.clone(),
         fold: None,
         env: vec![("ANTHROPIC_API_KEY".to_owned(), SECRET.to_owned())],
+        claude_version: launch_version,
         ..Launcher::default()
     };
     let environment = WorkerEnvironment {
@@ -679,14 +682,28 @@ async fn the_worker_environment_answers_only_on_the_socket_and_names_no_value() 
         listen: "127.0.0.1:0".parse().unwrap(),
         session_lifetime: fold_daemon::services::projects::DEFAULT_SESSION_LIFETIME,
     });
-    let request = || {
-        Request::builder()
-            .header(CLIENT_HEADER, "test")
-            .method(Method::GET)
-            .uri("/api/v1/worker-environment")
-            .body(Body::empty())
-            .unwrap()
-    };
+    (state, claude)
+}
+
+const SECRET: &str = "sk-ant-fold-test-secret";
+
+#[cfg(test)]
+fn worker_environment_request() -> Request<Body> {
+    Request::builder()
+        .header(CLIENT_HEADER, "test")
+        .method(Method::GET)
+        .uri("/api/v1/worker-environment")
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// The worker environment is told only over the socket, also to a loopback client, and holds the names of the sign-in variables, never their values.
+#[tokio::test]
+async fn the_worker_environment_answers_only_on_the_socket_and_names_no_value() {
+    let project = TestProject::new().await;
+    let bin = tempfile::TempDir::new().unwrap();
+    let (state, claude) = worker_environment_state(&project, bin.path(), None).await;
+    let request = worker_environment_request;
     let response = socket_router(state.clone())
         .oneshot(request())
         .await
@@ -704,6 +721,7 @@ async fn the_worker_environment_answers_only_on_the_socket_and_names_no_value() 
             "claude": claude.to_string_lossy(),
             "git": null,
             "version": "2.1.301",
+            "launch_version": null,
             "signed_in": true,
             "sign_in_variables": ["ANTHROPIC_API_KEY", "HOME"],
         })
@@ -718,4 +736,22 @@ async fn the_worker_environment_answers_only_on_the_socket_and_names_no_value() 
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(!text.contains(SECRET) && !text.contains("claude"), "{text}");
+}
+
+/// `launch_version` is what the launcher read at its start, in the form of `version`; a `claude` updated since shows in `version` alone.
+#[tokio::test]
+async fn the_worker_environment_shows_the_version_the_launcher_read_beside_the_live_one() {
+    let project = TestProject::new().await;
+    let bin = tempfile::TempDir::new().unwrap();
+    let (state, _) =
+        worker_environment_state(&project, bin.path(), Some(ClaudeVersion::new(2, 1, 300))).await;
+    let response = socket_router(state)
+        .oneshot(worker_environment_request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["launch_version"], "2.1.300");
+    assert_eq!(body["version"], "2.1.301");
 }

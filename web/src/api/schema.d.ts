@@ -7374,6 +7374,8 @@ export interface components {
             claude?: string | null;
             /** @description The absolute path of the `git` on that `PATH`; null when it holds none. */
             git?: string | null;
+            /** @description The version of the `claude` that the daemon read when it started, in the form of `version`; workers start with the advisor only when it is new enough. Null when the daemon read none. It differs from `version` after `claude` was updated and the daemon was not restarted. */
+            launch_version?: string | null;
             shell_problem?: components["schemas"]["ShellProblemKind"] | null;
             /** @description The sorted names of the variables of the workers' environment that decide how Claude Code signs in, such as `HOME`, `CLAUDE_CONFIG_DIR` and `ANTHROPIC_API_KEY`. */
             sign_in_variables: string[];
