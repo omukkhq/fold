@@ -1002,6 +1002,28 @@ mod tests {
     }
 
     #[test]
+    fn main_and_area_leads_give_a_task_a_model_only_when_its_complexity_needs_one() {
+        let model =
+            "Give a task a `model` only when its complexity needs one other than the area's";
+        assert!(main_prompt().contains(model));
+        let lead = Role::AreaLead.prompt();
+        assert!(lead.contains(model));
+        assert!(lead.contains("and a worker only tasks of one model"));
+        assert!(lead.contains("A `start_worker` model lasts until the next call with a model."));
+    }
+
+    #[test]
+    fn every_bullet_of_a_role_text_starts_its_own_line() {
+        for prompt in Role::ALL
+            .into_iter()
+            .map(Role::prompt)
+            .chain([main_prompt()])
+        {
+            assert!(!prompt.contains(".- "), "a bullet runs on after a sentence");
+        }
+    }
+
+    #[test]
     fn main_and_area_leads_read_waits_for_when_a_task_does_not_move() {
         let waits = "read its `get_task` `waits_for` first and act when `next` names you.";
         assert!(main_prompt().contains(waits));
