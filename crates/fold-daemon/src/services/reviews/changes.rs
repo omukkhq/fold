@@ -189,7 +189,7 @@ impl ReviewService {
         Ok(decided(conflict_only(
             from.base,
             base,
-            &conflict_files,
+            Some(&conflict_files),
             &changed,
         )))
     }

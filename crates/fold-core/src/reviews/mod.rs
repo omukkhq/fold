@@ -185,15 +185,17 @@ pub fn human_approval_standing(
     })
 }
 
-/// Whether a new version only resolves the integration conflict fold recorded for the version it came from, so a human approval of that version stands on it (see [`kept_human_approval`]). `from_base` is the base of the version it came from and `base` its own: the base must have moved to a newer main, so a version on the same base, whose change can only be new work, never qualifies. `conflict_files` are the paths of the recorded conflict; with none, nothing was in conflict and the version does not qualify. `changed` are the paths of the change since the version it came from, carried onto the new base with the three-way merge so that what main gained stays out of it, each renamed file under its old and its new path, together with the paths where that carry conflicted: a carried conflict keeps the side of the version it came from, so a version that keeps that side drops main's change there without the path showing in the change. Every changed path must be a conflict file or lie below one, because a conflict on a folder covers its files: any other path is new work that a human has not seen.
+/// Whether a new version only resolves the integration conflict fold recorded for the version it came from, so a human approval of that version stands on it (see [`kept_human_approval`]). `from_base` is the base of the version it came from and `base` its own: the base must have moved to a newer main, so a version on the same base, whose change can only be new work, never qualifies. `conflict_files` are the paths of the conflict report fold recorded for the version it came from: `None` when no report was recorded, and the version never qualifies; `Some` of an empty list for a report with no conflicting file, as fold records for a lane refresh on a clean merge, and only a version with no changed path qualifies, one that only moves onto the newer main; `Some` of the conflict files otherwise. `changed` are the paths of the change since the version it came from, carried onto the new base with the three-way merge so that what main gained stays out of it, each renamed file under its old and its new path, together with the paths where that carry conflicted: a carried conflict keeps the side of the version it came from, so a version that keeps that side drops main's change there without the path showing in the change. Every changed path must be a conflict file or lie below one, because a conflict on a folder covers its files: any other path is new work that a human has not seen.
 pub fn conflict_only(
     from_base: RevisionId,
     base: RevisionId,
-    conflict_files: &[&str],
+    conflict_files: Option<&[&str]>,
     changed: &[&str],
 ) -> bool {
+    let Some(conflict_files) = conflict_files else {
+        return false;
+    };
     base > from_base
-        && !conflict_files.is_empty()
         && changed.iter().all(|path| {
             conflict_files
                 .iter()
@@ -684,14 +686,14 @@ mod tests {
     fn a_version_that_merges_only_the_conflict_files_onto_a_newer_main_is_conflict_only() {
         let conflict = ["src/lib.rs", "web/app"];
         let (old, new) = (revision(7), revision(9));
-        assert!(conflict_only(old, new, &conflict, &["src/lib.rs"]));
+        assert!(conflict_only(old, new, Some(&conflict), &["src/lib.rs"]));
         assert!(conflict_only(
             old,
             new,
-            &conflict,
+            Some(&conflict),
             &["src/lib.rs", "web/app", "web/app/main.ts"]
         ));
-        assert!(conflict_only(old, new, &conflict, &[]));
+        assert!(conflict_only(old, new, Some(&conflict), &[]));
     }
 
     #[test]
@@ -701,12 +703,17 @@ mod tests {
         assert!(!conflict_only(
             old,
             new,
-            &conflict,
+            Some(&conflict),
             &["src/lib.rs", "src/main.rs"]
         ));
         // A sibling that shares a prefix is not below the conflict folder.
-        assert!(!conflict_only(old, new, &conflict, &["web/application.ts"]));
-        assert!(!conflict_only(old, new, &conflict, &["web"]));
+        assert!(!conflict_only(
+            old,
+            new,
+            Some(&conflict),
+            &["web/application.ts"]
+        ));
+        assert!(!conflict_only(old, new, Some(&conflict), &["web"]));
     }
 
     #[test]
@@ -716,26 +723,38 @@ mod tests {
         assert!(!conflict_only(
             revision(7),
             revision(7),
-            &conflict,
+            Some(&conflict),
             &changed
         ));
         assert!(!conflict_only(
             revision(9),
             revision(7),
-            &conflict,
+            Some(&conflict),
             &changed
         ));
     }
 
     #[test]
     fn a_version_without_a_recorded_conflict_is_not_conflict_only() {
-        assert!(!conflict_only(revision(7), revision(9), &[], &[]));
+        assert!(!conflict_only(revision(7), revision(9), None, &[]));
         assert!(!conflict_only(
             revision(7),
             revision(9),
-            &[],
+            None,
             &["src/lib.rs"]
         ));
+    }
+
+    #[test]
+    fn after_a_report_without_a_conflicting_file_only_a_move_onto_a_newer_main_is_conflict_only() {
+        assert!(conflict_only(revision(7), revision(9), Some(&[]), &[]));
+        assert!(!conflict_only(
+            revision(7),
+            revision(9),
+            Some(&[]),
+            &["gen/client.ts"]
+        ));
+        assert!(!conflict_only(revision(7), revision(7), Some(&[]), &[]));
     }
 
     fn version(reviews: &[ReviewFact], conflict_only: bool) -> VersionReviews<'_> {
@@ -886,7 +905,7 @@ mod tests {
         proptest! {
             #[test]
             fn every_changed_path_must_be_at_or_below_a_conflict_file(
-                conflict in proptest::collection::vec(path(), 1..4),
+                conflict in proptest::collection::vec(path(), 0..4),
                 changed in proptest::collection::vec(path(), 0..6),
                 from_base in 0u32..5,
                 moved in 1u32..5,
@@ -900,10 +919,10 @@ mod tests {
                 };
                 let (old, new) = (revision(from_base), revision(from_base + moved));
                 prop_assert_eq!(
-                    conflict_only(old, new, &conflict, &changed),
+                    conflict_only(old, new, Some(&conflict), &changed),
                     changed.iter().all(|path| covered(path))
                 );
-                prop_assert!(!conflict_only(old, old, &conflict, &changed));
+                prop_assert!(!conflict_only(old, old, Some(&conflict), &changed));
             }
 
             /// A store reads only the versions from the newest one that is not conflict-only onward, because the rule starts again at such a version.

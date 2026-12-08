@@ -22,7 +22,7 @@ const ENDPOINT: &str = "# demo: the login endpoint\n";
 const RESOLVED: &str = "# demo: the login screen and the login endpoint\n";
 
 /// The human `HUMAN` exists and is the one human whose approval the mark on `T-2` accepts.
-async fn mark_t2_for_the_human(harness: &Harness) {
+pub(crate) async fn mark_t2_for_the_human(harness: &Harness) {
     fold_daemon::services::projects::ensure_human(
         harness.project.registry(),
         harness.project.clock(),
@@ -39,7 +39,7 @@ async fn mark_t2_for_the_human(harness: &Harness) {
         .await;
 }
 
-async fn human_approves(harness: &Harness, proposal: &str, version: u32) {
+pub(crate) async fn human_approves(harness: &Harness, proposal: &str, version: u32) {
     let (code, body) = harness
         .http(
             Method::POST,

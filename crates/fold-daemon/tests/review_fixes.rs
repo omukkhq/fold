@@ -470,9 +470,15 @@ async fn the_fixes_name_exactly_the_files_that_changed() {
     let scene = Scene::new().await;
     let error = refusal(scene.fix(1, &[fix("src/lib.rs", "nothing")]).await);
     assert_eq!(error.code(), codes::VERSION_UNCHANGED);
+    // No fix on the version's own base moves it nowhere.
+    let error = refusal(scene.fix(1, &[]).await);
+    assert_eq!(error.code(), codes::VERSION_UNCHANGED);
 
     scene.edit("src/lib.rs", FIXED);
     scene.edit("tests/y.rs", TEST);
+    let error = refusal(scene.fix(1, &[]).await);
+    assert_eq!(details(&error)["reason"], "fixes_mismatch");
+    assert_eq!(details(&error)["unlisted_count"], 2);
     let error = refusal(scene.fix(1, &[fix("src/lib.rs", "y returns 1")]).await);
     assert_eq!(error.code(), codes::INVALID_REQUEST);
     assert_eq!(

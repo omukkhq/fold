@@ -62,7 +62,7 @@ pub struct FixedVersion {
 }
 
 impl ReviewService {
-    /// Makes the files of the actor worker's active review checkout of `version` the next version of an open proposal, authored by the reviewer, when the reviewer fixed what it found there (`policy::can_fix_in_review`: only the agent that holds the review claim). `version` is the version the checkout holds and the reviewer fixed; another current version is `stale_version`. `fixes` names every file that differs from `version`, each once with its reason, and nothing else (`invalid_request` with the reason `fixes_mismatch`); `checks` gives the commands the reviewer ran on the fixed files and their results. Both make the new version's evidence. `intent` is the new version's own intent, checked as for `create_proposal`: how the fixed change works as a whole, with every file the new version changes against its base in one part.
+    /// Makes the files of the actor worker's active review checkout of `version` the next version of an open proposal, authored by the reviewer, when the reviewer fixed what it found there (`policy::can_fix_in_review`: only the agent that holds the review claim). `version` is the version the checkout holds and the reviewer fixed; another current version is `stale_version`. `fixes` names every file that differs from `version`, each once with its reason, and nothing else (`invalid_request` with the reason `fixes_mismatch`), so it is empty only for a fix that moves `version` onto a newer main without a file of its own, such as a lane refresh that gives the same files; `checks` gives the commands the reviewer ran on the fixed files and their results. Both make the new version's evidence. `intent` is the new version's own intent, checked as for `create_proposal`: how the fixed change works as a whole, with every file the new version changes against its base in one part.
     ///
     /// The new version keeps the base of `version`, so a main that moved meanwhile is merged at integration as for any version, except a fix in a checkout of a conflicted version merged onto main: its base is that main, the checkout's base, `fixes` name the files that differ from the merged checkout as it was made, and a conflicted path that still holds a marker line or its `.fold-main` side is refused with `unresolved_conflicts`. Such a fix also moves the task workspace's base to that main, so the author's next sync finds the fix already merged.
     ///
@@ -130,7 +130,7 @@ impl ReviewService {
             .workspaces
             .snapshot_review_fix(workspace.id, &checkout, base, from_tree)
             .await?;
-        if fixed.tree == from_tree {
+        if base == current.base && fixed.tree == current.tree {
             return Err(FoldError::new(
                 codes::VERSION_UNCHANGED,
                 format!(
@@ -151,7 +151,7 @@ impl ReviewService {
         match_fixes(&fixes, &fixed.changed)?;
         self.check_coverage(&intent, base, fixed.tree, "submit_review_fix")
             .await?;
-        let evidence = evidence(&worker.name, current.version, &fixes, &checks);
+        let evidence = evidence(&worker.name, current.version, base, &fixes, &checks);
         let fix = FixJob {
             version,
             checkout: checkout_id,
@@ -713,12 +713,12 @@ fn fix_gate<'a>(
     })
 }
 
-/// The fixes with each path in its normal form, in the given order: 1 to [`MAX_FIXES`] files, each named once, each with a one-line reason.
+/// The fixes with each path in its normal form, in the given order: at most [`MAX_FIXES`] files, each named once, each with a one-line reason. No fix at all is checked against the files later, by [`match_fixes`].
 fn check_fixes(fixes: &[ReviewFix]) -> Result<Vec<ReviewFix>, ReviewError> {
-    if fixes.is_empty() || fixes.len() > MAX_FIXES {
+    if fixes.len() > MAX_FIXES {
         return Err(FoldError::new(
             codes::INVALID_REQUEST,
-            format!("fixes must name 1 to {MAX_FIXES} files"),
+            format!("fixes must name at most {MAX_FIXES} files"),
         )
         .with_details([("field", json!("fixes"))])
         .with_hint("name each file you changed in the review checkout with the reason for the fix")
@@ -807,14 +807,20 @@ fn match_fixes(fixes: &[ReviewFix], changed: &[String]) -> Result<(), ReviewErro
     .into())
 }
 
-/// The version's evidence: who fixed which version, each file with its reason, then the checks.
+/// The version's evidence: who fixed which version, each file with its reason, or, without a fixed file, that the version only moves onto the new main `base`, then the checks.
 fn evidence(
     reviewer: &fold_core::WorkerName,
     version: u32,
+    base: RevisionId,
     fixes: &[ReviewFix],
     checks: &str,
 ) -> String {
     let mut text = format!("Review fixes by {reviewer} on v{version}:\n");
+    if fixes.is_empty() {
+        text.push_str(&format!(
+            "No file changed: the version only moves onto the new main {base}.\n"
+        ));
+    }
     for fix in fixes {
         text.push_str(&format!("- {}: {}\n", fix.path, fix.reason));
     }
@@ -877,7 +883,7 @@ mod tests {
     fn fixes_are_normal_paths_named_once_with_a_one_line_reason() {
         let checked = check_fixes(&[fix("src/lib.rs", " off by one ")]).unwrap();
         assert_eq!(checked, [fix("src/lib.rs", "off by one")]);
-        assert!(check_fixes(&[]).is_err());
+        assert_eq!(check_fixes(&[]).unwrap(), []);
         let many: Vec<ReviewFix> = (0..=MAX_FIXES)
             .map(|n| fix(&format!("f{n}"), "r"))
             .collect();
@@ -901,6 +907,9 @@ mod tests {
     fn a_mismatch_names_both_sides_and_caps_each_list() {
         let fixes = [fix("a", "r"), fix("b", "r")];
         assert!(match_fixes(&fixes, &["a".to_owned(), "b".to_owned()]).is_ok());
+        assert!(match_fixes(&[], &[]).is_ok());
+        let (_, details) = reason_of(match_fixes(&[], &["a".to_owned()]).unwrap_err());
+        assert_eq!(details["unlisted"], json!(["a"]));
         let changed: Vec<String> = (0..30)
             .map(|n| format!("out/{n:02}"))
             .chain(["a".to_owned()])
@@ -916,15 +925,22 @@ mod tests {
     #[test]
     fn the_evidence_lists_each_fix_then_the_checks() {
         let reviewer = fold_core::WorkerName::parse("review").unwrap();
+        let main = RevisionId::from_number(83).unwrap();
         let text = evidence(
             &reviewer,
             2,
+            main,
             &[fix("src/lib.rs", "off by one; regression test added")],
             "cargo test: 12 passed",
         );
         assert_eq!(
             text,
             "Review fixes by review on v2:\n- src/lib.rs: off by one; regression test added\nChecks:\ncargo test: 12 passed"
+        );
+        let moved = evidence(&reviewer, 1, main, &[], "regenerated the client: no diff");
+        assert_eq!(
+            moved,
+            "Review fixes by review on v1:\nNo file changed: the version only moves onto the new main r83.\nChecks:\nregenerated the client: no diff"
         );
     }
 }

@@ -36,13 +36,22 @@ async fn head(fx: &Fixture) -> RevisionRow {
 
 /// Moves main to the next revision holding exactly `files`, as a pull of a remote commit based on `r1` brings them in.
 async fn move_main(fx: &Fixture, files: &[(&str, &[u8])]) {
+    let entries: Vec<(&str, EntryKind, &[u8])> = files
+        .iter()
+        .map(|(path, content)| (*path, EntryKind::File, *content))
+        .collect();
+    move_main_to(fx, &entries).await;
+}
+
+/// [`move_main`] with the kind of each entry, such as a symbolic link whose content is its target.
+async fn move_main_to(fx: &Fixture, entries: &[(&str, EntryKind, &[u8])]) {
     let objects = ObjectStore::open(&fx.project.paths().fold_dir()).unwrap();
     let mut tree = FlatTree::new();
-    for (path, content) in files {
+    for (path, kind, content) in entries {
         tree.insert(
             path.as_bytes().to_vec(),
             FlatEntry {
-                kind: EntryKind::File,
+                kind: *kind,
                 hash: objects.write(ObjectKind::Blob, content).unwrap(),
             },
         );
@@ -669,4 +678,42 @@ async fn the_test_merge_onto_a_stale_main_records_nothing() {
     let again = fx.reviews.find_queue_conflicts(r(2)).await.unwrap();
     assert!(again.is_empty(), "a flagged proposal left the queue");
     drop(review);
+}
+
+/// An author that syncs onto a main which already holds the same files, as after a lane refresh redone in the task workspace, sends a new version: the base differs, so the files alone do not make it unchanged.
+#[tokio::test]
+async fn update_proposal_with_the_same_files_on_a_newer_main_is_a_new_version() {
+    let fx = Fixture::new().await;
+    fx.proposal().await;
+    let v1 = detail(&fx, None).await.selected;
+    move_main_to(
+        &fx,
+        &[
+            ("README.md", EntryKind::File, README),
+            ("src/lib.rs", EntryKind::File, b"pub fn y() {}\n"),
+            ("src/new.rs", EntryKind::File, b"pub fn z() {}\n"),
+            ("docs/readme", EntryKind::Symlink, b"../README.md"),
+        ],
+    )
+    .await;
+    let author = by(&fx.frontend.worker);
+    fx.workspaces.sync_workspace(&author, ws(1)).await.unwrap();
+
+    let updated = fx
+        .reviews
+        .update_proposal_covering(&author, p(1), None)
+        .await
+        .unwrap()
+        .detail()
+        .unwrap();
+
+    assert_eq!(updated.selected.version, 2);
+    assert_eq!(updated.selected.base, r(2));
+    assert_eq!(updated.selected.tree, v1.tree, "the same files as v1");
+    let again = refusal(
+        fx.reviews
+            .update_proposal_covering(&author, p(1), None)
+            .await,
+    );
+    assert_eq!(again.code(), codes::VERSION_UNCHANGED);
 }
