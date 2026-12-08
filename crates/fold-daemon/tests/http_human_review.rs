@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use fold_core::{EventFilter, HumanName, TaskId, codes};
+use fold_core::{HumanName, TaskId, codes};
 use fold_daemon::daemon::{AppState, DaemonState};
 use fold_daemon::http::assets::AssetSource;
 use fold_daemon::http::host::CLIENT_HEADER;
@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::common::signed_in_router;
+use crate::daemon_support::command_events_after;
 
 const BASE: &str = "/api/v1/projects/demo";
 const ANA: &str = "ana";
@@ -115,25 +116,19 @@ impl Fixture {
         task
     }
 
-    /// `(type, actor, data)` of every event after `after`.
+    /// `(type, actor, data)` of every event after `after` that a command wrote: the project's own `git.*` events can land at any time and are left out.
     async fn events_after(&self, after: u64) -> Vec<(String, String, Value)> {
-        events::read_after(
-            self.handle.store.read(),
-            after,
-            &EventFilter::default(),
-            1000,
-        )
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|event| {
-            (
-                event.event_type.to_string(),
-                event.actor.to_string(),
-                event.data,
-            )
-        })
-        .collect()
+        command_events_after(&self.handle.store, after)
+            .await
+            .into_iter()
+            .map(|event| {
+                (
+                    event.event_type.to_string(),
+                    event.actor.to_string(),
+                    event.data,
+                )
+            })
+            .collect()
     }
 
     async fn head(&self) -> u64 {
@@ -214,7 +209,7 @@ async fn put_by_a_human_changes_an_existing_mark() {
         same["set_by"], "human:ana",
         "the same mark is left as it is"
     );
-    assert_eq!(fx.head().await, before);
+    assert!(fx.events_after(before).await.is_empty());
 
     let (status, changed) = fx
         .send(
@@ -275,7 +270,7 @@ async fn request_without_a_human_name_is_refused() {
         assert_eq!(error["error"]["code"], codes::HUMAN_NAME_REQUIRED);
         assert_declared(method.as_str(), status, &error);
     }
-    assert_eq!(fx.head().await, before);
+    assert!(fx.events_after(before).await.is_empty());
 }
 
 #[tokio::test]

@@ -6,9 +6,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::common::roles::{give_main_tag, give_review_claim, give_role};
+use crate::daemon_support::command_events_after;
 use crate::proposal_tools_support::{Fixture, human};
 use fold_core::roles::Role;
-use fold_core::{EventFilter, TaskDescription, TaskTitle};
+use fold_core::{TaskDescription, TaskTitle};
 use fold_daemon::mcp::{FoldServer, FooterCounts, FooterPart, FooterSource};
 use fold_daemon::services::agents::SessionContext;
 use fold_daemon::services::events::EventService;
@@ -1244,6 +1245,13 @@ async fn marks(client: &Client) -> Vec<Value> {
     marks
 }
 
+/// A refused command appends no event: nothing but the project's own `git.*` events follows `before`.
+#[cfg(test)]
+async fn assert_nothing_written(fx: &Fixture, before: u64) {
+    let written = command_events_after(&fx.handle.store, before).await;
+    assert!(written.is_empty(), "a refusal wrote {written:?}");
+}
+
 #[tokio::test]
 async fn the_main_agent_clears_marks_with_the_users_words() {
     let fx = Fixture::new().await;
@@ -1277,9 +1285,7 @@ async fn the_main_agent_clears_marks_with_the_users_words() {
         json!({"cleared": [mark("T-1"), mark("T-2"), mark("T-3")], "unmarked": []})
     );
     assert_eq!(marks(&main).await, vec![Value::Null; 3]);
-    let written = events::read_after(fx.handle.store.read(), before, &EventFilter::default(), 100)
-        .await
-        .unwrap();
+    let written = command_events_after(&fx.handle.store, before).await;
     assert_eq!(written.len(), 3, "{written:?}");
     for (event, task) in written.iter().zip(["T-1", "T-2", "T-3"]) {
         assert_eq!(event.event_type.as_str(), "task.human_review_cleared");
@@ -1299,8 +1305,8 @@ async fn the_main_agent_clears_marks_with_the_users_words() {
     .await;
     assert_eq!(again, json!({"cleared": [], "unmarked": ["T-2"]}));
     assert_eq!(
-        events::head_seq(fx.handle.store.read()).await.unwrap(),
-        before + 3
+        command_events_after(&fx.handle.store, before).await,
+        written
     );
 }
 
@@ -1321,10 +1327,7 @@ async fn tagged_worker_clears(role: Role, area: Option<&str>) -> Result<Value, V
     .await;
     assert_footer(&result, "clear_human_review");
     if result.is_error == Some(true) {
-        assert_eq!(
-            events::head_seq(fx.handle.store.read()).await.unwrap(),
-            before
-        );
+        assert_nothing_written(&fx, before).await;
         assert!(marks(&boss).await.iter().all(|mark| !mark.is_null()));
         return Err(body(&result)["error"].clone());
     }
@@ -1372,10 +1375,7 @@ async fn agents_without_the_main_tag_are_refused() {
         assert_eq!(error["code"], "human_required", "{name}: {error}");
         assert_eq!(error["details"]["task"], "T-1", "{name}");
     }
-    assert_eq!(
-        events::head_seq(fx.handle.store.read()).await.unwrap(),
-        before
-    );
+    assert_nothing_written(&fx, before).await;
     assert!(marks(&main).await.iter().all(|mark| !mark.is_null()));
 }
 
@@ -1435,10 +1435,7 @@ async fn words_that_show_nothing_or_are_too_long_and_bad_tasks_are_refused() {
     )
     .await;
     assert_eq!(error["code"], "task_not_found", "{error}");
-    assert_eq!(
-        events::head_seq(fx.handle.store.read()).await.unwrap(),
-        before
-    );
+    assert_nothing_written(&fx, before).await;
     assert!(
         marks(&main).await.iter().all(|mark| !mark.is_null()),
         "one refused task clears no mark"

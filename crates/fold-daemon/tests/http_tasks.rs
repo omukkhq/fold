@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::common::signed_in_router;
+use crate::daemon_support::command_events_after;
 
 const BASE: &str = "/api/v1/projects/demo";
 
@@ -1054,10 +1055,10 @@ async fn labels_attach_and_detach_one_at_a_time_without_undoing_each_other() {
     let (status, view) = fx.send(Method::PUT, "/tasks/T-1/labels/ui", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["labels"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        fx.head().await,
-        after,
-        "a label already there writes no event"
+    let written = command_events_after(&fx.handle.store, after).await;
+    assert!(
+        written.is_empty(),
+        "a label already there writes no event: {written:?}"
     );
 
     let (status, view) = fx.send(Method::DELETE, "/tasks/T-1/labels/api", None).await;
