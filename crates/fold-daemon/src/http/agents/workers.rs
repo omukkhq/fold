@@ -62,7 +62,8 @@ pub struct WorkerList {
 /// - `role_limit`: the running workers fill the limit of the start's role.
 /// - `area_limit`: the running workers fill the limit of the start's area.
 /// - `project_paused`: the agents of the project are paused.
-/// - `drops`: its work is taken or has ended, or the worker it restarts runs again; the next pass drops it.
+/// - `drops`: its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold; the next pass drops it.
+/// - `retry`: its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `.fold/config.toml` that does not parse; a later pass tries it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueWaitReason {
@@ -74,6 +75,7 @@ pub enum QueueWaitReason {
     AreaLimit,
     ProjectPaused,
     Drops,
+    Retry,
 }
 
 impl From<&WaitingFor> for QueueWaitReason {
@@ -87,6 +89,7 @@ impl From<&WaitingFor> for QueueWaitReason {
             WaitingFor::AreaLimit => Self::AreaLimit,
             WaitingFor::ProjectPaused => Self::ProjectPaused,
             WaitingFor::Drops => Self::Drops,
+            WaitingFor::Retry => Self::Retry,
         }
     }
 }
@@ -113,8 +116,8 @@ pub struct QueuedStartEntry {
     /// UTC milliseconds of the queueing.
     #[schema(value_type = i64)]
     pub queued_at: Timestamp,
-    /// Why it waits now; null while fold cannot read `.fold/config.toml`.
-    pub waiting_for: Option<QueueWaitReason>,
+    /// Why it waits now.
+    pub waiting_for: QueueWaitReason,
     /// The stopped worker whose owed resume goes first, with `waiting_for` `owed_resume`; else null.
     pub owed_agent: Option<String>,
 }
@@ -133,10 +136,10 @@ impl From<QueueEntry> for QueuedStartEntry {
             queued_by: entry.queued_by,
             queued_at: entry.queued_at,
             owed_agent: match &entry.waiting_for {
-                Some(WaitingFor::OwedResume { agent }) => Some(agent.to_string()),
+                WaitingFor::OwedResume { agent } => Some(agent.to_string()),
                 _ => None,
             },
-            waiting_for: entry.waiting_for.as_ref().map(Into::into),
+            waiting_for: (&entry.waiting_for).into(),
         }
     }
 }

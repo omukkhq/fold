@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use fold_core::events::types;
 use fold_core::roles::{OWED_RESUME_WAITS, owed_resume_hint};
 use fold_core::start_queue::{QueuedStart, queue_order};
 use fold_core::tasks::dag::Dag;
 use fold_core::{
-    Actor, AgentName, AreaName, EventActor, FoldError, NewEvent, ProposalId, ReviewPlanId, Role,
-    TaskId, TaskStatus, Timestamp, WorkerState, codes, policy,
+    Actor, AgentName, AreaName, EventActor, FoldError, LiveEvent, NewEvent, ProposalId,
+    ReviewPlanId, Role, TaskId, TaskStatus, Timestamp, WorkerState, codes, policy,
 };
 use fold_store::agents::{self, DropReason, NewQueuedStart, QueuedStartRow, WorkerProcessRow};
 use fold_store::reviews::ProposalState;
@@ -16,12 +18,19 @@ use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
 use super::limits::{Turn, check_running};
 use super::{
-    AgentError, AgentService, StartWorker, StartedWorker, binding_area, is_limit_refusal,
-    is_preflight_refusal,
+    AgentError, AgentService, StartWorker, StartedWorker, binding_area, check_start,
+    is_limit_refusal, is_preflight_refusal,
 };
 use crate::services::events::{BusMessage, EventBuffer, EventBus};
 use crate::services::messages::tell_actor_in_tx;
 use crate::services::projects::load_config;
+use crate::support::lock;
+
+/// How often the queue pump wakes to see whether a timer pass is due.
+const QUEUE_TICK: Duration = Duration::from_secs(1);
+
+/// How long after the end of a pass, by the project's clock, the pump runs the next pass by itself while a start waits, so a place that frees without an event, such as after a hand edit of `.fold/config.toml`, waits at most this long. It is also the back-off of a start whose try keeps failing for a cause that passes.
+pub const QUEUE_PASS_EVERY: Duration = Duration::from_secs(10);
 
 /// Where a start waits in the queue: `position` 1 runs first. `priority` starts go before every other waiting start. `merged` is true when the start joined a waiting start of the same work instead of a new entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,8 +70,8 @@ pub struct QueueEntry {
     pub priority: bool,
     pub queued_by: String,
     pub queued_at: Timestamp,
-    /// Why the start waits now; `None` while fold cannot read what decides it, such as a `config.toml` that does not parse, and the queue waits for the next pass.
-    pub waiting_for: Option<WaitingFor>,
+    /// Why the start waits now.
+    pub waiting_for: WaitingFor,
 }
 
 /// Why a waiting start has not started, as a pass of the queue finds it now. [`waiting_for`] reads it from the refusal that holds the start, and a later start of the same role that the pass skips gets the reason of the start that held the role.
@@ -82,8 +91,10 @@ pub enum WaitingFor {
     AreaLimit,
     /// The agents of the project are paused.
     ProjectPaused,
-    /// Its work is taken or has ended, or the worker it restarts runs again: the next pass drops it.
+    /// Its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold: the next pass drops it.
     Drops,
+    /// Its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `config.toml` that does not parse: a later pass tries it again.
+    Retry,
 }
 
 impl WaitingFor {
@@ -97,12 +108,16 @@ impl WaitingFor {
             Self::AreaLimit => "area_limit",
             Self::ProjectPaused => "project_paused",
             Self::Drops => "drops",
+            Self::Retry => "retry",
         }
     }
 
     /// Whether the reason holds every later start of the role in the same pass: all but the limit of one area, so a place that frees while a pass runs goes to the start that comes first in the order.
     fn holds_role(&self) -> bool {
-        !matches!(self, Self::AreaLimit | Self::Next | Self::Drops)
+        !matches!(
+            self,
+            Self::AreaLimit | Self::Next | Self::Drops | Self::Retry
+        )
     }
 }
 
@@ -148,9 +163,10 @@ impl HeldRoles {
     }
 }
 
-/// What a pass finds for a waiting start before it tries it: it drops, or it runs as a start or a restart.
+/// What a pass finds for a waiting start before its place: it drops, its start refuses it for a cause of its own ([`check_start`]), or it runs as a start or a restart.
 enum Assessed {
     Drops(DropReason),
+    Refused(FoldError),
     Runs {
         actor: Actor,
         name: Option<AgentName>,
@@ -519,6 +535,95 @@ fn passing(error: &FoldError) -> bool {
     .contains(&error.code())
 }
 
+/// The waiting starts whose last try failed for a cause that passes, by queue row id. The project's queue pump notes them and every queue view reads them, so a view shows [`WaitingFor::Retry`] for such a start whatever service reads it.
+#[derive(Debug, Clone, Default)]
+pub struct QueueRetries(Arc<Mutex<BTreeSet<i64>>>);
+
+impl QueueRetries {
+    /// Notes `id`; true when its last try had not failed so.
+    fn note(&self, id: i64) -> bool {
+        lock(&self.0).insert(id)
+    }
+
+    fn clear(&self, id: i64) {
+        lock(&self.0).remove(&id);
+    }
+
+    fn has(&self, id: i64) -> bool {
+        lock(&self.0).contains(&id)
+    }
+
+    /// Forgets every start that no longer waits.
+    fn keep(&self, waiting: &[QueuedStartRow]) {
+        lock(&self.0).retain(|id| waiting.iter().any(|row| row.id == *id));
+    }
+}
+
+/// What one pass of the queue pump found: whether a start met the held lock of the setup preflight, and whether a start may still wait, which keeps the timer pass armed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueuePass {
+    pub met_preflight: bool,
+    pub waiting: bool,
+}
+
+/// The start a waiting `row` makes, with its parsed `name`.
+fn queued_request(row: &QueuedStartRow, name: Option<AgentName>) -> StartWorker {
+    StartWorker {
+        role: Some(row.role),
+        name,
+        area: None,
+        tasks: row.tasks.clone(),
+        proposals: row.proposals.clone(),
+        plan: row.review_plan,
+        scopes: Vec::new(),
+        model: row.model.clone(),
+        instructions: row.instructions.clone(),
+    }
+}
+
+/// What a refusal of a waiting start makes of it, for the pass that runs it ([`AgentService::refused`]) and the view that shows it ([`shown_refusal`]) alike.
+#[derive(Debug)]
+enum Refusal {
+    /// A refusal that [`waiting_for`] names: the start waits for it.
+    Waits(WaitingFor),
+    /// Another run ended its row: a later pass reads the queue again.
+    Ended,
+    /// A cause that passes ([`passing`]): a later pass tries it again.
+    Passing(FoldError),
+    /// Any other refusal: the pass drops the start.
+    Drops(FoldError),
+}
+
+/// Sorts the refusal `error` of a waiting start; an error that is not a refusal, such as a store error, is given back.
+fn refusal(error: AgentError) -> Result<Refusal, AgentError> {
+    if let Some(reason) = waiting_for(&error) {
+        return Ok(Refusal::Waits(reason));
+    }
+    match error {
+        AgentError::Fold(error)
+            if error.code() == codes::INVALID_REQUEST
+                && error
+                    .details()
+                    .and_then(|details| details.get("reason"))
+                    .is_some_and(|reason| reason == "queued_start_ended") =>
+        {
+            Ok(Refusal::Ended)
+        }
+        AgentError::Fold(error) if passing(&error) => Ok(Refusal::Passing(error)),
+        AgentError::Fold(error) => Ok(Refusal::Drops(error)),
+        other => Err(other),
+    }
+}
+
+/// The reason a view shows for a waiting start that `error` refuses, read from the same [`refusal`] that a pass acts on.
+fn shown_refusal(error: AgentError) -> Result<WaitingFor, AgentError> {
+    Ok(match refusal(error)? {
+        Refusal::Waits(reason) => reason,
+        Refusal::Ended | Refusal::Passing(_) => WaitingFor::Retry,
+        Refusal::Drops(_) => WaitingFor::Drops,
+    })
+}
+
 impl AgentService {
     /// [`AgentService::start_worker`] that, with `queue`, puts a task worker's or a reviewer's start that the worker limits or a failed setup preflight of main refuse in the queue instead: see [`AgentService::queue_start`]. `queue` left out queues a task worker's or a reviewer's start without review scopes, except under a limit of 0, which no stop frees a place under; it does not queue the other starts. A refusal of the limits names in its hint the call that queues, or under a limit of 0 the raise of the limit. `queue` with review scopes is refused with `invalid_request`, since the queue does not keep scopes. `priority` puts the queued start before every other waiting start; it needs a start that queues, else `invalid_request`.
     pub async fn start_or_queue_worker(
@@ -763,7 +868,7 @@ impl AgentService {
         Ok(queued)
     }
 
-    /// The waiting starts in the order fold runs them, each with the reason it waits for now: the pass of [`AgentService::run_queued_starts`] read without a start, through the same [`AgentService::assess`], [`AgentService::queued_place`] and [`HeldRoles`]. Two starts of one role can both show [`WaitingFor::Next`] while one place is free: the second then waits for the place the first takes.
+    /// The waiting starts in the order fold runs them, each with the reason it waits for now: the pass of [`AgentService::run_queued_starts`] read without a start, through the same [`AgentService::assess`], [`AgentService::queued_place`] and [`HeldRoles`], with [`WaitingFor::Retry`] for a start whose last try in a pass failed for a cause that passes. Two starts of one role can both show [`WaitingFor::Next`] while one place is free: the second then waits for the place the first takes.
     pub async fn queued_starts(&self) -> Result<Vec<QueueEntry>, AgentError> {
         let order = {
             let mut conn = self
@@ -778,9 +883,7 @@ impl AgentService {
         let mut entries = Vec::with_capacity(order.len());
         for (at, row) in order.into_iter().enumerate() {
             let waiting_for = self.waiting_for_now(&row, held.of(row.role)).await?;
-            if let Some(reason) = &waiting_for {
-                held.note(row.role, reason);
-            }
+            held.note(row.role, &waiting_for);
             entries.push(QueueEntry {
                 position: at + 1,
                 role: row.role,
@@ -798,31 +901,69 @@ impl AgentService {
         Ok(entries)
     }
 
-    /// Why the waiting `row` waits now, as the pump's pass would find it with `behind`, the reason of an earlier start that held its role in the pass; `None` when a cause that passes, such as a `config.toml` that does not parse, keeps fold from reading it.
+    /// Why the waiting `row` waits now, as the pump's pass would find it with `behind`, the reason of an earlier start that held its role in the pass.
     async fn waiting_for_now(
         &self,
         row: &QueuedStartRow,
         behind: Option<WaitingFor>,
-    ) -> Result<Option<WaitingFor>, AgentError> {
-        let Assessed::Runs { run, existing, .. } = self.assess(row).await? else {
-            return Ok(Some(WaitingFor::Drops));
+    ) -> Result<WaitingFor, AgentError> {
+        let (run, existing) = match self.assess(row).await? {
+            Assessed::Drops(_) => return Ok(WaitingFor::Drops),
+            Assessed::Refused(error) => return shown_refusal(error.into()),
+            Assessed::Runs { run, existing, .. } => (run, existing),
         };
         if let Some(reason) = behind {
-            return Ok(Some(reason));
+            return Ok(reason);
         }
         match self.queued_place(row, &run, existing.as_deref()).await {
-            Ok(()) => Ok(Some(WaitingFor::Next)),
-            Err(error) => match waiting_for(&error) {
-                Some(reason) => Ok(Some(reason)),
-                None => match error {
-                    AgentError::Fold(error) if passing(&error) => Ok(None),
-                    other => Err(other),
-                },
-            },
+            Ok(()) if self.retries.has(row.id) => Ok(WaitingFor::Retry),
+            Ok(()) => Ok(WaitingFor::Next),
+            Err(error) => shown_refusal(error),
         }
     }
 
-    /// Runs the waiting starts while places are free, one write transaction for each start, in the order of [`queue_order`] read again after each start. A start that [`AgentService::queued_place`] or its own start refuses for a [`WaitingFor`] reason waits; one whose work was claimed, Done, archived or ended drops with `worker.queued_start_dropped` and a notice to its starter, and so does one whose start fails for another reason. Two runs at once start each row once, since the start's own transaction ends its row. Gives true when a start waits because the setup preflight holds its lock.
+    /// One pass of the queue pump: [`AgentService::run_queued_starts`], then the view of [`AgentService::queued_starts`]. When the view differs from `published`, the view the pump last told of, it publishes the live `worker.queue_changed` with the number of waiting starts and keeps the view in `published`. A pass or a view that fails is logged by its code, and the timer pass stays armed.
+    pub async fn pass_queue(&self, published: &mut Vec<QueueEntry>) -> QueuePass {
+        let met_preflight = self.run_queued_starts().await.unwrap_or_else(|error| {
+            tracing::warn!(
+                code = super::code_of(&error),
+                "the queued worker starts did not run; the next pass runs them"
+            );
+            false
+        });
+        let view = match self.queued_starts().await {
+            Ok(view) => view,
+            Err(error) => {
+                tracing::warn!(
+                    code = super::code_of(&error),
+                    "fold could not read the queue of worker starts"
+                );
+                return QueuePass {
+                    met_preflight,
+                    waiting: true,
+                };
+            }
+        };
+        let waiting = !view.is_empty();
+        if view != *published {
+            let count = view.len();
+            match LiveEvent::new(types::WORKER_QUEUE_CHANGED, None, json!({ "count": count })) {
+                Ok(event) => {
+                    *published = view;
+                    self.bus.publish_live(event);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "the worker.queue_changed event could not be made");
+                }
+            }
+        }
+        QueuePass {
+            met_preflight,
+            waiting,
+        }
+    }
+
+    /// Runs the waiting starts while places are free, one write transaction for each start, in the order of [`queue_order`] read again after each start. A start that [`check_start`] refuses drops before its place is read, even while no place is free. A start that [`AgentService::queued_place`] or its own start refuses for a [`WaitingFor`] reason waits, and one whose try fails for a cause that passes waits as [`WaitingFor::Retry`]; one whose work was claimed, Done, archived or ended drops with `worker.queued_start_dropped` and a notice to its starter, and so does one whose start fails for another reason. Two runs at once start each row once, since the start's own transaction ends its row. Gives true when a start waits because the setup preflight holds its lock.
     pub async fn run_queued_starts(&self) -> Result<bool, AgentError> {
         loop {
             let order = {
@@ -834,11 +975,16 @@ impl AgentService {
                     .map_err(StoreError::from)?;
                 ordered(&mut conn).await?
             };
+            self.retries.keep(&order);
             let mut started = false;
             let mut held = HeldRoles::default();
             let mut met_preflight = false;
             for row in order {
-                match self.run_one(&row, held.of(row.role)).await? {
+                let ran = self.run_one(&row, held.of(row.role)).await?;
+                if !matches!(ran, Ran::Retries) {
+                    self.retries.clear(row.id);
+                }
+                match ran {
                     Ran::Started => {
                         started = true;
                         break;
@@ -879,7 +1025,7 @@ impl AgentService {
         Ok(Some(Actor::Agent(agent)))
     }
 
-    /// Whether the waiting `row` drops, read without a write: its starter is gone, the worker it names runs again or is another agent, or its work is taken or has ended (see [`drop_reason`]). Else how it runs, with its starter's rights as they are now.
+    /// Whether the waiting `row` drops, read without a write: its starter is gone, the worker it names runs again or is another agent, or its work is taken or has ended (see [`drop_reason`]); or, for a queued `start_worker`, whether [`check_start`] refuses it with its starter's rights as they are now. Else how it runs. A queued restart keeps its own checks, which its restart makes.
     async fn assess(&self, row: &QueuedStartRow) -> Result<Assessed, AgentError> {
         let Some(actor) = self.queued_starter(&row.queued_by).await? else {
             return Ok(Assessed::Drops(DropReason::Cancelled));
@@ -921,6 +1067,13 @@ impl AgentService {
             drop_reason(&mut conn, &row.tasks, &row.proposals, own.as_ref()).await?
         {
             return Ok(Assessed::Drops(reason));
+        }
+        if run == QueuedRun::Start {
+            match check_start(&mut conn, &actor, &queued_request(row, name.clone())).await {
+                Ok(_) => {}
+                Err(AgentError::Fold(error)) => return Ok(Assessed::Refused(error)),
+                Err(other) => return Err(other),
+            }
         }
         Ok(Assessed::Runs {
             actor,
@@ -990,7 +1143,7 @@ impl AgentService {
         check_running(&mut conn, limits, role, area, turn).await
     }
 
-    /// Drops the waiting `row` when [`AgentService::assess`] says so; else it waits for `behind`, the reason an earlier start held its role in this pass, or for the refusal of [`AgentService::queued_place`]; else fold tries its start.
+    /// Drops the waiting `row` when [`AgentService::assess`] says so or finds its start refuses it; else it waits for `behind`, the reason an earlier start held its role in this pass, or for the refusal of [`AgentService::queued_place`]; else fold tries its start.
     async fn run_one(
         &self,
         row: &QueuedStartRow,
@@ -1001,6 +1154,7 @@ impl AgentService {
                 self.drop_start(row, reason, None).await?;
                 return Ok(Ran::Dropped);
             }
+            Assessed::Refused(error) => return self.refused(row, error.into()).await,
             Assessed::Runs {
                 actor,
                 name,
@@ -1036,22 +1190,10 @@ impl AgentService {
                         .map(|_| ()),
                 }
             }
-            QueuedRun::Start | QueuedRun::Drop(_) => {
-                let request = StartWorker {
-                    role: Some(row.role),
-                    name,
-                    area: None,
-                    tasks: row.tasks.clone(),
-                    proposals: row.proposals.clone(),
-                    plan: row.review_plan,
-                    scopes: Vec::new(),
-                    model: row.model.clone(),
-                    instructions: row.instructions.clone(),
-                };
-                self.start_worker_with(&actor, request, Some(row.id))
-                    .await
-                    .map(|_| ())
-            }
+            QueuedRun::Start | QueuedRun::Drop(_) => self
+                .start_worker_with(&actor, queued_request(row, name), Some(row.id))
+                .await
+                .map(|_| ()),
         };
         match result {
             Ok(()) => Ok(Ran::Started),
@@ -1059,33 +1201,27 @@ impl AgentService {
         }
     }
 
-    /// What the refusal `error` of the waiting `row`, from [`AgentService::queued_place`] or from its start, makes of it: it waits for the reason [`waiting_for`] names; it tries again at the next pass after a cause that passes or after another run ended its row; any other refusal drops it.
+    /// What the refusal `error` of the waiting `row`, from [`check_start`], from [`AgentService::queued_place`] or from its start, makes of it: it waits for the reason [`waiting_for`] names; it tries again at a later pass after a cause that passes, noted in the shared [`QueueRetries`] and logged only at its first such failure, or after another run ended its row; any other refusal drops it.
     async fn refused(&self, row: &QueuedStartRow, error: AgentError) -> Result<Ran, AgentError> {
-        if let Some(reason) = waiting_for(&error) {
-            #[cfg(feature = "failpoints")]
-            if reason == WaitingFor::SetupOfMain {
-                fail::fail_point!("queued_start_met_the_preflight");
+        match refusal(error)? {
+            Refusal::Waits(reason) => {
+                #[cfg(feature = "failpoints")]
+                if reason == WaitingFor::SetupOfMain {
+                    fail::fail_point!("queued_start_met_the_preflight");
+                }
+                Ok(Ran::Waits(reason))
             }
-            return Ok(Ran::Waits(reason));
-        }
-        match error {
-            AgentError::Fold(error)
-                if error.code() == codes::INVALID_REQUEST
-                    && error
-                        .details()
-                        .and_then(|details| details.get("reason"))
-                        .is_some_and(|reason| reason == "queued_start_ended") =>
-            {
+            Refusal::Ended => Ok(Ran::Retries),
+            Refusal::Passing(error) => {
+                if self.retries.note(row.id) {
+                    tracing::warn!(
+                        code = error.code(),
+                        "a queued worker start failed for now; a later pass tries it again"
+                    );
+                }
                 Ok(Ran::Retries)
             }
-            AgentError::Fold(error) if passing(&error) => {
-                tracing::warn!(
-                    code = error.code(),
-                    "a queued worker start failed for now; it waits for the next free place"
-                );
-                Ok(Ran::Retries)
-            }
-            AgentError::Fold(error) => {
+            Refusal::Drops(error) => {
                 let reason = if error.code() == codes::ALREADY_CLAIMED {
                     DropReason::TaskClaimed
                 } else {
@@ -1094,7 +1230,6 @@ impl AgentService {
                 self.drop_start(row, reason, Some(error.code())).await?;
                 Ok(Ran::Dropped)
             }
-            other => Err(other),
         }
     }
 
@@ -1190,16 +1325,23 @@ fn moves_the_queue(event: &fold_core::Event) -> bool {
     .contains(&event.event_type)
 }
 
-/// Runs the queued starts after each commit that can free a place or end a queued start's work, and, after a pass in which a start met the held lock of the setup preflight, once that lock is free: a check that finds main's result stored holds the lock and commits nothing. A queued start runs after the resumes fold owes, since its start lets those take the free places first. It ends when the project closes.
+/// Runs a pass of the queue ([`AgentService::pass_queue`]) after each commit that can free a place or end a queued start's work; after a pass in which a start met the held lock of the setup preflight, once that lock is free (a check that finds main's result stored holds the lock and commits nothing); and, while a start waits, once [`QUEUE_PASS_EVERY`] has passed on the project's clock since the last pass, so a place that frees without an event, such as a limit raised by a hand edit of `.fold/config.toml` or a cause of a failed try that passed, gets its start. Each pass publishes the live `worker.queue_changed` when the queue view changed. A queued start runs after the resumes fold owes, since its start lets those take the free places first. It ends when the project closes.
 pub async fn follow_queued_starts(
     service: AgentService,
     bus: EventBus,
     mut events: broadcast::Receiver<BusMessage>,
 ) {
     let mut closing = bus.closing();
+    let mut ticks = tokio::time::interval(QUEUE_TICK);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut published = Vec::new();
     // The starts a stopped daemon left in the queue run once at the open.
     let mut due = true;
-    let mut met_preflight = false;
+    let mut pass = QueuePass {
+        met_preflight: false,
+        waiting: false,
+    };
+    let mut last_pass = service.clock.now();
     loop {
         if due {
             // Everything sent so far was committed before it was sent, so the run below covers it.
@@ -1207,13 +1349,8 @@ pub async fn follow_queued_starts(
                 events.try_recv(),
                 Err(TryRecvError::Empty | TryRecvError::Closed)
             ) {}
-            met_preflight = service.run_queued_starts().await.unwrap_or_else(|error| {
-                tracing::warn!(
-                    code = super::code_of(&error),
-                    "the queued worker starts did not run; the next stop runs them"
-                );
-                false
-            });
+            pass = service.pass_queue(&mut published).await;
+            last_pass = service.clock.now();
         }
         due = tokio::select! {
             biased;
@@ -1224,7 +1361,10 @@ pub async fn follow_queued_starts(
                 Err(RecvError::Lagged(_)) => true,
                 Err(RecvError::Closed) => return,
             },
-            () = service.preflight_unlocked(), if met_preflight => true,
+            () = service.preflight_unlocked(), if pass.met_preflight => true,
+            _ = ticks.tick(), if pass.waiting => last_pass
+                .checked_add(QUEUE_PASS_EVERY)
+                .is_none_or(|at| service.clock.now() >= at),
         };
     }
 }
@@ -1235,6 +1375,41 @@ mod tests {
 
     fn name(text: &str) -> AgentName {
         AgentName::parse(text).unwrap()
+    }
+
+    #[test]
+    fn the_view_shows_what_the_pass_does_with_each_refusal() {
+        let refused = |code: &'static str| -> AgentError { FoldError::new(code, "refused").into() };
+        assert!(matches!(
+            refusal(refused(codes::PROJECT_PAUSED)),
+            Ok(Refusal::Waits(WaitingFor::ProjectPaused))
+        ));
+        assert_eq!(
+            shown_refusal(refused(codes::PROJECT_PAUSED)).unwrap(),
+            WaitingFor::ProjectPaused
+        );
+        assert!(matches!(refusal(queued_start_ended()), Ok(Refusal::Ended)));
+        assert_eq!(
+            shown_refusal(queued_start_ended()).unwrap(),
+            WaitingFor::Retry,
+            "the pass tries an ended row again, so the view never shows it as dropping"
+        );
+        assert!(matches!(
+            refusal(refused(codes::INVALID_CONFIG)),
+            Ok(Refusal::Passing(_))
+        ));
+        assert_eq!(
+            shown_refusal(refused(codes::INVALID_CONFIG)).unwrap(),
+            WaitingFor::Retry
+        );
+        assert!(matches!(
+            refusal(refused(codes::TASK_ON_HOLD)),
+            Ok(Refusal::Drops(_))
+        ));
+        assert_eq!(
+            shown_refusal(refused(codes::TASK_ON_HOLD)).unwrap(),
+            WaitingFor::Drops
+        );
     }
 
     #[test]

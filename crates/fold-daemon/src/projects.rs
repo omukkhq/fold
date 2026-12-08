@@ -16,8 +16,8 @@ use crate::live::{LiveConfig, LiveState, WatchStart, follow_watch_owners};
 use crate::push::{self, PushTargets, PushTask};
 use crate::services::agents::environment::WorkerEnvironment;
 use crate::services::agents::{
-    AgentService, Launcher, ResumeGroups, SeenPresence, Supervisor, code_of, follow_park_waits,
-    follow_queued_starts,
+    AgentService, Launcher, QueueRetries, ResumeGroups, SeenPresence, Supervisor, code_of,
+    follow_park_waits, follow_queued_starts,
 };
 use crate::services::events::EventBus;
 use crate::services::messages::MessageService;
@@ -49,6 +49,8 @@ pub struct ProjectHandle {
     pub bus: EventBus,
     /// What the calls and the presence job last saw of each agent's presence.
     pub presence: SeenPresence,
+    /// The waiting worker starts whose last try failed for a cause that passes: the queue pump notes them, and every queue view reads them.
+    pub queue_retries: QueueRetries,
     /// Reads the claim lease from the project's configuration on each use, so every transport applies the same lease; the footer's near-stale count reads it again only when the file changed.
     pub tasks: TaskService,
     /// Held for the whole integration procedure, so a proposal integration and a pull integration never run at the same time; a direct change takes first place in its queue. Every review service of the project shares it.
@@ -257,6 +259,7 @@ impl ProjectHandle {
             bus.subscribe(),
         ));
         let presence = SeenPresence::new();
+        let queue_retries = QueueRetries::default();
         let checks = CheckRunner::default()
             .with_project(&row.slug)
             .with_output(paths.root(), bus.clone());
@@ -264,6 +267,7 @@ impl ProjectHandle {
             .with_preflight_lock(checks.preflight())
             .with_project_config(paths.clone())
             .with_seen_presence(presence.clone())
+            .with_queue_retries(queue_retries.clone())
             .with_push_targets(push.clone())
             .with_live(live.clone())
             .with_workers(workers.clone())
@@ -292,6 +296,7 @@ impl ProjectHandle {
             clock,
             bus,
             presence,
+            queue_retries,
             tasks,
             integration: Arc::new(IntegrationLock::default()),
             gc: tokio::sync::Mutex::new(()),
@@ -446,12 +451,13 @@ impl ProjectHandle {
         self.cleanup_due.notify_one();
     }
 
-    /// The agent service of this project: its store, bus, clock, configured lease, seen presence, push targets, the lock of its setup preflight, which the queue view reads as the queue does, and the review service of its check cancels.
+    /// The agent service of this project: its store, bus, clock, configured lease, seen presence, the waiting starts whose last try failed for a passing cause, push targets, the lock of its setup preflight, which the queue view reads as the queue does, and the review service of its check cancels.
     pub fn agents(&self) -> AgentService {
         AgentService::new(self.store.clone(), self.bus.clone(), self.clock.clone())
             .with_preflight_lock(self.checks.preflight())
             .with_project_config(self.paths.clone())
             .with_seen_presence(self.presence.clone())
+            .with_queue_retries(self.queue_retries.clone())
             .with_push_targets(self.push.clone())
             .with_live(self.live.clone())
             .with_workers(self.workers.clone())

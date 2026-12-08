@@ -58,10 +58,11 @@ pub use takeover::{
 };
 pub use workers::{
     DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, Launcher, MAX_PARK_TASKS, MCP_RETRY_TURN,
-    OWN_WORK_AGAIN, PAUSE_TURN, PauseState, ProjectAccount, QueueEntry, QueuedWorkerStart,
-    RESTART_TURN, RestartOutcome, ResumeGroups, SentBackToTodo, StartOutcome, StartWorker,
-    StartedWorker, StopTimeouts, StoppedWorker, StreamFacts, Supervisor, WaitingFor,
-    WorkerLimitsChanged, WorkerStreams, follow_park_waits, follow_queued_starts, new_session_id,
+    OWN_WORK_AGAIN, PAUSE_TURN, PauseState, ProjectAccount, QUEUE_PASS_EVERY, QueueEntry,
+    QueuePass, QueueRetries, QueuedWorkerStart, RESTART_TURN, RestartOutcome, ResumeGroups,
+    SentBackToTodo, StartOutcome, StartWorker, StartedWorker, StopTimeouts, StoppedWorker,
+    StreamFacts, Supervisor, WaitingFor, WorkerLimitsChanged, WorkerStreams, follow_park_waits,
+    follow_queued_starts, new_session_id,
 };
 #[cfg(feature = "dev-launcher")]
 pub use workers::{DEV_STUB_COMMAND, DEV_STUB_DIR};
@@ -155,6 +156,8 @@ pub struct AgentService {
     reviews: Option<ReviewService>,
     /// The lock of the project's setup preflight, which a task worker start without `reviews` reads to wait while it is held.
     preflight: Option<Arc<tokio::sync::Mutex<()>>>,
+    /// The waiting starts whose last try failed for a cause that passes (`ProjectHandle::queue_retries`), which the queue view shows as such.
+    retries: QueueRetries,
 }
 
 impl std::fmt::Debug for AgentService {
@@ -179,6 +182,7 @@ impl AgentService {
             main_sessions: Arc::default(),
             reviews: None,
             preflight: None,
+            retries: QueueRetries::default(),
         }
     }
 
@@ -186,6 +190,13 @@ impl AgentService {
     #[must_use]
     pub fn with_preflight_lock(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
         self.preflight = Some(lock);
+        self
+    }
+
+    /// Shares the project's record of the waiting starts whose last try failed for a cause that passes, so the queue view of every transport shows what the queue's own pass found.
+    #[must_use]
+    pub fn with_queue_retries(mut self, retries: QueueRetries) -> Self {
+        self.retries = retries;
         self
     }
 

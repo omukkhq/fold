@@ -54,6 +54,8 @@ const MISSED_READS: Record<LiveOnlyKind, (slug: string) => QueryFilters[]> = {
   direct_change_queue_changed: (slug) => [
     { queryKey: keys.waitingChanges(slug) },
   ],
+  // No cached read shows the worker start queue's reasons yet.
+  worker_queue_changed: () => [],
   needs_you_changed: (slug) => [{ queryKey: keys.needsYou(slug) }],
 };
 

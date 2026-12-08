@@ -836,6 +836,10 @@ export function applyEvent(
     });
     return;
   }
+  // No cached read shows the worker start queue's reasons yet.
+  if (event.kind === "worker_queue_changed") {
+    return;
+  }
   // An item that appears only because time passed has no stored event to refresh Needs you.
   if (event.kind === "needs_you_changed") {
     void queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) });

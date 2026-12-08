@@ -3821,7 +3821,7 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorBody"];
         };
-        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of Needs you, or the snapshot sent after a replay. */
+        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of the worker start queue, a live change of Needs you, or the snapshot sent after a replay. */
         EventEnvelope: (components["schemas"]["DurableEvent"] & {
             /** @enum {string} */
             kind: "event";
@@ -3843,6 +3843,9 @@ export interface components {
         }) | (components["schemas"]["DirectChangeQueueChanged"] & {
             /** @enum {string} */
             kind: "direct_change_queue_changed";
+        }) | (components["schemas"]["WorkerQueueChanged"] & {
+            /** @enum {string} */
+            kind: "worker_queue_changed";
         }) | (components["schemas"]["NeedsYouChanged"] & {
             /** @enum {string} */
             kind: "needs_you_changed";
@@ -5738,10 +5741,11 @@ export interface components {
          *     - `role_limit`: the running workers fill the limit of the start's role.
          *     - `area_limit`: the running workers fill the limit of the start's area.
          *     - `project_paused`: the agents of the project are paused.
-         *     - `drops`: its work is taken or has ended, or the worker it restarts runs again; the next pass drops it.
+         *     - `drops`: its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold; the next pass drops it.
+         *     - `retry`: its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `.fold/config.toml` that does not parse; a later pass tries it again.
          * @enum {string}
          */
-        QueueWaitReason: "next" | "owed_resume" | "setup_of_main" | "setup_of_main_failed" | "role_limit" | "area_limit" | "project_paused" | "drops";
+        QueueWaitReason: "next" | "owed_resume" | "setup_of_main" | "setup_of_main_failed" | "role_limit" | "area_limit" | "project_paused" | "drops" | "retry";
         /** @description An integration that waits for its turn and has no run yet. */
         QueuedCheckRun: {
             /**
@@ -5836,7 +5840,8 @@ export interface components {
              *     ]
              */
             tasks: string[];
-            waiting_for?: components["schemas"]["QueueWaitReason"] | null;
+            /** @description Why it waits now. */
+            waiting_for: components["schemas"]["QueueWaitReason"];
         };
         /**
          * @description Why a reader is offered for a human's feedback on a task.
@@ -7834,6 +7839,14 @@ export interface components {
         /** @description The open permission questions, oldest first. */
         WorkerQuestionList: {
             items: components["schemas"]["WorkerQuestionEntry"][];
+        };
+        /** @description A notice that the worker start queue changed as a pass of the queue found it: a start joined, started or dropped, or the place, the order or the reason of a waiting start changed, such as after a hand edit of `.fold/config.toml`. Read the workers again for the queue. It is the `data` of the live `worker.queue_changed` event. */
+        WorkerQueueChanged: {
+            /**
+             * Format: int64
+             * @description The number of starts that wait now.
+             */
+            count: number;
         };
         /**
          * @description The kinds of worker fold runs.

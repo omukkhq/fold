@@ -161,6 +161,7 @@ fn all_equals_the_plans_event_types() {
         "setup.preflight_overridden",
         "checks.output",
         "direct_change.queue_changed",
+        "worker.queue_changed",
         "needs_you.changed",
         "checks.dir_cleaned",
         "task.reopened",
@@ -233,6 +234,7 @@ fn only_the_live_types_are_live() {
             &types::MESSAGE_PUSHED,
             &types::CHECKS_OUTPUT,
             &types::DIRECT_CHANGE_QUEUE_CHANGED,
+            &types::WORKER_QUEUE_CHANGED,
             &types::NEEDS_YOU_CHANGED
         ]
     );
