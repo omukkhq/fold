@@ -182,6 +182,7 @@ mod http_human_edits;
 mod http_human_review;
 mod http_messages;
 mod http_project_overview;
+mod http_request_can_decide;
 mod http_requests;
 mod http_review_batches;
 mod http_review_checkouts;

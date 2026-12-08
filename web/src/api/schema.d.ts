@@ -1281,7 +1281,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One request with every draft version, the comments, the clarification thread and the tasks its approval created. Reading needs no human name. */
+        /** One request with every draft version, the comments, the clarification thread and the tasks its approval created. Reading needs no human name; a named human also gets `can_decide`. */
         get: operations["get_request"];
         put?: never;
         post?: never;
@@ -6053,6 +6053,8 @@ export interface components {
             attachments: components["schemas"]["RequestAttachmentView"][];
             /** @description The message in Markdown, as the requester wrote it. `#` names a fold item and `@` names a file. */
             body: string;
+            /** @description Whether the calling human may take the requester's steps now: the request is not approved or closed, and the daemon's rule for who decides admits the caller (the requester, or any human once an agent requester has stopped). `state` then tells which steps apply: approve only in `draft_ready`, ask for changes and edit while a draft exists, close in every open state. False for a read that names no human. */
+            can_decide?: boolean;
             /** @description Set once the request is closed. */
             close_reason: string | null;
             comments: components["schemas"]["RequestCommentView"][];
@@ -15094,7 +15096,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;

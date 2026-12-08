@@ -3,6 +3,7 @@ use std::time::Duration;
 use fold_core::events::types;
 use fold_core::messages::{line_excerpt, text_lines};
 use fold_core::object::{ObjectHash, ObjectKind};
+use fold_core::policy::PolicyDenied;
 use fold_core::requests::{
     AttachmentFacts, CodeAnchor, CodeRef, CodeSelection, DraftCard, DraftEdge, RequestKind,
     RequestState, RequestStep, Requester, check_attachments, drafter_lapsed, excerpt, request_text,
@@ -20,7 +21,7 @@ use fold_store::reviews::checks::{FlakyCheck, flaky_checks};
 use fold_store::tasks::requests::{self, NewAttachment, NewRequest, RequestRow};
 pub use fold_store::tasks::requests::{AttachmentRow as RequestAttachment, RequestFilter};
 use fold_store::workspaces as revisions;
-use fold_store::{StoreError, WriteTx, counters};
+use fold_store::{SqliteConnection, StoreError, WriteTx, counters};
 use fold_store::{agents, messages, reviews};
 use fold_vcs::browse;
 use fold_vcs::objects::ObjectStore;
@@ -157,6 +158,8 @@ pub struct RequestDetail {
     /// `None` before anyone wrote about the request.
     pub thread: Option<RequestThread>,
     pub tasks: Vec<TaskId>,
+    /// Whether the viewer may take the requester's steps (approve, ask for changes, edit, close) as the request's state allows them: the request is not approved or closed and [`policy::can_decide_on_request`] admits the viewer. `false` when the read names no viewer.
+    pub can_decide: bool,
 }
 
 /// A draft as a drafter or the requester sends it.
@@ -926,7 +929,32 @@ impl TaskService {
             comments,
             thread,
             tasks,
+            can_decide: false,
         })
+    }
+
+    /// [`Self::get_request`] with `can_decide` set for `viewer`, by the policy and the requester's standing that the draft commands read. A read that names no viewer gets `false`.
+    pub async fn get_request_for(
+        &self,
+        viewer: Option<&Actor>,
+        request: RequestId,
+    ) -> Result<RequestDetail, TaskError> {
+        let mut detail = self.get_request(request).await?;
+        let Some(viewer) = viewer else {
+            return Ok(detail);
+        };
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let row = requests::fetch(&mut conn, request)
+            .await?
+            .ok_or_else(|| request_not_found(request))?;
+        detail.can_decide =
+            !row.state.is_final() && decider_verdict(&mut conn, viewer, &row).await?.is_ok();
+        Ok(detail)
     }
 
     /// [`Self::get_request`] for an `actor` that the read gate admits. The HTTP routes read without one, because the session or the socket admits them.
@@ -1074,17 +1102,26 @@ async fn require_requester(
     actor: &Actor,
     row: &RequestRow,
 ) -> Result<(), TaskError> {
-    let actor_standing = agents::standing_of(tx.conn(), actor).await?;
-    let RequesterFacts { deputy, standing } = requester_facts(tx.conn(), &row.requester).await?;
-    policy::can_decide_on_request(
+    decider_verdict(tx.conn(), actor, row)
+        .await?
+        .map_err(FoldError::from)?;
+    Ok(())
+}
+
+async fn decider_verdict(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+    row: &RequestRow,
+) -> Result<Result<(), PolicyDenied>, StoreError> {
+    let actor_standing = agents::standing_of(&mut *conn, actor).await?;
+    let RequesterFacts { deputy, standing } = requester_facts(conn, &row.requester).await?;
+    Ok(policy::can_decide_on_request(
         actor,
         actor_standing,
         &row.requester,
         deputy.as_ref(),
         standing,
-    )
-    .map_err(FoldError::from)?;
-    Ok(())
+    ))
 }
 
 /// The request read in the command's transaction, refused when it does not exist or only reads.
