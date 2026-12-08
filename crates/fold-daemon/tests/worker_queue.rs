@@ -1477,3 +1477,171 @@ async fn an_owed_resume_of_one_area_holds_only_that_area_and_one_of_the_role_hol
     );
     assert_eq!(started[0]["area"], "api");
 }
+
+#[tokio::test]
+async fn a_queued_restart_of_the_owed_worker_starts_behind_a_start_that_its_owed_resume_holds() {
+    let fake = FakeClaude::new("result");
+    let harness = an_owed_resume_and_a_queued_start_of_each_area(&fake).await;
+    let mut live = harness.handle.bus.subscribe();
+    let queued = harness
+        .call(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": TASK_WORKER, "queue": true}),
+        )
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 3}) {}
+    })
+    .await
+    .expect("the pump's pass after the queued restart");
+    let owed = json!({"tasks": ["T-3"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER});
+    let owed_api =
+        json!({"tasks": ["T-4"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER});
+    let restart = |waiting_for: &str| json!({"tasks": ["T-1"], "waiting_for": waiting_for, "owed_agent": null});
+    assert_eq!(
+        waits_of(&harness).await,
+        [owed.clone(), owed_api.clone(), restart("role_limit")],
+        "the owed worker's restart waits for the full role, not for its own resume"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = 2\n");
+    assert_eq!(
+        waits_of(&harness).await,
+        [owed, owed_api, restart("next")],
+        "the place owed to the worker is free for its own restart"
+    );
+    harness.handle.agents().run_queued_starts().await.unwrap();
+    let refreshed: Vec<Value> = harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.refreshed" && event.data["queued"] == true)
+        .map(|event| event.data["agent"].clone())
+        .collect();
+    assert_eq!(
+        refreshed,
+        [json!(TASK_WORKER)],
+        "the pass that skips the starts its owed resume holds restarts the owed worker"
+    );
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            json!({"tasks": ["T-4"], "waiting_for": "role_limit", "owed_agent": null}),
+            json!({"tasks": ["T-3"], "waiting_for": "role_limit", "owed_agent": null}),
+        ],
+        "the restarted worker took the place it was owed, and api goes first since web just ran a queued start"
+    );
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 2}) {}
+    })
+    .await
+    .expect("a worker.queue_changed for the queue without the restart");
+}
+
+/// Stores a failed setup preflight of main for `r1` without a check and without an event, so the newest preflight refuses task worker starts and no queue pass runs until the test runs one.
+async fn a_failed_setup_of_main(harness: &Harness) {
+    use fold_store::reviews::preflight::{NewPreflight, PreflightResult, insert_preflight};
+    let at = fold_core::Timestamp::from_millis(1).unwrap();
+    harness
+        .handle
+        .store
+        .write(async |tx| {
+            insert_preflight(
+                tx,
+                &NewPreflight {
+                    revision: fold_core::RevisionId::from_number(1).unwrap(),
+                    checks_file: None,
+                    result: PreflightResult::Failed,
+                    exit_code: Some(4),
+                    log: "",
+                    started_at: at,
+                    finished_at: at,
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_queued_restart_behind_a_start_that_the_setup_of_main_holds_starts_in_the_same_pass() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    let web = start(&harness, WEB_LEAD, "T-1").await;
+    harness
+        .call(MAIN, "stop_worker", json!({"name": web}))
+        .await;
+    start(&harness, WEB_LEAD, "T-2").await;
+    start(&harness, API_LEAD, "T-5").await;
+    let mut live = harness.handle.bus.subscribe();
+    harness
+        .call(WEB_LEAD, "start_worker", task_worker("T-3", true))
+        .await;
+    harness
+        .project
+        .clock()
+        .advance(Duration::from_millis(1))
+        .unwrap();
+    let queued = harness
+        .call(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": web, "queue": true}),
+        )
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 2}) {}
+    })
+    .await
+    .expect("the pump's pass after the queued restart");
+
+    a_failed_setup_of_main(&harness).await;
+    let held = json!({"tasks": ["T-3"], "waiting_for": "setup_of_main_failed", "owed_agent": null});
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            held.clone(),
+            json!({"tasks": ["T-1"], "waiting_for": "role_limit", "owed_agent": null}),
+        ],
+        "the restart waits for the full role only"
+    );
+    write_config(&harness, "[workers]\ntask_worker = 3\n");
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            held.clone(),
+            json!({"tasks": ["T-1"], "waiting_for": "next", "owed_agent": null}),
+        ],
+        "the setup of main holds only the new start"
+    );
+    let met_preflight = harness.handle.agents().run_queued_starts().await.unwrap();
+    assert!(!met_preflight);
+    let events = harness.events().await;
+    let refreshed: Vec<Value> = events
+        .iter()
+        .filter(|event| event.kind == "worker.refreshed" && event.data["queued"] == true)
+        .map(|event| event.data["agent"].clone())
+        .collect();
+    assert_eq!(
+        refreshed,
+        [json!(web)],
+        "the pass that skips the held start restarts the worker"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !(event.kind == "worker.started" && event.data["queued"] == true)),
+        "the failed setup of main still holds the new start"
+    );
+    assert_eq!(waits_of(&harness).await, [held]);
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 1}) {}
+    })
+    .await
+    .expect("a worker.queue_changed for the queue without the restart");
+}
