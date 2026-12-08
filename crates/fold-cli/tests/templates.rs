@@ -431,7 +431,7 @@ const FOLD_ERROR_CODES: [&str; 211] = [
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 22] = [
+const INVALID_REQUEST_REASONS: [&str; 25] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -454,9 +454,12 @@ const INVALID_REQUEST_REASONS: [&str; 22] = [
     "shared_path",
     "not_an_ask",
     "model_in_draft",
+    "fixes_mismatch",
+    "queued_start_overlaps",
+    "queued_start_ended",
 ];
 
-const NON_TOOL_NAMES: [&str; 113] = [
+const NON_TOOL_NAMES: [&str; 133] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -570,6 +573,26 @@ const NON_TOOL_NAMES: [&str; 113] = [
     "reviewer_fixed",
     "park_ended",
     "next_before",
+    "area_limit",
+    "changes_checks_file",
+    "direct_change",
+    "fold_failed_checks",
+    "human_review_all",
+    "human_review_set",
+    "integration_blocked",
+    "owed_agent",
+    "owed_resume",
+    "presence_changed",
+    "queue_changed",
+    "queued_at",
+    "queued_by",
+    "request_draft",
+    "role_limit",
+    "setup_of_main",
+    "setup_of_main_failed",
+    "unchanged_count",
+    "unlisted_count",
+    "start_queued",
 ];
 
 /// The sections of the index before the shared ones.
@@ -1163,7 +1186,7 @@ fn each_role_reaches_every_step_of_its_role() {
 /// A rule that several skills need sits in one section that each of them includes, so it is in every skill that needs it and once in each.
 #[test]
 fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
-    let requester = "Only the requester decides.";
+    let requester = "The requester and its deputy decide a draft; once an agent requester has stopped, the main agent and a named human decide it too.";
     for text in Role::ALL.into_iter().map(role_skill).chain([index()]) {
         assert_eq!(text.matches(requester).count(), 1);
     }
@@ -2559,4 +2582,156 @@ fn the_skill_points_to_the_reference_and_it_has_no_imports_or_design_documents()
     assert!(!REFERENCE.contains("ARCHITECTURE.md"));
     assert!(!REFERENCE.contains("IMPLEMENTATION_PLAN.md"));
     assert!(!REFERENCE.to_lowercase().contains("pull request"));
+}
+
+/// Who decides a request draft: the requester, its deputy, and once an agent requester has stopped, the main agent and a named human. No text keeps the older rule that only the requester decides.
+#[test]
+fn the_templates_describe_who_decides_a_draft_of_a_stopped_requester() {
+    let readme = include_str!("../../../README.md");
+    for text in SKILL_TEXTS.into_iter().chain([readme]) {
+        assert!(!text.contains("Only the requester decides"));
+        assert!(!text.contains("Only the requester approves"));
+    }
+    let shared = skill_text(ON_DEMAND_FILES[8]);
+    for needle in [
+        "and its requester <agent> has stopped. Read it with get_request, then decide with approve_request_draft, request_draft_changes or close_request.",
+        "its requester has stopped: the main agent or a human approves the draft, asks for changes or closes the request",
+    ] {
+        assert!(shared.contains(needle), "SHARED.md lacks {needle}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    assert!(errors.contains("call get_request to see the requester, or send_message to ask them"));
+    assert!(errors.contains("the requester has stopped: call get_request to see it, then send_message to ask its starter, the main agent or a human to decide"));
+    assert!(role_skill(Role::Main).contains("its agent requester has stopped, you decide it"));
+    assert!(
+        role_skill(Role::ReviewLead).contains("a draft of a stopped reviewer's request is ready")
+    );
+    assert!(REFERENCE.contains(
+        "once an agent requester has stopped, the main agent and a named human may as well"
+    ));
+}
+
+/// A refresh that changes no file still sends a fix with an empty `fixes`, and the refusals of a wrong list are named.
+#[test]
+fn the_templates_describe_a_review_fix_that_changes_no_file() {
+    let fix = "call `submit_review_fix` with `fixes: []`, then approve the new version with `submit_review`";
+    assert!(skill_text(ON_DEMAND_FILES[6]).contains(fix));
+    assert!(REFERENCE.contains("the reviewer calls `submit_review_fix` with `fixes: []`"));
+    let reviewing = skill_text(ON_DEMAND_FILES[4]);
+    for needle in [
+        "`details.reason` `fixes_mismatch`",
+        "is refused with `version_unchanged`",
+        "No file changed: the version only moves onto the new main rN.",
+        "`fixes` holds at most 50 entries",
+    ] {
+        assert!(reviewing.contains(needle), "REVIEWING.md lacks {needle}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    assert!(errors.contains("| `version_unchanged` |"));
+    assert!(errors.contains("With `fixes_mismatch` from `submit_review_fix`"));
+}
+
+/// The start queue: each reason of `waiting_for`, `owed_agent`, merged starts, the overlap refusal and the live event.
+#[test]
+fn the_templates_describe_the_reasons_and_the_merges_of_the_start_queue() {
+    let workers = skill_text(ON_DEMAND_FILES[0]);
+    for reason in [
+        "next",
+        "owed_resume",
+        "setup_of_main",
+        "setup_of_main_failed",
+        "role_limit",
+        "area_limit",
+        "project_paused",
+        "drops",
+        "retry",
+    ] {
+        assert!(
+            workers.contains(&format!("`{reason}`")),
+            "WORKERS.md lacks {reason}"
+        );
+        assert!(
+            REFERENCE.contains(&format!("`{reason}`")),
+            "REFERENCE.md lacks {reason}"
+        );
+    }
+    for needle in [
+        "`owed_agent`",
+        "holds only the starts of that area",
+        "The owed worker's own queued restart is never held by its own resume.",
+        "The setup of main holds only new task worker starts",
+        "`worker.queue_changed`",
+        "`wait_for_events` never wakes on it",
+        "`merged: true`",
+        "`details.reason` `queued_start_overlaps`",
+    ] {
+        assert!(workers.contains(needle), "WORKERS.md lacks {needle}");
+    }
+    assert!(REFERENCE.contains("`waiting_for` is never null"));
+    assert!(
+        REFERENCE.contains(
+            "`direct_change.queue_changed`, `worker.queue_changed` and `needs_you.changed`"
+        )
+    );
+    assert!(
+        skill_text(claude_files::ERRORS_FILE)
+            .contains("With `queued_start_overlaps` from `start_worker` or `restart_worker`")
+    );
+    for role in [Role::AreaLead, Role::ReviewLead] {
+        assert!(
+            role_skill(role).contains("`queued_start_overlaps`"),
+            "{role}"
+        );
+    }
+    assert!(workers.contains("a timer pass once 10 seconds have passed since the last pass"));
+    assert!(role_skill(Role::Main).contains(
+        "When the user raises a limit for named work, first ask the leads with `send_message` to queue those starts with `priority: true`, then raise the limit"
+    ));
+    assert!(
+        role_skill(Role::ReviewLead)
+            .contains("before it raises the reviewer limit, start them with `priority: true`")
+    );
+}
+
+/// The flag of a version that changes the checks file, the setting that marks every proposal task, and the blocked integration.
+#[test]
+fn the_templates_describe_the_checks_file_flag_the_review_setting_and_a_blocked_integration() {
+    let main = role_skill(Role::Main);
+    assert!(main.contains("changes fold-checks.toml`: tell the user"));
+    assert!(REFERENCE.contains("no gate reads it"));
+    assert!(
+        REFERENCE.contains("\"the project setting human_review_all marks every proposal task\"")
+    );
+    assert!(REFERENCE.contains("\"fold could not read .fold/config.toml, so it marked this task for human review; ask a human to fix the file\""));
+    for text in [main, REFERENCE] {
+        assert!(text.contains("`main_approves` has no effect"));
+    }
+    assert!(role_skill(Role::AreaLead).contains("except while `human_review_all` is on"));
+    for text in [skill_text(ON_DEMAND_FILES[6]), main, REFERENCE] {
+        assert!(text.contains("`integration_blocked`"));
+        assert!(text.contains("`integrate_review_batch`"));
+    }
+    assert!(REFERENCE.contains("the queue reason `fold_failed_checks`"));
+    assert!(skill_text(ON_DEMAND_FILES[4]).contains(
+        "When `changes_checks_file` is true, read the change of `fold-checks.toml` with care"
+    ));
+    assert!(
+        skill_text(claude_files::ERRORS_FILE)
+            .contains("With `details.reason` `fold_failed` from `integrate_proposal`")
+    );
+    assert!(role_skill(Role::ReviewLead).contains("you and the main agent get the same message"));
+    let readme = include_str!("../../../README.md");
+    assert!(readme.contains("`human_review_all = true` under `[review]`"));
+    assert!(readme.contains("whose integration checks fold could not run"));
+}
+
+/// The live log of a running command, as the web app reads it.
+#[test]
+fn the_reference_and_the_readme_describe_the_live_log_of_a_running_check() {
+    let readme = include_str!("../../../README.md");
+    for text in [REFERENCE, readme] {
+        assert!(text.contains("at most once every 5 seconds"));
+        assert!(text.contains("Following the end"));
+        assert!(text.contains("Refresh"));
+    }
 }

@@ -420,6 +420,38 @@ fn a_personal_fold_skill_fails_with_the_folder_to_remove_and_stays() {
 }
 
 #[test]
+fn doctor_names_human_review_all_only_in_a_project_that_turns_it_on() {
+    let sandbox = Sandbox::new().unwrap();
+    let alpha = sandbox.init("alpha").unwrap();
+    let beta = sandbox.init("beta").unwrap();
+    let gamma = sandbox.init("gamma").unwrap();
+    let config = alpha.join(".fold/config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[review]\nhuman_review_all = true\n");
+    std::fs::write(&config, text).unwrap();
+    std::fs::write(
+        beta.join(".fold/config.toml"),
+        "[review]\nhuman_review_all = false\n",
+    )
+    .unwrap();
+    std::fs::write(
+        gamma.join(".fold/config.toml"),
+        "[review]\nhuman_review_all = \"yes\"\n",
+    )
+    .unwrap();
+    let socket = sandbox.path("absent.sock");
+    let output = sandbox
+        .fold(&["doctor", "--socket", socket.to_str().unwrap()])
+        .unwrap();
+    let text = stdout(&output);
+    let line = "ok   human review: human_review_all is on under [review] in .fold/config.toml: fold marks every new proposal task for human review";
+    assert_eq!(text.matches(line).count(), 1, "{text}");
+    let alpha_report =
+        &text[text.find("project alpha\n").unwrap()..text.find("project beta\n").unwrap()];
+    assert!(alpha_report.contains(line), "{text}");
+}
+
+#[test]
 fn a_clean_home_has_no_personal_skill_finding() {
     let sandbox = Sandbox::new().unwrap();
     std::fs::create_dir_all(sandbox.path("home/.claude/skills/my-own")).unwrap();

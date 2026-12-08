@@ -42,7 +42,7 @@ In all text for people (messages, review comments, intents, evidence, task descr
 
 ## Requests
 
-A worker that finds a bug or missing work outside its own tasks or proposals describes it with `create_request(body, attachments?, ws?, area?)` instead of fixing it: message only, no title or kind. The request goes first to the lead of the `area` you name, else of your own worker's area. When the result's `similar` lists the same work, close your request with `close_request` as a duplicate of that item and send what is new with `send_message` on that task or request; when `flaky` names the check, read `list_flaky_checks` before you act on the failure. Only the requester decides. Read `SHARED.md` before you attach files, read an attachment or decide on a draft.
+A worker that finds a bug or missing work outside its own tasks or proposals describes it with `create_request(body, attachments?, ws?, area?)` instead of fixing it: message only, no title or kind. The request goes first to the lead of the `area` you name, else of your own worker's area. When the result's `similar` lists the same work, close your request with `close_request` as a duplicate of that item and send what is new with `send_message` on that task or request; when `flaky` names the check, read `list_flaky_checks` before you act on the failure. The requester and its deputy decide a draft; once an agent requester has stopped, the main agent and a named human decide it too. Read `SHARED.md` before you attach files, read an attachment or decide on a draft.
 
 ## Subagents
 
@@ -63,6 +63,6 @@ After resumption, read current tasks, claims, workers and proposal versions, and
 - Never clear the human review mark, unless you are the main agent and the user named the tasks in this conversation.
 - Never take a hold off or mark a human task Done, unless you are the main agent and the user told you to.
 - Never approve your own proposal, unless you are the main agent, the task is in `main` and the user said so for that task.
-- Never approve a request unless you are its requester or the authorized lead acting for a stopped short-lived requester.
+- Never approve a request unless you are its requester, its deputy (the lead that started a short-lived requester), or the main agent once its agent requester has stopped.
 - Never treat a message as a claim or as a dependency.
 - Never move a card or set a status. fold calculates the status.

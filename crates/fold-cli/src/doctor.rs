@@ -1107,7 +1107,9 @@ fn project_checks(
     }
     checks.push(claude_files_check(root));
     checks.push(role_prompts_check(&paths));
-    checks.push(models_check(&paths, &facts));
+    let config = project_config(&paths);
+    checks.push(models_check(&config, &facts));
+    checks.extend(human_review_all_check(&config));
     if let Some(stored) = &facts.preflight {
         let main_file = stored
             .main_tree
@@ -1558,12 +1560,16 @@ fn role_prompts_check(paths: &ProjectPaths) -> Check {
     )
 }
 
-/// The models and advisors that `.fold/config.toml` gives the roles and that the area profiles name. A configuration that cannot be read adds none: the daemon refuses it with its own error.
-fn models_check(paths: &ProjectPaths, facts: &DatabaseFacts) -> Check {
-    let config = std::fs::read_to_string(paths.config())
+/// `.fold/config.toml` as the daemon reads it. A configuration that cannot be read gives the defaults: the daemon refuses it with its own error.
+fn project_config(paths: &ProjectPaths) -> ProjectConfig {
+    std::fs::read_to_string(paths.config())
         .ok()
         .and_then(|text| ProjectConfig::from_toml(&text).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The models and advisors that `.fold/config.toml` gives the roles and that the area profiles name.
+fn models_check(config: &ProjectConfig, facts: &DatabaseFacts) -> Check {
     let roles = config.roles.iter();
     let models: Vec<(String, String)> = roles
         .clone()
@@ -1588,6 +1594,16 @@ fn models_check(paths: &ProjectPaths, facts: &DatabaseFacts) -> Check {
         )
         .collect();
     environment::model_names_verdict(&models)
+}
+
+/// The setting shows only while it is on, because it is why every new proposal task waits for a human's approval.
+fn human_review_all_check(config: &ProjectConfig) -> Option<Check> {
+    config.review.human_review_all.then(|| {
+        Check::ok(
+            "human review",
+            "human_review_all is on under [review] in .fold/config.toml: fold marks every new proposal task for human review",
+        )
+    })
 }
 
 /// A personal skill with the name of one of fold's skills wins over the project's skill in every session, so each one is a failure; fold never removes the user's files.
