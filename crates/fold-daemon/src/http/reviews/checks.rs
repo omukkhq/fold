@@ -351,8 +351,8 @@ impl From<CheckRunView> for CheckRun {
             waiting_for_build_slot_since: view
                 .waiting_for_build_slot
                 .map(|since| since.as_millis()),
-            cancelled_by: view.cancelled_by,
-            cancel_cause: view.cancel_cause.map(CheckRunCancelCause::from),
+            cancelled_by: run.cancelled_by,
+            cancel_cause: run.cancel_cause.map(CheckRunCancelCause::from),
             running: view.running.map(RunningCheck::from),
             log_lines: None,
             results: view

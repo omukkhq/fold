@@ -635,7 +635,7 @@ pub fn run_title(parts: &RunTitleParts<'_>) -> Option<String> {
         .or_else(|| single(parts.task_title))
 }
 
-/// Why fold cancelled a run when the actor did not cancel the run itself: `checks.finished` stores it as `cause` (and `stopped_worker`) next to `by`, and the notice to the run's owner names it.
+/// Why fold cancelled a run when the actor did not cancel the run itself: the run stores it as `cancel_cause` (and `cancel_stopped_worker`) next to `cancelled_by`, `checks.finished` carries it as `cause` (and `stopped_worker`), and the notice to the run's owner names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelCause {
     /// The actor stopped or parked this worker, or sent its task back, and the run lost its reader.
@@ -671,14 +671,19 @@ impl CancelCause {
         }
     }
 
-    /// The cause that `checks.finished` data holds, if any.
-    pub fn from_event_data(data: &serde_json::Value) -> Option<Self> {
-        match data.get("cause")?.as_str()? {
-            "worker_stop" => {
-                let agent = data.get("stopped_worker")?.as_str()?;
-                AgentName::parse(agent).ok().map(Self::WorkerStop)
-            }
-            "project_pause" => Some(Self::ProjectPause),
+    /// The worker a `worker_stop` names, which the run stores next to the cause text.
+    pub fn stopped_worker(&self) -> Option<&AgentName> {
+        match self {
+            Self::WorkerStop(agent) => Some(agent),
+            Self::ProjectPause => None,
+        }
+    }
+
+    /// The cause that the stored `cause` text and stopped worker name, as [`CancelCause::as_str`] and [`CancelCause::stopped_worker`] write them. `None` for an unknown text, for a `worker_stop` without a valid worker, and for a `project_pause` that names a worker.
+    pub fn parse(cause: &str, stopped_worker: Option<&str>) -> Option<Self> {
+        match (cause, stopped_worker) {
+            ("worker_stop", Some(agent)) => AgentName::parse(agent).ok().map(Self::WorkerStop),
+            ("project_pause", None) => Some(Self::ProjectPause),
             _ => None,
         }
     }
@@ -1304,11 +1309,14 @@ paths = ["Cargo.lock", "web/bun.lock", "crates/fold-store/migrations/project/*.s
     }
 
     #[test]
-    fn a_cancel_cause_reads_back_from_the_event_data_it_writes() {
+    fn a_cancel_cause_reads_back_from_the_text_it_writes() {
         let stop = CancelCause::WorkerStop(AgentName::parse("core-worker-42").unwrap());
         for cause in [stop, CancelCause::ProjectPause] {
             assert_eq!(
-                CancelCause::from_event_data(&cause.event_data()),
+                CancelCause::parse(
+                    cause.as_str(),
+                    cause.stopped_worker().map(AgentName::as_str)
+                ),
                 Some(cause)
             );
         }
@@ -1329,26 +1337,30 @@ paths = ["Cargo.lock", "web/bun.lock", "crates/fold-store/migrations/project/*.s
     }
 
     #[test]
-    fn a_cancel_cause_reads_from_event_data() {
-        use serde_json::json;
-        let worker = json!({ "cause": "worker_stop", "stopped_worker": "core-worker-1" });
+    fn a_cancel_cause_parses_the_stored_text_and_worker() {
         assert_eq!(
-            CancelCause::from_event_data(&worker),
+            CancelCause::parse("worker_stop", Some("core-worker-1")),
             Some(CancelCause::WorkerStop(
                 AgentName::parse("core-worker-1").unwrap()
             ))
         );
         assert_eq!(
-            CancelCause::from_event_data(&json!({ "cause": "project_pause" })),
+            CancelCause::parse("project_pause", None),
             Some(CancelCause::ProjectPause)
         );
-        for data in [
-            json!({}),
-            json!({ "cause": "worker_stop" }),
-            json!({ "cause": "worker_stop", "stopped_worker": "NOT A NAME" }),
-            json!({ "cause": "other" }),
+        for (cause, worker) in [
+            ("", None),
+            ("other", None),
+            ("other", Some("core-worker-1")),
+            ("worker_stop", None),
+            ("worker_stop", Some("NOT A NAME")),
+            ("project_pause", Some("core-worker-1")),
         ] {
-            assert_eq!(CancelCause::from_event_data(&data), None, "{data}");
+            assert_eq!(
+                CancelCause::parse(cause, worker),
+                None,
+                "{cause} {worker:?}"
+            );
         }
     }
 }

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use fold_core::AgentName;
 use fold_core::claims::HolderRuns;
 use fold_core::object::ObjectHash;
 use fold_core::reviews::ProposalIntent;
@@ -69,6 +70,10 @@ pub struct CheckRunRow {
     pub batch: Option<ReviewBatchId>,
     /// The changeset of the main workspace that a direct change's run checked.
     pub changeset: Option<ChangesetId>,
+    /// The public name of the actor that cancelled the run; `None` unless the run ended as `cancelled`.
+    pub cancelled_by: Option<String>,
+    /// Why fold cancelled the run when `cancelled_by` did not cancel the run itself; `None` for a plain cancel.
+    pub cancel_cause: Option<CancelCause>,
 }
 
 impl CheckRunRow {
@@ -255,6 +260,37 @@ pub async fn finish_run(
     reason: Option<RunReason>,
     now: Timestamp,
 ) -> Result<bool, StoreError> {
+    finish(tx, run, state, reason, None, now).await
+}
+
+/// Ends a running run as failed with reason `cancelled` and stores in the same update who cancelled it: `by`, and `cause` when fold cancelled the run for the stop of a worker or the pause of the project, `None` for a plain cancel. False, with nothing changed, when the run is not running.
+pub async fn finish_cancelled_run(
+    tx: &mut WriteTx,
+    run: CheckRunId,
+    by: &str,
+    cause: Option<&CancelCause>,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
+    finish(
+        tx,
+        run,
+        RunState::Failed,
+        Some(RunReason::Cancelled),
+        Some((by, cause)),
+        now,
+    )
+    .await
+}
+
+/// The update behind [`finish_run`] and [`finish_cancelled_run`]: a run can change only while it runs, so the cancel columns are written with its end.
+async fn finish(
+    tx: &mut WriteTx,
+    run: CheckRunId,
+    state: RunState,
+    reason: Option<RunReason>,
+    cancel: Option<(&str, Option<&CancelCause>)>,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
     if state == RunState::Running {
         return Err(StoreError::Invalid(
             "a run ends in passed, failed or stopped",
@@ -262,13 +298,23 @@ pub async fn finish_run(
     }
     let (number, state, now) = (run.to_db(), state.as_str(), now.as_millis());
     let reason = reason.map(RunReason::as_str);
+    let by = cancel.map(|(by, _)| by);
+    let cause = cancel.and_then(|(_, cause)| cause);
+    let cause_text = cause.map(CancelCause::as_str);
+    let worker = cause
+        .and_then(CancelCause::stopped_worker)
+        .map(AgentName::as_str);
     let updated = sqlx::query!(
-        "UPDATE check_runs SET state = ?2, reason = ?3, finished_at = ?4
+        "UPDATE check_runs SET state = ?2, reason = ?3, finished_at = ?4,
+                cancelled_by = ?5, cancel_cause = ?6, cancel_stopped_worker = ?7
          WHERE number = ?1 AND state = 'running'",
         number,
         state,
         reason,
-        now
+        now,
+        by,
+        cause_text,
+        worker
     )
     .execute(tx.conn())
     .await?
@@ -298,6 +344,9 @@ struct RawRun {
     finished_at: Option<i64>,
     batch: Option<i64>,
     changeset: Option<i64>,
+    cancelled_by: Option<String>,
+    cancel_cause: Option<String>,
+    cancel_stopped_worker: Option<String>,
 }
 
 impl RawRun {
@@ -369,6 +418,14 @@ impl RawRun {
                     ChangesetId::try_from_db(number).ok_or(StoreError::Corrupt("changesets.number"))
                 })
                 .transpose()?,
+            cancelled_by: row.cancelled_by,
+            cancel_cause: row
+                .cancel_cause
+                .map(|cause| {
+                    CancelCause::parse(&cause, row.cancel_stopped_worker.as_deref())
+                        .ok_or(StoreError::Corrupt("check_runs.cancel_cause"))
+                })
+                .transpose()?,
         })
     }
 }
@@ -387,7 +444,8 @@ macro_rules! select_runs {
                       r.number AS "base!: i64",
                       c.tree_hash, c.actor, c.title, c.evidence, c.intent, c.state, c.reason,
                       c.created_at, c.finished_at, b.number AS "batch?: i64",
-                      s.number AS "changeset?: i64"
+                      s.number AS "changeset?: i64",
+                      c.cancelled_by, c.cancel_cause, c.cancel_stopped_worker
                FROM check_runs c
                LEFT JOIN tasks t ON t.id = c.task_id
                JOIN revisions r ON r.id = c.base_revision_id
@@ -557,10 +615,6 @@ pub struct ListedRun {
     pub task_title: Option<String>,
     /// What the run is called in a list, from [`run_title`]: the member titles of a review batch, the first line of a direct change's message, the proposal title, or the task title; `None` when none exists.
     pub title: Option<String>,
-    /// The public name of the actor that cancelled the run, from its `checks.finished` event; `None` unless the run ended as `cancelled`.
-    pub cancelled_by: Option<String>,
-    /// Why fold cancelled the run when `cancelled_by` did not cancel the run itself.
-    pub cancel_cause: Option<CancelCause>,
     /// The names of the results that failed or timed out, in run order; the setup command is named `setup`.
     pub failed_checks: Vec<String>,
 }
@@ -725,11 +779,7 @@ pub async fn list_runs(
                    JOIN proposals pr ON pr.id = mv.proposal_id
                    JOIN review_batch_members bm
                      ON bm.batch_id = c.review_batch_id AND bm.proposal_id = pr.id
-                   WHERE rm.run_id = c.id) AS "batch_titles!: String",
-                  (SELECT e.data FROM events e
-                   WHERE c.reason = 'cancelled' AND e.task_id = c.task_id
-                     AND e.type = 'checks.finished' AND json_extract(e.data, '$.run') = 'cr-' || c.number
-                   ORDER BY e.seq DESC LIMIT 1) AS "cancel_data?: String"
+                   WHERE rm.run_id = c.id) AS "batch_titles!: String"
            FROM check_runs c
            LEFT JOIN tasks t ON t.id = c.task_id
            LEFT JOIN proposals p ON p.id = c.proposal_id
@@ -750,12 +800,6 @@ pub async fn list_runs(
                 .map_err(|_| StoreError::Corrupt("check_results.name"))?;
             let batch_titles: Vec<String> = serde_json::from_str(&extra.batch_titles)
                 .map_err(|_| StoreError::Corrupt("proposals.title"))?;
-            let cancel: Option<serde_json::Value> = extra
-                .cancel_data
-                .as_deref()
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(|_| StoreError::Corrupt("events.data"))?;
             let title = run_title(&RunTitleParts {
                 batch_titles: &batch_titles,
                 changeset_message: extra.changeset_message.as_deref(),
@@ -766,11 +810,6 @@ pub async fn list_runs(
                 run,
                 task_title: extra.task_title,
                 title,
-                cancelled_by: cancel
-                    .as_ref()
-                    .and_then(|data| data.get("by")?.as_str())
-                    .map(str::to_owned),
-                cancel_cause: cancel.as_ref().and_then(CancelCause::from_event_data),
                 failed_checks,
             })
         })

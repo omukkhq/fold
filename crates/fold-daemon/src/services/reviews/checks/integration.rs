@@ -17,7 +17,7 @@ use serde_json::json;
 
 use super::runner::{self, CommandResult};
 use super::{
-    TAIL_CHARS, TAIL_LINES, Verdict, end_run_in_tx, end_run_with_in_tx, log_tail,
+    EndNote, TAIL_CHARS, TAIL_LINES, Verdict, end_run_in_tx, end_run_with_in_tx, log_tail,
     setup_failed_alone,
 };
 use crate::live::QueuedDirect;
@@ -626,7 +626,20 @@ impl ReviewService {
                     Fixer::ReviewLead(_) => None,
                 };
                 let extra = json!({"lane": lane, "fixer": fixer_name});
-                if !end_run_with_in_tx(tx, &mut buffer, run, results, verdict, &extra, now).await? {
+                if !end_run_with_in_tx(
+                    tx,
+                    &mut buffer,
+                    run,
+                    results,
+                    verdict,
+                    &EndNote {
+                        extra: &extra,
+                        cancel: None,
+                    },
+                    now,
+                )
+                .await?
+                {
                     return Ok(false);
                 }
                 reviews::mark_conflicted(tx, at.proposal, now).await?;
@@ -942,6 +955,8 @@ mod tests {
             finished_at: None,
             batch: None,
             changeset: None,
+            cancelled_by: None,
+            cancel_cause: None,
         };
         let results = [CommandResult {
             check: Some("e2e".to_owned()),

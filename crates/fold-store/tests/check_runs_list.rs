@@ -866,54 +866,47 @@ async fn a_direct_run_is_titled_by_the_first_line_of_its_changeset_message_and_n
     assert_eq!(row.task_title, None);
 }
 
+/// Ends run `number` as cancelled, with the cancel stored in the same write.
+#[cfg(test)]
+async fn cancel(store: &Store, number: u32, by: &str, cause: Option<CancelCause>) {
+    let ended = store
+        .write(async |tx| {
+            checks::finish_cancelled_run(tx, run_id(number), by, cause.as_ref(), at(5)).await
+        })
+        .await
+        .unwrap();
+    assert!(ended);
+}
+
 #[tokio::test]
 async fn a_cancelled_run_names_who_cancelled_it_and_why() {
     let (_dir, store) = seeded().await;
-    for number in 1..=4 {
-        insert(
-            &store,
-            &NewCheckRun {
-                workspace: WorkspaceId::from_number(1),
-                ..base_run(number)
-            },
-        )
-        .await;
-        let reason = if number == 4 {
-            RunReason::CheckFailed
-        } else {
-            RunReason::Cancelled
-        };
-        store
-            .write(async |tx| {
-                checks::finish_run(tx, run_id(number), RunState::Failed, Some(reason), at(5)).await
-            })
-            .await
-            .unwrap();
-    }
-    for data in [
-        r#"{"run":"cr-1","by":"core-lead","cause":"worker_stop","stopped_worker":"backend"}"#,
-        r#"{"run":"cr-2","by":"human:tanim","cause":"project_pause"}"#,
-        r#"{"run":"cr-3","by":"backend"}"#,
-        r#"{"run":"cr-4","by":"someone"}"#,
-    ] {
-        exec(
-            &store,
-            &format!(
-                "INSERT INTO events (type, actor, task_id, data, created_at) VALUES ('checks.finished', 'fold', 1, '{data}', 0)"
-            ),
-        )
-        .await
-        .unwrap();
-    }
+    insert(&store, &base_run(1)).await;
+    cancel(
+        &store,
+        1,
+        "core-lead",
+        Some(CancelCause::WorkerStop(
+            AgentName::parse("backend").unwrap(),
+        )),
+    )
+    .await;
+    insert(&store, &base_run(2)).await;
+    cancel(&store, 2, "human:tanim", Some(CancelCause::ProjectPause)).await;
+    insert(&store, &base_run(3)).await;
+    cancel(&store, 3, "backend", None).await;
+    insert(&store, &base_run(4)).await;
+    end(&store, 4, RunState::Failed, &[]).await;
     let page = checks::list_runs(store.read(), &RunFilter::default(), None, None)
         .await
         .unwrap();
     let by_run = |number: u32| {
-        let row = page
+        let row = &page
             .runs
             .iter()
             .find(|listed| listed.run.id == run_id(number))
-            .unwrap();
+            .unwrap()
+            .run;
         (row.cancelled_by.clone(), row.cancel_cause.clone())
     };
     assert_eq!(
@@ -934,6 +927,45 @@ async fn a_cancelled_run_names_who_cancelled_it_and_why() {
     );
     assert_eq!(by_run(3), (Some("backend".to_string()), None), "on purpose");
     assert_eq!(by_run(4), (None, None), "a run that was not cancelled");
+    let stored = checks::get_run(store.read(), run_id(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.cancelled_by.as_deref(), Some("core-lead"));
+}
+
+#[tokio::test]
+async fn a_run_that_ended_is_not_cancelled_again() {
+    let (_dir, store) = seeded().await;
+    insert(&store, &base_run(1)).await;
+    end(&store, 1, RunState::Failed, &[]).await;
+    let again = store
+        .write(async |tx| checks::finish_cancelled_run(tx, run_id(1), "backend", None, at(6)).await)
+        .await
+        .unwrap();
+    assert!(!again, "a run that failed on its checks");
+    let stored = checks::get_run(store.read(), run_id(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (stored.reason, stored.cancelled_by),
+        (Some(RunReason::CheckFailed), None)
+    );
+}
+
+#[tokio::test]
+async fn a_stored_cancel_cause_that_fold_does_not_know_is_corrupt() {
+    let (_dir, store) = seeded().await;
+    insert(&store, &base_run(1)).await;
+    exec(
+        &store,
+        "UPDATE check_runs SET cancel_cause = 'worker_stop' WHERE number = 1",
+    )
+    .await
+    .unwrap();
+    let error = checks::get_run(store.read(), run_id(1)).await.unwrap_err();
+    assert!(matches!(error, StoreError::Corrupt(_)), "{error}");
 }
 
 #[tokio::test]
