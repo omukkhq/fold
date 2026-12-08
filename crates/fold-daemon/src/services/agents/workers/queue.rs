@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fold_core::events::types;
-use fold_core::roles::{OWED_RESUME_WAITS, owed_resume_hint};
+use fold_core::roles::{OWED_RESUME_WAITS, owed_resume_area, owed_resume_hint};
 use fold_core::start_queue::{QueuedStart, queue_order};
 use fold_core::tasks::dag::Dag;
 use fold_core::{
@@ -74,13 +74,16 @@ pub struct QueueEntry {
     pub waiting_for: WaitingFor,
 }
 
-/// Why a waiting start has not started, as a pass of the queue finds it now. [`waiting_for`] reads it from the refusal that holds the start, and a later start of the same role that the pass skips gets the reason of the start that held the role.
+/// Why a waiting start has not started, as a pass of the queue finds it now. [`waiting_for`] reads it from the refusal that holds the start, and a later start that the pass skips gets the reason of the start that held its role or its area ([`Held`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitingFor {
     /// Nothing holds it: the next pass starts it.
     Next,
-    /// A resume that fold owes the stopped worker `agent` takes the free place first.
-    OwedResume { agent: AgentName },
+    /// A resume that fold owes the stopped worker `agent` takes the free place first. `area` names the area when the resume takes the last free place of that area only, so only the starts of that area wait for it; `None` when it takes a place of the whole role.
+    OwedResume {
+        agent: AgentName,
+        area: Option<AreaName>,
+    },
     /// A task worker start waits while the setup preflight of main runs.
     SetupOfMain,
     /// The newest setup preflight of main failed, and no human let task worker starts continue.
@@ -112,11 +115,15 @@ impl WaitingFor {
         }
     }
 
-    /// Whether the reason holds every later start of the role in the same pass: all but the limit of one area, so a place that frees while a pass runs goes to the start that comes first in the order.
+    /// Whether the reason holds every later start of the role in the same pass: all but the limit of one area and an owed resume of one area, so a place that frees while a pass runs goes to the start that comes first in the order.
     fn holds_role(&self) -> bool {
         !matches!(
             self,
-            Self::AreaLimit | Self::Next | Self::Drops | Self::Retry
+            Self::AreaLimit
+                | Self::OwedResume { area: Some(_), .. }
+                | Self::Next
+                | Self::Drops
+                | Self::Retry
         )
     }
 }
@@ -138,7 +145,10 @@ fn waiting_for(error: &AgentError) -> Option<WaitingFor> {
                     .and_then(serde_json::Value::as_str)
                     .and_then(|agent| AgentName::parse(agent).ok()),
             ) {
-                (Some(OWED_RESUME_WAITS), Some(agent)) => WaitingFor::OwedResume { agent },
+                (Some(OWED_RESUME_WAITS), Some(agent)) => WaitingFor::OwedResume {
+                    agent,
+                    area: owed_resume_area(error).and_then(|area| AreaName::parse(area).ok()),
+                },
                 _ if detail("max_per_area").is_some() => WaitingFor::AreaLimit,
                 _ => WaitingFor::RoleLimit,
             },
@@ -147,18 +157,32 @@ fn waiting_for(error: &AgentError) -> Option<WaitingFor> {
     }
 }
 
-/// The roles that a start held in one pass of the queue, each with the reason of the first start that held it, which every later start of the role waits for too.
+/// The roles, and the areas of a role, that a start held in one pass of the queue, each with the reason of the first start that held it, which every later start of the role, or of the role in that area, waits for too. An owed resume that takes the last free place of one area holds only that area, so a start of another area with a free place still starts in the pass.
 #[derive(Default)]
-struct HeldRoles(BTreeMap<Role, WaitingFor>);
+struct Held {
+    roles: BTreeMap<Role, WaitingFor>,
+    areas: BTreeMap<(Role, AreaName), WaitingFor>,
+}
 
-impl HeldRoles {
-    fn of(&self, role: Role) -> Option<WaitingFor> {
-        self.0.get(&role).cloned()
+impl Held {
+    /// The reason a start of `role` in `area` waits for in the rest of the pass, the role's before the area's.
+    fn of(&self, role: Role, area: Option<&AreaName>) -> Option<WaitingFor> {
+        self.roles
+            .get(&role)
+            .or_else(|| area.and_then(|area| self.areas.get(&(role, area.clone()))))
+            .cloned()
     }
 
     fn note(&mut self, role: Role, reason: &WaitingFor) {
-        if reason.holds_role() {
-            self.0.entry(role).or_insert_with(|| reason.clone());
+        if let WaitingFor::OwedResume {
+            area: Some(area), ..
+        } = reason
+        {
+            self.areas
+                .entry((role, area.clone()))
+                .or_insert_with(|| reason.clone());
+        } else if reason.holds_role() {
+            self.roles.entry(role).or_insert_with(|| reason.clone());
         }
     }
 }
@@ -519,7 +543,7 @@ pub(super) async fn tell_started_in_tx(
 enum Ran {
     Started,
     Dropped,
-    /// A refusal that [`waiting_for`] names held it. Later starts of the role still drop when their work is gone.
+    /// A refusal that [`waiting_for`] names held it. Later starts of the role or area it holds still drop when their work is gone.
     Waits(WaitingFor),
     /// It failed for a cause that passes, or another run ended its row: it holds no role, and the next pass tries it again.
     Retries,
@@ -868,7 +892,7 @@ impl AgentService {
         Ok(queued)
     }
 
-    /// The waiting starts in the order fold runs them, each with the reason it waits for now: the pass of [`AgentService::run_queued_starts`] read without a start, through the same [`AgentService::assess`], [`AgentService::queued_place`] and [`HeldRoles`], with [`WaitingFor::Retry`] for a start whose last try in a pass failed for a cause that passes. Two starts of one role can both show [`WaitingFor::Next`] while one place is free: the second then waits for the place the first takes.
+    /// The waiting starts in the order fold runs them, each with the reason it waits for now: the pass of [`AgentService::run_queued_starts`] read without a start, through the same [`AgentService::assess`], [`AgentService::queued_place`] and [`Held`], with [`WaitingFor::Retry`] for a start whose last try in a pass failed for a cause that passes. Two starts of one role can both show [`WaitingFor::Next`] while one place is free: the second then waits for the place the first takes.
     pub async fn queued_starts(&self) -> Result<Vec<QueueEntry>, AgentError> {
         let order = {
             let mut conn = self
@@ -879,10 +903,12 @@ impl AgentService {
                 .map_err(StoreError::from)?;
             ordered(&mut conn).await?
         };
-        let mut held = HeldRoles::default();
+        let mut held = Held::default();
         let mut entries = Vec::with_capacity(order.len());
         for (at, row) in order.into_iter().enumerate() {
-            let waiting_for = self.waiting_for_now(&row, held.of(row.role)).await?;
+            let waiting_for = self
+                .waiting_for_now(&row, held.of(row.role, row.area.as_ref()))
+                .await?;
             held.note(row.role, &waiting_for);
             entries.push(QueueEntry {
                 position: at + 1,
@@ -901,7 +927,7 @@ impl AgentService {
         Ok(entries)
     }
 
-    /// Why the waiting `row` waits now, as the pump's pass would find it with `behind`, the reason of an earlier start that held its role in the pass.
+    /// Why the waiting `row` waits now, as the pump's pass would find it with `behind`, the reason of an earlier start that held its role or its area in the pass.
     async fn waiting_for_now(
         &self,
         row: &QueuedStartRow,
@@ -977,10 +1003,12 @@ impl AgentService {
             };
             self.retries.keep(&order);
             let mut started = false;
-            let mut held = HeldRoles::default();
+            let mut held = Held::default();
             let mut met_preflight = false;
             for row in order {
-                let ran = self.run_one(&row, held.of(row.role)).await?;
+                let ran = self
+                    .run_one(&row, held.of(row.role, row.area.as_ref()))
+                    .await?;
                 if !matches!(ran, Ran::Retries) {
                     self.retries.clear(row.id);
                 }
@@ -1143,7 +1171,7 @@ impl AgentService {
         check_running(&mut conn, limits, role, area, turn).await
     }
 
-    /// Drops the waiting `row` when [`AgentService::assess`] says so or finds its start refuses it; else it waits for `behind`, the reason an earlier start held its role in this pass, or for the refusal of [`AgentService::queued_place`]; else fold tries its start.
+    /// Drops the waiting `row` when [`AgentService::assess`] says so or finds its start refuses it; else it waits for `behind`, the reason an earlier start held its role or its area in this pass, or for the refusal of [`AgentService::queued_place`]; else fold tries its start.
     async fn run_one(
         &self,
         row: &QueuedStartRow,
@@ -1372,9 +1400,14 @@ pub async fn follow_queued_starts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fold_core::roles::OWED_RESUME_AREA;
 
     fn name(text: &str) -> AgentName {
         AgentName::parse(text).unwrap()
+    }
+
+    fn area(text: &str) -> AreaName {
+        AreaName::parse(text).unwrap()
     }
 
     #[test]
@@ -1563,7 +1596,20 @@ mod tests {
         assert_eq!(
             reason(owed(2)),
             Some(WaitingFor::OwedResume {
-                agent: name("reviewer-1")
+                agent: name("reviewer-1"),
+                area: None,
+            })
+        );
+        let owed_in_web = FoldError::new(codes::WORKER_LIMIT_REACHED, "owed").with_details([
+            ("reason", json!(OWED_RESUME_WAITS)),
+            ("agent", json!("w-1")),
+            (OWED_RESUME_AREA, json!("web")),
+        ]);
+        assert_eq!(
+            reason(owed_in_web),
+            Some(WaitingFor::OwedResume {
+                agent: name("w-1"),
+                area: Some(area("web")),
             })
         );
         let area = FoldError::new(codes::WORKER_LIMIT_REACHED, "area")
@@ -1587,15 +1633,21 @@ mod tests {
 
     #[test]
     fn only_the_limit_of_one_area_leaves_the_role_to_later_starts() {
-        let mut held = HeldRoles::default();
+        let mut held = Held::default();
         held.note(Role::TaskWorker, &WaitingFor::AreaLimit);
-        assert_eq!(held.of(Role::TaskWorker), None);
+        assert_eq!(held.of(Role::TaskWorker, Some(&area("web"))), None);
         held.note(Role::TaskWorker, &WaitingFor::SetupOfMain);
         held.note(Role::TaskWorker, &WaitingFor::RoleLimit);
-        assert_eq!(held.of(Role::TaskWorker), Some(WaitingFor::SetupOfMain));
-        assert_eq!(held.of(Role::Reviewer), None);
+        assert_eq!(
+            held.of(Role::TaskWorker, None),
+            Some(WaitingFor::SetupOfMain)
+        );
+        assert_eq!(held.of(Role::Reviewer, None), None);
         for reason in [
-            WaitingFor::OwedResume { agent: name("w-1") },
+            WaitingFor::OwedResume {
+                agent: name("w-1"),
+                area: None,
+            },
             WaitingFor::SetupOfMainFailed,
             WaitingFor::ProjectPaused,
         ] {
@@ -1603,6 +1655,37 @@ mod tests {
         }
         for reason in [WaitingFor::Next, WaitingFor::Drops, WaitingFor::AreaLimit] {
             assert!(!reason.holds_role(), "{}", reason.as_str());
+        }
+    }
+
+    #[test]
+    fn an_owed_resume_of_one_area_holds_only_the_starts_of_that_area() {
+        let in_web = WaitingFor::OwedResume {
+            agent: name("w-1"),
+            area: Some(area("web")),
+        };
+        assert!(!in_web.holds_role());
+        let mut held = Held::default();
+        held.note(Role::TaskWorker, &in_web);
+        assert_eq!(
+            held.of(Role::TaskWorker, Some(&area("web"))),
+            Some(in_web.clone())
+        );
+        assert_eq!(held.of(Role::TaskWorker, Some(&area("api"))), None);
+        assert_eq!(held.of(Role::TaskWorker, None), None);
+        assert_eq!(held.of(Role::Reviewer, Some(&area("web"))), None);
+
+        let whole_role = WaitingFor::OwedResume {
+            agent: name("w-2"),
+            area: None,
+        };
+        held.note(Role::TaskWorker, &whole_role);
+        for of in [Some(area("web")), Some(area("api")), None] {
+            assert_eq!(
+                held.of(Role::TaskWorker, of.as_ref()),
+                Some(whole_role.clone()),
+                "a hold of the role comes before the hold of an area"
+            );
         }
     }
 

@@ -1,8 +1,10 @@
 #![cfg(test)]
 
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
-use fold_core::codes;
 use fold_core::events::types;
+use fold_core::{WorkerState, codes};
 use fold_daemon::services::agents::QUEUE_PASS_EVERY;
 use fold_daemon::services::events::BusMessage;
 use fold_store::testing::eventually;
@@ -10,6 +12,9 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 use crate::common::acceptance::{Harness, WAIT, body};
+use crate::worker_resume::{
+    TASK_WORKER, proposed_by_a_task_worker, request_changes, until_state, worker,
+};
 use crate::workers_support::FakeClaude;
 
 const MAIN: &str = "frontend";
@@ -1340,4 +1345,135 @@ async fn a_pass_tells_of_a_changed_queue_view_only_and_never_stores_it() {
         "the same view tells nothing"
     );
     never_stored(&harness).await;
+}
+
+/// The `waiting_for` and `owed_agent` of each queued start in `list_workers`, with its tasks, in queue order.
+async fn waits_of(harness: &Harness) -> Vec<Value> {
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    listed["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            json!({
+                "tasks": entry["tasks"],
+                "waiting_for": entry["waiting_for"],
+                "owed_agent": entry["owed_agent"],
+            })
+        })
+        .collect()
+}
+
+/// `web-worker` of area `web` is owed a resume for `P-1` of `T-1` while a second web task worker holds the only task worker place. Area `api` has its lead, and `web-lead` and `api-lead` each queued a start, `T-3` of `web` before `T-4` of `api`.
+async fn an_owed_resume_and_a_queued_start_of_each_area(fake: &FakeClaude) -> Harness {
+    let (mut harness, _work) =
+        proposed_by_a_task_worker(fake, &[("page.html", "<p>page</p>\n")]).await;
+    write_config(&harness, "[workers]\ntask_worker = 1\n");
+    for title in ["Draw the menu", "Draw the footer"] {
+        harness
+            .call(
+                MAIN,
+                "create_task",
+                json!({"title": title, "labels": ["ui"]}),
+            )
+            .await;
+    }
+    harness
+        .call(
+            MAIN,
+            "create_label",
+            json!({"name": "srv", "color": "sage"}),
+        )
+        .await;
+    harness
+        .call(MAIN, "define_area", json!({"name": "api", "label": "srv"}))
+        .await;
+    harness
+        .call(
+            MAIN,
+            "create_task",
+            json!({"title": "Serve the page", "labels": ["srv"]}),
+        )
+        .await;
+    harness
+        .call(
+            MAIN,
+            "start_worker",
+            json!({"role": "area_lead", "area": "api"}),
+        )
+        .await;
+    harness.connect(API_LEAD).await;
+    let other = start(&harness, WEB_LEAD, "T-2").await;
+    until_state(&harness, &other, WorkerState::Idle).await;
+    harness
+        .project
+        .clock()
+        .advance(Duration::from_secs(1))
+        .unwrap();
+    request_changes(&harness, "P-1", "Split the page.").await;
+    assert_eq!(
+        worker(&harness, TASK_WORKER).await.state,
+        WorkerState::Stopped,
+        "the other web task worker holds the only place"
+    );
+    let mut live = harness.handle.bus.subscribe();
+    for (lead, task) in [(WEB_LEAD, "T-3"), (API_LEAD, "T-4")] {
+        let queued = harness
+            .call(lead, "start_worker", task_worker(task, true))
+            .await;
+        assert_eq!(queued["queued"], true, "{queued}");
+        harness
+            .project
+            .clock()
+            .advance(Duration::from_millis(1))
+            .unwrap();
+    }
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 2}) {}
+    })
+    .await
+    .expect("the pump's pass after both queued starts");
+    harness
+}
+
+#[tokio::test]
+async fn an_owed_resume_of_one_area_holds_only_that_area_and_one_of_the_role_holds_both() {
+    let fake = FakeClaude::new("result");
+    let harness = an_owed_resume_and_a_queued_start_of_each_area(&fake).await;
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            json!({"tasks": ["T-3"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER}),
+            json!({"tasks": ["T-4"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER}),
+        ],
+        "the owed resume takes the only place of the role, so it holds both areas"
+    );
+    let met_preflight = harness.handle.agents().run_queued_starts().await.unwrap();
+    assert!(!met_preflight);
+    assert!(
+        harness
+            .events()
+            .await
+            .iter()
+            .all(|event| !(event.kind == "worker.started" && event.data["queued"] == true)),
+        "a hold of the role starts neither area's start"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = 3\nmax_per_area = 2\n");
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            json!({"tasks": ["T-3"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER}),
+            json!({"tasks": ["T-4"], "waiting_for": "next", "owed_agent": null}),
+        ],
+        "the owed resume takes the last free place of web only, and api has a place of its own"
+    );
+    harness.handle.agents().run_queued_starts().await.unwrap();
+    let started = until_queued_started(&harness, 1).await;
+    assert_eq!(
+        started[0]["tasks"],
+        json!(["T-4"]),
+        "the api start starts in the pass that holds the web start"
+    );
+    assert_eq!(started[0]["area"], "api");
 }

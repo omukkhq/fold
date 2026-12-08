@@ -136,7 +136,7 @@ impl From<QueueEntry> for QueuedStartEntry {
             queued_by: entry.queued_by,
             queued_at: entry.queued_at,
             owed_agent: match &entry.waiting_for {
-                WaitingFor::OwedResume { agent } => Some(agent.to_string()),
+                WaitingFor::OwedResume { agent, .. } => Some(agent.to_string()),
                 _ => None,
             },
             waiting_for: (&entry.waiting_for).into(),

@@ -491,7 +491,7 @@ fn queue_entry_json(entry: &QueueEntry) -> Value {
         "queued_at": entry.queued_at,
         "waiting_for": entry.waiting_for.as_str(),
         "owed_agent": match &entry.waiting_for {
-            WaitingFor::OwedResume { agent } => Some(agent.as_str()),
+            WaitingFor::OwedResume { agent, .. } => Some(agent.as_str()),
             _ => None,
         },
     })
