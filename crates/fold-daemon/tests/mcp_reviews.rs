@@ -1539,6 +1539,32 @@ async fn errors_carry_code_message_and_hint() {
     }
 }
 
+/// An agent that holds no run id finds one with `list_check_runs` or `get_proposal`: the run field texts and both refusals (an id that is no run id, a run that does not exist) of `get_check_run` and `cancel_check_run` name both tools.
+#[tokio::test]
+async fn the_run_id_texts_name_list_check_runs_and_get_proposal() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let tools = frontend.list_all_tools().await.unwrap();
+    for tool in ["get_check_run", "cancel_check_run"] {
+        let listed = tools.iter().find(|listed| listed.name == tool).unwrap();
+        let schema = serde_json::to_value(listed.input_schema.as_ref()).unwrap();
+        let field = schema["properties"]["run"]["description"].as_str().unwrap();
+        assert!(
+            field.contains("from run_checks, list_check_runs, a result message or get_proposal"),
+            "{tool}: {field}"
+        );
+        for (run, code) in [("P-1", "invalid_id"), ("cr-9", "check_run_not_found")] {
+            let error = err(&frontend, tool, json!({"run": run})).await;
+            assert_eq!(error["code"], code, "{tool} {run}");
+            let hint = error["hint"].as_str().unwrap();
+            assert!(
+                hint.contains("list_check_runs") && hint.contains("get_proposal"),
+                "{tool} {run}: {hint}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn two_transports_open_one_proposal() {
     let fx = Fixture::new().await;

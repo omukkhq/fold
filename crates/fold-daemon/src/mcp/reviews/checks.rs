@@ -45,7 +45,7 @@ pub struct RunChecksInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct GetCheckRunInput {
-    /// The check run, such as cr-4, from run_checks, a result message or get_proposal.
+    /// The check run, such as cr-4, from run_checks, list_check_runs, a result message or get_proposal.
     pub run: String,
     /// full lists every command of the run, and gives each failed one the last 200 lines (at most 20000 characters) of its log. Leave it out for the short form: only the failed commands, each with the last 60 lines (at most 3000 characters) of its log, and not_shown, the number of the other commands.
     #[serde(default)]
@@ -113,7 +113,7 @@ pub struct ListCheckRunsInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct CancelCheckRunInput {
-    /// The running check run to cancel, such as cr-4, from run_checks, a result message or get_proposal.
+    /// The running check run to cancel, such as cr-4, from run_checks, list_check_runs, a result message or get_proposal.
     pub run: String,
 }
 
@@ -215,7 +215,7 @@ async fn cancel_check_run(
     let input: CancelCheckRunInput = parse(arguments)?;
     let run: CheckRunId = id(
         &input.run,
-        "pass a check run id such as cr-4; get_proposal lists the runs of a proposal",
+        "pass a check run id such as cr-4; list_check_runs finds a run by task, proposal, changeset or batch, and get_proposal lists the runs of a proposal",
     )?;
     reviews
         .cancel_check_runs(actor, CancelTarget::Run(run))
@@ -450,7 +450,7 @@ async fn get_check_run(
     let input: GetCheckRunInput = parse(arguments)?;
     let run: CheckRunId = id(
         &input.run,
-        "pass a check run id such as cr-4; get_proposal lists the runs of a proposal",
+        "pass a check run id such as cr-4; list_check_runs finds a run by task, proposal, changeset or batch, and get_proposal lists the runs of a proposal",
     )?;
     let full = full_detail(
         input.detail.as_deref(),

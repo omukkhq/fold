@@ -1492,7 +1492,7 @@ fn unknown_check(run: CheckRunId) -> ReviewError {
 pub(super) fn run_not_found(run: CheckRunId) -> ReviewError {
     FoldError::new(codes::CHECK_RUN_NOT_FOUND, format!("{run} does not exist"))
         .with_details([("run", json!(run.to_string()))])
-        .with_hint("call get_proposal to see the check runs of a proposal")
+        .with_hint("call get_proposal to see the check runs of a proposal, or list_check_runs to find a run by task, proposal, changeset or batch")
         .into()
 }
 
