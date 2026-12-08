@@ -9,6 +9,18 @@ use crate::time::Timestamp;
 /// The `reason` detail of a start that a `worker_limit_reached` refuses because the place it would take goes to a resume fold owes.
 pub const OWED_RESUME_WAITS: &str = "owed_resume_waits";
 
+/// The detail key of an [`OWED_RESUME_WAITS`] refusal that holds one area only, because the owed resume waits for a place under `max_per_area`. Its value is the area's name. A refusal that holds the whole role has no such key; read it with [`owed_resume_area`].
+pub const OWED_RESUME_AREA: &str = "area";
+
+/// The area that an [`OWED_RESUME_WAITS`] refusal holds, or `None` when it holds the whole role or is another refusal.
+pub fn owed_resume_area(refusal: &FoldError) -> Option<&str> {
+    let details = refusal.details()?;
+    if details.get("reason")?.as_str()? != OWED_RESUME_WAITS {
+        return None;
+    }
+    details.get(OWED_RESUME_AREA)?.as_str()
+}
+
 /// A resume that fold owes a stopped or failed worker of a limited role, such as requested changes, a conflict, failed checks or a send-back for a task worker, or a new version for a reviewer that holds the review claim. fold serves it once the limits let the worker start again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwedResume {
@@ -83,21 +95,25 @@ pub fn check_owed_first(
     }
     let ahead = owed_ahead(limits, owed, starting);
     let free = max.saturating_sub(running);
-    let first = match ahead.first() {
+    let role_first = match ahead.first() {
         Some(first) if ahead.len() as u64 >= free => Some(*first),
         _ => None,
     };
-    let first = first.or_else(|| {
+    let area_first = || {
         let (area, count) = in_area?;
         let free = limits.max_per_area?.saturating_sub(count);
         let mut in_same = ahead
             .iter()
             .filter(|owed| owed.area.as_ref().is_some_and(|(name, _)| name == area));
         let first = in_same.next()?;
-        (1 + in_same.count() as u64 >= free).then_some(*first)
-    });
-    let Some(first) = first else {
-        return Ok(());
+        (1 + in_same.count() as u64 >= free).then_some((*first, area))
+    };
+    let (first, held_area) = match role_first {
+        Some(first) => (first, None),
+        None => match area_first() {
+            Some((first, area)) => (first, Some(area)),
+            None => return Ok(()),
+        },
     };
     let agent = &first.agent;
     let work = first.work();
@@ -107,6 +123,9 @@ pub fn check_owed_first(
         ("agent", json!(agent.as_str())),
         ("max", json!(max)),
     ];
+    if let Some(area) = held_area {
+        details.push((OWED_RESUME_AREA, json!(area.as_str())));
+    }
     if let Some(task) = first.task {
         details.push(("task", json!(task.to_string())));
     }
@@ -221,6 +240,7 @@ mod tests {
         assert_eq!(details["role"], "task_worker");
         assert_eq!(details["task"], "T-1");
         assert_eq!(details["proposal"], "P-1");
+        assert_eq!(owed_resume_area(&refused), None, "no area for the role");
         assert_eq!(
             refused.message(),
             "fold owes @b-worker a resume for P-1 of T-1, so the next free task_worker place goes to it first"
@@ -343,6 +363,24 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(refused.details().unwrap()["reason"], OWED_RESUME_WAITS);
+        assert_eq!(refused.details().unwrap()[OWED_RESUME_AREA], "web");
+        assert_eq!(owed_resume_area(&refused), Some("web"));
+        let role_full = check_owed_first(
+            per_area,
+            Role::TaskWorker,
+            4,
+            Some((&web, 0)),
+            &room,
+            None,
+            "x",
+        )
+        .unwrap_err();
+        assert_eq!(
+            owed_resume_area(&role_full),
+            None,
+            "a full role holds the whole role, whatever the area"
+        );
+        assert!(!role_full.details().unwrap().contains_key(OWED_RESUME_AREA));
         assert!(
             check_owed_first(
                 per_area,
@@ -356,6 +394,17 @@ mod tests {
             .is_ok(),
             "another area keeps its own place"
         );
+    }
+
+    #[test]
+    fn only_an_owed_resume_refusal_names_an_area() {
+        let other = FoldError::new(codes::WORKER_LIMIT_REACHED, "full").with_details([
+            ("reason", json!("role_full")),
+            (OWED_RESUME_AREA, json!("web")),
+        ]);
+        assert_eq!(owed_resume_area(&other), None);
+        let no_details = FoldError::new(codes::WORKER_LIMIT_REACHED, "full");
+        assert_eq!(owed_resume_area(&no_details), None);
     }
 
     #[test]

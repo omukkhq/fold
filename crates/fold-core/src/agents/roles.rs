@@ -29,7 +29,8 @@ pub use model::{
     model_of_tasks, resolve_advisor, resolve_model, task_models_differ,
 };
 pub use owed::{
-    OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead, owed_resume_hint, waits_for_place,
+    OWED_RESUME_AREA, OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead,
+    owed_resume_area, owed_resume_hint, waits_for_place,
 };
 pub use profile::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, FieldChange, MAX_AREA_INSTRUCTIONS_CHARS,
