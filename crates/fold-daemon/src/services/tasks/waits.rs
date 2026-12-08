@@ -37,7 +37,7 @@ pub enum WaitKind {
     HumanMark,
     /// The open proposal of a task of the area Main waits for the main agent's approval.
     MainApproval,
-    /// The open proposal waits for a reviewer, or for its author after a request for changes or a conflict.
+    /// The open proposal waits for a reviewer, or for its author after a request for changes. A conflict, lane refresh or lane check failure waits for the reviewer that holds the review claim, else the review lead, or for a task of the area Main the main agent; with requested changes it waits for the author.
     ReviewTurn,
     /// The approved proposal waits for its integration: its place in the automatic integration queue, or the reason the queue skips it.
     Integration,
@@ -274,7 +274,7 @@ async fn first_reader(conn: &mut SqliteConnection, task: TaskId) -> Result<Strin
         .map_or_else(|| HUMANS.to_owned(), |reader| reader.name.to_string()))
 }
 
-/// The task worker start for `task` that waits in the start queue, with its place, else the resume fold owes the task's worker.
+/// The task worker start for `task` that waits in the start queue, with its place, else the resume fold owes the task's worker. fold owes the author no resume for a conflict, so a conflict of the task's proposal shows as its `review_turn`.
 async fn queue_wait(
     conn: &mut SqliteConnection,
     task: TaskId,
@@ -355,10 +355,13 @@ async fn proposal_waits(
             false
         }
         ProposalStanding::Conflict => {
-            let next = if summary.verdict == Some(Verdict::Approve) {
-                &reviewer
+            let next = if summary.verdict == Some(Verdict::RequestChanges) {
+                author.clone()
+            } else if in_main {
+                main.as_ref()
+                    .map_or_else(|| HUMANS.to_owned(), ToString::to_string)
             } else {
-                &author
+                reviewer.clone()
             };
             found.review_turn = Some(wait(WaitKind::ReviewTurn, proposal, version_at, next));
             false

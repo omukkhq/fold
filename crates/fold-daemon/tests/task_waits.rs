@@ -1,17 +1,22 @@
 #![cfg(test)]
 
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use fold_core::WorkerState;
 use fold_daemon::services::tasks::{FOLD, HUMANS, WaitKind};
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
+use crate::acceptance_48_reviewer_fixes_a_conflict::{
+    LEAD, SECOND_REVIEWER, approved_by_a_reviewer, two_conflicting_proposals,
+};
 use crate::auto_integrate::{approve, reviewer};
 use crate::common::acceptance::{HUMAN, Harness, SLUG, WAIT};
 use crate::common::intents::Covering as _;
 use crate::proposal_tools_support::{Fixture, human, t};
 use crate::worker_park::parked_worker;
-use crate::worker_resume::{MAIN, TASK_WORKER, task_worker_for};
+use crate::worker_resume::{MAIN, REVIEWER, TASK_WORKER, task_worker_for, until_runs, until_state};
 use crate::workers_support::FakeClaude;
 
 fn path(rest: &str) -> String {
@@ -339,5 +344,89 @@ async fn a_queued_task_worker_start_waits_at_its_place() {
     assert_eq!(
         shape(&wait),
         ("queue_position", task.as_str(), FOLD, json!(1))
+    );
+}
+
+/// The case of a reviewer's conflict fix: the approving reviewer of `P-2` fixes its conflict while the author's worker stays stopped. The task waits for that reviewer, not for a resume of the author, and no place of the author's role is held for one. When the reviewer then requests changes, fold resumes the author and the task waits for it.
+#[tokio::test]
+async fn a_conflict_that_a_reviewer_fixes_waits_for_that_reviewer_and_owes_the_stopped_author_nothing()
+ {
+    let fake = FakeClaude::new("result");
+    let (mut h, _second) = two_conflicting_proposals(&fake).await;
+    approved_by_a_reviewer(&mut h, "P-1", REVIEWER).await;
+    approved_by_a_reviewer(&mut h, "P-2", SECOND_REVIEWER).await;
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    h.call(LEAD, "integrate_proposal", json!({"id": "P-1"}))
+        .await;
+    let refused = h
+        .refused(LEAD, "integrate_proposal", json!({"id": "P-2"}))
+        .await;
+    assert_eq!(refused["code"], "integration_conflicted", "{refused}");
+    until_runs(&fake, SECOND_REVIEWER, 2).await;
+
+    for wait in [
+        waits(&h, MAIN, "T-2").await,
+        waits_on_route(&h, "T-2").await,
+    ] {
+        assert_eq!(
+            shape(&wait),
+            ("review_turn", "P-2", SECOND_REVIEWER, Value::Null),
+            "the reviewer that fold gave the conflict to"
+        );
+    }
+
+    std::fs::write(
+        std::path::Path::new(h.root()).join(".fold/config.toml"),
+        "[workers]\ntask_worker = 1\n",
+    )
+    .unwrap();
+    let task = h
+        .call(
+            MAIN,
+            "create_task",
+            json!({"title": "Draw the menu", "labels": ["ui"]}),
+        )
+        .await["id"]
+        .clone();
+    let started = h
+        .call(
+            "web-lead",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": [task], "queue": false}),
+        )
+        .await;
+    let other = started["worker"]["name"].as_str().unwrap().to_owned();
+    let listed = h.call(MAIN, "list_workers", json!({})).await;
+    assert!(
+        listed.to_string().find("owed_resume").is_none(),
+        "no resume is owed: {listed}"
+    );
+    assert_eq!(
+        fake.runs_of(TASK_WORKER).len(),
+        1,
+        "the author never ran again"
+    );
+
+    h.call("web-lead", "stop_worker", json!({"name": other}))
+        .await;
+    until_state(&h, &other, WorkerState::Stopped).await;
+    until_state(&h, SECOND_REVIEWER, WorkerState::Idle).await;
+    h.call(
+        SECOND_REVIEWER,
+        "submit_review",
+        json!({"id": "P-2", "version": 1, "verdict": "request_changes", "body": "Pick one name."}),
+    )
+    .await;
+    let runs = until_runs(&fake, TASK_WORKER, 2).await;
+    assert!(
+        runs[1].stdin[1].contains("Pick one name."),
+        "{}",
+        runs[1].stdin[1]
+    );
+    let wait = until_kind(&h, MAIN, "T-2", "review_turn").await;
+    assert_eq!(
+        shape(&wait),
+        ("review_turn", "P-2", TASK_WORKER, Value::Null),
+        "once its resume ran, the task waits for the author"
     );
 }

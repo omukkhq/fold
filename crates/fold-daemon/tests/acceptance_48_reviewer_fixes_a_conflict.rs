@@ -346,12 +346,33 @@ async fn acceptance_48_a_conflict_of_a_human_approval_goes_to_the_review_lead() 
         .find(|event| event.kind == "integration.conflicted")
         .map(|event| event.data["fixer"].clone());
     assert_eq!(to_reviewer, Some(Value::Null));
+    let waits = harness.call(MAIN, "get_task", json!({"id": "T-2"})).await["waits_for"].clone();
+    assert_eq!(
+        (&waits["kind"], &waits["next"]),
+        (&json!("review_turn"), &json!(LEAD)),
+        "the task waits for the review lead that got the conflict: {waits}"
+    );
     assert!(
         harness
             .events()
             .await
             .iter()
             .all(|event| event.kind != "worker.resumed" || event.data["agent"] != TASK_WORKER)
+    );
+
+    let started = harness
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "reviewer", "proposals": ["P-2"]}),
+        )
+        .await;
+    let fixer = started["worker"]["name"].clone();
+    let waits = harness.call(MAIN, "get_task", json!({"id": "T-2"})).await["waits_for"].clone();
+    assert_eq!(
+        (&waits["kind"], &waits["next"]),
+        (&json!("review_turn"), &fixer),
+        "the task waits for the reviewer that the review lead started for the conflict: {waits}"
     );
 }
 

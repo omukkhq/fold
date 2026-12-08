@@ -1631,13 +1631,11 @@ pub struct PendingResume {
     pub version: u32,
     /// The latest verdict on the version requests changes, given after the task worker last started.
     pub changes: bool,
-    /// The proposal is conflicted, by an integration of the version after the task worker last started.
-    pub conflict: bool,
     /// The integration checks of the version failed after the task worker last started.
     pub checks: bool,
 }
 
-/// The requested changes, conflicts and failed integration checks that no start of their author has served, for task workers in one of `states`: each start moves the row's `started_at`, so a change recorded later than `started_at` is still owed. A resume that the worker limits refused leaves the row as it was, so it stays here until a start succeeds. For a running task worker it is the change its current process has been running beside.
+/// The requested changes and failed integration checks that no start of their author has served, for task workers in one of `states`: each start moves the row's `started_at`, so a change recorded later than `started_at` is still owed. A resume that the worker limits refused leaves the row as it was, so it stays here until a start succeeds. For a running task worker it is the change its current process has been running beside.
 pub async fn pending_resumes(
     executor: impl SqliteExecutor<'_>,
     states: &[WorkerState],
@@ -1659,10 +1657,6 @@ pub async fn pending_resumes(
                           SELECT 1 FROM reviews r
                           WHERE r.version_id = v.id AND r.verdict = 'request_changes' AND r.created_at > w.started_at
                       ) AS changes,
-                      p.conflicted AND EXISTS (
-                          SELECT 1 FROM integrations i
-                          WHERE i.version_id = v.id AND i.result = 'conflicted' AND i.created_at > w.started_at
-                      ) AS conflict,
                       p.checks_failed AND EXISTS (
                           SELECT 1 FROM check_runs r
                           WHERE r.version_id = v.id AND r.stage = 'integration' AND r.state = 'failed'
@@ -1678,8 +1672,8 @@ pub async fn pending_resumes(
                  AND v.version = (SELECT MAX(x.version) FROM proposal_versions x WHERE x.proposal_id = p.id)
            )
            SELECT agent AS "agent!: String", proposal AS "proposal!: i64", version AS "version!: i64",
-                  changes AS "changes!: bool", conflict AS "conflict!: bool", checks AS "checks!: bool"
-           FROM owed WHERE changes OR conflict OR checks
+                  changes AS "changes!: bool", checks AS "checks!: bool"
+           FROM owed WHERE changes OR checks
            ORDER BY worker, proposal"#,
         states
     )
@@ -1694,7 +1688,6 @@ pub async fn pending_resumes(
                     .ok_or(StoreError::Corrupt("proposals.number"))?,
                 version: count(row.version, "proposal_versions.version")?,
                 changes: row.changes,
-                conflict: row.conflict,
                 checks: row.checks,
             })
         })
@@ -1766,7 +1759,7 @@ pub struct OwedStart {
     pub resume: fold_core::roles::OwedResume,
 }
 
-/// Every resume that fold owes a stopped or failed task worker or reviewer, one per worker, oldest first: the requested changes, conflicts and failed integration checks of [`pending_resumes`], the send-backs of `reports::owed_send_backs`, the failed proposal checks of `checks::owed_gate_runs`, the reviews of [`reviews_owed_to_reviewers`] for stopped and failed reviewers and the conflicts, or lane failures of integration checks, of an open proposal whose newest version the reviewer approved and whose review claim it holds, while the latest verdict does not request changes and the reviewer's session is not gone, each dated by the time its work came after the worker last started. A worker owed several is dated by its oldest. Each comes with the running workers of its role in its area, so the limits can say whether it can take a place.
+/// Every resume that fold owes a stopped or failed task worker or reviewer, one per worker, oldest first: for the author the requested changes and failed integration checks of [`pending_resumes`], never a conflict, which the approving reviewer, the review lead or the main agent fixes; the send-backs of `reports::owed_send_backs`, the failed proposal checks of `checks::owed_gate_runs`, the reviews of [`reviews_owed_to_reviewers`] for stopped and failed reviewers and the conflicts, or lane failures of integration checks, of an open proposal whose newest version the reviewer approved and whose review claim it holds, while the latest verdict does not request changes and the reviewer's session is not gone, each dated by the time its work came after the worker last started. A worker owed several is dated by its oldest. Each comes with the running workers of its role in its area, so the limits can say whether it can take a place.
 pub async fn owed_starts(executor: impl SqliteExecutor<'_>) -> Result<Vec<OwedStart>, StoreError> {
     let rows = sqlx::query!(
         r#"WITH latest AS (
@@ -1777,7 +1770,7 @@ pub async fn owed_starts(executor: impl SqliteExecutor<'_>) -> Result<Vec<OwedSt
            ),
            authored AS (
                SELECT w.id AS worker, w.started_at AS started_at, p.id AS proposal_id, p.number AS proposal,
-                      t.number AS task, l.version_id AS version_id, p.conflicted AS conflicted,
+                      t.number AS task, l.version_id AS version_id,
                       p.checks_failed AS checks_failed,
                       COALESCE((SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id), '') AS verdict
                FROM worker_processes w
@@ -1794,12 +1787,6 @@ pub async fn owed_starts(executor: impl SqliteExecutor<'_>) -> Result<Vec<OwedSt
                        WHERE r.version_id = a.version_id AND r.verdict = 'request_changes' AND r.created_at > a.started_at),
                       a.task, a.proposal
                FROM authored a WHERE a.verdict = 'request_changes'
-               UNION ALL
-               SELECT a.worker,
-                      (SELECT MIN(i.created_at) FROM integrations i
-                       WHERE i.version_id = a.version_id AND i.result = 'conflicted' AND i.created_at > a.started_at),
-                      a.task, a.proposal
-               FROM authored a WHERE a.conflicted
                UNION ALL
                SELECT a.worker,
                       (SELECT MIN(r.finished_at) FROM check_runs r
