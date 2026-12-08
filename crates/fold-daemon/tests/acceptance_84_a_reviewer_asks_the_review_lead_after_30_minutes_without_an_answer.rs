@@ -79,6 +79,8 @@ async fn acceptance_84_a_reviewer_without_a_human_answer_in_30_minutes_asks_the_
         "{:?}",
         runs[2].stdin
     );
+    // Read before the inbox: while the answer is unread, the end of the resumed turn cannot park the reviewer again, but once it is read, the end of a turn parks it again on its human ask, which is still open.
+    assert_eq!(worker(&harness, REVIEWER).await.park, None);
     harness.connect(REVIEWER).await;
     let inbox = harness.call(REVIEWER, "get_inbox", json!({})).await;
     assert!(
@@ -89,7 +91,6 @@ async fn acceptance_84_a_reviewer_without_a_human_answer_in_30_minutes_asks_the_
             .any(|message| message["body"] == "Yes, list them under the field."),
         "{inbox}"
     );
-    assert_eq!(worker(&harness, REVIEWER).await.park, None);
     advance(&harness, Duration::from_secs(3600));
     assert_eq!(notices(&harness).await, 0, "the ask gets one notice ever");
     let events = harness.events().await;
