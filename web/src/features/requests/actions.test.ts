@@ -25,23 +25,57 @@ const viewerText = (...args: Parameters<typeof viewerTextSegments>) =>
   segmentsText(viewerTextSegments(...args));
 
 describe("visibleActions", () => {
-  it.each<[RequestState, string[]]>([
-    ["open", ["close"]],
-    ["drafting", ["close"]],
-    ["draft_ready", ["approve", "request_changes", "edit", "close"]],
-    ["changes_requested", ["request_changes", "edit", "close"]],
-    ["approved", []],
-    ["closed", []],
-  ])("gives the requester of a %s request %j", (state, actions) => {
-    expect(visibleActions(requestSummary("RQ-1", { state }), "tanim")).toEqual(
-      actions,
-    );
+  const draft = { latest_version: 2 };
+
+  it.each<[RequestState, number | null, string[]]>([
+    ["open", null, ["close"]],
+    ["drafting", null, ["close"]],
+    ["drafting", 1, ["request_changes", "edit", "close"]],
+    ["draft_ready", 2, ["approve", "request_changes", "edit", "close"]],
+    ["changes_requested", 2, ["request_changes", "edit", "close"]],
+    ["approved", 2, []],
+    ["closed", 2, []],
+  ])(
+    "gives a human who may decide a %s request with draft %j the actions %j",
+    (state, latest, actions) => {
+      const r = requestSummary("RQ-1", { state, latest_version: latest });
+      expect(visibleActions(r, true)).toEqual(actions);
+    },
+  );
+
+  it("offers approve only for a draft that waits, and close in every open state", () => {
+    for (const state of [
+      "open",
+      "drafting",
+      "draft_ready",
+      "changes_requested",
+    ] as const) {
+      const r = requestSummary("RQ-1", { state, ...draft });
+      expect(visibleActions(r, true).includes("approve"), state).toBe(
+        state === "draft_ready",
+      );
+      expect(visibleActions(r, true), state).toContain("close");
+    }
   });
 
-  it("gives anyone else no action", () => {
-    const r = requestSummary("RQ-1", { state: "draft_ready" });
-    expect(visibleActions(r, "ana")).toEqual([]);
-    expect(visibleActions(r, null)).toEqual([]);
+  it("gives no action when the daemon says the human may not decide, or says nothing", () => {
+    for (const state of [
+      "open",
+      "drafting",
+      "draft_ready",
+      "changes_requested",
+      "approved",
+      "closed",
+    ] as const) {
+      const r = requestSummary("RQ-1", { state, ...draft });
+      expect(visibleActions(r, false), state).toEqual([]);
+      expect(visibleActions(r, undefined), state).toEqual([]);
+    }
+  });
+
+  it("knows the requester by name, and never by the agent's bare name", () => {
+    expect(isRequester(requestSummary("RQ-2"), "tanim")).toBe(true);
+    expect(isRequester(requestSummary("RQ-2"), null)).toBe(false);
     expect(
       isRequester(requestSummary("RQ-2", { requester: "backend" }), "backend"),
     ).toBe(false);
@@ -56,13 +90,26 @@ describe("visibleActions", () => {
 
 describe("texts", () => {
   it("lists what the requester can do", () => {
-    const ready = requestSummary("RQ-4", { state: "draft_ready" });
-    expect(decisionText(ready, visibleActions(ready, "tanim"))).toBe(
+    const ready = requestSummary("RQ-4", {
+      state: "draft_ready",
+      latest_version: 1,
+    });
+    expect(decisionText(ready, visibleActions(ready, true))).toBe(
       "You asked for RQ-4, so you can approve it, ask for changes, edit it or close it. Anyone else sees no actions.",
     );
     const open = requestSummary("RQ-7");
     expect(decisionText(open, ["close"])).toBe(
       "You asked for RQ-7, so you can close it. The cards come once an orchestrator drafts them. Anyone else sees no actions.",
+    );
+    expect(
+      decisionText(
+        requestSummary("RQ-8", { requester: "backend" }),
+        ["close"],
+        false,
+        false,
+      ),
+    ).toBe(
+      "The requester of RQ-8 has stopped, so you can close it. The cards come once an orchestrator drafts them.",
     );
     expect(viewerText(requestSummary("RQ-4"))).toBe(
       "Only @tanim can approve, ask for changes, edit or close.",
@@ -70,8 +117,11 @@ describe("texts", () => {
   });
 
   it("says fold is saving the decision while an action is pending", () => {
-    const ready = requestSummary("RQ-4", { state: "draft_ready" });
-    expect(decisionText(ready, visibleActions(ready, "tanim"), true)).toBe(
+    const ready = requestSummary("RQ-4", {
+      state: "draft_ready",
+      latest_version: 1,
+    });
+    expect(decisionText(ready, visibleActions(ready, true), true)).toBe(
       "You asked for RQ-4, so you can approve it, ask for changes, edit it or close it. fold is saving your decision.",
     );
   });
@@ -139,14 +189,29 @@ describe("threadTarget", () => {
 });
 
 describe("panelKind", () => {
-  it("picks the side panel", () => {
-    const r = (state: RequestState) => requestSummary("RQ-1", { state });
-    expect(panelKind(r("approved"), "tanim", false)).toBe("approved");
-    expect(panelKind(r("closed"), "ana", false)).toBe("closed");
-    expect(panelKind(r("draft_ready"), "ana", false)).toBe("viewer");
-    expect(panelKind(r("draft_ready"), "tanim", true)).toBe("editing");
-    expect(panelKind(r("draft_ready"), "tanim", false)).toBe("decide");
+  const r = (state: RequestState) => requestSummary("RQ-1", { state });
+
+  it("shows the outcome of a final request whatever can_decide says", () => {
+    expect(panelKind(r("approved"), true, false)).toBe("approved");
+    expect(panelKind(r("closed"), true, false)).toBe("closed");
+    expect(panelKind(r("closed"), false, false)).toBe("closed");
   });
+
+  it.each<RequestState>([
+    "open",
+    "drafting",
+    "draft_ready",
+    "changes_requested",
+  ])(
+    "shows the decide panel or the editor of a %s request only when can_decide is true",
+    (state) => {
+      expect(panelKind(r(state), true, false)).toBe("decide");
+      expect(panelKind(r(state), true, true)).toBe("editing");
+      expect(panelKind(r(state), false, false)).toBe("viewer");
+      expect(panelKind(r(state), false, true)).toBe("viewer");
+      expect(panelKind(r(state), undefined, false)).toBe("viewer");
+    },
+  );
 });
 
 describe("actionsOnDraft", () => {

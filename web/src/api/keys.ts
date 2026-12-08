@@ -73,6 +73,8 @@ export const keys = {
     path: string,
   ) => [slug, "proposal-file", proposal, version, path] as const,
   requests: (slug: string) => [slug, "requests"] as const,
+  /** The prefix of every request read, for an event that changes who may decide a request without naming it. */
+  requestAll: (slug: string) => [slug, "request"] as const,
   request: (slug: string, request: string) =>
     [slug, "request", request] as const,
   /** Under the request prefix, so every event and write that refreshes the request also refreshes its clarification thread. */

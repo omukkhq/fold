@@ -25,6 +25,7 @@ import { knownFrom } from "@/mentions/parse";
 import {
   actionsOnDraft,
   isOlderDraft,
+  isRequester,
   panelKind,
   threadClosedText,
   threadTarget,
@@ -224,7 +225,7 @@ export function RequestDetailScreen({
   const latest = detail.drafts.at(-1) ?? null;
   const draft = shownDraft(detail.drafts, chosen);
   const actions = actionsOnDraft(
-    visibleActions(r, human),
+    visibleActions(r, detail.can_decide),
     draft?.version ?? null,
     latest?.version ?? null,
   );
@@ -232,7 +233,7 @@ export function RequestDetailScreen({
     draft?.version ?? null,
     latest?.version ?? null,
   );
-  const kind = panelKind(r, human, editing !== null);
+  const kind = panelKind(r, detail.can_decide, editing !== null);
   const pending = write.isPending ? write.variables.action : null;
   const failureOf = (action: RequestAction) =>
     failure?.action === action ? failure.failure : null;
@@ -289,6 +290,7 @@ export function RequestDetailScreen({
           slug={slug}
           detail={detail}
           actions={actions}
+          asker={isRequester(r, human)}
           pending={pending}
           failure={decisionFailure}
           cards={latest?.cards.length ?? 0}

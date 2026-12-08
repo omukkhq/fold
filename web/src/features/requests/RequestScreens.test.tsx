@@ -151,7 +151,7 @@ function seed() {
         drafter: "frontend",
         latest_version: 1,
       }),
-      { drafts: [requestDraft(1)] },
+      { drafts: [requestDraft(1)], can_decide: false },
     ),
   );
 }
@@ -1101,6 +1101,79 @@ describe("Request detail", () => {
       "disabled",
       false,
     );
+  });
+
+  it("shows the decide actions to a human the daemon admits for a request whose agent requester stopped", async () => {
+    put(
+      requestDetail(
+        requestSummary("RQ-5", {
+          title: "Retry the export",
+          state: "draft_ready",
+          requester: "backend",
+          drafter: "frontend",
+          latest_version: 1,
+        }),
+        { drafts: [requestDraft(1)], can_decide: true },
+      ),
+    );
+    renderAt("/p/demo/requests/RQ-5");
+    const panel = await screen.findByRole("complementary", {
+      name: "Request actions",
+    });
+    expect(
+      within(panel).getByText(
+        byContent(
+          "The requester of RQ-5 has stopped, so you can approve it, ask for changes, edit it or close it.",
+        ),
+      ),
+    ).toBeTruthy();
+    for (const name of ["Approve v1", "Request changes", "Edit", "Close"]) {
+      expect(within(panel).getByRole("button", { name })).toBeTruthy();
+    }
+  });
+
+  it("offers only close on a request with no draft, and nothing once the daemon says the human may not decide", async () => {
+    renderAt("/p/demo/requests/RQ-7");
+    const panel = await screen.findByRole("complementary", {
+      name: "Request actions",
+    });
+    expect(
+      within(panel)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Close"]);
+  });
+
+  it("shows the actions when the requester's worker ends, without a reload, and hides them again for another human", async () => {
+    const { queryClient } = renderAt("/p/demo/requests/RQ-3");
+    const panel = await screen.findByRole("complementary", {
+      name: "Request actions",
+    });
+    expect(within(panel).queryAllByRole("button")).toEqual([]);
+    update("RQ-3", (d) => ({ ...d, can_decide: true }));
+    deliver(queryClient, "worker.stopped", { agent: "review" });
+    expect(
+      await within(panel).findByRole("button", { name: "Approve v1" }),
+    ).toBeTruthy();
+    update("RQ-3", (d) => ({ ...d, can_decide: false }));
+    deliver(queryClient, "request.draft_submitted", { request: "RQ-3" });
+    await waitFor(() => {
+      expect(within(panel).queryAllByRole("button")).toEqual([]);
+    });
+  });
+
+  it("shows the code requester_required when the daemon refuses a decision", async () => {
+    refusal = { status: 403, code: "requester_required" };
+    renderAt("/p/demo/requests/RQ-4");
+    const panel = await screen.findByRole("complementary", {
+      name: "Request actions",
+    });
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "Approve v2" }),
+    );
+    const alert = await within(panel).findByRole("alert");
+    expect(alert.textContent).toContain("Only the requester can do this.");
+    expect(alert.textContent).toContain("code: requester_required");
   });
 
   it("shows a new draft version from the stream, with no reload", async () => {

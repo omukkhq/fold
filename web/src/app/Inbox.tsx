@@ -18,6 +18,7 @@ import {
   Inbox as InboxIcon,
   KeyRound,
   MessagesSquare,
+  OctagonAlert,
   SearchX,
   ShieldAlert,
   Unplug,
@@ -84,7 +85,7 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   request_draft: InboxIcon,
   human_task: UserRound,
   blocker: Hand,
-  integration_blocked: GitPullRequest,
+  integration_blocked: OctagonAlert,
   human_change: GitMerge,
   head_moved: GitBranch,
   folder_held: FolderClock,
@@ -504,7 +505,18 @@ export function Inbox({ slug }: { slug: string }) {
                           onOpen={close}
                           onFiles={filesOpener(line)}
                           choices={
-                            line.settle ? (
+                            line.runHref !== null ? (
+                              <HrefLink
+                                href={line.runHref}
+                                onClick={close}
+                                className={cn(
+                                  "rounded-s text-13 text-text-2 underline underline-offset-2 hover:text-text",
+                                  focusRing,
+                                )}
+                              >
+                                Open the check run
+                              </HrefLink>
+                            ) : line.settle ? (
                               <AgentChangeChoices
                                 choices={agentChange}
                                 change={line.settle}

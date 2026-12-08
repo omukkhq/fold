@@ -6,7 +6,7 @@ import { asksText } from "@/features/workers/permission";
 import { agentsText, type AgentChange } from "./agentChanges";
 import { setupView, type SetupView } from "./setupPreflightModel";
 import { codeData, codeParts } from "@/format/codeText";
-import { projectPath, withQuery } from "@/routes/paths";
+import { idHref, projectPath, withQuery } from "@/routes/paths";
 import { activityText } from "@/live/workerActivity";
 import { limitWords } from "@/live/turnWaits";
 import { formatAsOfMinute } from "@/format/time";
@@ -30,6 +30,8 @@ export interface NeedsYouLine {
   checksFile: boolean;
   /** What the line opens; null for a line that opens nothing. */
   href: string | null;
+  /** The check run page of an `integration_blocked` line, offered next to the line's own screen; null for every other line. */
+  runHref: string | null;
   /** The worker's change of the project folder that the line settles in place, by putting it aside, keeping it or recording it; null for every other line. */
   settle: AgentChange | null;
   /** The log end and the actions of a failed setup preflight, shown under the line; null for every other line. */
@@ -218,6 +220,38 @@ export function questionText(
   return item.choices.length > 0 ? "asks you to choose" : "asks a question";
 }
 
+/** Why fold could not run an integration, in the words of the line. */
+const INTEGRATION_REASONS: Record<IntegrationReason, string> = {
+  fold_failed: "fold could not run its integration checks",
+  check_dir_setup:
+    "the setup of fold's check folder failed, so the integration checks did not run",
+};
+
+type IntegrationReason = NonNullable<NeedsYouItem["integration_reason"]>;
+
+/**
+ * The words of an `integration_blocked` line: the version and the reason for one proposal's run; for a review batch's run, the batch and then the member the run is stored on. The run is named last.
+ */
+export function integrationBlockedText(
+  item: Pick<
+    NeedsYouItem,
+    "proposal" | "version" | "run" | "batch" | "integration_reason"
+  >,
+): string {
+  const run = item.run ? ` (${codeData(item.run)})` : "";
+  if (item.batch) {
+    const member =
+      item.proposal === null
+        ? ""
+        : `, stored on ${codeData(item.proposal)}${item.version ? ` v${String(item.version)}` : ""}`;
+    const where = item.run ? ` (${codeData(item.run)}${member})` : "";
+    return `fold could not run the integration checks of this review batch${where}`;
+  }
+  const reason = INTEGRATION_REASONS[item.integration_reason ?? "fold_failed"];
+  const version = item.version ? `v${String(item.version)}: ` : "";
+  return `${version}${reason}${run}`;
+}
+
 /** `text` as a sentence of its own, with a capital first letter, except fold's name, which is always written in lower case; null stays null. */
 function sentence(text: string | null): string | null {
   if (text === null || text.startsWith("fold ")) {
@@ -289,6 +323,7 @@ function lineOf(
         : null,
     since: item.since,
     inline: INLINE_KINDS.has(item.kind),
+    runHref: null,
     settle: null,
     files: null,
     dismiss: null,
@@ -545,12 +580,29 @@ function lineOf(
         text: "needs your review",
         href: projectPath(slug, "proposals", item.proposal ?? ""),
       };
+    case "integration_blocked":
+      return {
+        ...base,
+        key: `${item.kind}:${item.batch ?? item.proposal ?? String(index)}:${item.run ?? ""}`,
+        person: null,
+        chip: item.batch ?? item.proposal,
+        task: null,
+        title: titleText(item.reason),
+        text: integrationBlockedText(item),
+        href: projectPath(slug, "proposals", item.proposal ?? ""),
+        runHref: item.run ? idHref(slug, "checkrun", item.run) : null,
+        wholeTitle: true,
+      };
     default:
       return {
         ...base,
         person: null,
         chip: item.request,
-        text: "has a draft ready to approve",
+        // A draft of an agent requester shows only after its requester stopped, so the human sees why it waits for a person who is not the requester.
+        text:
+          item.agent !== null && item.human === null
+            ? `has a draft ready, and its requester @${codeData(item.agent)} has stopped`
+            : "has a draft ready to approve",
         href: projectPath(slug, "requests", item.request ?? ""),
       };
   }

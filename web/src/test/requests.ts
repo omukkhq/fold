@@ -70,6 +70,7 @@ export function requestDetail(
   return {
     request,
     body: request.excerpt,
+    can_decide: request.state !== "approved" && request.state !== "closed",
     attachments: [],
     close_reason: null,
     comments: [],

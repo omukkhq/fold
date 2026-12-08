@@ -13,7 +13,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TaskStatus } from "@/api/board";
 import { notificationStore } from "@/features/notifications/store";
-import type { EventEnvelope } from "@/live/envelope";
+import { applyEvent } from "@/live/apply";
+import { isEventEnvelope, type EventEnvelope } from "@/live/envelope";
 import { keys } from "@/api/keys";
 import type { NeedsYouItem } from "@/api/workers";
 import { stubFetch } from "@/test/stubFetch";
@@ -385,6 +386,64 @@ describe("Inbox, Needs you", () => {
         name: "Restart a-worker-with-a-long-name in a new session",
       }),
     ).toBeTruthy();
+  });
+
+  it("shows a blocked integration with its run and next steps, links the proposal and the run apart, and drops it without a reload when the proposal integrates", async () => {
+    const blocked = needsItem({
+      kind: "integration_blocked",
+      screen: "proposal",
+      proposal: "P-2",
+      task: "T-5",
+      title: "Add the audit log",
+      version: 3,
+      run: "cr-12",
+      integration_reason: "fold_failed",
+      reason: "read the run's log, fix the fault, then integrate again",
+    });
+    let listed = [blocked];
+    const { client } = await renderInbox([], "tanim", "demo", {
+      "GET /api/v1/projects/demo/needs-you": () => ({
+        body: { items: listed },
+      }),
+    });
+    const inbox = await openInbox();
+    const wait = await within(inbox).findByRole("region", {
+      name: "Waiting for you",
+    });
+    expect(wait.textContent).toContain(
+      "P-2 v3: fold could not run its integration checks (cr-12)",
+    );
+    expect(wait.textContent).toContain(
+      "read the run's log, fix the fault, then integrate again",
+    );
+    const proposal = within(wait)
+      .getAllByRole("link")
+      .find((link) => link.getAttribute("href") === "/p/demo/proposals/P-2");
+    const run = within(wait).getByRole("link", { name: "Open the check run" });
+    expect(proposal).toBeTruthy();
+    expect(run.getAttribute("href")).toBe("/p/demo/runs/cr-12");
+    expect(proposal?.contains(run)).toBe(false);
+    listed = [];
+    const frame: unknown = {
+      kind: "event",
+      seq: 9,
+      type: "proposal.integrated",
+      actor: "fold",
+      task: "T-5",
+      proposal: "P-2",
+      workspace: null,
+      revision: null,
+      data: {},
+      created_at: Date.now(),
+    };
+    if (!isEventEnvelope(frame)) throw new Error("not a frame");
+    act(() => {
+      applyEvent(client, "demo", frame);
+    });
+    expect(await screen.findByText("Nothing waits for you.")).toBeTruthy();
+    expect(
+      screen.queryByText(/could not run its integration checks/),
+    ).toBeNull();
   });
 
   it("shows the whole advice of a usage limit, which a cut line would hide, with no tooltip that repeats it", async () => {

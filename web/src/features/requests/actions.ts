@@ -4,15 +4,12 @@ import { actorSegment, seg, type Segments } from "@/people/segments";
 
 export type RequestAction = "approve" | "request_changes" | "edit" | "close";
 
-/** The actions each state takes, as the daemon's state rule allows them: approving needs a draft that waits for the requester, asking for changes and editing need a draft, closing needs an open request. */
-const BY_STATE: Record<RequestState, readonly RequestAction[]> = {
-  open: ["close"],
-  drafting: ["close"],
-  draft_ready: ["approve", "request_changes", "edit", "close"],
-  changes_requested: ["request_changes", "edit", "close"],
-  approved: [],
-  closed: [],
-};
+const ALL_ACTIONS: readonly RequestAction[] = [
+  "approve",
+  "request_changes",
+  "edit",
+  "close",
+];
 
 export function isFinal(state: RequestState): boolean {
   return state === "approved" || state === "closed";
@@ -26,12 +23,26 @@ export function isRequester(
   return human !== null && request.requester === `human:${human}`;
 }
 
-/** Only the requester sees actions; everyone else sees none. */
+/**
+ * The actions the human sees. The daemon's `can_decide` says whether the requester rule admits this human, so the web never recomputes it; an absent flag counts as false. The request state then picks each action: approve only for a draft that waits (`draft_ready`), ask for changes and edit while a draft exists, close in every open state.
+ */
 export function visibleActions(
   request: RequestSummary,
-  human: string | null,
+  canDecide: boolean | undefined,
 ): readonly RequestAction[] {
-  return isRequester(request, human) ? BY_STATE[request.state] : [];
+  if (canDecide !== true || isFinal(request.state)) return [];
+  const hasDraft = request.latest_version !== null;
+  return ALL_ACTIONS.filter((action) => {
+    switch (action) {
+      case "approve":
+        return request.state === "draft_ready";
+      case "request_changes":
+      case "edit":
+        return hasDraft;
+      case "close":
+        return true;
+    }
+  });
 }
 
 export function isOlderDraft(shown: number | null, latest: number | null) {
@@ -63,21 +74,25 @@ function sentenceList(items: readonly string[]): string {
   return `${items.slice(0, -1).join(", ")} or ${items.at(-1) ?? ""}`;
 }
 
-/** `You asked for RQ-4, so you can approve it, ask for changes, edit it or close it.`; while an action is pending, the last sentence says fold is saving it. */
+/** `You asked for RQ-4, so you can approve it, ask for changes, edit it or close it.`; for a human who decides after the requester stopped, `The requester of RQ-4 has stopped, so you can ...`. While an action is pending, the last sentence says fold is saving it. */
 export function decisionText(
   request: RequestSummary,
   actions: readonly RequestAction[],
   pending = false,
+  asker = true,
 ): string {
   const can = sentenceList(actions.map((a) => PHRASES[a]));
   const wait =
     request.state === "open" || request.state === "drafting"
       ? " The cards come once an orchestrator drafts them."
       : "";
-  const last = pending
-    ? "fold is saving your decision."
-    : "Anyone else sees no actions.";
-  return `You asked for ${request.id}, so you can ${can}.${wait} ${last}`;
+  const lead = asker
+    ? `You asked for ${request.id}`
+    : `The requester of ${request.id} has stopped`;
+  let last = "";
+  if (pending) last = " fold is saving your decision.";
+  else if (asker) last = " Anyone else sees no actions.";
+  return `${lead}, so you can ${can}.${wait}${last}`;
 }
 
 /** The note under the versions: the requester learns that an approval names the version on screen, everyone else that each version needs its own approval. */
@@ -142,15 +157,15 @@ export function threadTarget(
 
 export type PanelKind = "editing" | "decide" | "viewer" | "approved" | "closed";
 
-/** What the side panel shows: the outcome of a final request, the requester's actions or edit mode, or the note for everyone else. */
+/** What the side panel shows: the outcome of a final request, the decide actions or edit mode when the daemon says the human may decide, or the note for everyone else. */
 export function panelKind(
   request: RequestSummary,
-  human: string | null,
+  canDecide: boolean | undefined,
   editing: boolean,
 ): PanelKind {
   if (request.state === "approved") return "approved";
   if (request.state === "closed") return "closed";
-  if (!isRequester(request, human)) return "viewer";
+  if (canDecide !== true) return "viewer";
   return editing ? "editing" : "decide";
 }
 

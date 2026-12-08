@@ -1334,6 +1334,54 @@ describe("invalidation rules", () => {
     expect(hit(keys.needsYou(slug))).toBe(false);
   });
 
+  it("refreshes Needs you for every event that opens or ends an integration_blocked item", () => {
+    const cases: [string, Record<string, unknown>][] = [
+      ["checks.started", { proposal: "P-3", data: { run: "cr-9" } }],
+      ["checks.finished", { proposal: "P-3", data: { run: "cr-9" } }],
+      ["checks.dir_cleaned", {}],
+      ["main.advanced", {}],
+      ["proposal.integrated", { proposal: "P-3" }],
+      ["proposal.version_added", { proposal: "P-3" }],
+      ["message.sent", {}],
+    ];
+    for (const [type, extra] of cases) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, extra));
+      expect(hit(keys.needsYou(slug)), type).toBe(true);
+    }
+  });
+
+  it("refreshes every request, the request list and Needs you when a requester's worker or session ends, since who may decide a draft changes", () => {
+    for (const type of ["worker.stopped", "worker.failed", "session.ended"]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type));
+      expect(refreshes(keys.request(slug, "RQ-4")), type).toBe(true);
+      expect(hit(keys.requests(slug)), type).toBe(true);
+      expect(hit(keys.needsYou(slug)), type).toBe(true);
+    }
+    invalidated = [];
+    applyEvent(client, slug, ev("worker.registered"));
+    expect(refreshes(keys.request(slug, "RQ-4"))).toBe(false);
+  });
+
+  it("refreshes the request and Needs you for each event that ends a request_draft item or changes a draft", () => {
+    for (const type of [
+      "request.approved",
+      "request.closed",
+      "request.changes_requested",
+      "request.draft_submitted",
+    ]) {
+      invalidated = [];
+      applyEvent(
+        client,
+        slug,
+        ev(type, { data: { request: "RQ-4", tasks: [] } }),
+      );
+      expect(hit(keys.request(slug, "RQ-4")), type).toBe(true);
+      expect(hit(keys.needsYou(slug)), type).toBe(true);
+    }
+  });
+
   it("refreshes the proposals that wait for the human when the human review mark or a review changes", () => {
     for (const [type, extra] of [
       ["task.human_review_set", { task: "T-3" }],

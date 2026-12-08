@@ -3,6 +3,7 @@ import { needsItem } from "@/test/workers";
 import { codeData } from "@/format/codeText";
 import {
   GROUP_OF,
+  integrationBlockedText,
   limitText,
   loginRefusedText,
   waitersText,
@@ -131,6 +132,143 @@ describe("needsYouGroups", () => {
       inline: true,
       href: "/p/demo/requests/RQ-5",
     });
+  });
+
+  it("names the requester of a draft whose agent requester stopped, and opens the request", () => {
+    const [group] = needsYouGroups("demo", [
+      needsItem({
+        kind: "request_draft",
+        screen: "request",
+        request: "RQ-9",
+        agent: "backend-lead",
+        human: null,
+        title: "Export as CSV",
+        reason:
+          "its requester has stopped: the main agent or a human approves the draft, asks for changes or closes the request",
+      }),
+    ]);
+    expect(group?.lines[0]).toMatchObject({
+      chip: "RQ-9",
+      person: null,
+      text: "has a draft ready, and its requester @backend-lead has stopped",
+      title: "Export as CSV",
+      inline: true,
+      href: "/p/demo/requests/RQ-9",
+    });
+  });
+
+  it("words a blocked integration of one proposal, with its version, run and next steps, and links the proposal and the run", () => {
+    const reason = "fix the setup of the check folder, then clean it";
+    const groups = needsYouGroups("demo", [
+      needsItem({
+        kind: "integration_blocked",
+        screen: "proposal",
+        proposal: "P-2",
+        task: "T-5",
+        title: "Add the audit log",
+        version: 3,
+        run: "cr-12",
+        integration_reason: "fold_failed",
+        reason,
+      }),
+      needsItem({
+        kind: "integration_blocked",
+        screen: "proposal",
+        proposal: "P-4",
+        version: 1,
+        run: "cr-13",
+        integration_reason: "check_dir_setup",
+      }),
+    ]);
+    expect(groups.map((g) => g.id)).toEqual(["wait"]);
+    const [failed, setup] = groups[0]?.lines ?? [];
+    expect(failed).toMatchObject({
+      kind: "integration_blocked",
+      chip: "P-2",
+      person: null,
+      task: null,
+      text: "v3: fold could not run its integration checks (cr-12)",
+      title: reason,
+      href: "/p/demo/proposals/P-2",
+      runHref: "/p/demo/runs/cr-12",
+      wholeTitle: true,
+      inline: false,
+    });
+    expect(setup?.text).toBe(
+      "v1: the setup of fold's check folder failed, so the integration checks did not run (cr-13)",
+    );
+    expect(setup?.title).toBeNull();
+    expect(failed?.key).not.toBe(setup?.key);
+  });
+
+  it("names the review batch first for a blocked batch run, and still links the run and the member", () => {
+    const [group] = needsYouGroups("demo", [
+      needsItem({
+        kind: "integration_blocked",
+        screen: "proposal",
+        proposal: "P-7",
+        version: 2,
+        run: "cr-20",
+        batch: "rb-3",
+        integration_reason: "fold_failed",
+        reason:
+          "fold could not run the integration checks of the review batch: read the run's log, fix the fault, then integrate the batch again",
+      }),
+    ]);
+    expect(group?.lines[0]).toMatchObject({
+      chip: "rb-3",
+      text: "fold could not run the integration checks of this review batch (cr-20, stored on P-7 v2)",
+      href: "/p/demo/proposals/P-7",
+      runHref: "/p/demo/runs/cr-20",
+    });
+  });
+
+  it("leaves out what a blocked integration item does not name", () => {
+    expect(
+      integrationBlockedText({
+        proposal: "P-2",
+        version: null,
+        run: null,
+        batch: null,
+        integration_reason: null,
+      }),
+    ).toBe("fold could not run its integration checks");
+    expect(
+      integrationBlockedText({
+        proposal: null,
+        version: null,
+        run: null,
+        batch: "rb-3",
+        integration_reason: "fold_failed",
+      }),
+    ).toBe("fold could not run the integration checks of this review batch");
+    expect(
+      integrationBlockedText({
+        proposal: "P-2",
+        version: null,
+        run: "cr-1",
+        batch: "rb-3",
+        integration_reason: "fold_failed",
+      }),
+    ).toBe(
+      "fold could not run the integration checks of this review batch (cr-1, stored on P-2)",
+    );
+    const [group] = needsYouGroups("demo", [
+      needsItem({ kind: "integration_blocked", proposal: "P-2" }),
+    ]);
+    expect(group?.lines[0]?.runHref).toBeNull();
+  });
+
+  it("puts a blocked integration in the waiting group, after a hold", () => {
+    expect(GROUP_OF.integration_blocked).toBe("wait");
+    const [group] = needsYouGroups("demo", [
+      needsItem({ kind: "integration_blocked", proposal: "P-2", run: "cr-1" }),
+      needsItem({ kind: "blocker", task: "T-3", reason: "wait" }),
+    ]);
+    expect(group?.lines.map((l) => l.kind)).toEqual([
+      "blocker",
+      "integration_blocked",
+    ]);
   });
 
   it("places every kind in one of the three groups", () => {

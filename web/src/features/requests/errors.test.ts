@@ -59,7 +59,7 @@ describe("draftReasonText", () => {
 describe("describeFailure", () => {
   it("branches on the code and keeps it", () => {
     expect(describeFailure(err("requester_required"))).toEqual({
-      text: "Only the requester can do this.",
+      text: "Only the requester can do this. Once an agent requester has stopped, the main agent or a human can.",
       code: "requester_required",
     });
     expect(

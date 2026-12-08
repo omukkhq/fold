@@ -412,6 +412,17 @@ const WAIT_DOMAINS: ReadonlySet<string> = new Set([
   "workers",
 ]);
 
+/** The events that end an agent requester's worker or session. Once it has ended, the main agent and any human decide its request, so `can_decide` of each request and the `request_draft` items of Needs you change without an event that names the request. */
+const REQUESTER_ENDS: ReadonlySet<string> = new Set([
+  "worker.stopped",
+  "worker.failed",
+  "session.ended",
+]);
+
+function requesterEndKeys(slug: string): QueryKey[] {
+  return [keys.requestAll(slug), keys.requests(slug), keys.needsYou(slug)];
+}
+
 function invalidationKeys(
   slug: string,
   type: string,
@@ -431,13 +442,17 @@ function invalidationKeys(
   switch (domain) {
     case "agent":
     case "session":
-      return [keys.agents(slug)];
+      return [
+        keys.agents(slug),
+        ...(REQUESTER_ENDS.has(type) ? requesterEndKeys(slug) : []),
+      ];
     case "worker":
       return [
         keys.agents(slug),
         keys.workers(slug),
         keys.workerQuestions(slug),
         keys.needsYou(slug),
+        ...(REQUESTER_ENDS.has(type) ? requesterEndKeys(slug) : []),
       ];
     case "area":
       return [keys.workers(slug)];
@@ -551,6 +566,8 @@ function invalidationKeys(
         board,
         keys.agents(slug),
         keys.workers(slug),
+        // A blocked integration run opens an `integration_blocked` item, and a clean of the check folder or a new run ends it.
+        keys.needsYou(slug),
         ...(run === null ? [] : [keys.checkRun(slug, run)]),
         // A run that starts takes the place of its queued row in the run list.
         keys.checkRunLists(slug),
