@@ -10,7 +10,7 @@ use fold_core::{AgentName, CheckRunId, codes};
 use fold_daemon::services::agents::peers;
 use fold_daemon::services::reviews::ReviewService;
 use fold_daemon::services::reviews::checks::{
-    CheckPermits, CheckRunView, CheckRunner, Started, recover_check_runs,
+    CheckPermits, CheckRunView, CheckRunner, RunFilter, Started, recover_check_runs,
 };
 use fold_store::testing::eventually;
 
@@ -106,6 +106,36 @@ async fn a_passing_run_is_stored_and_told_to_the_worker() {
     assert_eq!(finished.task, Some(t(1)));
     let messages = fold_messages(&fx).await;
     assert_eq!(messages, ["The checks of T-1 (cr-1) passed: test."]);
+}
+
+#[tokio::test]
+async fn the_list_of_runs_takes_the_page_limit_of_the_other_lists() {
+    let fx = Fixture::new().await;
+    workspace_with_checks(&fx, PASSING).await;
+    let run = running(
+        fx.reviews
+            .run_checks(&by(&fx.frontend.worker), t(1))
+            .await
+            .unwrap(),
+    );
+    ended(&fx.reviews, run).await;
+    let by_task = RunFilter {
+        task: Some(t(1)),
+        ..RunFilter::default()
+    };
+    let list = fx
+        .reviews
+        .list_check_runs(&by_task, None, Some(500))
+        .await
+        .unwrap();
+    let runs: Vec<CheckRunId> = list.runs.iter().map(|listed| listed.run.id).collect();
+    assert_eq!(runs, [run], "a limit over the most gives the most");
+    assert_eq!(list.runs[0].run.actor, fx.frontend.worker.name.as_str());
+    assert!(list.queued.is_empty());
+    assert_eq!(list.next_before, None);
+    let zero = refusal(fx.reviews.list_check_runs(&by_task, None, Some(0)).await);
+    assert_eq!(zero.code(), codes::INVALID_REQUEST);
+    assert_eq!(zero.details().unwrap()["field"], "limit");
 }
 
 #[tokio::test]

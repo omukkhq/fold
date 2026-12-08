@@ -1,3 +1,4 @@
+use fold_core::reviews::checks::{Purpose, RunState, Stage};
 use fold_core::{Actor, CheckRunId, FoldError, codes};
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{JsonObject, Tool};
@@ -10,14 +11,16 @@ use super::super::{full_detail, parse};
 use super::{id, task_id, version};
 use crate::services::reviews::ReviewService;
 use crate::services::reviews::checks::{
-    BUILD_SLOT, CancelTarget, CheckRunView, FLAKY_DAYS_DEFAULT, LogLines, LogQuery, RUN_SLOT,
-    Started, log_tail,
+    BUILD_SLOT, CancelCause, CancelTarget, CheckRunView, FLAKY_DAYS_DEFAULT, ListedRun, LogLines,
+    LogQuery, QueueKind, QueuedRun, QueuedRunSubject, QueuedWait, RUN_SLOT, RunFilter, Started,
+    log_tail,
 };
 
 pub const RUN_CHECKS: &str = "run_checks";
 pub const GET_CHECK_RUN: &str = "get_check_run";
 pub const CANCEL_CHECK_RUN: &str = "cancel_check_run";
 pub const LIST_FLAKY_CHECKS: &str = "list_flaky_checks";
+pub const LIST_CHECK_RUNS: &str = "list_check_runs";
 pub const CLEAN_CHECK_DIR: &str = "clean_check_dir";
 
 /// The most lines of a failed result's log that `get_check_run` returns with `detail: full`.
@@ -71,6 +74,44 @@ pub struct ListFlakyChecksInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+pub struct ListCheckRunsInput {
+    /// Only runs in this state: running, passed, failed or stopped. A queued integration has no state, so any state leaves the queued rows out. Leave it out for every state.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// Only runs of this stage: proposal or integration. A queued integration is of stage integration. Leave it out for both.
+    #[serde(default)]
+    pub stage: Option<String>,
+    /// Only runs of this purpose: check, create_proposal, update_proposal, integrate, review_fix or integrate_direct. A queued proposal or batch is integrate, a queued direct change integrate_direct. Leave it out for every purpose.
+    #[serde(default)]
+    pub purpose: Option<String>,
+    /// Only the runs of this task, such as T-12.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Only the runs of this proposal, such as P-3.
+    #[serde(default)]
+    pub proposal: Option<String>,
+    /// Only the runs of this direct change, such as C-40, as submit_main_change names it.
+    #[serde(default)]
+    pub changeset: Option<String>,
+    /// Only the runs of this review batch, such as rb-2.
+    #[serde(default)]
+    pub batch: Option<String>,
+    /// Only the runs this actor started: a worker name such as daemon-lead, human:<name>, or fold for the automatic integration.
+    #[serde(default)]
+    pub actor: Option<String>,
+    /// Only the runs checked against this revision, such as r17. A queued integration has no base, so a base leaves the queued rows out.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// next_before of the previous page, such as cr-40: only older runs. Leave it out for the first page, the only page with the queued integrations.
+    #[serde(default)]
+    pub before: Option<String>,
+    /// The page size, 1 to 200; a larger limit gives 200. Leave it out for 50.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 pub struct CancelCheckRunInput {
     /// The running check run to cancel, such as cr-4, from run_checks, a result message or get_proposal.
     pub run: String,
@@ -95,6 +136,11 @@ pub fn tools() -> Vec<Tool> {
             GET_CHECK_RUN,
             "Read one check run: its stage, state and reason, and each command that failed with its outcome, exit code, duration, flaky true when a later run of the same check on the same tree passed, and the end of its log (the last 60 lines, at most 3000 characters), with not_shown counting the other commands; pass detail full for every command and the last 200 lines of each failed log. A running run gives running: the command that runs now with the end of its output so far. Pass check (a check's name or setup) to read that command's whole log, also while it runs: up to 200 lines from from to to, or with pattern the lines that contain that literal text, each with its line number; fold keeps each log up to 4 MiB, the start and the end of a larger one, so the first error of a long log stays; whole false means the run has no log file of it any more, and the lines are those of the stored end. A running run with waiting_for memory holds its permit and waits until the machine has enough free memory to start its commands; with waiting_for check, it waits before the command of waiting_check until fewer runs than that check's max_parallel run it; with waiting_for run_slot, it waits at position (1 is next) until fewer runs of the project than [runs] max_parallel_runs of fold-checks.toml run; with waiting_for build_slot, a command waits for a slot of the machine's build gate, and its timeout starts once it has one.",
             schema_for_type::<GetCheckRunInput>(),
+        ),
+        Tool::new(
+            LIST_CHECK_RUNS,
+            "List the project's check runs, newest first: each run with its stage, purpose, state, reason, title (what it checked), started_by, base, its task, proposal and version, changeset or batch, and failed (the commands that failed). Filters narrow the list and combine. The first page also gives queued: the integrations that wait with no run yet, each with its queue (direct for a submitted direct change, manual for an asked integration, automatic for a turn of the automatic integration), position in that queue, wait (next, behind_run with run, behind_queue with ahead, or main_checks_invalid), title and started_by. With more runs, next_before is the before of the next page. Pass changeset C-n to find the integration run of a direct change, and read a run with get_check_run.",
+            schema_for_type::<ListCheckRunsInput>(),
         ),
         Tool::new(
             CANCEL_CHECK_RUN,
@@ -126,6 +172,7 @@ pub async fn run(
         GET_CHECK_RUN => get_check_run(reviews, arguments).await?,
         CANCEL_CHECK_RUN => cancel_check_run(reviews, actor, arguments).await?,
         LIST_FLAKY_CHECKS => list_flaky_checks(reviews, arguments).await?,
+        LIST_CHECK_RUNS => list_check_runs(reviews, arguments).await?,
         CLEAN_CHECK_DIR => clean_check_dir(reviews, actor, arguments).await?,
         _ => return Ok(None),
     };
@@ -216,6 +263,186 @@ async fn list_flaky_checks(
     }))
 }
 
+/// A name of a run's state, stage or purpose, or `invalid_request` that names the field and its values.
+fn name_of<T>(
+    field: &str,
+    text: Option<&str>,
+    parse: fn(&str) -> Option<T>,
+    values: &str,
+) -> Result<Option<T>, FoldError> {
+    text.map(|text| {
+        parse(text).ok_or_else(|| {
+            FoldError::new(codes::INVALID_REQUEST, format!("unknown {field}"))
+                .with_details([("field", json!(field))])
+                .with_hint(format!("pass {field} as one of {values}, or leave it out"))
+        })
+    })
+    .transpose()
+}
+
+async fn list_check_runs(
+    reviews: &ReviewService,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: ListCheckRunsInput = parse(arguments)?;
+    let hint = "pass ids such as T-12, P-3, C-40, rb-2, r17 and cr-40";
+    let filter = RunFilter {
+        state: name_of(
+            "state",
+            input.state.as_deref(),
+            RunState::parse,
+            "running, passed, failed, stopped",
+        )?,
+        stage: name_of(
+            "stage",
+            input.stage.as_deref(),
+            Stage::parse,
+            "proposal, integration",
+        )?,
+        purpose: name_of(
+            "purpose",
+            input.purpose.as_deref(),
+            Purpose::parse,
+            "check, create_proposal, update_proposal, integrate, review_fix, integrate_direct",
+        )?,
+        task: input
+            .task
+            .as_deref()
+            .map(|text| id(text, hint))
+            .transpose()?,
+        proposal: input
+            .proposal
+            .as_deref()
+            .map(|text| id(text, hint))
+            .transpose()?,
+        changeset: input
+            .changeset
+            .as_deref()
+            .map(|text| id(text, hint))
+            .transpose()?,
+        batch: input
+            .batch
+            .as_deref()
+            .map(|text| id(text, hint))
+            .transpose()?,
+        actor: input.actor.as_deref(),
+        base: input
+            .base
+            .as_deref()
+            .map(|text| id(text, hint))
+            .transpose()?,
+    };
+    let before: Option<CheckRunId> = input
+        .before
+        .as_deref()
+        .map(|text| id(text, hint))
+        .transpose()?;
+    let list = reviews
+        .list_check_runs(&filter, before, input.limit)
+        .await
+        .map_err(from_review)?;
+    let runs: Vec<Value> = list.runs.iter().map(listed_run_json).collect();
+    let queued: Vec<Value> = list.queued.iter().map(queued_run_json).collect();
+    let mut value = json!({"runs": runs, "queued": queued});
+    if let Some(next) = list.next_before {
+        value["next_before"] = json!(next);
+    }
+    Ok(value)
+}
+
+/// One run of `list_check_runs`: its subject's ids only where it has them.
+fn listed_run_json(listed: &ListedRun) -> Value {
+    let run = &listed.run;
+    let mut line = json!({
+        "run": run.id,
+        "stage": run.stage.as_str(),
+        "purpose": run.purpose.as_str(),
+        "state": run.state.as_str(),
+        "title": listed.title,
+        "started_by": run.actor,
+        "base": run.base,
+        "created_at": run.created_at.as_millis(),
+    });
+    if let Some(reason) = run.reason {
+        line["reason"] = json!(reason.as_str());
+    }
+    if let Some(at) = run.finished_at {
+        line["finished_at"] = json!(at.as_millis());
+    }
+    if let Some(task) = run.task {
+        line["task"] = json!(task);
+    }
+    if let Some(proposal) = run.proposal {
+        line["proposal"] = json!(proposal);
+    }
+    if let Some(number) = run.version {
+        line["version"] = json!(version(number));
+    }
+    if let Some(changeset) = run.changeset {
+        line["changeset"] = json!(changeset);
+    }
+    if let Some(batch) = run.batch {
+        line["batch"] = json!(batch);
+    }
+    if !listed.failed_checks.is_empty() {
+        line["failed"] = json!(listed.failed_checks);
+    }
+    if let Some(by) = &run.cancelled_by {
+        line["cancelled_by"] = json!(by);
+    }
+    if let Some(cause) = &run.cancel_cause {
+        line["cancel_cause"] = json!(cause.as_str());
+        if let CancelCause::WorkerStop(worker) = cause {
+            line["stopped_worker"] = json!(worker.to_string());
+        }
+    }
+    line
+}
+
+/// One queued integration of `list_check_runs`.
+fn queued_run_json(queued: &QueuedRun) -> Value {
+    let mut line = json!({
+        "queue": match queued.queue {
+            QueueKind::Manual => "manual",
+            QueueKind::Automatic => "automatic",
+            QueueKind::Direct => "direct",
+        },
+        "title": queued.title,
+        "started_by": queued.started_by,
+        "position": queued.position,
+    });
+    match &queued.subject {
+        QueuedRunSubject::Proposal {
+            proposal,
+            version: number,
+            task,
+            ..
+        } => {
+            line["task"] = json!(task);
+            line["proposal"] = json!(proposal);
+            line["version"] = json!(version(*number));
+        }
+        QueuedRunSubject::Batch(batch) => line["batch"] = json!(batch),
+        QueuedRunSubject::Changeset(changeset) => line["changeset"] = json!(changeset),
+    }
+    match queued.wait {
+        QueuedWait::Next => line["wait"] = json!("next"),
+        QueuedWait::BehindRun(run) => {
+            line["wait"] = json!("behind_run");
+            line["run"] = json!(run);
+        }
+        QueuedWait::BehindQueue => line["wait"] = json!("behind_queue"),
+        QueuedWait::MainChecksInvalid => line["wait"] = json!("main_checks_invalid"),
+    }
+    if let Some(ahead) = queued.ahead {
+        line["ahead"] = json!(ahead.to_string());
+    }
+    if let Some(at) = queued.estimated_start {
+        line["estimated_start"] = json!(at.as_millis());
+    }
+    line
+}
+
 async fn get_check_run(
     reviews: &ReviewService,
     arguments: &JsonObject,
@@ -265,6 +492,9 @@ async fn get_check_run(
     };
     let mut value = run_json(&view);
     value["task"] = json!(view.run.task);
+    if let Some(proposal) = view.run.proposal {
+        value["proposal"] = json!(proposal);
+    }
     value["workspace"] = json!(view.run.workspace);
     let shown: Vec<_> = view
         .results

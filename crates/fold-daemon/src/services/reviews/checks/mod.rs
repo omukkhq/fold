@@ -33,6 +33,7 @@ use crate::services::workspaces::ProposalSnapshot;
 mod cancel;
 mod clean;
 mod integration;
+mod list;
 mod logs;
 pub mod memory;
 mod runner;
@@ -41,10 +42,12 @@ mod setup;
 pub use cancel::CancelTarget;
 pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS, UnreadablePath};
 pub use fold_core::reviews::checks::CancelCause;
+pub use fold_store::reviews::checks::{ListedRun, QueuedWait, RunFilter};
 pub(crate) use integration::{
     Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
     direct_fold_failed_refusal, fold_failed_refusal, setup_failed_refusal,
 };
+pub use list::{CheckRunList, QueueKind, QueuedRun, QueuedRunSubject};
 pub use logs::{
     LINES_CHARS, LOG_FILE_LIMIT, LogLines, LogQuery, MATCH_LINES, RANGE_LINES, RunningOutput,
     Selected, log_file, logs_dir, select_lines, sweep_logs,

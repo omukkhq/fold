@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use fold_core::reviews::checks::RunState;
-use fold_core::{CheckRunId, TaskId, TaskTitle};
+use fold_core::{ChangesetId, CheckRunId, TaskId, TaskTitle};
 use fold_store::reviews::checks::{self, CheckRunRow};
 use fold_store::workspaces::{self, Changeset, Checkpoint, WorkspaceKind};
-use fold_store::{StoreError, tasks};
+use fold_store::{SqliteConnection, StoreError, tasks};
 
 use super::{WorkspaceError, WorkspaceService, WorkspaceView};
 
@@ -73,22 +73,10 @@ impl WorkspaceService {
             changesets.reverse();
             let checkpoint = workspaces::latest_checkpoint(&mut *read, row.id).await?;
             let direct_integration = if row.kind == WorkspaceKind::Main {
-                // The mark is read before the runs: a submit releases it only after its run is stored, so the run read after a released mark is there.
-                let (newest_run, queued) = match changesets.first() {
-                    Some(newest) => {
-                        let queued = self
-                            .live
-                            .as_ref()
-                            .is_some_and(|live| live.direct_queued(newest.id));
-                        let run = checks::runs_of_changeset(&mut *read, newest.id)
-                            .await?
-                            .into_iter()
-                            .next();
-                        (run, queued)
-                    }
-                    None => (None, false),
-                };
-                Some(DirectIntegration::after(newest_run.as_ref(), queued))
+                Some(match changesets.first() {
+                    Some(newest) => self.direct_integration(&mut read, newest.id).await?,
+                    None => DirectIntegration::None,
+                })
             } else {
                 None
             };
@@ -110,5 +98,44 @@ impl WorkspaceService {
             });
         }
         Ok(waiting)
+    }
+
+    /// The newest changeset of the live main workspace while a submit of it waits for its integration turn or its merge, as [`DirectIntegration::Queued`]; `None` otherwise.
+    pub(crate) async fn queued_direct_change(&self) -> Result<Option<Changeset>, WorkspaceError> {
+        let mut read = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let Some(main) = workspaces::live_main_workspace(&mut *read).await? else {
+            return Ok(None);
+        };
+        let Some(newest) = workspaces::list_changesets(&mut *read, main.id)
+            .await?
+            .pop()
+        else {
+            return Ok(None);
+        };
+        let state = self.direct_integration(&mut read, newest.id).await?;
+        Ok((state == DirectIntegration::Queued).then_some(newest))
+    }
+
+    /// Where the direct integration of `changeset` stands.
+    async fn direct_integration(
+        &self,
+        read: &mut SqliteConnection,
+        changeset: ChangesetId,
+    ) -> Result<DirectIntegration, StoreError> {
+        // The mark is read before the runs: a submit releases it only after its run is stored, so the run read after a released mark is there.
+        let queued = self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.direct_queued(changeset));
+        let newest_run = checks::runs_of_changeset(&mut *read, changeset)
+            .await?
+            .into_iter()
+            .next();
+        Ok(DirectIntegration::after(newest_run.as_ref(), queued))
     }
 }

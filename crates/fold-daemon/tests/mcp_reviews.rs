@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 /// The fixed count always puts the unread part on the footer line; real counts can add to it.
 const FOOTER: &str = "fold: ";
 
-const REVIEW_TOOLS: [&str; 22] = [
+const REVIEW_TOOLS: [&str; 23] = [
     "create_proposal",
     "list_proposals",
     "get_proposal",
@@ -44,6 +44,7 @@ const REVIEW_TOOLS: [&str; 22] = [
     "get_check_run",
     "cancel_check_run",
     "list_flaky_checks",
+    "list_check_runs",
     "clean_check_dir",
     "set_review_scope",
 ];

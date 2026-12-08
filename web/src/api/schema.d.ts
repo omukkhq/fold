@@ -433,6 +433,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/check-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's check runs, newest first, with the filters, and on the first page the integrations that wait with no run yet: manual requests, turns of the automatic integration and a submitted direct change. */
+        get: operations["list_check_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/check-runs/cancel": {
         parameters: {
             query?: never;
@@ -2964,6 +2981,11 @@ export interface components {
              */
             cancelled_by?: string | null;
             /**
+             * @description The changeset of the main workspace that the run of a direct change checks; null for every other run.
+             * @example C-40
+             */
+            changeset?: string | null;
+            /**
              * Format: int64
              * @description UTC milliseconds.
              */
@@ -2973,6 +2995,11 @@ export interface components {
             /** @example cr-4 */
             id: string;
             log_lines?: components["schemas"]["CheckLogLines"] | null;
+            /**
+             * @description The proposal whose version the run checks or whose next version it makes; null for any other run, such as one of `run_checks`, `create_proposal` or a direct change.
+             * @example P-3
+             */
+            proposal?: string | null;
             purpose: components["schemas"]["CheckPurpose"];
             reason: components["schemas"]["CheckRunReason"] | null;
             /** @description In run order: the setup first, then each check of the stage. */
@@ -2980,8 +3007,11 @@ export interface components {
             running?: components["schemas"]["RunningCheck"] | null;
             stage: components["schemas"]["CheckStage"];
             state: components["schemas"]["CheckRunState"];
-            /** @example T-12 */
-            task: string;
+            /**
+             * @description The task the run checks; null for the run of a direct change, which names its `changeset`.
+             * @example T-12
+             */
+            task?: string | null;
             /**
              * Format: int32
              * @description The version an integration run checks.
@@ -3012,6 +3042,18 @@ export interface components {
          * @enum {string}
          */
         CheckRunCancelKind: "worker_stop" | "project_pause";
+        /** @description One page of the project's check runs. */
+        CheckRunList: {
+            /**
+             * @description The `before` of the next page; null on the last page.
+             * @example cr-40
+             */
+            next_before: string | null;
+            /** @description The integrations that wait with no run yet and that the filters admit, one row per proposal, batch or changeset: the direct change first, then the manual requests, then the automatic queue. Empty on every page but the first. */
+            queued: components["schemas"]["QueuedCheckRun"][];
+            /** @description Newest first. */
+            runs: components["schemas"]["ListedCheckRun"][];
+        };
         /**
          * @description Why a run failed or stopped.
          * @enum {string}
@@ -4477,6 +4519,73 @@ export interface components {
         LinkSignIn: {
             link: string;
         };
+        /** @description One run of the project's list. */
+        ListedCheckRun: {
+            /**
+             * @description The revision the checked tree is based on.
+             * @example r17
+             */
+            base: string;
+            /**
+             * @description The review batch whose members an integration run checked together.
+             * @example rb-2
+             */
+            batch: string | null;
+            cancel_cause: components["schemas"]["CheckRunCancelCause"] | null;
+            /**
+             * @description The public name of the actor that cancelled the run; null unless the run ended with reason `cancelled`.
+             * @example human:ana
+             */
+            cancelled_by: string | null;
+            /**
+             * @description The changeset of a direct change's run.
+             * @example C-40
+             */
+            changeset: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            created_at: number;
+            /**
+             * @description The names of the commands that failed or timed out, in run order; the setup command is `setup`.
+             * @example [
+             *       "test"
+             *     ]
+             */
+            failed_checks: string[];
+            /**
+             * Format: int64
+             * @description UTC milliseconds; null while the run goes.
+             */
+            finished_at: number | null;
+            /** @example cr-4 */
+            id: string;
+            /** @example P-3 */
+            proposal: string | null;
+            purpose: components["schemas"]["CheckPurpose"];
+            reason: components["schemas"]["CheckRunReason"] | null;
+            stage: components["schemas"]["CheckStage"];
+            /**
+             * @description Who started the run: an agent's worker name, `human:<name>`, or `fold` for the automatic integration.
+             * @example daemon-worker-4
+             */
+            started_by: string;
+            state: components["schemas"]["CheckRunState"];
+            /**
+             * @description Null for the run of a direct change.
+             * @example T-12
+             */
+            task: string | null;
+            task_title: string | null;
+            /** @description What the run checked: the member titles of a batch, the first line of a direct change's message, the proposal title or the task title; null when none exists. */
+            title: string | null;
+            /**
+             * Format: int32
+             * @description The proposal version an integration run checks.
+             */
+            version: number | null;
+        };
         /** @description A listed proposal with its lane and the reason of its conflict flag. */
         ListedProposal: components["schemas"]["ProposalSummary"] & {
             conflicted_reason: components["schemas"]["ConflictedReason"] | null;
@@ -5592,6 +5701,67 @@ export interface components {
             /** @description The human's note to the worker, or the reason of fold's deny. */
             message: string | null;
         };
+        /** @description An integration that waits for its turn and has no run yet. */
+        QueuedCheckRun: {
+            /**
+             * @description The proposal or batch one place ahead in the automatic queue; null for the first place and the other queues.
+             * @example P-2
+             */
+            ahead: string | null;
+            /** @example rb-2 */
+            batch: string | null;
+            /**
+             * @description The integration run it waits for, with `wait` `behind_run`; null otherwise.
+             * @example cr-9
+             */
+            behind_run: string | null;
+            /** @example C-40 */
+            changeset: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds when its automatic turn starts by the average of the recent integration runs; null without such runs and for the other queues.
+             */
+            estimated_start: number | null;
+            /**
+             * Format: int32
+             * @description The place in its `queue`, from 1.
+             */
+            position: number;
+            /** @example P-3 */
+            proposal: string | null;
+            queue: components["schemas"]["QueuedCheckRunQueue"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds when a manual request was made; null for the other queues.
+             */
+            requested_at: number | null;
+            /**
+             * @description Who asked for the integration: the caller of a manual integrate, `fold` for the automatic integration, or the author of the direct change's changeset.
+             * @example human:ana
+             */
+            started_by: string;
+            /** @example T-12 */
+            task: string | null;
+            task_title: string | null;
+            /** @description What the integration will integrate, by the same rule as a run's title; null when none exists. */
+            title: string | null;
+            /**
+             * Format: int32
+             * @description The proposal version it will integrate.
+             */
+            version: number | null;
+            wait: components["schemas"]["QueuedCheckRunWait"];
+        };
+        /**
+         * @description The queue whose count a queued row's `position` is.
+         * @enum {string}
+         */
+        QueuedCheckRunQueue: "manual" | "automatic" | "direct";
+        /**
+         * @description Why a queued integration has no run yet.
+         * @enum {string}
+         */
+        QueuedCheckRunWait: "next" | "behind_run" | "behind_queue" | "main_checks_invalid";
         /**
          * @description Why a reader is offered for a human's feedback on a task.
          * @enum {string}
@@ -9891,6 +10061,106 @@ export interface operations {
                 };
             };
             /** @description `workspace_io`: a removal failed part way; `details.path` names the path and `details.removed` how many paths went before it */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_check_runs: {
+        parameters: {
+            query?: {
+                /** @description Only runs in this state. A queued integration has no state, so any state leaves the queued rows out. */
+                state?: components["schemas"]["CheckRunState"];
+                /** @description Only runs of this stage; a queued integration is of stage `integration`. */
+                stage?: components["schemas"]["CheckStage"];
+                /** @description Only runs of this purpose; a queued proposal or batch is `integrate`, a queued direct change `integrate_direct`. */
+                purpose?: components["schemas"]["CheckPurpose"];
+                /** @description Only the runs of this task, such as T-12. */
+                task?: string;
+                /** @description Only the runs of this proposal, such as P-3. */
+                proposal?: string;
+                /** @description Only the runs of this direct change, such as C-40. */
+                changeset?: string;
+                /** @description Only the runs of this review batch, such as rb-2. */
+                batch?: string;
+                /** @description Only the runs this actor started: an agent's worker name, `human:<name>`, or `fold` for the automatic integration. */
+                actor?: string;
+                /** @description Only the runs checked against this revision, such as r17. A queued integration has no base yet, so a base leaves the queued rows out. */
+                base?: string;
+                /** @description The `next_before` of the previous page: only runs older than this run, such as cr-40. The queued rows come only on the first page, without `before`. */
+                before?: string;
+                /** @description The page size, 1 to 200; 50 when left out, and 200 for a larger limit. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of runs, with the queued integrations on the first page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckRunList"];
+                };
+            };
+            /** @description `invalid_id` for a task, proposal, changeset, batch, base or before that is no id of its kind; `invalid_request` for an unknown state, stage or purpose, or a limit of 0 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;

@@ -372,6 +372,19 @@ pub enum CheckPurpose {
     IntegrateDirect,
 }
 
+impl From<CheckPurpose> for Purpose {
+    fn from(purpose: CheckPurpose) -> Self {
+        match purpose {
+            CheckPurpose::Check => Self::Check,
+            CheckPurpose::CreateProposal => Self::CreateProposal,
+            CheckPurpose::UpdateProposal => Self::UpdateProposal,
+            CheckPurpose::Integrate => Self::Integrate,
+            CheckPurpose::ReviewFix => Self::ReviewFix,
+            CheckPurpose::IntegrateDirect => Self::IntegrateDirect,
+        }
+    }
+}
+
 impl From<Purpose> for CheckPurpose {
     fn from(purpose: Purpose) -> Self {
         match purpose {

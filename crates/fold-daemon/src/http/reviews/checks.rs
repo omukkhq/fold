@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::extract::{Path, State};
-use fold_core::reviews::checks::{Outcome, RunReason, RunState, Stage};
+use fold_core::reviews::checks::{Outcome, Purpose, RunReason, RunState, Stage};
 use fold_core::{CheckRunId, TaskId};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -15,13 +15,15 @@ use super::service;
 use crate::daemon::AppState;
 pub use crate::live::CheckPurpose;
 use crate::services::reviews::checks::{
-    CancelCause, CancelTarget, CheckRunView, CleanedCheckDir, FLAKY_DAYS_DEFAULT, LogLines,
-    LogQuery, RunningOutput, VersionRun,
+    CancelCause, CancelTarget, CheckRunView, CleanedCheckDir, FLAKY_DAYS_DEFAULT, ListedRun,
+    LogLines, LogQuery, QueueKind, QueuedRun, QueuedRunSubject, QueuedWait, RunFilter,
+    RunningOutput, VersionRun,
 };
 use fold_store::reviews::checks::FlakyCheck as FlakyCheckRow;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .routes(routes!(list_check_runs))
         .routes(routes!(get_check_run))
         .routes(routes!(cancel_check_runs))
         .routes(routes!(list_flaky_checks))
@@ -29,13 +31,22 @@ pub fn routes() -> OpenApiRouter<AppState> {
 }
 
 /// When a check runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckStage {
     /// Before fold makes a proposal version, in the worker's task workspace.
     Proposal,
     /// On the merged tree before an integration reaches main, in fold's check directory.
     Integration,
+}
+
+impl From<CheckStage> for Stage {
+    fn from(stage: CheckStage) -> Self {
+        match stage {
+            CheckStage::Proposal => Self::Proposal,
+            CheckStage::Integration => Self::Integration,
+        }
+    }
 }
 
 impl From<Stage> for CheckStage {
@@ -66,7 +77,7 @@ impl From<VersionRun> for NextVersionRun {
 }
 
 /// Where a run stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckRunState {
     Running,
@@ -74,6 +85,17 @@ pub enum CheckRunState {
     Failed,
     /// The run ended without a verdict, as when the daemon stopped during it.
     Stopped,
+}
+
+impl From<CheckRunState> for RunState {
+    fn from(state: CheckRunState) -> Self {
+        match state {
+            CheckRunState::Running => Self::Running,
+            CheckRunState::Passed => Self::Passed,
+            CheckRunState::Failed => Self::Failed,
+            CheckRunState::Stopped => Self::Stopped,
+        }
+    }
 }
 
 impl From<RunState> for CheckRunState {
@@ -183,8 +205,15 @@ pub struct CheckRun {
     pub id: String,
     pub stage: CheckStage,
     pub purpose: CheckPurpose,
+    /// The task the run checks; null for the run of a direct change, which names its `changeset`.
     #[schema(example = "T-12")]
-    pub task: String,
+    pub task: Option<String>,
+    /// The proposal whose version the run checks or whose next version it makes; null for any other run, such as one of `run_checks`, `create_proposal` or a direct change.
+    #[schema(example = "P-3")]
+    pub proposal: Option<String>,
+    /// The changeset of the main workspace that the run of a direct change checks; null for every other run.
+    #[schema(example = "C-40")]
+    pub changeset: Option<String>,
     /// The version an integration run checks.
     #[schema(required = true)]
     pub version: Option<u32>,
@@ -339,7 +368,9 @@ impl From<CheckRunView> for CheckRun {
             id: run.id.to_string(),
             stage: run.stage.into(),
             purpose: run.purpose.into(),
-            task: run.task.map(|task| task.to_string()).unwrap_or_default(),
+            task: run.task.map(|task| task.to_string()),
+            proposal: run.proposal.map(|proposal| proposal.to_string()),
+            changeset: run.changeset.map(|changeset| changeset.to_string()),
             version: run.version,
             base: run.base.to_string(),
             state: run.state.into(),
@@ -437,6 +468,299 @@ pub async fn get_check_run(
     let mut body = CheckRun::from(view);
     body.log_lines = log_lines.map(CheckLogLines::from);
     Ok(Json(body))
+}
+
+/// The filters and the page of a list of check runs; each filter that is present narrows the list, and they combine.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct CheckRunListQuery {
+    /// Only runs in this state. A queued integration has no state, so any state leaves the queued rows out.
+    #[serde(default)]
+    pub state: Option<CheckRunState>,
+    /// Only runs of this stage; a queued integration is of stage `integration`.
+    #[serde(default)]
+    pub stage: Option<CheckStage>,
+    /// Only runs of this purpose; a queued proposal or batch is `integrate`, a queued direct change `integrate_direct`.
+    #[serde(default)]
+    pub purpose: Option<CheckPurpose>,
+    /// Only the runs of this task, such as T-12.
+    #[serde(default)]
+    pub task: Option<String>,
+    /// Only the runs of this proposal, such as P-3.
+    #[serde(default)]
+    pub proposal: Option<String>,
+    /// Only the runs of this direct change, such as C-40.
+    #[serde(default)]
+    pub changeset: Option<String>,
+    /// Only the runs of this review batch, such as rb-2.
+    #[serde(default)]
+    pub batch: Option<String>,
+    /// Only the runs this actor started: an agent's worker name, `human:<name>`, or `fold` for the automatic integration.
+    #[serde(default)]
+    pub actor: Option<String>,
+    /// Only the runs checked against this revision, such as r17. A queued integration has no base yet, so a base leaves the queued rows out.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// The `next_before` of the previous page: only runs older than this run, such as cr-40. The queued rows come only on the first page, without `before`.
+    #[serde(default)]
+    pub before: Option<String>,
+    /// The page size, 1 to 200; 50 when left out, and 200 for a larger limit.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// One run of the project's list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ListedCheckRun {
+    #[schema(example = "cr-4")]
+    pub id: String,
+    pub stage: CheckStage,
+    pub purpose: CheckPurpose,
+    pub state: CheckRunState,
+    #[schema(required = true)]
+    pub reason: Option<CheckRunReason>,
+    /// What the run checked: the member titles of a batch, the first line of a direct change's message, the proposal title or the task title; null when none exists.
+    #[schema(required = true)]
+    pub title: Option<String>,
+    /// Who started the run: an agent's worker name, `human:<name>`, or `fold` for the automatic integration.
+    #[schema(example = "daemon-worker-4")]
+    pub started_by: String,
+    /// The revision the checked tree is based on.
+    #[schema(example = "r17")]
+    pub base: String,
+    /// UTC milliseconds.
+    pub created_at: i64,
+    /// UTC milliseconds; null while the run goes.
+    #[schema(required = true)]
+    pub finished_at: Option<i64>,
+    /// Null for the run of a direct change.
+    #[schema(required = true, example = "T-12")]
+    pub task: Option<String>,
+    #[schema(required = true)]
+    pub task_title: Option<String>,
+    #[schema(required = true, example = "P-3")]
+    pub proposal: Option<String>,
+    /// The proposal version an integration run checks.
+    #[schema(required = true)]
+    pub version: Option<u32>,
+    /// The changeset of a direct change's run.
+    #[schema(required = true, example = "C-40")]
+    pub changeset: Option<String>,
+    /// The review batch whose members an integration run checked together.
+    #[schema(required = true, example = "rb-2")]
+    pub batch: Option<String>,
+    /// The names of the commands that failed or timed out, in run order; the setup command is `setup`.
+    #[schema(example = json!(["test"]))]
+    pub failed_checks: Vec<String>,
+    /// The public name of the actor that cancelled the run; null unless the run ended with reason `cancelled`.
+    #[schema(required = true, example = "human:ana")]
+    pub cancelled_by: Option<String>,
+    /// Why fold cancelled the run when `cancelled_by` did not cancel it itself; null otherwise.
+    #[schema(required = true)]
+    pub cancel_cause: Option<CheckRunCancelCause>,
+}
+
+impl From<ListedRun> for ListedCheckRun {
+    fn from(listed: ListedRun) -> Self {
+        let run = listed.run;
+        Self {
+            id: run.id.to_string(),
+            stage: run.stage.into(),
+            purpose: run.purpose.into(),
+            state: run.state.into(),
+            reason: run.reason.map(CheckRunReason::from),
+            title: listed.title,
+            started_by: run.actor,
+            base: run.base.to_string(),
+            created_at: run.created_at.as_millis(),
+            finished_at: run.finished_at.map(|at| at.as_millis()),
+            task: run.task.map(|task| task.to_string()),
+            task_title: listed.task_title,
+            proposal: run.proposal.map(|proposal| proposal.to_string()),
+            version: run.version,
+            changeset: run.changeset.map(|changeset| changeset.to_string()),
+            batch: run.batch.map(|batch| batch.to_string()),
+            failed_checks: listed.failed_checks,
+            cancelled_by: run.cancelled_by,
+            cancel_cause: run.cancel_cause.map(CheckRunCancelCause::from),
+        }
+    }
+}
+
+/// The queue whose count a queued row's `position` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuedCheckRunQueue {
+    /// A caller's integrate that waits for the integrations asked before it.
+    Manual,
+    /// The automatic integration, which takes the ready proposals and batches in its own order; a subject that also has a manual request shows here once.
+    Automatic,
+    /// The main agent's submit of a direct change, which takes the next integration turn.
+    Direct,
+}
+
+impl From<QueueKind> for QueuedCheckRunQueue {
+    fn from(kind: QueueKind) -> Self {
+        match kind {
+            QueueKind::Manual => Self::Manual,
+            QueueKind::Automatic => Self::Automatic,
+            QueueKind::Direct => Self::Direct,
+        }
+    }
+}
+
+/// Why a queued integration has no run yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueuedCheckRunWait {
+    /// First in its queue: fold takes it on its next turn.
+    Next,
+    /// It waits for the integration run in `behind_run` to end.
+    BehindRun,
+    /// The items ahead of it in its queue take their turns first.
+    BehindQueue,
+    /// main's `fold-checks.toml` has invalid integration checks, so no integration starts.
+    MainChecksInvalid,
+}
+
+/// An integration that waits for its turn and has no run yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct QueuedCheckRun {
+    pub queue: QueuedCheckRunQueue,
+    /// What the integration will integrate, by the same rule as a run's title; null when none exists.
+    #[schema(required = true)]
+    pub title: Option<String>,
+    /// Who asked for the integration: the caller of a manual integrate, `fold` for the automatic integration, or the author of the direct change's changeset.
+    #[schema(example = "human:ana")]
+    pub started_by: String,
+    /// UTC milliseconds when a manual request was made; null for the other queues.
+    #[schema(required = true)]
+    pub requested_at: Option<i64>,
+    #[schema(required = true, example = "T-12")]
+    pub task: Option<String>,
+    #[schema(required = true)]
+    pub task_title: Option<String>,
+    #[schema(required = true, example = "P-3")]
+    pub proposal: Option<String>,
+    /// The proposal version it will integrate.
+    #[schema(required = true)]
+    pub version: Option<u32>,
+    #[schema(required = true, example = "C-40")]
+    pub changeset: Option<String>,
+    #[schema(required = true, example = "rb-2")]
+    pub batch: Option<String>,
+    /// The place in its `queue`, from 1.
+    pub position: u32,
+    pub wait: QueuedCheckRunWait,
+    /// The integration run it waits for, with `wait` `behind_run`; null otherwise.
+    #[schema(required = true, example = "cr-9")]
+    pub behind_run: Option<String>,
+    /// The proposal or batch one place ahead in the automatic queue; null for the first place and the other queues.
+    #[schema(required = true, example = "P-2")]
+    pub ahead: Option<String>,
+    /// UTC milliseconds when its automatic turn starts by the average of the recent integration runs; null without such runs and for the other queues.
+    #[schema(required = true)]
+    pub estimated_start: Option<i64>,
+}
+
+impl From<QueuedRun> for QueuedCheckRun {
+    fn from(queued: QueuedRun) -> Self {
+        let (wait, behind_run) = match queued.wait {
+            QueuedWait::Next => (QueuedCheckRunWait::Next, None),
+            QueuedWait::BehindRun(run) => (QueuedCheckRunWait::BehindRun, Some(run.to_string())),
+            QueuedWait::BehindQueue => (QueuedCheckRunWait::BehindQueue, None),
+            QueuedWait::MainChecksInvalid => (QueuedCheckRunWait::MainChecksInvalid, None),
+        };
+        let mut row = Self {
+            queue: queued.queue.into(),
+            title: queued.title,
+            started_by: queued.started_by,
+            requested_at: queued.requested_at.map(|at| at.as_millis()),
+            task: None,
+            task_title: None,
+            proposal: None,
+            version: None,
+            changeset: None,
+            batch: None,
+            position: queued.position,
+            wait,
+            behind_run,
+            ahead: queued.ahead.map(|item| item.to_string()),
+            estimated_start: queued.estimated_start.map(|at| at.as_millis()),
+        };
+        match queued.subject {
+            QueuedRunSubject::Proposal {
+                proposal,
+                version,
+                task,
+                task_title,
+            } => {
+                row.task = Some(task.to_string());
+                row.task_title = Some(task_title);
+                row.proposal = Some(proposal.to_string());
+                row.version = Some(version);
+            }
+            QueuedRunSubject::Batch(batch) => row.batch = Some(batch.to_string()),
+            QueuedRunSubject::Changeset(changeset) => row.changeset = Some(changeset.to_string()),
+        }
+        row
+    }
+}
+
+/// One page of the project's check runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct CheckRunList {
+    /// Newest first.
+    pub runs: Vec<ListedCheckRun>,
+    /// The integrations that wait with no run yet and that the filters admit, one row per proposal, batch or changeset: the direct change first, then the manual requests, then the automatic queue. Empty on every page but the first.
+    pub queued: Vec<QueuedCheckRun>,
+    /// The `before` of the next page; null on the last page.
+    #[schema(required = true, example = "cr-40")]
+    pub next_before: Option<String>,
+}
+
+/// The project's check runs, newest first, with the filters, and on the first page the integrations that wait with no run yet: manual requests, turns of the automatic integration and a submitted direct change.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/check-runs",
+    operation_id = "list_check_runs",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        CheckRunListQuery,
+    ),
+    responses(
+        (status = 200, description = "One page of runs, with the queued integrations on the first page", body = CheckRunList),
+        (status = 400, description = "`invalid_id` for a task, proposal, changeset, batch, base or before that is no id of its kind; `invalid_request` for an unknown state, stage or purpose, or a limit of 0", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn list_check_runs(
+    State(state): State<AppState>,
+    project: Project,
+    ApiQuery(query): ApiQuery<CheckRunListQuery>,
+) -> Result<Json<CheckRunList>, ApiError> {
+    let filter = RunFilter {
+        state: query.state.map(RunState::from),
+        stage: query.stage.map(Stage::from),
+        purpose: query.purpose.map(Purpose::from),
+        task: query.task.as_deref().map(id).transpose()?,
+        proposal: query.proposal.as_deref().map(id).transpose()?,
+        changeset: query.changeset.as_deref().map(id).transpose()?,
+        batch: query.batch.as_deref().map(id).transpose()?,
+        actor: query.actor.as_deref(),
+        base: query.base.as_deref().map(id).transpose()?,
+    };
+    let before = query.before.as_deref().map(id).transpose()?;
+    let list = service(&state, &project)
+        .list_check_runs(&filter, before, query.limit)
+        .await?;
+    Ok(Json(CheckRunList {
+        runs: list.runs.into_iter().map(ListedCheckRun::from).collect(),
+        queued: list.queued.into_iter().map(QueuedCheckRun::from).collect(),
+        next_before: list.next_before.map(|run| run.to_string()),
+    }))
 }
 
 /// The running check runs to cancel: give exactly one of `run`, `task` and `all`.

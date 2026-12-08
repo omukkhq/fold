@@ -37,6 +37,17 @@ impl fmt::Display for QueueItem {
     }
 }
 
+impl QueueItem {
+    /// The turn whose integration `run` checks: its batch, else its proposal; `None` for the run of a direct change.
+    pub(crate) fn of_run(run: &checks::CheckRunRow) -> Option<Self> {
+        match (run.batch, run.proposal) {
+            (Some(batch), _) => Some(Self::Batch(batch)),
+            (None, Some(proposal)) => Some(Self::Proposal(proposal)),
+            (None, None) => None,
+        }
+    }
+}
+
 /// A place in the automatic integration queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuePlace {
@@ -246,13 +257,7 @@ impl ReviewService {
                 AutomaticTurn::Proposal { proposal, .. } => QueueItem::Proposal(proposal),
             })
             .collect();
-        let integrating = running
-            .as_ref()
-            .and_then(|run| match (run.batch, run.proposal) {
-                (Some(batch), _) => Some(QueueItem::Batch(batch)),
-                (None, Some(proposal)) => Some(QueueItem::Proposal(proposal)),
-                (None, None) => None,
-            });
+        let integrating = running.as_ref().and_then(QueueItem::of_run);
         if let Some(at) = integrating.and_then(|item| order.iter().position(|x| *x == item)) {
             let item = order.remove(at);
             order.insert(0, item);
