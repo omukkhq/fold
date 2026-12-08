@@ -210,7 +210,7 @@ const FOLD_TOOLS: [&str; 115] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 1] = ["list_check_runs"];
+const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 211] = [
@@ -456,7 +456,7 @@ const INVALID_REQUEST_REASONS: [&str; 22] = [
     "model_in_draft",
 ];
 
-const NON_TOOL_NAMES: [&str; 112] = [
+const NON_TOOL_NAMES: [&str; 113] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -569,6 +569,7 @@ const NON_TOOL_NAMES: [&str; 112] = [
     "review_fix_dropped",
     "reviewer_fixed",
     "park_ended",
+    "next_before",
 ];
 
 /// The sections of the index before the shared ones.
@@ -1882,7 +1883,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 22] = [
+const REFERENCE_NAMES: [&str; 33] = [
     "one_at_a_time",
     "start_queued",
     "checked_at_integration",
@@ -1905,6 +1906,17 @@ const REFERENCE_NAMES: [&str; 22] = [
     "no_main_change",
     "permission_answered",
     "answered_by",
+    "started_by",
+    "finished_at",
+    "cancelled_by",
+    "cancel_cause",
+    "worker_stop",
+    "project_pause",
+    "stopped_worker",
+    "behind_run",
+    "behind_queue",
+    "main_checks_invalid",
+    "estimated_start",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
@@ -1973,10 +1985,11 @@ fn checks_keys(table: &str) -> Vec<String> {
 }
 
 fn run_state_names() -> BTreeSet<&'static str> {
-    use fold_core::reviews::checks::{Outcome, RunReason, RunState, Stage};
+    use fold_core::reviews::checks::{Outcome, Purpose, RunReason, RunState, Stage};
     Stage::ALL
         .map(Stage::as_str)
         .into_iter()
+        .chain(Purpose::ALL.map(Purpose::as_str))
         .chain(RunState::ALL.map(RunState::as_str))
         .chain(RunReason::ALL.map(RunReason::as_str))
         .chain(Outcome::ALL.map(Outcome::as_str))

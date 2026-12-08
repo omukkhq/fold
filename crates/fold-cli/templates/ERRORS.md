@@ -50,7 +50,7 @@ Every error has a stable `code`, a message and a hint that names the next tool. 
 | `checklist_ambiguous` | The task has two or more checklists and the plain item names none. Name one in `checklist`; `details.checklists` lists them. |
 | `checks_file_invalid` | `fold-checks.toml` in the workspace is not valid; the message names the line or the check. Fix the file and call the command again. |
 | `checks_running` | fold still runs the checks of the workspace. Wait for `checks.finished` with `wait_for_events`, then call the command again. |
-| `check_run_not_found` | Call `get_proposal` to see the check runs of a proposal, or use the run id from the result message. |
+| `check_run_not_found` | Call `list_check_runs` to find the run by its task, proposal, changeset or state, or `get_proposal` to see the check runs of a proposal, or use the run id from the result message. |
 | `check_cancel_denied` | Only the worker that asked for the run, the lead of its task's area, the main agent or a human cancels a check run, and only a human cancels every run of the project. Let the run end, or ask one of them. |
 | `check_run_ended` | The run ended before the cancel reached it. Call `get_check_run` to read its result. A cancel of an integration run is refused with `invalid_request` and `details.reason` `integration_run`: integration runs always finish. |
 | `main_area` | The area `main` belongs to the main agent: it has no lead and no profile, and no review agent reviews its tasks. A human approves a proposal of `main`, or the main agent when the user said so. Review the proposals of the other areas. |
