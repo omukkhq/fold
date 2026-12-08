@@ -715,6 +715,15 @@ describe("patch rules", () => {
     expect(invalidated).toEqual([JSON.stringify(keys.waitingChanges(slug))]);
   });
 
+  it("refetches only the project's workers for a worker_queue_changed frame", () => {
+    applyEvent(
+      client,
+      slug,
+      guarded({ kind: "worker_queue_changed", count: 2 }),
+    );
+    expect(invalidated).toEqual([JSON.stringify(keys.workers(slug))]);
+  });
+
   it("refetches only the project's Needs you for a needs_you_changed frame", () => {
     applyEvent(
       client,

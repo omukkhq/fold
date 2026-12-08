@@ -30,6 +30,7 @@ import { useState, type ReactNode } from "react";
 import { needsYouQuery, sessionQuery } from "@/api/queries";
 import type { NeedsYouKind } from "@/api/workers";
 import { Count } from "@/components/badge/Chip";
+import { ChecksFileChip } from "@/features/proposals/ChecksFileChip";
 import { Mono } from "@/components/mono/Mono";
 import { buttonClasses } from "@/components/button/buttonStyles";
 import { CodeText } from "@/components/code/CodeText";
@@ -163,6 +164,12 @@ function NeedLine({
             </>
           ) : null}
           <CodeText text={line.text} />
+          {line.checksFile ? (
+            <>
+              {" "}
+              <ChecksFileChip version={{ changes_checks_file: true }} />
+            </>
+          ) : null}
           {line.task && !line.inline ? (
             <>
               {" on "}

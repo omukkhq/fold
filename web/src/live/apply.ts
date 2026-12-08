@@ -836,8 +836,9 @@ export function applyEvent(
     });
     return;
   }
-  // No cached read shows the worker start queue's reasons yet.
+  // The worker list carries the start queue and the reason each start waits.
   if (event.kind === "worker_queue_changed") {
+    void queryClient.invalidateQueries({ queryKey: keys.workers(slug) });
     return;
   }
   // An item that appears only because time passed has no stored event to refresh Needs you.

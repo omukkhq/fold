@@ -23,6 +23,7 @@ import { CostTab } from "@/features/cost/CostTab";
 import { COST_RANGES } from "@/features/cost/cost";
 import { PermissionPanel } from "@/features/workers/PermissionPanel";
 import { StartLeadDialog } from "@/features/workers/StartLeadDialog";
+import { StartQueue } from "@/features/workers/StartQueue";
 import { TeamTable } from "@/features/workers/TeamTable";
 import {
   askingRow,
@@ -161,29 +162,32 @@ export function AgentsScreen({
             {isEmptyTeam(groups) ? (
               <EmptyTeam onStartLead={startLead} />
             ) : (
-              <div className="flex flex-col gap-16 lg:flex-row lg:items-start">
-                <TeamTable
-                  slug={slug}
-                  groups={groups}
-                  human={human}
-                  noLeads={hasNoLeads(groups)}
-                  mainName={mainAgentName(groups)}
-                  onStartLead={startLead}
-                />
-                {asking === undefined ? null : (
-                  <PermissionPanel
-                    key={asking}
+              <div className="flex flex-col gap-16">
+                <StartQueue queue={workers.queue} now={now} />
+                <div className="flex flex-col gap-16 lg:flex-row lg:items-start">
+                  <TeamTable
                     slug={slug}
-                    id={asking}
-                    open={open}
-                    row={askingRow(groups, open, asking)}
+                    groups={groups}
                     human={human}
-                    now={now}
-                    onClose={() => {
-                      onSearch({});
-                    }}
+                    noLeads={hasNoLeads(groups)}
+                    mainName={mainAgentName(groups)}
+                    onStartLead={startLead}
                   />
-                )}
+                  {asking === undefined ? null : (
+                    <PermissionPanel
+                      key={asking}
+                      slug={slug}
+                      id={asking}
+                      open={open}
+                      row={askingRow(groups, open, asking)}
+                      human={human}
+                      now={now}
+                      onClose={() => {
+                        onSearch({});
+                      }}
+                    />
+                  )}
+                </div>
               </div>
             )}
           </RadixTabs.Content>

@@ -211,6 +211,8 @@ export function isEventEnvelope(value: unknown): value is EventEnvelope {
       );
     case "direct_change_queue_changed":
       return typeof value.changeset === "string";
+    case "worker_queue_changed":
+      return isCount(value.count);
     case "needs_you_changed":
       return typeof value.project === "string";
     case "snapshot":

@@ -139,6 +139,19 @@ describe("isEventEnvelope", () => {
     }
   });
 
+  it("accepts a worker_queue_changed frame and refuses a malformed one", () => {
+    expect(isEventEnvelope({ kind: "worker_queue_changed", count: 0 })).toBe(
+      true,
+    );
+    for (const frame of [
+      { kind: "worker_queue_changed" },
+      { kind: "worker_queue_changed", count: -1 },
+      { kind: "worker_queue_changed", count: "2" },
+    ]) {
+      expect(isEventEnvelope(frame)).toBe(false);
+    }
+  });
+
   it("accepts a needs_you_changed frame and refuses a malformed one", () => {
     expect(
       isEventEnvelope({ kind: "needs_you_changed", project: "demo" }),

@@ -193,6 +193,33 @@ describe("Inbox, Needs you", () => {
     expect(draft?.textContent).toContain("RQ-5 has a draft ready to approve");
   });
 
+  it("marks a human review whose version changes fold-checks.toml, and no other", async () => {
+    await renderInbox(
+      [
+        needsItem({
+          kind: "human_review",
+          proposal: "P-4",
+          title: "Checks",
+          changes_checks_file: true,
+        }),
+        needsItem({
+          kind: "human_review",
+          proposal: "P-5",
+          title: "Plain",
+          changes_checks_file: false,
+        }),
+        needsItem({ kind: "human_review", proposal: "P-6", title: "Absent" }),
+      ],
+      null,
+    );
+    const inbox = await openInbox();
+    const wait = within(inbox).getByRole("region", { name: "Waiting for you" });
+    const [checks, plain, absent] = within(wait).getAllByRole("listitem");
+    expect(checks?.textContent).toContain("Changes fold-checks.toml");
+    expect(plain?.textContent).not.toContain("fold-checks.toml");
+    expect(absent?.textContent).not.toContain("fold-checks.toml");
+  });
+
   it("keeps each id on one line, cuts a long title and gives its whole text on keyboard focus, without a native title", async () => {
     const title = "Record changes in an audit log for every write";
     await renderInbox(

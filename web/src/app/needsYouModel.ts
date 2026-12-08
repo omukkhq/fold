@@ -1,6 +1,7 @@
 import type { NeedsYouItem, NeedsYouKind } from "@/api/workers";
 import { taskPath } from "@/features/board/card";
 import { messagesHref } from "@/features/messages/search";
+import { changesChecksFile } from "@/features/proposals/checksFile";
 import { asksText } from "@/features/workers/permission";
 import { agentsText, type AgentChange } from "./agentChanges";
 import { setupView, type SetupView } from "./setupPreflightModel";
@@ -25,6 +26,8 @@ export interface NeedsYouLine {
   since: number;
   /** True when the title belongs in the sentence after a colon, as `P-4 needs your review: Audit log`; otherwise it is the second line. */
   inline: boolean;
+  /** The proposal of a human review changes `fold-checks.toml`, which the line marks with a chip; false for every other line. */
+  checksFile: boolean;
   /** What the line opens; null for a line that opens nothing. */
   href: string | null;
   /** The worker's change of the project folder that the line settles in place, by putting it aside, keeping it or recording it; null for every other line. */
@@ -294,6 +297,7 @@ function lineOf(
     actions: item.actions.map((entry) => entry.action),
     switchTo: switchTargets(item.actions),
     wholeTitle: false,
+    checksFile: item.kind === "human_review" && changesChecksFile(item),
   };
   switch (item.kind) {
     case "human_task":

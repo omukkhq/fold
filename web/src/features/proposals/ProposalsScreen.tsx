@@ -44,6 +44,7 @@ import { IdLink } from "@/components/id/IdLink";
 import { integratedRevisions } from "./integration";
 import { listMeta, listPill } from "./present";
 import { queueWait } from "./queueWait";
+import { ChecksFileChip } from "./ChecksFileChip";
 import { ReviewPill } from "./ReviewPill";
 
 interface ProposalsScreenProps {
@@ -329,6 +330,10 @@ export function ProposalsScreen({
                         · <ActorText segments={listMeta(p)} />
                       </span>
                       <QueueLine proposal={p} now={now} />
+                      <ChecksFileChip
+                        version={p}
+                        className="ml-44 self-start"
+                      />
                     </div>
                   </td>
                   <td className={cn(CELL, "whitespace-nowrap max-md:hidden")}>

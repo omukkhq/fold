@@ -20,7 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentView } from "@/api/agents";
 import { keys } from "@/api/keys";
 import type { Session } from "@/api/session";
-import type { WorkerList } from "@/api/workers";
+import type { QueuedStartEntry, WorkerList } from "@/api/workers";
 import type { AgentsSearch } from "@/features/workers/search";
 import { applyEvent } from "@/live/apply";
 import { agent } from "@/test/agents";
@@ -200,6 +200,55 @@ describe("AgentsScreen", () => {
     expect(
       within(row("review")).getByText("waiting for its next turn"),
     ).toBeTruthy();
+  });
+
+  it("lists each waiting start with its reason, and follows a change of the queue without a reload", async () => {
+    stubFetch(routes());
+    const queue: QueuedStartEntry[] = [
+      {
+        position: 1,
+        role: "task_worker",
+        area: "web",
+        name: null,
+        tasks: ["T-385"],
+        proposals: [],
+        plan: null,
+        priority: false,
+        queued_by: "web-lead",
+        queued_at: Date.now(),
+        waiting_for: "setup_of_main_failed",
+        owed_agent: null,
+      },
+    ];
+    const client = await setup([agent("main")], { ...team, queue });
+    const waiting = screen.getByRole("region", { name: "Waiting starts" });
+    const first = within(waiting).getByRole("listitem");
+    expect(first.textContent).toContain("Task worker for T-385");
+    expect(first.getAttribute("data-wait-tone")).toBe("person");
+    expect(first.textContent).toContain("The setup of main failed");
+    act(() => {
+      client.setQueryData(keys.workers("demo"), {
+        ...team,
+        queue: [
+          {
+            ...queue[0],
+            waiting_for: "owed_resume",
+            owed_agent: "reviewer-66",
+          },
+        ],
+      });
+    });
+    expect(
+      await within(waiting).findByText("Waits for the resume of reviewer-66"),
+    ).toBeTruthy();
+    act(() => {
+      client.setQueryData(keys.workers("demo"), { ...team, queue: [] });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "Waiting starts" }),
+      ).toBeNull();
+    });
   });
 
   it("keeps Stop pending until the list shows the daemon's new state", async () => {

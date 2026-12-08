@@ -634,6 +634,20 @@ describe("Proposals list", () => {
     ).toBe("page");
   });
 
+  it("marks only the proposals whose version changes fold-checks.toml", async () => {
+    update("P-4", (p) => ({
+      ...p,
+      summary: { ...p.summary, changes_checks_file: true },
+    }));
+    renderAt("/p/demo/proposals");
+    const rows = await table();
+    const marked = within(rows).getAllByText("Changes fold-checks.toml");
+    expect(marked).toHaveLength(1);
+    expect(marked[0]?.closest("tr")?.textContent).toContain(
+      "Database schema for reports",
+    );
+  });
+
   it("shows integrated proposals with the revision main names them in, and closed ones", async () => {
     const user = userEvent.setup();
     renderAt("/p/demo/proposals");
@@ -808,6 +822,19 @@ describe("Proposals list", () => {
 });
 
 describe("Proposal detail", () => {
+  it("shows the chip for a selected version that changes fold-checks.toml and none for another version", async () => {
+    update("P-4", (p) => ({
+      ...p,
+      selected: { ...p.selected, changes_checks_file: true },
+    }));
+    renderAt("/p/demo/proposals/P-4");
+    expect(await screen.findByText("Changes fold-checks.toml")).toBeTruthy();
+    cleanup();
+    renderAt("/p/demo/proposals/P-3");
+    await screen.findByRole("heading", { name: "Login form styles" });
+    expect(screen.queryByText("Changes fold-checks.toml")).toBeNull();
+  });
+
   it("compares each version with its base and two versions by their changesets; a v1 comment is outdated on v2 and current on v1", async () => {
     const user = userEvent.setup();
     renderAt("/p/demo/proposals/P-4?tab=changes");
