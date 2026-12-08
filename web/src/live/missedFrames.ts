@@ -53,6 +53,7 @@ const MISSED_READS: Record<LiveOnlyKind, (slug: string) => QueryFilters[]> = {
   ],
   direct_change_queue_changed: (slug) => [
     { queryKey: keys.waitingChanges(slug) },
+    { queryKey: keys.checkRunLists(slug) },
   ],
   worker_queue_changed: (slug) => [{ queryKey: keys.workers(slug) }],
   needs_you_changed: (slug) => [{ queryKey: keys.needsYou(slug) }],

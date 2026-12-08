@@ -40,7 +40,9 @@ function cancelLine(by: string, cause: CheckRun["cancel_cause"]): Segments {
 }
 
 /** The line under a run header that says why it ended. A cancelled run whose canceller the daemon names says who cancelled it, and names the worker's stop or the project's pause when that cancelled the run; every other run gives the sentence for the reason. Null for a run with no reason. */
-export function runReasonLine(run: CheckRun): Segments | null {
+export function runReasonLine(
+  run: Pick<CheckRun, "reason" | "cancelled_by" | "cancel_cause">,
+): Segments | null {
   if (run.reason === null) return null;
   if (run.reason === "cancelled" && run.cancelled_by) {
     return cancelLine(run.cancelled_by, run.cancel_cause);

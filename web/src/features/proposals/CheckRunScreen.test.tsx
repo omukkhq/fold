@@ -148,6 +148,46 @@ describe("the check run screen", () => {
     expect(document.body.textContent).not.toContain("v0");
   });
 
+  it("names the proposal, version and task of a run, or its batch, with links in the header", async () => {
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", (call) =>
+      ok(
+        call.params.id === "cr-9"
+          ? checkRun(9, {
+              stage: "integration",
+              purpose: "integrate",
+              proposal: "P-358",
+              version: 1,
+              task: "T-367",
+            })
+          : checkRun(10, {
+              stage: "integration",
+              purpose: "integrate",
+              proposal: "P-360",
+              version: 2,
+              task: "T-368",
+              batch: "rb-2",
+            }),
+      ),
+    );
+    renderAt("/p/demo/runs/cr-9");
+    const header = await screen.findByText(/^Checks/, { selector: "p" }, WAIT);
+    expect(header.textContent).toBe("Checks P-358 v1 · T-367");
+    expect(
+      within(header).getByRole("link", { name: "P-358" }).getAttribute("href"),
+    ).toBe("/p/demo/proposals/P-358");
+    expect(
+      within(header).getByRole("link", { name: "T-367" }).getAttribute("href"),
+    ).toBe("/p/demo/t/T-367");
+    cleanup();
+
+    renderAt("/p/demo/runs/cr-10");
+    const batch = await screen.findByText(/^Checks/, { selector: "p" }, WAIT);
+    expect(batch.textContent).toBe("Checks batch rb-2");
+    expect(
+      within(batch).getByRole("link", { name: "rb-2" }).getAttribute("href"),
+    ).toBe("/p/demo/batches/rb-2");
+  });
+
   it("names a check run the project lacks and leads back to the board", async () => {
     daemon.on(
       "GET /api/v1/projects/:slug/check-runs/:id",

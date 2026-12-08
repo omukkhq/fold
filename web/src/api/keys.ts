@@ -27,6 +27,11 @@ export const keys = {
   checkRun: (slug: string, run: string) => [slug, "check-run", run] as const,
   /** The prefix of every check run read. */
   checkRuns: (slug: string) => [slug, "check-run"] as const,
+  /** The pages of the project's run list under one filter set. It is outside the check run prefix: the list shows no output, so a `checks_output` frame never makes it stale, and only the stored `checks.*` events and the integration queue's events change it. */
+  checkRunList: (slug: string, filters: object) =>
+    [slug, "check-run-list", filters] as const,
+  /** The prefix of every run list. */
+  checkRunLists: (slug: string) => [slug, "check-run-list"] as const,
   /** Lines of the whole log of a command that ended. It is outside the check run prefix: those lines never change, so no event refreshes them. */
   checkLog: (
     slug: string,

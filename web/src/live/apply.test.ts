@@ -706,13 +706,16 @@ describe("patch rules", () => {
     expect(others.map(stale)).toEqual(others.map(() => false));
   });
 
-  it("refetches only the waiting-changes group for a direct_change_queue_changed frame", () => {
+  it("refetches only the waiting-changes group and the run lists for a direct_change_queue_changed frame", () => {
     applyEvent(
       client,
       slug,
       guarded({ kind: "direct_change_queue_changed", changeset: "C-40" }),
     );
-    expect(invalidated).toEqual([JSON.stringify(keys.waitingChanges(slug))]);
+    expect(invalidated).toEqual([
+      JSON.stringify(keys.waitingChanges(slug)),
+      JSON.stringify(keys.checkRunLists(slug)),
+    ]);
   });
 
   it("refetches only the project's workers for a worker_queue_changed frame", () => {
@@ -918,6 +921,25 @@ describe("invalidation rules", () => {
       true,
     );
     expect(refreshes(keys.reviewBatchFile(slug, "rb-3", "a.ts"))).toBe(true);
+  });
+
+  it("refreshes the run lists for each check run event, each integration event, a queue move and a move of main, and not for a message", () => {
+    for (const [type, extra] of [
+      ["checks.started", { data: { run: "cr-9", stage: "proposal" } }],
+      ["checks.finished", { data: { run: "cr-9", stage: "integration" } }],
+      ["integration.queued", {}],
+      ["integration.succeeded", { proposal: "P-3" }],
+      ["review.submitted", { proposal: "P-3" }],
+      ["review.batch_ready", { data: { batch: "rb-3" } }],
+      ["main.advanced", {}],
+    ] as const) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, extra));
+      expect(hit(keys.checkRunLists(slug)), type).toBe(true);
+    }
+    invalidated = [];
+    applyEvent(client, slug, ev("message.sent"));
+    expect(hit(keys.checkRunLists(slug))).toBe(false);
   });
 
   it("refreshes the review batches for a batch's queued integration and its members' integrations, and not for a single one", () => {

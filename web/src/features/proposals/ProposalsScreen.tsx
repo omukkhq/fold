@@ -1,13 +1,15 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Check, ChevronDown, Filter, GitPullRequest, X } from "lucide-react";
+import { ChevronDown, Filter, GitPullRequest } from "lucide-react";
 import type { ListedProposal } from "@/api/proposals";
 import { proposalsQuery, proposalsWaitingQuery } from "@/api/queries";
 import { revisionsQuery } from "@/api/repositoryQueries";
 import { HrefLink } from "@/app/HrefLink";
 import { FILTER_COUNT_CLASSES } from "@/components/badge/chips";
+import { FilterChips } from "@/components/badge/FilterChips";
 import { Button } from "@/components/button/Button";
 import { Id } from "@/components/id/Id";
+import { MenuTick } from "@/components/overlay/MenuTick";
 import { menuContent, menuItem } from "@/components/overlay/menuStyles";
 import {
   SEGMENT_LIST,
@@ -69,16 +71,6 @@ const MENU_HEAD =
   "px-10 pt-8 pb-4 font-title text-13 font-semibold text-text-2";
 const MENU_ROW = cn(menuItem, "gap-10");
 
-function Tick() {
-  return (
-    <span className="inline-flex size-16 shrink-0 items-center justify-center">
-      <DropdownMenu.ItemIndicator>
-        <Check aria-hidden="true" size={16} />
-      </DropdownMenu.ItemIndicator>
-    </span>
-  );
-}
-
 /** One Filter menu for the toggles and the claim filter; the state segment stays beside it. The menu stays open while the reader picks, so several filters take one visit. */
 function FilterMenu({
   search,
@@ -123,7 +115,7 @@ function FilterMenu({
               event.preventDefault();
             }}
           >
-            <Tick />
+            <MenuTick />
             Waits for you{" "}
             <span className="ml-auto text-13 text-text-2 tabular-nums">
               {counts.waiting}
@@ -139,7 +131,7 @@ function FilterMenu({
               event.preventDefault();
             }}
           >
-            <Tick />
+            <MenuTick />
             Conflicted{" "}
             <span className="ml-auto text-13 text-text-2 tabular-nums">
               {counts.conflicted}
@@ -166,7 +158,7 @@ function FilterMenu({
                   event.preventDefault();
                 }}
               >
-                <Tick />
+                <MenuTick />
                 {claimLabel(claim)}
               </DropdownMenu.RadioItem>
             ))}
@@ -241,28 +233,12 @@ export function ProposalsScreen({
         </div>
       </div>
 
-      {active.length === 0 ? null : (
-        <div className="flex flex-wrap items-center gap-8 text-14">
-          <span className="text-text-2">Filters:</span>
-          {active.map((filter) => (
-            <button
-              key={filter.key}
-              type="button"
-              aria-label={`Remove the filter ${filter.label}`}
-              onClick={() => {
-                onSearch(filter.without);
-              }}
-              className={cn(
-                "inline-flex items-center gap-6 rounded-pill bg-accent-soft py-4 pr-8 pl-12 text-14 font-semibold text-accent",
-                focusRing,
-              )}
-            >
-              {filter.label}
-              <X aria-hidden="true" size={14} />
-            </button>
-          ))}
-        </div>
-      )}
+      <FilterChips
+        filters={active}
+        onRemove={(filter) => {
+          onSearch(filter.without);
+        }}
+      />
 
       {rows.length === 0 ? (
         <EmptyPanel

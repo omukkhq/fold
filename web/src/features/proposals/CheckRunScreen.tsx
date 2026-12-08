@@ -8,6 +8,8 @@ import { Id } from "@/components/id/Id";
 import { FailurePanel } from "@/components/states/FailurePanel";
 import { Skeleton } from "@/components/states/Skeleton";
 import { useNow } from "@/live/useNow";
+import { subjectParts } from "../checks/rows";
+import { SubjectLine } from "../checks/SubjectLine";
 import { CheckRunsView } from "./CheckRunsView";
 import { checkRunItems, checkRunStepHref } from "./checkRunItems";
 
@@ -55,11 +57,17 @@ export function CheckRunScreen({
       </div>
     );
   }
+  const subject = subjectParts(run.data);
   return (
     <div className="flex min-w-0 flex-col">
       <h1 className="px-16 pt-20 text-24 leading-tight font-semibold text-text md:px-24">
         Check run <Id>{run.data.id}</Id>
       </h1>
+      {subject.length === 0 ? null : (
+        <p className="px-16 pt-4 text-15 text-text-2 md:px-24">
+          Checks <SubjectLine slug={slug} parts={subject} />
+        </p>
+      )}
       <CheckRunsView
         slug={slug}
         items={checkRunItems(run.data)}
