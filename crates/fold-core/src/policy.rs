@@ -96,7 +96,7 @@ impl AgentStanding {
     }
 }
 
-/// The facts of a proposal's task that decide who reviews it. A task in the built-in area Main is the main agent's own preparation work, so no review agent reviews it: a human approves its proposal, and the main agent approves only while the task has no human review mark. fold puts the mark on every task that comes into Main, and only a human or the main agent with the user's words takes it off, so its absence is the user's word for that task; a plan the user agreed to can leave it off with `main_approves`.
+/// The facts of a proposal's task that decide who reviews it. A task in the built-in area Main is the main agent's own preparation work, so no review agent reviews it: a human approves its proposal, and the main agent approves only while the task has no human review mark. fold puts the mark on every task that comes into Main, and only a human or the main agent with the user's words takes it off, so its absence is the user's word for that task; a plan the user agreed to can leave it off with `main_approves`, except while the project setting `human_review_all` is on, which marks the task first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ReviewTask {
     /// The task carries the label of Main.

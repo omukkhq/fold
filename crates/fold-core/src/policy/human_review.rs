@@ -90,7 +90,7 @@ pub fn human_review_all_mark(
 pub const MAIN_AREA_REASON: &str =
     "a task of the main agent's own area main, so a human approves its proposal";
 
-/// A task of Main is reviewed by no review agent, so fold gives it the human review mark when it comes into Main, in the transaction that gives it the label: any human may approve, and `set_by` is fold. A task that already has a mark keeps it, and so does a task that is not coming into Main (`entering`). A plan the user agreed to leaves the mark off with `main_approves`, which is the user's word that the main agent approves the task's proposal itself.
+/// A task of Main is reviewed by no review agent, so fold gives it the human review mark when it comes into Main, in the transaction that gives it the label: any human may approve, and `set_by` is fold. A task that already has a mark keeps it, and so does a task that is not coming into Main (`entering`). A plan the user agreed to leaves the mark off with `main_approves`, which is the user's word that the main agent approves the task's proposal itself, except while the project setting `human_review_all` is on: its mark applies first, and a task that has a mark keeps it.
 pub fn main_area_mark(
     current: Option<&HumanReviewMark>,
     entering: bool,
