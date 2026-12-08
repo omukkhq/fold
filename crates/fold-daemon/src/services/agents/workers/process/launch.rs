@@ -36,6 +36,7 @@ use crate::services::agents::workers::code_of;
 use crate::services::agents::{AgentError, accounts};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
+use crate::services::tasks::notify_ended_requester_in_tx;
 use crate::support::{confine_git, lower_priority, remove_daemon_context};
 
 impl Supervisor {
@@ -445,6 +446,7 @@ impl Supervisor {
                 if current.turns == 0 && !needs_restart(reason) {
                     give_back_claims(tx, &mut buffer, &current, now).await?;
                 }
+                notify_ended_requester_in_tx(tx, &mut buffer, agent, now).await?;
                 Ok::<_, AgentError>(true)
             })
             .await?;

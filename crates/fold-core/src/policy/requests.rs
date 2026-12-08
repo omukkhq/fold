@@ -57,7 +57,7 @@ pub fn can_claim_request(actor: &Actor, role: Option<Role>) -> Result<&AgentActo
 pub enum RequesterStanding {
     /// The requester is a human, an agent that fold does not supervise, or an agent whose worker has a running process or an open session.
     Active,
-    /// The requester is an agent that fold supervises, and its worker has no running process and no open session, so nobody speaks for it any more.
+    /// The requester is an agent that fold supervises, and its worker has stopped for good: no running process, no open session, not parked for its lead's go, and not failed for an outside cause that the next daemon start resumes. Nobody speaks for it any more.
     Ended,
 }
 
@@ -94,21 +94,6 @@ pub fn can_decide_on_request(
             }
         },
     })
-}
-
-/// The rule of [`can_decide_on_request`] for a requester whose worker still runs, or that fold does not supervise; that rule reads no standing of the actor.
-pub fn is_requester(
-    actor: &Actor,
-    requester: &Requester,
-    deputy: Option<&Requester>,
-) -> Result<(), PolicyDenied> {
-    can_decide_on_request(
-        actor,
-        AgentStanding::NO_RIGHTS,
-        requester,
-        deputy,
-        RequesterStanding::Active,
-    )
 }
 
 /// The drafter's agent writes and gives up the draft. `drafter` is the request's drafter worker; a request nobody drafts is refused too.
@@ -148,6 +133,21 @@ mod tests {
 
     fn code<T>(result: Result<T, PolicyDenied>) -> Option<&'static str> {
         result.err().map(|denied| denied.code())
+    }
+
+    /// The rule for a requester whose worker still runs, decided for an actor without a standing of its own.
+    fn decides_while_active(
+        actor: &Actor,
+        requester: &Requester,
+        deputy: Option<&Requester>,
+    ) -> Option<&'static str> {
+        code(can_decide_on_request(
+            actor,
+            AgentStanding::NO_RIGHTS,
+            requester,
+            deputy,
+            RequesterStanding::Active,
+        ))
     }
 
     #[test]
@@ -221,17 +221,20 @@ mod tests {
     #[test]
     fn only_the_requester_decides() {
         let backend = Requester::parse("backend").unwrap();
-        assert_eq!(code(is_requester(&agent("backend"), &backend, None)), None);
+        assert_eq!(
+            decides_while_active(&agent("backend"), &backend, None),
+            None
+        );
         for actor in [agent("frontend"), human("backend"), Actor::System] {
             assert_eq!(
-                code(is_requester(&actor, &backend, None)),
+                decides_while_active(&actor, &backend, None),
                 Some(codes::REQUESTER_REQUIRED)
             );
         }
         let tanim = Requester::parse("human:tanim").unwrap();
-        assert_eq!(code(is_requester(&human("tanim"), &tanim, None)), None);
+        assert_eq!(decides_while_active(&human("tanim"), &tanim, None), None);
         assert_eq!(
-            code(is_requester(&human("ana"), &tanim, None)),
+            decides_while_active(&human("ana"), &tanim, None),
             Some(codes::REQUESTER_REQUIRED)
         );
     }
@@ -241,11 +244,14 @@ mod tests {
         let task_worker = Requester::parse("web-worker").unwrap();
         let lead = Requester::parse("web-lead").unwrap();
         for actor in [agent("web-worker"), agent("web-lead")] {
-            assert_eq!(code(is_requester(&actor, &task_worker, Some(&lead))), None);
+            assert_eq!(
+                decides_while_active(&actor, &task_worker, Some(&lead)),
+                None
+            );
         }
         for actor in [agent("frontend"), human("ana"), Actor::System] {
             assert_eq!(
-                code(is_requester(&actor, &task_worker, Some(&lead))),
+                decides_while_active(&actor, &task_worker, Some(&lead)),
                 Some(codes::REQUESTER_REQUIRED)
             );
         }
@@ -357,11 +363,11 @@ mod tests {
         }
         let backend = Requester::parse("backend").unwrap();
         assert_eq!(
-            code(is_requester(&tagged("lead", MAIN_TAG), &backend, None)),
+            decides_while_active(&tagged("lead", MAIN_TAG), &backend, None),
             Some(codes::REQUESTER_REQUIRED)
         );
         assert_eq!(
-            code(is_requester(&human("ana"), &backend, None)),
+            decides_while_active(&human("ana"), &backend, None),
             Some(codes::REQUESTER_REQUIRED)
         );
     }

@@ -17,7 +17,7 @@ use crate::push::PushTargets;
 use crate::services::events::{EventBuffer, EventBus};
 use crate::services::projects::{Lease, ProjectError};
 use crate::services::reviews::{ReviewError, ReviewService};
-use crate::services::tasks::{TaskError, renew_leases};
+use crate::services::tasks::{TaskError, notify_ended_requester_in_tx, renew_leases};
 use crate::services::workspaces::WorkspaceLocks;
 
 /// Claude Code's headless stream-json protocol as fold reads and writes it, the oldest Claude Code fold drives, and the sign-in answer of `claude auth status`. It is public because `fld doctor` checks the installed Claude Code with the same version and sign-in types.
@@ -531,6 +531,9 @@ impl AgentService {
                     .data(json!({"agent": name.as_str()}))?;
                 buffer.append(tx, &event, now).await?;
                 let open = agents::open_session_calls(tx.conn(), agent_id).await?;
+                if open.is_empty() {
+                    notify_ended_requester_in_tx(tx, &mut buffer, &name, now).await?;
+                }
                 Ok(open.is_empty().then_some((name, session.started_at)))
             })
             .await?;

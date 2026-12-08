@@ -40,7 +40,7 @@ pub use questions::{
 };
 pub use requests::{
     RequesterStanding, can_claim_request, can_create_request, can_decide_on_request,
-    can_read_request, is_drafter, is_requester,
+    can_read_request, is_drafter,
 };
 pub use sessions::{SessionPeer, can_bind_agent, can_name_human};
 pub use shared::{

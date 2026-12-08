@@ -16,6 +16,7 @@ use crate::services::agents::workers::limits::{Turn, check_running};
 use crate::services::agents::workers::{new_session, not_supervised, refuse_while_paused};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
+use crate::services::tasks::notify_ended_requester_in_tx;
 
 /// What every worker that a human or the main agent started again in a new session is told first.
 const FRESH_START: &str = "A human, the main agent or your lead asked fold to start you again in a new session, so you do not remember your earlier session. You keep your name, your claims and your workers.";
@@ -161,6 +162,7 @@ impl Supervisor {
                         buffer
                             .append(tx, &stopped_event(&current, None, false)?, now)
                             .await?;
+                        notify_ended_requester_in_tx(tx, &mut buffer, agent, now).await?;
                         return Ok(None);
                     }
                     if current.id != row.id

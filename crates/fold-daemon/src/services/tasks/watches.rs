@@ -145,7 +145,7 @@ fn watcher(actor: &Actor) -> Result<WorkerName, TaskError> {
     }
 }
 
-fn from_message(error: MessageError) -> TaskError {
+pub(super) fn from_message(error: MessageError) -> TaskError {
     match error {
         MessageError::Fold(error) => TaskError::Fold(error),
         MessageError::Store(error) => TaskError::Store(error),

@@ -1,6 +1,6 @@
 use fold_core::{
-    Actor, AddressedAs, AgentName, EventActor, HumanName, MessageBody, Recipient, Role, Sender,
-    Target, TaskId, Timestamp, WorkerName,
+    Actor, AddressedAs, AgentName, EventActor, HumanName, MessageBody, Recipient, RequestId, Role,
+    Sender, Target, TaskId, Timestamp, WorkerName,
 };
 use fold_store::agents::WorkerProcessRow;
 use fold_store::messages::{self, OwedMessage};
@@ -216,6 +216,63 @@ pub(crate) async fn tell_review_lead_and_main_in_tx(
         return Ok(told);
     }
     tell_agents_in_tx(tx, buffer, &told, task, proposal, text, now).await?;
+    Ok(told)
+}
+
+/// Tells `deputy` and the main agent `text` from fold about `request` in one message, which joins the request's clarification thread. A deputy comes from a worker's stored starter, so one that is not a registered agent is left out. Returns the agents told, the deputy first; empty, and nothing is sent, when neither exists. The caller knows the request exists and publishes the buffer after the commit.
+pub(crate) async fn tell_deputy_and_main_about_request_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    deputy: Option<AgentName>,
+    request: RequestId,
+    text: String,
+    now: Timestamp,
+) -> Result<Vec<AgentName>, MessageError> {
+    let agents = messages::directory(tx.conn(), Vec::new()).await?.agents;
+    let mut told: Vec<AgentName> = deputy
+        .filter(|deputy| agents.iter().any(|agent| agent.name == *deputy))
+        .into_iter()
+        .collect();
+    if let Some(main) = main_agent(tx).await?
+        && !told.contains(&main)
+    {
+        told.push(main);
+    }
+    if told.is_empty() {
+        return Ok(told);
+    }
+    let body = MessageBody::parse(text)?;
+    let join = messages::request_thread(tx.conn(), request).await?;
+    write_message(
+        tx,
+        buffer,
+        Draft {
+            actor: &Actor::System,
+            sender: &Sender::Fold,
+            task: None,
+            proposal: None,
+            request: Some(request),
+            join,
+            parent: None,
+            body: &body,
+            choices: None,
+            questions: None,
+            lines: None,
+            answers: None,
+            relay: None,
+            asks_human: false,
+            no_reply: false,
+            recipients: told
+                .iter()
+                .map(|agent| Recipient {
+                    target: Target::Worker(WorkerName::main(agent)),
+                    addressed_as: AddressedAs::Agent,
+                })
+                .collect(),
+            now,
+        },
+    )
+    .await?;
     Ok(told)
 }
 

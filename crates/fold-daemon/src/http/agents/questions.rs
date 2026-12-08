@@ -128,7 +128,7 @@ pub enum NeedsYouItemKind {
     Permission,
     /// A proposal of a marked task that waits for a human approval.
     HumanReview,
-    /// A card draft that waits for its human requester.
+    /// A card draft that waits for its human requester, whom `human` names, or for the main agent or a human because its agent requester has stopped: `agent` then names that requester and `reason` says who decides.
     RequestDraft,
     /// A human task in Todo: every prerequisite is Done and a person does the work, then marks it Done.
     HumanTask,
@@ -291,7 +291,7 @@ pub struct NeedsYouEntry {
     /// The permission question of a `permission`.
     #[schema(required = true, example = "pq-3")]
     pub question: Option<String>,
-    /// The agent that asks.
+    /// The agent that asks; for a `request_draft`, its requester whose worker has stopped.
     #[schema(required = true, example = "web-worker")]
     pub agent: Option<String>,
     /// The tool of a `permission`.
@@ -319,7 +319,7 @@ pub struct NeedsYouEntry {
     /// The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
     #[schema(required = true, example = "Database schema for reports")]
     pub title: Option<String>,
-    /// The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`.
+    /// The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`; who decides a `request_draft` whose agent requester has stopped.
     #[schema(required = true, example = "Wait until the design is signed off")]
     pub reason: Option<String>,
     /// The human's Git commit of a `human_change`.

@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use fold_core::policy::RequesterStanding;
 use fold_core::requests::{RequestState, Requester};
 use fold_core::reviews::checks::CHECKS_FILE;
 use fold_core::roles::{CLAUDE_NOT_FOUND, restart_hint};
@@ -23,6 +24,7 @@ use crate::services::reviews::{
     next_main_approval_due,
 };
 use crate::services::tasks::PersonAction;
+use crate::services::tasks::requester_facts;
 use fold_store::tasks::claims::{self, ClaimForPerson, ClaimTarget};
 
 /// What waits for a human.
@@ -34,7 +36,7 @@ pub enum NeedsYouKind {
     Permission,
     /// A proposal of a marked task that waits for a human approval, or an open proposal of a task of Main without the mark that no counted approval stands on: `reason` then says that the main agent approves it, or any human.
     HumanReview,
-    /// A card draft that waits for its human requester.
+    /// A card draft that waits for its human requester, whom `human` names, or for a decision instead of its agent requester whose worker has ended: `agent` then names that requester and `reason` says that the main agent or a human decides.
     RequestDraft,
     /// A human task in Todo: every prerequisite is Done and a person does the work.
     HumanTask,
@@ -264,6 +266,9 @@ pub(crate) fn permission_command(tool: &str, input: &serde_json::Value) -> Strin
 /// The reason of a `HumanReview` item of a task of Main without the human review mark.
 pub const MAIN_APPROVAL_REASON: &str =
     "no human review mark: the main agent approves it, or any human approves it";
+
+/// The reason of a `RequestDraft` item whose agent requester has ended.
+pub const ENDED_REQUESTER_NEXT: &str = "its requester has stopped: the main agent or a human approves the draft, asks for changes or closes the request";
 
 /// What a human does about an `IntegrationBlocked` item whose run fold could not complete.
 pub const INTEGRATION_FOLD_FAILED_NEXT: &str = "fold could not run the integration checks: read the run's log, fix the fault, then integrate the proposal again";
@@ -758,7 +763,6 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
     }
     let human_tasks = tasks::ready_human_tasks(&mut *conn).await?;
     let held = tasks::held_tasks(&mut *conn).await?;
-    drop(conn);
     for (kind, waiting) in human_tasks
         .into_iter()
         .map(|task| (NeedsYouKind::HumanTask, task))
@@ -771,15 +775,23 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         items.push(item);
     }
     for request in drafts {
-        let Requester::Human(human) = request.requester else {
-            continue;
-        };
         let mut item = NeedsYouItem::new(NeedsYouKind::RequestDraft, request.updated_at);
+        match &request.requester {
+            Requester::Human(human) => item.human = Some(human.clone()),
+            Requester::Agent(agent) => {
+                let facts = requester_facts(&mut conn, &request.requester).await?;
+                if facts.standing != RequesterStanding::Ended {
+                    continue;
+                }
+                item.agent = Some(agent.clone());
+                item.reason = Some(ENDED_REQUESTER_NEXT.to_owned());
+            }
+        }
         item.request = Some(request.id);
-        item.human = Some(human);
         item.title = request.title;
         items.push(item);
     }
+    drop(conn);
     let waiting_reviews = awaiting_human_review(store).await?;
     let waiting_main = awaiting_main_approval(store, now).await?;
     let mut conn = store.read().acquire().await?;

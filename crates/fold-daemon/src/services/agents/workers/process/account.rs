@@ -14,6 +14,7 @@ use crate::services::agents::workers::code_of;
 use crate::services::agents::{AgentError, accounts};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
+use crate::services::tasks::notify_ended_requester_in_tx;
 
 impl Supervisor {
     /// The account the project names now, `None` for Claude Code's own login. An account that cannot be read or that the host lacks gives `Err`, and then no worker changes its account: a start would fail, while the running process can go on.
@@ -250,6 +251,7 @@ impl Supervisor {
                         buffer
                             .append(tx, &stopped_event(&current, None, false)?, now)
                             .await?;
+                        notify_ended_requester_in_tx(tx, &mut buffer, agent, now).await?;
                         Ok(None)
                     }
                     WorkerState::Idle | WorkerState::Working => {

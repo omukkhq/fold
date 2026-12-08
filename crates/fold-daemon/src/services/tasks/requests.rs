@@ -5,8 +5,8 @@ use fold_core::messages::{line_excerpt, text_lines};
 use fold_core::object::{ObjectHash, ObjectKind};
 use fold_core::requests::{
     AttachmentFacts, CodeAnchor, CodeRef, CodeSelection, DraftCard, DraftEdge, RequestKind,
-    RequestState, RequestStep, Requester, check_attachments, deputy, drafter_lapsed, excerpt,
-    request_text, request_title, validate_draft,
+    RequestState, RequestStep, Requester, check_attachments, drafter_lapsed, excerpt, request_text,
+    request_title, validate_draft,
 };
 use fold_core::reviews::Side;
 use fold_core::tasks::similar::{Candidate, CandidateId, names_token, similar};
@@ -27,6 +27,8 @@ use fold_vcs::objects::ObjectStore;
 use serde_json::json;
 
 use super::plans::{PlanGate, insert_plan_in_tx};
+use super::requesters::{RequesterFacts, notify_ended_requester_draft_in_tx, requester_facts};
+use super::watches::from_message;
 use super::{TaskError, TaskService, areas_of, require_labels, task_not_found, worker_row};
 use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
@@ -638,7 +640,7 @@ impl TaskService {
         self.request_view(request).await
     }
 
-    /// Adds the next draft version written by the drafter's agent, which may re-sort and rename the request. The request becomes `draft_ready`. A card label that does not exist is `label_not_found`.
+    /// Adds the next draft version written by the drafter's agent, which may re-sort and rename the request. The request becomes `draft_ready`. When its requester is an agent whose worker has ended, the same write tells the requester's deputy and the main agent once for the version. A card label that does not exist is `label_not_found`.
     pub async fn submit_request_draft(
         &self,
         actor: &Actor,
@@ -728,6 +730,15 @@ impl TaskService {
                     "edges": checked.edges().len(),
                 }))?;
                 buffer.append(tx, &event, now).await?;
+                // A draft the requester's side writes is that side's own decision; only the drafter's draft waits for someone.
+                if let Role::Drafter = role {
+                    let row = requests::fetch(tx.conn(), request)
+                        .await?
+                        .ok_or_else(|| request_not_found(request))?;
+                    notify_ended_requester_draft_in_tx(tx, &mut buffer, &row, now)
+                        .await
+                        .map_err(from_message)?;
+                }
                 Ok::<_, TaskError>(())
             })
             .await?;
@@ -1057,28 +1068,23 @@ async fn next_request_id(tx: &mut WriteTx) -> Result<RequestId, TaskError> {
     Ok(RequestId::from_number(number).ok_or(StoreError::Corrupt("counters.next"))?)
 }
 
-/// Refuses `actor` unless it is the request's requester, or the deputy that acts for an agent requester that fold supervises.
+/// Refuses `actor` unless [`policy::can_decide_on_request`] lets it decide on the request's drafts, with the actor's standing and the requester's deputy and standing as the stored worker processes and sessions show them now.
 async fn require_requester(
     tx: &mut WriteTx,
     actor: &Actor,
     row: &RequestRow,
 ) -> Result<(), TaskError> {
-    let deputy = requester_deputy(tx, &row.requester).await?;
-    policy::is_requester(actor, &row.requester, deputy.as_ref()).map_err(FoldError::from)?;
+    let actor_standing = agents::standing_of(tx.conn(), actor).await?;
+    let RequesterFacts { deputy, standing } = requester_facts(tx.conn(), &row.requester).await?;
+    policy::can_decide_on_request(
+        actor,
+        actor_standing,
+        &row.requester,
+        deputy.as_ref(),
+        standing,
+    )
+    .map_err(FoldError::from)?;
     Ok(())
-}
-
-/// The deputy of an agent requester that fold supervises, from its worker process.
-async fn requester_deputy(
-    tx: &mut WriteTx,
-    requester: &Requester,
-) -> Result<Option<Requester>, StoreError> {
-    let Requester::Agent(agent) = requester else {
-        return Ok(None);
-    };
-    Ok(agents::find_worker_process(tx.conn(), agent)
-        .await?
-        .and_then(|process| deputy(process.role, &process.started_by)))
 }
 
 /// The request read in the command's transaction, refused when it does not exist or only reads.
