@@ -838,7 +838,8 @@ mod tests {
         assert!(prompt.contains("`<address>/p/<slug>/diff?to=main-change`"));
         assert!(!prompt.contains("from=<base>"));
         assert!(prompt.contains("in `replaces`, the one it replaces"));
-        assert!(prompt.contains("`fld web` signs the user in to; `fld status` names it"));
+        assert!(prompt.contains("`fld status` names `<address>` and `<slug>`"));
+        assert!(prompt.contains("Give the user the Checks tab and, from `list_check_runs(changeset=C-n)`, its run address `<address>/p/<slug>/runs/<run id>` once it has a run"));
         assert!(prompt.contains("Delegate whenever a task fits"));
         assert!(prompt.contains("Never use a back door"));
         assert!(prompt.contains("map the code first"));
@@ -1387,6 +1388,17 @@ mod tests {
         }
         let review = Role::ReviewLead.prompt();
         assert!(review.contains("A start with `scopes` does not queue and takes no `priority`"));
+    }
+
+    #[test]
+    fn leads_and_reviewers_find_a_run_with_list_check_runs_before_they_ask_for_its_id() {
+        for role in [Role::AreaLead, Role::ReviewLead, Role::Reviewer] {
+            let prompt = role.prompt();
+            assert!(
+                prompt.contains("`list_check_runs` before you ask for a run id"),
+                "{role:?}"
+            );
+        }
     }
 
     #[test]
