@@ -102,7 +102,7 @@ async fn cancellable_runs(
         CancelTarget::Run(id) => {
             let run = checks::get_run(tx.conn(), id)
                 .await?
-                .ok_or_else(|| run_not_found(id))?;
+                .ok_or_else(|| run_not_found(actor, id))?;
             if run.state != RunState::Running {
                 return Err(run_ended(id));
             }

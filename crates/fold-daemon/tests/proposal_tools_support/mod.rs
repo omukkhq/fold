@@ -195,7 +195,13 @@ impl Fixture {
             panic!("expected a run");
         };
         eventually(WAIT, async || {
-            match reviews.get_check_run(run, false).await.unwrap().run.state {
+            match reviews
+                .get_check_run(&Actor::System, run, false)
+                .await
+                .unwrap()
+                .run
+                .state
+            {
                 RunState::Running => Err("the first run goes"),
                 _ => reviews
                     .get_proposal(p1(), None)

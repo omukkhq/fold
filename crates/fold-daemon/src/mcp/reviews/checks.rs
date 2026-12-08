@@ -169,7 +169,7 @@ pub async fn run(
 ) -> Result<Option<Value>, FoldError> {
     let value = match tool {
         RUN_CHECKS => run_checks(reviews, actor, arguments).await?,
-        GET_CHECK_RUN => get_check_run(reviews, arguments).await?,
+        GET_CHECK_RUN => get_check_run(reviews, actor, arguments).await?,
         CANCEL_CHECK_RUN => cancel_check_run(reviews, actor, arguments).await?,
         LIST_FLAKY_CHECKS => list_flaky_checks(reviews, arguments).await?,
         LIST_CHECK_RUNS => list_check_runs(reviews, arguments).await?,
@@ -445,6 +445,7 @@ fn queued_run_json(queued: &QueuedRun) -> Value {
 
 async fn get_check_run(
     reviews: &ReviewService,
+    actor: &Actor,
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: GetCheckRunInput = parse(arguments)?;
@@ -478,7 +479,7 @@ async fn get_check_run(
         ));
     }
     let view = reviews
-        .get_check_run(run, true)
+        .get_check_run(actor, run, true)
         .await
         .map_err(from_review)?;
     let log = match &input.check {

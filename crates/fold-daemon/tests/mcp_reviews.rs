@@ -1561,6 +1561,7 @@ async fn the_run_id_texts_name_list_check_runs_and_get_proposal() {
                 hint.contains("list_check_runs") && hint.contains("get_proposal"),
                 "{tool} {run}: {hint}"
             );
+            assert!(!hint.contains("Checks tab"), "{tool} {run}: {hint}");
         }
     }
 }

@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use fold_core::{FoldError, codes};
+use fold_core::{Actor, FoldError, codes};
 use fold_daemon::services::reviews::checks::Started;
 
 use crate::checks::{PASSING, workspace_with_checks};
@@ -34,7 +34,10 @@ async fn a_stop_before_the_version_leaves_no_result_and_no_proposal() {
         panic!("expected a run");
     };
     runner.wait_idle().await;
-    let view = reviews.get_check_run(run, false).await.unwrap();
+    let view = reviews
+        .get_check_run(&Actor::System, run, false)
+        .await
+        .unwrap();
     assert_eq!(
         view.run.state,
         RunState::Running,
@@ -53,7 +56,11 @@ async fn a_stop_before_the_version_leaves_no_result_and_no_proposal() {
             .unwrap(),
         1
     );
-    let view = fx.reviews.get_check_run(run, false).await.unwrap();
+    let view = fx
+        .reviews
+        .get_check_run(&Actor::System, run, false)
+        .await
+        .unwrap();
     assert_eq!(view.run.state, RunState::Stopped);
     assert_eq!(view.run.reason, Some(RunReason::DaemonStopped));
     assert_eq!(fx.count("SELECT COUNT(*) FROM proposals").await, 0);

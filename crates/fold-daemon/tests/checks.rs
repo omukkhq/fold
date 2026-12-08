@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use fold_core::policy::SessionPeer;
 use fold_core::reviews::checks::{Outcome, RunReason, RunState};
-use fold_core::{AgentName, CheckRunId, codes};
+use fold_core::{Actor, AgentName, CheckRunId, codes};
 use fold_daemon::services::agents::peers;
 use fold_daemon::services::reviews::ReviewService;
 use fold_daemon::services::reviews::checks::{
@@ -38,7 +38,10 @@ pub async fn workspace_with_checks(fx: &Fixture, checks: &str) {
 /// The run once it has ended.
 pub async fn ended(reviews: &ReviewService, run: CheckRunId) -> CheckRunView {
     eventually(WAIT, async || {
-        let view = reviews.get_check_run(run, true).await.unwrap();
+        let view = reviews
+            .get_check_run(&Actor::System, run, true)
+            .await
+            .unwrap();
         if view.run.state == RunState::Running {
             Err(view.run.state)
         } else {
@@ -327,7 +330,10 @@ async fn a_stop_during_a_run_ends_it_as_stopped_at_the_next_start() {
         }
     })
     .await;
-    let view = reviews.get_check_run(run, false).await.unwrap();
+    let view = reviews
+        .get_check_run(&Actor::System, run, false)
+        .await
+        .unwrap();
     assert_eq!(
         view.run.state,
         RunState::Running,
@@ -338,7 +344,10 @@ async fn a_stop_during_a_run_ends_it_as_stopped_at_the_next_start() {
         .await
         .unwrap();
     assert_eq!(ended, 1);
-    let view = reviews.get_check_run(run, false).await.unwrap();
+    let view = reviews
+        .get_check_run(&Actor::System, run, false)
+        .await
+        .unwrap();
     assert_eq!(view.run.state, RunState::Stopped);
     assert_eq!(view.run.reason, Some(RunReason::DaemonStopped));
     assert!(view.results.is_empty());
@@ -490,12 +499,18 @@ async fn a_run_waits_for_free_memory_and_starts_when_it_frees() {
             .unwrap(),
     );
     let since = eventually(WAIT, async || {
-        let view = reviews.get_check_run(run, false).await.unwrap();
+        let view = reviews
+            .get_check_run(&Actor::System, run, false)
+            .await
+            .unwrap();
         view.waiting_for_memory.ok_or(view.run.state)
     })
     .await;
     assert_eq!(since, fx.project.now());
-    let view = reviews.get_check_run(run, false).await.unwrap();
+    let view = reviews
+        .get_check_run(&Actor::System, run, false)
+        .await
+        .unwrap();
     assert_eq!(view.run.state, RunState::Running);
     assert!(!ran.exists(), "no command starts while memory is short");
 

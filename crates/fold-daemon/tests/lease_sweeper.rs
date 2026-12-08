@@ -985,7 +985,10 @@ async fn a_worker_that_waits_for_its_checks_stalls_only_a_window_after_the_run()
     let end = fx.project.now();
     fs::write(&gate, "").unwrap();
     let ended = eventually(WAIT, async || {
-        let view = reviews.get_check_run(run, false).await.unwrap();
+        let view = reviews
+            .get_check_run(&Actor::System, run, false)
+            .await
+            .unwrap();
         view.run.finished_at.ok_or(view.run.state)
     })
     .await;
@@ -1210,7 +1213,10 @@ async fn a_claim_stays_alive_while_its_holders_check_run_goes_and_lapses_a_full_
     let end = fx.project.now();
     fs::write(&gate, "").unwrap();
     eventually(WAIT, async || {
-        let view = reviews.get_check_run(run, false).await.unwrap();
+        let view = reviews
+            .get_check_run(&Actor::System, run, false)
+            .await
+            .unwrap();
         view.run.finished_at.ok_or(view.run.state)
     })
     .await;

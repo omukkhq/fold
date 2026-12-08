@@ -225,13 +225,14 @@ impl ReviewService {
     /// One stored run with its results, and their logs when `logs` is true.
     pub async fn get_check_run(
         &self,
+        actor: &Actor,
         run: CheckRunId,
         logs: bool,
     ) -> Result<CheckRunView, ReviewError> {
         let mut read = self.store.read().begin().await.map_err(StoreError::from)?;
         let row = checks::get_run(&mut *read, run)
             .await?
-            .ok_or_else(|| run_not_found(run))?;
+            .ok_or_else(|| run_not_found(actor, run))?;
         let view = view_of(&mut read, &self.checks, row, logs).await?;
         read.commit().await.map_err(StoreError::from)?;
         Ok(view)
@@ -1489,10 +1490,10 @@ fn unknown_check(run: CheckRunId) -> ReviewError {
     .into()
 }
 
-pub(super) fn run_not_found(run: CheckRunId) -> ReviewError {
+pub(super) fn run_not_found(actor: &Actor, run: CheckRunId) -> ReviewError {
     FoldError::new(codes::CHECK_RUN_NOT_FOUND, format!("{run} does not exist"))
         .with_details([("run", json!(run.to_string()))])
-        .with_hint("call get_proposal to see the check runs of a proposal, or list_check_runs to find a run by task, proposal, changeset or batch")
+        .with_hint(policy::check_run_id_source(actor))
         .into()
 }
 

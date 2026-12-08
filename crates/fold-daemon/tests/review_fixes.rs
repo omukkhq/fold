@@ -827,7 +827,12 @@ async fn checked_fix(scene: &Scene, fixes: &[ReviewFix]) -> fold_core::CheckRunI
     };
     assert_eq!(checkout, ws(2));
     fold_store::testing::eventually(std::time::Duration::from_secs(30), async || {
-        let view = scene.fx.reviews().get_check_run(run, false).await.unwrap();
+        let view = scene
+            .fx
+            .reviews()
+            .get_check_run(&Actor::System, run, false)
+            .await
+            .unwrap();
         if view.run.state == fold_core::reviews::checks::RunState::Running {
             Err(view.run.state)
         } else {
@@ -861,7 +866,12 @@ async fn a_fix_becomes_a_version_only_after_its_proposal_checks_pass() {
         &[fix("src/lib.rs", "y returned nothing; it returns 1")],
     )
     .await;
-    let view = scene.fx.reviews().get_check_run(run, false).await.unwrap();
+    let view = scene
+        .fx
+        .reviews()
+        .get_check_run(&Actor::System, run, false)
+        .await
+        .unwrap();
     assert_eq!(view.run.state, fold_core::reviews::checks::RunState::Passed);
     let detail = fold_store::testing::eventually(std::time::Duration::from_secs(30), async || {
         let detail = scene.fx.reviews().get_proposal(p(1), None).await.unwrap();
@@ -894,7 +904,12 @@ async fn a_red_fix_adds_no_version_and_tells_the_reviewer() {
     let scene = scene_with_checks().await;
     scene.edit("src/lib.rs", "pub fn z() {}\n");
     let run = checked_fix(&scene, &[fix("src/lib.rs", "rename")]).await;
-    let view = scene.fx.reviews().get_check_run(run, false).await.unwrap();
+    let view = scene
+        .fx
+        .reviews()
+        .get_check_run(&Actor::System, run, false)
+        .await
+        .unwrap();
     assert_eq!(view.run.state, fold_core::reviews::checks::RunState::Failed);
     let detail = scene.fx.reviews().get_proposal(p(1), None).await.unwrap();
     assert_eq!(detail.summary.current_version, 1);

@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use fold_core::reviews::checks::{Outcome, Purpose, RunReason, RunState, Stage};
-use fold_core::{CheckRunId, TaskId};
+use fold_core::{Actor, CheckRunId, TaskId};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -429,6 +429,7 @@ pub struct CheckRunQuery {
     get,
     path = "/api/v1/projects/{slug}/check-runs/{id}",
     operation_id = "get_check_run",
+    extensions(("x-fold-takes-human" = json!("optional"))),
     params(
         ("slug" = String, Path, description = "The project slug"),
         ("id" = String, Path, description = "The check run id, such as cr-4"),
@@ -443,6 +444,7 @@ pub struct CheckRunQuery {
     )
 )]
 pub async fn get_check_run(
+    human: Option<Human>,
     State(state): State<AppState>,
     project: Project,
     Path((_slug, run)): Path<(String, String)>,
@@ -460,7 +462,8 @@ pub async fn get_check_run(
         ));
     }
     let reviews = service(&state, &project);
-    let view = reviews.get_check_run(run, true).await?;
+    let actor = human.as_ref().map_or(Actor::System, Human::actor);
+    let view = reviews.get_check_run(&actor, run, true).await?;
     let log_lines = match &query.check {
         Some(check) => Some(reviews.check_log(&view, check, &lines).await?),
         None => None,
