@@ -4906,6 +4906,11 @@ export interface components {
              *     ]
              */
             agents: string[];
+            /**
+             * @description The review batch of an `integration_blocked` whose own run holds all its members; absent for one proposal's run and for every other kind.
+             * @example rb-3
+             */
+            batch?: string | null;
             /** @description The current version of the proposal of a `human_review` changes `fold-checks.toml` against its base, whether or not the task had a human review mark before. Always sent; false for every other kind. */
             changes_checks_file?: boolean;
             /** @description The options of a `question` with choices; empty otherwise. */

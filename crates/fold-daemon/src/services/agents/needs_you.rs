@@ -9,7 +9,7 @@ use fold_core::turn_waits::{
 };
 use fold_core::{
     AddressedAs, AgentName, CheckRunId, Choice, HumanName, MessageId, PermissionQuestionId,
-    ProposalId, RequestId, Sender, Target, TaskId, Timestamp, WorkerState,
+    ProposalId, RequestId, ReviewBatchId, Sender, Target, TaskId, Timestamp, WorkerState,
 };
 use fold_store::agents::{self, QuestionKind};
 use fold_store::reviews;
@@ -268,6 +268,9 @@ pub const MAIN_APPROVAL_REASON: &str =
 /// What a human does about an `IntegrationBlocked` item whose run fold could not complete.
 pub const INTEGRATION_FOLD_FAILED_NEXT: &str = "fold could not run the integration checks: read the run's log, fix the fault, then integrate the proposal again";
 
+/// What a human does about an `IntegrationBlocked` item of a review batch whose own run fold could not complete.
+pub const INTEGRATION_BATCH_FOLD_FAILED_NEXT: &str = "fold could not run the integration checks of the review batch: read the run's log, fix the fault, then integrate the batch again";
+
 /// What a human does about an `IntegrationBlocked` item whose setup failed in fold's check folder.
 pub const INTEGRATION_SETUP_NEXT: &str = "the setup of the integration checks failed in fold's check folder: read the run's log, then clean the check folder, and fold integrates the same version once more";
 
@@ -333,6 +336,8 @@ pub struct NeedsYouItem {
     pub log: Option<String>,
     /// The proposal version of an `IntegrationBlocked`.
     pub version: Option<u32>,
+    /// The review batch of an `IntegrationBlocked` whose own run holds all its members; `proposal` is then the member the run is stored on.
+    pub batch: Option<ReviewBatchId>,
     /// The integration run of an `IntegrationBlocked`.
     pub run: Option<CheckRunId>,
     /// Why fold's own step holds an `IntegrationBlocked`.
@@ -391,6 +396,7 @@ impl NeedsYouItem {
             account: None,
             log: None,
             version: None,
+            batch: None,
             run: None,
             blocked: None,
             changes_checks_file: false,
@@ -405,13 +411,15 @@ impl NeedsYouItem {
         item.task = Some(blocked.task);
         item.proposal = Some(blocked.proposal);
         item.version = Some(blocked.version);
+        item.batch = blocked.batch;
         item.run = Some(run.run);
         item.blocked = Some(run.reason);
         item.title = Some(blocked.title);
         item.reason = Some(
-            match run.reason {
-                BlockedReason::FoldFailed => INTEGRATION_FOLD_FAILED_NEXT,
-                BlockedReason::CheckDirSetup => INTEGRATION_SETUP_NEXT,
+            match (run.reason, blocked.batch) {
+                (BlockedReason::FoldFailed, Some(_)) => INTEGRATION_BATCH_FOLD_FAILED_NEXT,
+                (BlockedReason::FoldFailed, None) => INTEGRATION_FOLD_FAILED_NEXT,
+                (BlockedReason::CheckDirSetup, _) => INTEGRATION_SETUP_NEXT,
             }
             .to_owned(),
         );

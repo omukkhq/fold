@@ -11,7 +11,7 @@ use fold_core::{
     WorkspaceId, codes,
 };
 use fold_store::reviews::checks::{self, CheckRunRow, NewCheckRun};
-use fold_store::reviews::{self};
+use fold_store::reviews::{self, batches};
 use fold_store::{StoreError, WriteTx, counters};
 use serde_json::json;
 
@@ -234,7 +234,10 @@ impl ReviewService {
         drop(held);
         if verdict == fault {
             match at {
-                Checked::Proposal(proposal) if proposal.batch.is_none() => {
+                // A caller of a batch's integration hears of the run from its own answer, and nobody else does.
+                Checked::Proposal(proposal)
+                    if proposal.batch.is_none() || matches!(actor, Actor::System) =>
+                {
                     self.end_blocked(actor, proposal, &run, &results, verdict)
                         .await?;
                 }
@@ -384,7 +387,7 @@ impl ReviewService {
         Ok(())
     }
 
-    /// Ends the run of one proposal's version that fold's own step failed, with nobody sent back and the approvals kept: a run fold could not complete (`fold_failed`), or whose setup failed the first time for its version (`check_dir_setup`). The same transaction tells the review lead and the main agent, leaving out the calling agent, whose refusal tells it already. A run ends once, so each such run gives one message, and the automatic integration does not run the version again until main moves, for `fold_failed`, or the check directory is cleaned, for `check_dir_setup`.
+    /// Ends the run that fold's own step failed, with nobody sent back and the approvals kept: a run of one proposal's version or of a review batch under the automatic integration that fold could not complete (`fold_failed`), or a run of one proposal's version whose setup failed the first time for its version (`check_dir_setup`). The same transaction tells the review lead and the main agent, leaving out the calling agent, whose refusal tells it already; a batch's message is linked to the member the run is stored on and names the batch and every member it merged. A run ends once, so each such run gives one message, and the automatic integration does not run the version or the batch again until main moves, for `fold_failed`, or the check directory is cleaned, for `check_dir_setup`.
     async fn end_blocked(
         &self,
         actor: &Actor,
@@ -403,7 +406,16 @@ impl ReviewService {
         } else {
             BlockedReason::FoldFailed
         };
-        let text = blocked_message(at, run.id, reason);
+        let members = match at.batch {
+            Some(batch) => batches::members(self.store.read(), batch)
+                .await?
+                .into_iter()
+                .filter(|member| at.members.contains(&member.version_id))
+                .map(|member| (member.proposal, member.version))
+                .collect(),
+            None => Vec::new(),
+        };
+        let text = blocked_message(at, run.id, reason, &members);
         let mut buffer = EventBuffer::new();
         let ended = self
             .store
@@ -432,7 +444,7 @@ impl ReviewService {
         Ok(())
     }
 
-    /// Ends a run in a write of its own, with nobody sent back: a run of a batch or a direct change that fold itself could not complete, stopped as `fold_failed`, whose caller tells whoever asked for the integration, who asks again once the fault is fixed, or the failed run of a batch, whose caller integrates the members one at a time.
+    /// Ends a run in a write of its own, with nobody sent back: a run of a batch that a caller asked for or of a direct change that fold itself could not complete, stopped as `fold_failed`, whose caller tells whoever asked for the integration, who asks again once the fault is fixed, or the failed run of a batch, whose caller integrates the members one at a time.
     async fn end_run_alone(
         &self,
         run: &CheckRunRow,
@@ -801,16 +813,39 @@ pub(crate) fn direct_fold_failed_refusal(at: DirectIntegrating<'_>, run: CheckRu
     .with_hint("the fault is fold's, not the change's: call submit_main_change again once it is fixed; the daemon log names its code")
 }
 
-/// fold's message to the review lead and the main agent about a run of `at` that fold's own step failed, with the ids, the reason and the next steps.
-fn blocked_message(at: Integrating<'_>, run: CheckRunId, reason: BlockedReason) -> String {
+/// fold's message to the review lead and the main agent about a run of `at` that fold's own step failed, with the ids, the reason and the next steps; `members` are the proposals and versions a batch's run merged.
+fn blocked_message(
+    at: Integrating<'_>,
+    run: CheckRunId,
+    reason: BlockedReason,
+    members: &[(ProposalId, u32)],
+) -> String {
     let (proposal, version, head) = (at.proposal, at.version, at.head);
     let code = reason.as_str();
+    let (subject, kept, again) = match at.batch {
+        Some(batch) => {
+            let names: Vec<String> = members
+                .iter()
+                .map(|(member, version)| format!("{member} v{version}"))
+                .collect();
+            (
+                format!("the review batch {batch} with {}", names.join(", ")),
+                "Its members keep their approvals",
+                format!("call integrate_review_batch for {batch} again"),
+            )
+        }
+        None => (
+            format!("{proposal} v{version}"),
+            "The version keeps its approvals",
+            format!("call integrate_proposal for {proposal} again"),
+        ),
+    };
     match reason {
         BlockedReason::CheckDirSetup => format!(
-            "The setup of the integration checks of {proposal} v{version} ({run}) failed in fold's check folder on main {head} (reason {code}). The version keeps its approvals, and the automatic integration does not run it again on its own. Read the setup log with get_check_run; on the user's word, call clean_check_dir, and fold integrates the same version once more."
+            "The setup of the integration checks of {subject} ({run}) failed in fold's check folder on main {head} (reason {code}). {kept}, and the automatic integration does not run it again on its own. Read the setup log with get_check_run; on the user's word, call clean_check_dir, and fold integrates the same version once more."
         ),
         BlockedReason::FoldFailed => format!(
-            "fold could not run the integration checks of {proposal} v{version} ({run}) on main {head} (reason {code}). The version keeps its approvals, and the automatic integration does not run it again until main moves. Read the log with get_check_run; after the fault is fixed, call integrate_proposal for {proposal} again; on the user's word, call clean_check_dir."
+            "fold could not run the integration checks of {subject} ({run}) on main {head} (reason {code}). {kept}, and the automatic integration does not run it again until main moves. Read the log with get_check_run; after the fault is fixed, {again}; on the user's word, call clean_check_dir."
         ),
     }
 }

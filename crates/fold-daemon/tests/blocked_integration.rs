@@ -151,7 +151,7 @@ async fn blocked_items(fx: &Fixture) -> Vec<NeedsYouItem> {
 }
 
 /// The `integration_blocked` items of the Needs you route, read over the socket.
-async fn blocked_on_route(fx: &Fixture) -> Vec<Value> {
+pub(crate) async fn blocked_on_route(fx: &Fixture) -> Vec<Value> {
     let request = Request::builder()
         .header(CLIENT_HEADER, "test")
         .method(Method::GET)

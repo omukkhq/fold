@@ -123,9 +123,10 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::LoginRefused => {
             fold_core::turn_waits::login_refused_title(item.account.as_ref())
         }
-        NeedsYouKind::IntegrationBlocked => match item.proposal {
-            Some(proposal) => format!("fold could not run the integration of {proposal}"),
-            None => "fold could not run an integration".to_owned(),
+        NeedsYouKind::IntegrationBlocked => match (item.batch, item.proposal) {
+            (Some(batch), _) => format!("fold could not run the integration of {batch}"),
+            (None, Some(proposal)) => format!("fold could not run the integration of {proposal}"),
+            (None, None) => "fold could not run an integration".to_owned(),
         },
     }
 }
@@ -308,6 +309,7 @@ mod tests {
                 task: TaskId::from_number(9).unwrap(),
                 version: 4,
                 title: "Migrate the schema".to_owned(),
+                batch: None,
                 blocked: crate::services::reviews::BlockedRun {
                     run: fold_core::CheckRunId::from_number(12).unwrap(),
                     reason: crate::services::reviews::BlockedReason::CheckDirSetup,
@@ -319,6 +321,13 @@ mod tests {
         assert_eq!(shown.item.as_deref(), Some("P-61"));
         assert_eq!(shown.title, "fold could not run the integration of P-61");
         assert_eq!(shown.path, "proposals/P-61");
+        let mut of_batch = blocked.clone();
+        of_batch.batch = Some(fold_core::ReviewBatchId::from_number(3).unwrap());
+        assert_eq!(item_key(&of_batch), "integration_blocked:cr-12");
+        assert_eq!(
+            notice_item(&of_batch).title,
+            "fold could not run the integration of rb-3"
+        );
 
         let mut change = of(NeedsYouKind::HumanChange);
         change.paths = vec!["secret/path.rs".to_owned()];

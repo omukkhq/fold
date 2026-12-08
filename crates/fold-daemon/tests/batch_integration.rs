@@ -560,6 +560,26 @@ async fn after_a_batch_setup_failure_each_member_keeps_its_version_until_a_clean
         2,
         "the main agent hears of each member's own run, not of the batch's"
     );
+    let blocked = scene.fx.reviews().blocked_integrations().await.unwrap();
+    assert_eq!(
+        blocked
+            .iter()
+            .map(|item| (item.proposal, item.batch, item.blocked.reason))
+            .collect::<Vec<_>>(),
+        [
+            (
+                p(1),
+                None,
+                fold_daemon::services::reviews::BlockedReason::CheckDirSetup
+            ),
+            (
+                p(2),
+                None,
+                fold_daemon::services::reviews::BlockedReason::CheckDirSetup
+            ),
+        ],
+        "Needs you lists each member's own run, and no item for the batch"
+    );
     assert!(
         told(&scene, "review", "fold did not integrate")
             .await
@@ -583,6 +603,16 @@ async fn after_a_batch_setup_failure_each_member_keeps_its_version_until_a_clean
         .clean_check_dir(&human("tanim"), None)
         .await
         .unwrap();
+    assert!(
+        scene
+            .fx
+            .reviews()
+            .blocked_integrations()
+            .await
+            .unwrap()
+            .is_empty(),
+        "the clean ends both items"
+    );
     let done = scene.fx.reviews().integrate_ready().await.unwrap();
     assert_eq!(
         done.iter().map(|done| done.proposal).collect::<Vec<_>>(),
@@ -962,19 +992,7 @@ async fn a_batch_whose_checks_fold_failed_to_run_waits_for_main_even_when_its_la
     .await;
     let batch = scene.batch(&[2, 3, 4]).await;
     scene.review(batch, &[2, 3, 4], &[]).await;
-    // A file where fold's check directory belongs keeps fold from preparing it.
-    let checks = scene.fx.project.paths().checks_dir();
-    let parent = checks.parent().unwrap().to_path_buf();
-    eventually(WAIT, async || {
-        if checks.join("fold-checks.toml").is_file() {
-            Ok(())
-        } else {
-            Err(())
-        }
-    })
-    .await;
-    std::fs::remove_dir_all(&parent).unwrap();
-    std::fs::write(&parent, "").unwrap();
+    block_the_check_dir(&scene).await;
 
     assert!(
         scene
@@ -1011,6 +1029,230 @@ async fn a_batch_whose_checks_fold_failed_to_run_waits_for_main_even_when_its_la
         "fold does not run the batch again on the same main"
     );
     assert!(scene.integrations().await.iter().all(|row| row.0 == 6));
+}
+
+/// Puts a file where fold's check directory belongs, which keeps fold from preparing it, once main's checks are in the directory; returns the file.
+async fn block_the_check_dir(scene: &Scene) -> std::path::PathBuf {
+    let checks = scene.fx.project.paths().checks_dir();
+    let parent = checks.parent().unwrap().to_path_buf();
+    eventually(WAIT, async || {
+        if checks.join("fold-checks.toml").is_file() {
+            Ok(())
+        } else {
+            Err(())
+        }
+    })
+    .await;
+    std::fs::remove_dir_all(&parent).unwrap();
+    std::fs::write(&parent, "").unwrap();
+    parent
+}
+
+/// [`Scene::with_checks`] with a passing check, `rlead` as the review lead, and the submitted batch `rb-1` of P-2 and P-3, both approved, whose run fold cannot complete.
+async fn blocked_batch_scene() -> (Scene, ReviewBatchId, std::path::PathBuf) {
+    let scene = Scene::with_checks("test -f src/lib.rs", |_, _| {}).await;
+    scene.fx.agent("rlead").await;
+    give_role(&scene.fx.handle.store, "rlead", Role::ReviewLead, None).await;
+    let batch = scene.batch(&[2, 3]).await;
+    scene.review(batch, &[2, 3], &[]).await;
+    let blocked = block_the_check_dir(&scene).await;
+    (scene, batch, blocked)
+}
+
+/// fold's notices about a blocked integration of the batch `rb-1`: each body with its recipients in name order.
+async fn batch_notices(scene: &Scene) -> Vec<(String, Vec<String>)> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, body FROM messages
+         WHERE sender_kind = 'fold' AND body LIKE 'fold could not run the integration checks of the review batch rb-1 %'
+         ORDER BY id",
+    )
+    .fetch_all(scene.fx.handle.store.read())
+    .await
+    .unwrap();
+    let mut told = Vec::new();
+    for (id, body) in rows {
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT w.name FROM message_recipients r JOIN workers w ON w.id = r.worker_id
+             WHERE r.message_id = ?1 ORDER BY w.name",
+        )
+        .bind(id)
+        .fetch_all(scene.fx.handle.store.read())
+        .await
+        .unwrap();
+        told.push((body, names));
+    }
+    told
+}
+
+/// The public id of the newest integration run, which must have ended as `fold_failed`.
+async fn newest_fold_failed_run(scene: &Scene) -> String {
+    let (reason, run): (Option<String>, String) = sqlx::query_as(
+        "SELECT reason, 'cr-' || number FROM check_runs
+         WHERE stage = 'integration' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(scene.fx.handle.store.read())
+    .await
+    .unwrap();
+    assert_eq!(reason.as_deref(), Some("fold_failed"));
+    run
+}
+
+#[tokio::test]
+async fn the_automatic_integration_tells_the_review_lead_and_main_once_of_a_batch_fold_could_not_run()
+ {
+    use fold_daemon::services::reviews::BlockedReason;
+    let (scene, batch, blocked) = blocked_batch_scene().await;
+
+    assert!(
+        scene
+            .fx
+            .reviews()
+            .integrate_ready()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let run = newest_fold_failed_run(&scene).await;
+
+    let told = batch_notices(&scene).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let (body, to) = &told[0];
+    assert_eq!(
+        to,
+        &["review", "rlead"],
+        "one message to the main agent and the review lead"
+    );
+    assert!(
+        body.starts_with(&format!(
+            "fold could not run the integration checks of the review batch rb-1 with P-2 v1, P-3 v1 ({run}) on main r2 (reason fold_failed)."
+        )),
+        "{body}"
+    );
+    assert!(
+        body.contains("call integrate_review_batch for rb-1 again"),
+        "{body}"
+    );
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT p.number FROM messages m JOIN proposals p ON p.id = m.proposal_id
+         WHERE m.sender_kind = 'fold' AND m.body LIKE 'fold could not run the integration checks of the review batch%'",
+    )
+    .fetch_one(scene.fx.handle.store.read())
+    .await
+    .unwrap();
+    assert_eq!(linked, 3, "linked to the member the run is stored on");
+
+    let items = scene.fx.reviews().blocked_integrations().await.unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].batch, Some(batch));
+    assert_eq!(items[0].proposal, p(3));
+    assert_eq!(items[0].version, 1);
+    assert_eq!(items[0].blocked.run.to_string(), run);
+    assert_eq!(items[0].blocked.reason, BlockedReason::FoldFailed);
+    let shown = crate::blocked_integration::blocked_on_route(&scene.fx).await;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["batch"], "rb-1");
+    assert_eq!(shown[0]["proposal"], "P-3");
+    assert_eq!(shown[0]["run"], run.as_str());
+    assert_eq!(shown[0]["integration_reason"], "fold_failed");
+    assert!(
+        shown[0]["reason"]
+            .as_str()
+            .unwrap()
+            .ends_with("then integrate the batch again"),
+        "{}",
+        shown[0]
+    );
+    for member in [2, 3] {
+        let wait = scene.fx.handle.waits_for(t(member)).await.unwrap().unwrap();
+        assert_eq!(wait.item.as_str(), format!("P-{member}"));
+        assert_eq!(wait.next, "rlead", "a person acts on P-{member}, not fold");
+    }
+
+    let runs = "SELECT COUNT(*) FROM check_runs WHERE stage = 'integration'";
+    let before = scene.count(runs).await;
+    for _ in 0..2 {
+        assert!(
+            scene
+                .fx
+                .reviews()
+                .integrate_ready()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(scene.count(runs).await, before, "the job skips the batch");
+    assert_eq!(
+        batch_notices(&scene).await.len(),
+        1,
+        "the job tells nobody again"
+    );
+
+    std::fs::remove_file(&blocked).unwrap();
+    scene
+        .fx
+        .reviews()
+        .integrate_review_batch(&human("tanim"), batch)
+        .await
+        .unwrap();
+    queued_batches_end(&scene).await;
+    assert_eq!(
+        scene.integrations().await,
+        [(6, 2, None), (2, 3, Some(1)), (3, 4, Some(1))]
+    );
+    assert!(
+        scene
+            .fx
+            .reviews()
+            .blocked_integrations()
+            .await
+            .unwrap()
+            .is_empty(),
+        "the new batch run ends the item"
+    );
+    assert_eq!(batch_notices(&scene).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_caller_whose_batch_fold_could_not_run_is_the_only_one_told() {
+    let (scene, batch, _) = blocked_batch_scene().await;
+
+    let outcome = scene
+        .fx
+        .reviews()
+        .integrate_review_batch(&scene.review, batch)
+        .await
+        .unwrap();
+    assert_eq!(outcome, BatchIntegration::Queued);
+    queued_batches_end(&scene).await;
+    newest_fold_failed_run(&scene).await;
+
+    assert!(
+        batch_notices(&scene).await.is_empty(),
+        "the review lead and main get no notice"
+    );
+    let told = told(&scene, "review", "fold did not integrate").await;
+    assert_eq!(
+        told.len(),
+        1,
+        "the caller hears from its own answer: {told:?}"
+    );
+    assert!(told[0].contains("rb-1"), "{}", told[0]);
+    let to_lead: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM message_recipients r JOIN workers w ON w.id = r.worker_id
+         JOIN messages m ON m.id = r.message_id
+         WHERE w.name = 'rlead' AND m.sender_kind = 'fold'",
+    )
+    .fetch_one(scene.fx.handle.store.read())
+    .await
+    .unwrap();
+    assert_eq!(to_lead, 0);
+    let items = scene.fx.reviews().blocked_integrations().await.unwrap();
+    assert_eq!(
+        items.iter().map(|item| item.batch).collect::<Vec<_>>(),
+        [Some(batch)],
+        "Needs you reads the stored run, whoever asked for it"
+    );
 }
 
 #[tokio::test]

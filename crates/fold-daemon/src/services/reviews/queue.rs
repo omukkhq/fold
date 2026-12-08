@@ -81,7 +81,7 @@ pub enum WaitReason {
     LaneRefresh { lane: String },
     /// A review batch holds it back to integrate with the other members, or the batch is not ready for its turn.
     Batch { batch: ReviewBatchId },
-    /// fold could not run its integration checks on this version and main, where a caller's integrate or a move of main tries again; or their setup failed once in fold's check directory, where a caller's integrate or a clean of the directory tries again.
+    /// fold could not run its integration checks on this version and main, or the run of its review batch on main, where a caller's integrate or a move of main tries again; or their setup failed once in fold's check directory, where a caller's integrate or a clean of the directory tries again.
     FoldFailedChecks,
     /// The author's update or a reviewer's fix runs the checks of the next version.
     NextVersionRun,
@@ -153,13 +153,18 @@ impl BlockedRun {
     }
 }
 
-/// An approved open proposal that the automatic integration skips because of [`BlockedRun`].
+/// An approved open proposal, or a submitted review batch, that the automatic integration skips because of [`BlockedRun`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedIntegration {
+    /// The proposal; for a batch, the member the batch's run is stored on, the last one that merged.
     pub proposal: ProposalId,
     pub task: TaskId,
+    /// The current version of `proposal`.
     pub version: u32,
+    /// The title of `proposal`.
     pub title: String,
+    /// The batch whose own run holds all its members; `None` for a proposal on its own.
+    pub batch: Option<ReviewBatchId>,
     pub blocked: BlockedRun,
 }
 
@@ -346,6 +351,9 @@ impl ReviewService {
                 let standing = match standing {
                     Ok(_) => queued(QueueItem::Proposal(proposal), None, WaitReason::NotApproved),
                     Err(AutomaticSkip::Held) => match holds.by_batch.get(&proposal) {
+                        Some(batch) if holds.blocked.contains_key(batch) => {
+                            QueueStanding::Waits(WaitReason::FoldFailedChecks)
+                        }
                         Some(&batch) => queued(
                             QueueItem::Batch(batch),
                             Some(batch),
@@ -408,7 +416,7 @@ impl ReviewService {
 }
 
 impl ReviewService {
-    /// The approved open proposals that the automatic integration skips for [`WaitReason::FoldFailedChecks`], in number order, by the same rule as [`ReviewService::integration_queue`]: each ends when the proposal integrates, a newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run. A read: it writes nothing.
+    /// The approved open proposals that the automatic integration skips for [`WaitReason::FoldFailedChecks`], in number order, then each submitted review batch whose own `fold_failed` run holds its members, in number order, by the same rule as [`ReviewService::integration_queue`]: each ends when the proposal or the batch integrates, a member's newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run. A read: it writes nothing.
     pub async fn blocked_integrations(&self) -> Result<Vec<BlockedIntegration>, ReviewError> {
         // Needs you reads this on every change, and most reads find no approved open proposal, so they stop before the queue's reads.
         let open =
@@ -436,6 +444,20 @@ impl ReviewService {
                 task: row.task,
                 version: row.current_version,
                 title: row.title,
+                batch: None,
+                blocked: run,
+            });
+        }
+        for (&batch, &(proposal, run)) in &holds.blocked {
+            let Some(row) = reviews::get_proposal(self.store.read(), proposal).await? else {
+                continue;
+            };
+            blocked.push(BlockedIntegration {
+                proposal,
+                task: row.task,
+                version: row.current_version,
+                title: row.title,
+                batch: Some(batch),
                 blocked: run,
             });
         }

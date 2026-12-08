@@ -167,7 +167,7 @@ pub enum NeedsYouItemKind {
     StaleClaim,
     /// The API refused the login of turns of the project's workers: the token of the account `account`, or Claude Code's own login when `account` is `default`. One item for the project: `agents` names the workers whose turn waits, `title` holds Claude Code's newest message, `account` the account of that newest refusal (the one the process ran with, also after a pause or a switch), `reason` what the human does (`fld account update <account>` with a new token, or `claude login` for `default`) and `actions` a pause and a `switch_account` to each account other than the project's and other than an account whose login a turn found refused, until it gets a token newer than its newest refusal (for `default`, until a turn on it is answered); `reason` names a switch only when `actions` offers one. A new token of the account, a switch of the account or a new login of Claude Code runs each waiting turn again at once in its session, which ends the item.
     LoginRefused,
-    /// The automatic integration skips the approved open `proposal` of `task` because fold's own step failed its integration run `run` of `version`: `integration_reason` `fold_failed` when fold could not run the checks, `check_dir_setup` when their setup failed the first time for the version in fold's check directory. `title` is the proposal title and `reason` what to do: read the run's log, then integrate again after the fault is fixed, or clean the check directory on the user's word. fold told the review lead and the main agent once for the run. The item ends when the proposal integrates, a newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run.
+    /// The automatic integration skips the approved open `proposal` of `task` because fold's own step failed its integration run `run` of `version`: `integration_reason` `fold_failed` when fold could not run the checks, `check_dir_setup` when their setup failed the first time for the version in fold's check directory. With `batch`, the run is the review batch's own `fold_failed` run, which holds every member: `proposal`, `task`, `version` and `title` are then those of the member the run is stored on, the last one that merged. `title` is the proposal title and `reason` what to do: read the run's log, then integrate the proposal or the batch again after the fault is fixed, or clean the check directory on the user's word. Under the automatic integration, fold told the review lead and the main agent once for the run. The item ends when the proposal or the batch integrates, a member's newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run.
     IntegrationBlocked,
 }
 
@@ -361,6 +361,10 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = 4)]
     pub version: Option<u32>,
+    /// The review batch of an `integration_blocked` whose own run holds all its members; absent for one proposal's run and for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "rb-3")]
+    pub batch: Option<String>,
     /// The integration run of an `integration_blocked`; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "cr-12")]
@@ -441,6 +445,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             account: item.account.map(|name| name.as_str().to_owned()),
             log: item.log,
             version: item.version,
+            batch: item.batch.map(|batch| batch.to_string()),
             run: item.run.map(|run| run.to_string()),
             integration_reason: item.blocked.map(IntegrationBlockedReason::from),
             changes_checks_file: item.changes_checks_file,

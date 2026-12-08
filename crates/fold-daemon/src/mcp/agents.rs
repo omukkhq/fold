@@ -299,7 +299,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_NEEDS_YOU,
-            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, and approved proposals whose integration fold's own step blocks (integration_blocked, with version, run and blocked: fold_failed or check_dir_setup). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
+            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, and approved proposals or review batches whose integration fold's own step blocks (integration_blocked, with version, run, blocked: fold_failed or check_dir_setup, and batch for a review batch's own run, where id is the member the run is stored on). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
             schema_for_type::<GetNeedsYouInput>(),
         ),
     ]
@@ -936,6 +936,7 @@ mod tests {
             task: fold_core::TaskId::from_number(9).unwrap(),
             version: 4,
             title: "Migrate the schema".to_owned(),
+            batch: None,
             blocked: BlockedRun {
                 run: fold_core::CheckRunId::from_number(12).unwrap(),
                 reason: BlockedReason::FoldFailed,
@@ -958,9 +959,33 @@ mod tests {
             "{shown}"
         );
 
+        assert!(shown.get("batch").is_none(), "{shown}");
+        let of_batch = NeedsYouItem::integration_blocked(BlockedIntegration {
+            proposal: fold_core::ProposalId::from_number(62).unwrap(),
+            task: fold_core::TaskId::from_number(10).unwrap(),
+            version: 2,
+            title: "Add the index".to_owned(),
+            batch: Some(fold_core::ReviewBatchId::from_number(3).unwrap()),
+            blocked: BlockedRun {
+                run: fold_core::CheckRunId::from_number(13).unwrap(),
+                reason: BlockedReason::FoldFailed,
+                since: Timestamp::from_millis(1_000).unwrap(),
+            },
+        });
+        let shown = needs_you_json(&of_batch, Timestamp::from_millis(31_000).unwrap());
+        assert_eq!(shown["id"], "P-62");
+        assert_eq!(shown["batch"], "rb-3");
+        assert_eq!(shown["run"], "cr-13");
+        assert!(
+            shown["line"]
+                .as_str()
+                .unwrap()
+                .contains("of the review batch"),
+            "{shown}"
+        );
         let other = NeedsYouItem::new(NeedsYouKind::Hold, Timestamp::from_millis(1_000).unwrap());
         let shown = needs_you_json(&other, Timestamp::from_millis(31_000).unwrap());
-        for field in ["version", "run", "blocked"] {
+        for field in ["version", "batch", "run", "blocked"] {
             assert!(shown.get(field).is_none(), "{field}: {shown}");
         }
     }
@@ -989,7 +1014,7 @@ pub async fn get_needs_you(
 /// The longest `line` of a Needs you item in the main agent's list.
 const NEEDS_YOU_LINE: usize = 120;
 
-/// One item, compact: its kind, the public id a person answers it by, the agent it is about, the version, run and reason of a blocked integration, its age and one line; a field the item does not have is left out.
+/// One item, compact: its kind, the public id a person answers it by, the agent it is about, the version, batch, run and reason of a blocked integration, its age and one line; a field the item does not have is left out.
 fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("kind".into(), json!(item.kind.as_str()));
@@ -1011,6 +1036,9 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     }
     if let Some(version) = item.version {
         object.insert("version".into(), json!(version));
+    }
+    if let Some(batch) = item.batch {
+        object.insert("batch".into(), json!(batch.to_string()));
     }
     if let Some(run) = item.run {
         object.insert("run".into(), json!(run.to_string()));
