@@ -232,10 +232,15 @@ describe("the check run screen", () => {
 });
 
 describe("the check run screen of a run in progress", () => {
-  it("reads the run again after a checks_output frame and follows the newest line until the reader scrolls up", async () => {
+  const RUN = "GET /api/v1/projects/demo/check-runs/cr-5";
+
+  /** A running run whose output the test sets, with its log box sized so that "scrolled up" means something. */
+  async function openRunning() {
     let output = "one\n";
-    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", () =>
-      ok(
+    let held: Promise<void> | null = null;
+    daemon.on("GET /api/v1/projects/:slug/check-runs/:id", async () => {
+      if (held) await held;
+      return ok(
         checkRun(5, {
           state: "running",
           finished_at: null,
@@ -248,12 +253,11 @@ describe("the check run screen of a run in progress", () => {
             log_bytes: output.length,
           },
         }),
-      ),
-    );
+      );
+    });
     const { queryClient } = renderAt("/p/demo/runs/cr-5");
     const log = await screen.findByRole("region", { name: "Log of web" }, WAIT);
     const box = await within(log).findByLabelText("Output of web so far");
-    expect(within(box).getByText("one")).toBeTruthy();
     let top = 0;
     Object.defineProperties(box, {
       scrollHeight: { configurable: true, value: 1_000 },
@@ -266,28 +270,98 @@ describe("the check run screen of a run in progress", () => {
         },
       },
     });
-    const frame = () => {
-      act(() => {
-        applyEvent(queryClient, "demo", {
-          kind: "checks_output",
-          run: "cr-5",
-          position: 1,
-          name: "web",
-          setup: false,
-          log_bytes: output.length,
-          running: true,
+    return {
+      box,
+      log,
+      queryClient,
+      top: () => top,
+      scrollTo: (value: number) => {
+        top = value;
+        fireEvent.scroll(box);
+      },
+      write(next: string) {
+        output = next;
+      },
+      /** Holds every later read until the returned call answers it. */
+      hold() {
+        let answer = () => {};
+        held = new Promise<void>((resolve) => {
+          answer = resolve;
         });
-      });
+        return () => {
+          held = null;
+          answer();
+        };
+      },
+      frame() {
+        act(() => {
+          applyEvent(queryClient, "demo", {
+            kind: "checks_output",
+            run: "cr-5",
+            position: 1,
+            name: "web",
+            setup: false,
+            log_bytes: output.length,
+            running: true,
+          });
+        });
+      },
     };
-    output = "one\ntwo\n";
-    frame();
-    expect(await within(box).findByText("two")).toBeTruthy();
-    expect(top).toBe(1_000);
-    top = 100;
-    fireEvent.scroll(box);
-    output = "one\ntwo\nthree\n";
-    frame();
-    expect(await within(box).findByText("three")).toBeTruthy();
-    expect(top).toBe(100);
+  }
+
+  it("reads the run again after a checks_output frame and follows the newest line", async () => {
+    const run = await openRunning();
+    expect(within(run.box).getByText("one")).toBeTruthy();
+    run.write("one\ntwo\n");
+    run.frame();
+    expect(await within(run.box).findByText("two")).toBeTruthy();
+    expect(run.top()).toBe(1_000);
+  });
+
+  it("stops following when the reader scrolls up, reads on Refresh only, and follows again with the toggle", async () => {
+    const user = userEvent.setup();
+    const run = await openRunning();
+    const toggle = within(run.log).getByRole("button", {
+      name: "Following the end",
+    });
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    run.scrollTo(100);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    const reads = daemon.made(RUN).length;
+    run.write("one\ntwo\nthree\n");
+    run.frame();
+    expect(daemon.made(RUN)).toHaveLength(reads);
+    expect(within(run.box).queryByText("three")).toBeNull();
+    const answer = run.hold();
+    await user.click(within(run.log).getByRole("button", { name: "Refresh" }));
+    const reading = await within(run.log).findByRole("button", {
+      name: "Reading…",
+    });
+    expect(reading.getAttribute("aria-busy")).toBe("true");
+    expect(within(run.box).queryByText("three")).toBeNull();
+    answer();
+    expect(await within(run.box).findByText("three")).toBeTruthy();
+    expect(
+      await within(run.log).findByRole("button", { name: "Refresh" }),
+    ).toBeTruthy();
+    expect(run.top()).toBe(100);
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(run.top()).toBe(1_000);
+  });
+
+  it("reads nothing for output while the tab is hidden and once when it is shown again", async () => {
+    const run = await openRunning();
+    const shown = vi.spyOn(document, "visibilityState", "get");
+    shown.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    const reads = daemon.made(RUN).length;
+    run.write("one\ntwo\n");
+    run.frame();
+    expect(daemon.made(RUN)).toHaveLength(reads);
+    shown.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(await within(run.box).findByText("two")).toBeTruthy();
+    shown.mockRestore();
   });
 });

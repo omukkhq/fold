@@ -21,6 +21,7 @@ import {
   patchPresence,
   patchNamedStatus,
 } from "./apply";
+import { watchLiveLog } from "./checkOutput";
 import {
   isEventEnvelope,
   type EventEnvelope,
@@ -513,18 +514,14 @@ describe("patch rules", () => {
       running: { position: 1, log_bytes: bytes },
     });
 
-    /** An observed read of the run whose every fetch waits until the test answers it. */
+    /** An observed read of the run whose every fetch is answered by the test. */
     function observe() {
       const answers: ((bytes: number) => void)[] = [];
       let signals = 0;
-      let aborted = 0;
       const observer = new QueryObserver(client, {
         queryKey: key,
-        queryFn: ({ signal }) => {
+        queryFn: () => {
           signals += 1;
-          signal.addEventListener("abort", () => {
-            aborted += 1;
-          });
           return new Promise<ReturnType<typeof output>>((resolve) => {
             answers.push((bytes) => {
               resolve(output(bytes));
@@ -536,7 +533,6 @@ describe("patch rules", () => {
       const stop = observer.subscribe(() => {});
       return {
         reads: () => signals,
-        aborted: () => aborted,
         async answer(bytes: number) {
           await vi.waitFor(() => {
             expect(answers.length).toBeGreaterThan(0);
@@ -547,110 +543,47 @@ describe("patch rules", () => {
       };
     }
 
-    const held = () =>
-      client.getQueryData<ReturnType<typeof output>>(key)?.running.log_bytes;
     const idle = () =>
       vi.waitFor(() => {
         expect(client.isFetching()).toBe(0);
       });
 
-    it("reads the run's new output again, and no other cache", async () => {
+    it("reads the run's new output through the log that follows it, and no other cache", async () => {
       const read = observe();
       await read.answer(5);
       await idle();
+      const release = watchLiveLog(client, slug, "cr-4", true);
       applyEvent(client, slug, frame());
       await read.answer(12);
       await idle();
       expect(read.reads()).toBe(2);
-      expect(held()).toBe(12);
+      expect(
+        client.getQueryData<ReturnType<typeof output>>(key)?.running.log_bytes,
+      ).toBe(12);
       expect(invalidated).toEqual([JSON.stringify(key)]);
+      release();
       read.stop();
     });
 
-    it("reads nothing when no screen reads the run", () => {
-      applyEvent(client, slug, frame());
-      expect(client.getQueryCache().getAll()).toEqual([]);
-    });
-
-    it("reads nothing when the cache already holds the output", async () => {
+    it("reads nothing for output while no log of the run is on screen", async () => {
       const read = observe();
-      await read.answer(12);
+      await read.answer(5);
       await idle();
       applyEvent(client, slug, frame());
-      applyEvent(client, slug, frame({ log_bytes: 3 }));
       expect(read.reads()).toBe(1);
+      expect(invalidated).toEqual([]);
       read.stop();
     });
 
-    it("reads again for another command and for a command's end", async () => {
+    it("reads at once for a command's end, with no log on screen", async () => {
       const read = observe();
-      await read.answer(12);
-      await idle();
-      applyEvent(client, slug, frame({ position: 2 }));
-      await read.answer(12);
+      await read.answer(5);
       await idle();
       applyEvent(client, slug, frame({ running: false }));
       await read.answer(12);
       await idle();
-      expect(read.reads()).toBe(3);
-      read.stop();
-    });
-
-    it("lets a slow read end and follows many frames with one more", async () => {
-      const read = observe();
-      await read.answer(1);
-      await idle();
-      applyEvent(client, slug, frame({ log_bytes: 10 }));
-      applyEvent(client, slug, frame({ log_bytes: 20 }));
-      applyEvent(client, slug, frame({ log_bytes: 30 }));
       expect(read.reads()).toBe(2);
-      await read.answer(10);
-      await read.answer(30);
-      await idle();
-      expect(read.reads()).toBe(3);
-      expect(read.aborted()).toBe(0);
-      expect(held()).toBe(30);
-      applyEvent(client, slug, frame({ log_bytes: 40 }));
-      await read.answer(40);
-      await idle();
-      expect(read.reads()).toBe(4);
       read.stop();
-    });
-
-    it("follows a read that was under way before the frame", async () => {
-      const read = observe();
-      applyEvent(client, slug, frame());
-      await read.answer(5);
-      await read.answer(12);
-      await idle();
-      expect(read.reads()).toBe(2);
-      expect(held()).toBe(12);
-      read.stop();
-    });
-
-    it("lets go of a run whose screen closed while its read was under way", async () => {
-      let answer: (bytes: number) => void = () => {};
-      const stop = new QueryObserver(client, {
-        queryKey: key,
-        queryFn: () =>
-          new Promise<ReturnType<typeof output>>((resolve) => {
-            answer = (bytes) => {
-              resolve(output(bytes));
-            };
-          }),
-        staleTime: Infinity,
-      }).subscribe(() => {});
-      stop();
-      expect(client.isFetching()).toBe(1);
-      applyEvent(client, slug, frame());
-      // A loop that waits only for itself never lets a timer run.
-      await new Promise((resolve) => {
-        setTimeout(resolve, 0);
-      });
-      answer(12);
-      await idle();
-      expect(held()).toBe(12);
-      expect(invalidated).toEqual([JSON.stringify(key)]);
     });
   });
 

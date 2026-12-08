@@ -186,7 +186,12 @@ function LogPanel({
             />
           ) : null}
           {running ? (
-            <LiveLog running={running} wait={startWaitLine(query.data)} />
+            <LiveLog
+              slug={slug}
+              run={item.run.id}
+              running={running}
+              wait={startWaitLine(query.data)}
+            />
           ) : failed ? (
             <FailedLog
               slug={slug}

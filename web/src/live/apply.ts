@@ -837,7 +837,7 @@ export function applyEvent(
     return;
   }
   if (event.kind === "checks_output") {
-    void refreshCheckRun(queryClient, slug, event);
+    refreshCheckRun(queryClient, slug, event);
     return;
   }
   // A submit that enters or leaves the queue changes the state of main's direct change, which the "Not in main yet" group and the queued rows of the run list show.

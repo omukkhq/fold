@@ -1,9 +1,20 @@
 import * as RadixTabs from "@radix-ui/react-tabs";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { RefreshCw, Search } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useInfiniteQuery,
+  useIsFetching,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { ArrowDownToLine, RefreshCw, Search } from "lucide-react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { LogRead } from "@/api/checkLog";
 import { apiErrorCode } from "@/api/errors";
+import { keys } from "@/api/keys";
 import type { CheckRun } from "@/api/proposals";
 import { checkLogQuery } from "@/api/queries";
 import { Button } from "@/components/button/Button";
@@ -12,12 +23,14 @@ import {
   SEGMENT_LIST,
   segmentClasses,
 } from "@/components/segments/segmentStyles";
+import { Tooltip } from "@/components/overlay/Tooltip";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { FailurePanel } from "@/components/states/FailurePanel";
 import { Skeleton } from "@/components/states/Skeleton";
 import { isFollowing, toBottom } from "@/features/messages/follow";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
+import { refreshCheckRunNow, watchLiveLog } from "@/live/checkOutput";
 import { LogBox } from "./LogBox";
 import {
   isLogView,
@@ -58,38 +71,79 @@ export function ReadFailure({
   );
 }
 
-/** The output so far of the running command. It stays at its newest line until the reader scrolls up. */
+/**
+ * The output so far of the running command. While `Following the end` is on, it stays at its newest line and the run is read again as its output notices arrive, at most once in `LIVE_LOG_INTERVAL_MS`. Scrolling up turns following off; only the toggle turns it on again.
+ */
 export function LiveLog({
+  slug,
+  run,
   running,
   wait,
 }: {
+  slug: string;
+  run: string;
   running: NonNullable<CheckRun["running"]>;
   /** Why the command has written nothing: the wait before it starts. */
   wait: string | null;
 }) {
+  const queryClient = useQueryClient();
   const box = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
+  const [following, setFollowing] = useState(true);
+  const reading =
+    useIsFetching({ queryKey: keys.checkRun(slug, run), exact: true }) > 0;
+  useEffect(
+    () => watchLiveLog(queryClient, slug, run, following),
+    [queryClient, slug, run, following],
+  );
   useLayoutEffect(() => {
-    if (following.current && box.current) toBottom(box.current);
-  }, [running.log]);
+    if (following && box.current) toBottom(box.current);
+  }, [running.log, following]);
   const text = runningLog(running);
-  if (text.lines.length === 0) {
-    return (
-      <EmptyPanel title="No output yet">
-        {wait ?? "The command has written nothing so far."}
-      </EmptyPanel>
-    );
-  }
   return (
-    <LogBox
-      ref={box}
-      text={text}
-      label={`Output of ${running.name} so far`}
-      className="max-h-(--height-preview) overflow-y-auto"
-      onScroll={(element) => {
-        following.current = isFollowing(element);
-      }}
-    />
+    <div className="flex min-w-0 flex-col gap-8">
+      <div className="flex flex-wrap items-center gap-8">
+        <Tooltip content="Keep the newest line in view and read the output as it arrives.">
+          <Button
+            size="sm"
+            aria-pressed={following}
+            icon={<ArrowDownToLine aria-hidden="true" size={14} />}
+            onClick={() => {
+              setFollowing(!following);
+            }}
+          >
+            Following the end
+          </Button>
+        </Tooltip>
+        <Tooltip content="Read the output now.">
+          <Button
+            size="sm"
+            icon={<RefreshCw aria-hidden="true" size={14} />}
+            pending={reading}
+            pendingLabel="Reading…"
+            onClick={() => {
+              refreshCheckRunNow(queryClient, slug, run);
+            }}
+          >
+            Refresh
+          </Button>
+        </Tooltip>
+      </div>
+      {text.lines.length === 0 ? (
+        <EmptyPanel title="No output yet">
+          {wait ?? "The command has written nothing so far."}
+        </EmptyPanel>
+      ) : (
+        <LogBox
+          ref={box}
+          text={text}
+          label={`Output of ${running.name} so far`}
+          className="max-h-(--height-preview) overflow-y-auto"
+          onScroll={(element) => {
+            if (!isFollowing(element)) setFollowing(false);
+          }}
+        />
+      )}
+    </div>
   );
 }
 
