@@ -52,20 +52,63 @@ pub fn can_claim_request(actor: &Actor, role: Option<Role>) -> Result<&AgentActo
     }
 }
 
-/// The requester decides what the drafts become, so only they approve, ask for changes, edit or close: the same named human, or the requesting agent. `deputy` (see [`crate::tasks::requests::deputy`]) decides for a short-lived requester, which fold stops once its work is done.
-pub fn is_requester(
+/// Whether fold still runs the worker of the agent that made a request, which decides who else may decide on its drafts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequesterStanding {
+    /// The requester is a human, an agent that fold does not supervise, or an agent whose worker has a running process or an open session.
+    Active,
+    /// The requester is an agent that fold supervises, and its worker has no running process and no open session, so nobody speaks for it any more.
+    Ended,
+}
+
+/// The requester decides what the drafts become, so only they approve, ask for changes, edit or close: the same named human, or the requesting agent. `deputy` (see [`crate::tasks::requests::deputy`]) decides for a short-lived requester, which fold stops once its work is done. Once the requester's worker has [ended](RequesterStanding::Ended) nobody speaks for it, so the [main agent](AgentStanding::is_main_agent) and any named human decide too, whether or not the deputy still runs; a human requester never ends. `actor_standing` is the acting agent's.
+pub fn can_decide_on_request(
     actor: &Actor,
+    actor_standing: AgentStanding,
     requester: &Requester,
     deputy: Option<&Requester>,
+    standing: RequesterStanding,
 ) -> Result<(), PolicyDenied> {
-    if requester.matches(actor) || deputy.is_some_and(|deputy| deputy.matches(actor)) {
+    let standing = match requester {
+        Requester::Agent(_) => standing,
+        Requester::Human(_) => RequesterStanding::Active,
+    };
+    let stand_in = standing == RequesterStanding::Ended
+        && match actor {
+            Actor::Agent(_) => actor_standing.is_main_agent(),
+            Actor::Human { .. } => true,
+            Actor::System => false,
+        };
+    if stand_in || requester.matches(actor) || deputy.is_some_and(|deputy| deputy.matches(actor)) {
         return Ok(());
     }
     Err(PolicyDenied {
         code: codes::REQUESTER_REQUIRED,
         message: "only the requester can decide on a request",
-        hint: "call get_request to see the requester, or send_message to ask them",
+        hint: match standing {
+            RequesterStanding::Active => {
+                "call get_request to see the requester, or send_message to ask them"
+            }
+            RequesterStanding::Ended => {
+                "the requester has stopped: call get_request to see it, then send_message to ask its starter, the main agent or a human to decide"
+            }
+        },
     })
+}
+
+/// The rule of [`can_decide_on_request`] for a requester whose worker still runs, or that fold does not supervise; that rule reads no standing of the actor.
+pub fn is_requester(
+    actor: &Actor,
+    requester: &Requester,
+    deputy: Option<&Requester>,
+) -> Result<(), PolicyDenied> {
+    can_decide_on_request(
+        actor,
+        AgentStanding::NO_RIGHTS,
+        requester,
+        deputy,
+        RequesterStanding::Active,
+    )
 }
 
 /// The drafter's agent writes and gives up the draft. `drafter` is the request's drafter worker; a request nobody drafts is refused too.
@@ -204,6 +247,165 @@ mod tests {
             assert_eq!(
                 code(is_requester(&actor, &task_worker, Some(&lead))),
                 Some(codes::REQUESTER_REQUIRED)
+            );
+        }
+    }
+
+    fn supervised(worker: &str, role: Role) -> (Actor, AgentStanding) {
+        (
+            agent(worker),
+            AgentStanding {
+                holds_main: false,
+                role: Some(role),
+            },
+        )
+    }
+
+    /// The user's own session with the `main` tag, and the supervised main.
+    fn mains() -> [(Actor, AgentStanding); 2] {
+        [
+            (
+                tagged("lead", MAIN_TAG),
+                AgentStanding {
+                    holds_main: true,
+                    role: None,
+                },
+            ),
+            supervised("main", Role::Main),
+        ]
+    }
+
+    fn unsupervised(actor: Actor) -> (Actor, AgentStanding) {
+        (actor, AgentStanding::NO_RIGHTS)
+    }
+
+    #[test]
+    fn who_decides_by_the_standing_of_the_requester() {
+        use RequesterStanding::{Active, Ended};
+        let requester = Requester::parse("reviewer-1").unwrap();
+        let deputy = Requester::parse("review-lead").unwrap();
+        let [user_main, supervised_main] = mains();
+        // (actor and its standing, decides while the requester is active, decides once it has ended)
+        let table = [
+            (supervised("reviewer-1", Role::Reviewer), true, true),
+            (supervised("review-lead", Role::ReviewLead), true, true),
+            (user_main, false, true),
+            (supervised_main, false, true),
+            (unsupervised(human("ana")), false, true),
+            (supervised("web-lead", Role::AreaLead), false, false),
+            (supervised("web-worker", Role::TaskWorker), false, false),
+            (unsupervised(agent("frontend")), false, false),
+            (unsupervised(Actor::System), false, false),
+        ];
+        // The rule never reads whether the deputy runs, so one deputy covers both cases.
+        for ((actor, actor_standing), active, ended) in &table {
+            for (standing, expected) in [(Active, *active), (Ended, *ended)] {
+                assert_eq!(
+                    can_decide_on_request(
+                        actor,
+                        *actor_standing,
+                        &requester,
+                        Some(&deputy),
+                        standing
+                    )
+                    .is_ok(),
+                    expected,
+                    "{actor:?} {standing:?}"
+                );
+            }
+        }
+        // Without a deputy (a long-lived requester, or one fold did not start) main and humans still decide once it ended.
+        for (actor, actor_standing) in mains().into_iter().chain([unsupervised(human("ana"))]) {
+            assert!(can_decide_on_request(&actor, actor_standing, &requester, None, Ended).is_ok());
+            assert!(
+                can_decide_on_request(&actor, actor_standing, &requester, None, Active).is_err()
+            );
+        }
+        let (lead, lead_standing) = supervised("review-lead", Role::ReviewLead);
+        assert!(can_decide_on_request(&lead, lead_standing, &requester, None, Ended).is_err());
+    }
+
+    #[test]
+    fn a_human_requester_and_an_active_requester_keep_the_requester_rule() {
+        let tanim = Requester::parse("human:tanim").unwrap();
+        for standing in [RequesterStanding::Active, RequesterStanding::Ended] {
+            assert_eq!(
+                code(can_decide_on_request(
+                    &human("tanim"),
+                    AgentStanding::NO_RIGHTS,
+                    &tanim,
+                    None,
+                    standing
+                )),
+                None
+            );
+            for (actor, actor_standing) in mains().into_iter().chain([
+                unsupervised(human("ana")),
+                supervised("web-lead", Role::AreaLead),
+            ]) {
+                let denied = can_decide_on_request(&actor, actor_standing, &tanim, None, standing)
+                    .unwrap_err();
+                assert_eq!(
+                    denied.code(),
+                    codes::REQUESTER_REQUIRED,
+                    "{actor:?} {standing:?}"
+                );
+                // A human requester never ends, so the hint sends every actor to the requester.
+                assert!(denied.hint().contains("ask them"), "{actor:?} {standing:?}");
+                assert!(!denied.hint().contains("stopped"), "{actor:?} {standing:?}");
+            }
+        }
+        let backend = Requester::parse("backend").unwrap();
+        assert_eq!(
+            code(is_requester(&tagged("lead", MAIN_TAG), &backend, None)),
+            Some(codes::REQUESTER_REQUIRED)
+        );
+        assert_eq!(
+            code(is_requester(&human("ana"), &backend, None)),
+            Some(codes::REQUESTER_REQUIRED)
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_a_step_the_actor_can_take() {
+        let requester = Requester::parse("reviewer-1").unwrap();
+        // Main and a human reach the refusal only while the requester is active.
+        let refused_once_ended = [
+            supervised("web-lead", Role::AreaLead),
+            supervised("web-worker", Role::TaskWorker),
+            unsupervised(agent("frontend")),
+            unsupervised(Actor::System),
+        ];
+        for (actor, actor_standing) in mains()
+            .into_iter()
+            .chain([unsupervised(human("ana"))])
+            .chain(refused_once_ended.clone())
+        {
+            let active = can_decide_on_request(
+                &actor,
+                actor_standing,
+                &requester,
+                None,
+                RequesterStanding::Active,
+            )
+            .unwrap_err();
+            assert_eq!(active.code(), codes::REQUESTER_REQUIRED);
+            assert!(active.hint().contains("ask them"), "{actor:?}");
+            assert!(!active.hint().contains("stopped"), "{actor:?}");
+        }
+        for (actor, actor_standing) in refused_once_ended {
+            let ended = can_decide_on_request(
+                &actor,
+                actor_standing,
+                &requester,
+                None,
+                RequesterStanding::Ended,
+            )
+            .unwrap_err();
+            assert_eq!(ended.code(), codes::REQUESTER_REQUIRED);
+            assert!(
+                ended.hint().contains("starter, the main agent or a human"),
+                "{actor:?}"
             );
         }
     }

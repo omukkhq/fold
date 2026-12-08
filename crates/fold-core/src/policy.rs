@@ -39,7 +39,8 @@ pub use questions::{
     can_answer_ask, can_answer_worker_permission, can_close_ask, can_list_open_asks, can_reopen_ask,
 };
 pub use requests::{
-    can_claim_request, can_create_request, can_read_request, is_drafter, is_requester,
+    RequesterStanding, can_claim_request, can_create_request, can_decide_on_request,
+    can_read_request, is_drafter, is_requester,
 };
 pub use sessions::{SessionPeer, can_bind_agent, can_name_human};
 pub use shared::{
