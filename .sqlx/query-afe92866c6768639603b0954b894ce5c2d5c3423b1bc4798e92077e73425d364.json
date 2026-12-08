@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_start_queue\n         SET priority = MAX(priority, ?), model = COALESCE(?, model), instructions = COALESCE(?, instructions)\n         WHERE id = ? AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "afe92866c6768639603b0954b894ce5c2d5c3423b1bc4798e92077e73425d364"
+}

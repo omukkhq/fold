@@ -901,3 +901,232 @@ async fn each_queued_start_shows_why_it_waits_as_a_pass_finds_it() {
     assert_eq!(started[0]["tasks"], json!(["T-2"]));
     assert_eq!(waiting_for(&harness).await, Vec::<Value>::new());
 }
+
+/// The waiting starts as `list_workers` shows them: each entry's proposals, tasks, name and priority.
+async fn queue_of(harness: &Harness) -> Vec<Value> {
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    listed["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            json!({
+                "proposals": entry["proposals"],
+                "tasks": entry["tasks"],
+                "name": entry["name"],
+                "priority": entry["priority"],
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_second_queued_start_for_the_same_proposal_merges_and_one_for_part_of_it_is_refused() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    write_config(&harness, "[workers]\nreviewer = 1\n");
+    harness
+        .call(MAIN, "start_worker", json!({"role": "review_lead"}))
+        .await;
+    harness.connect("review-lead").await;
+    let mut proposals = Vec::new();
+    for title in ["Add the form", "Add the route", "Add the page"] {
+        let task = harness.create_task(MAIN, title).await;
+        let work = harness.start_work(MAIN, &task).await;
+        work.write(&[(&format!("src/{}.txt", proposals.len()), "text\n")]);
+        proposals.push(harness.propose(MAIN, &work, title).await);
+    }
+    let reviewer = |proposals: Value| json!({"role": "reviewer", "proposals": proposals});
+    harness
+        .call("review-lead", "start_worker", reviewer(json!(["P-1"])))
+        .await;
+
+    let page = harness
+        .call("review-lead", "start_worker", reviewer(json!(["P-3"])))
+        .await;
+    assert_eq!(page["position"], 1, "{page}");
+    let route = harness
+        .call("review-lead", "start_worker", reviewer(json!(["P-2"])))
+        .await;
+    assert_eq!(route["position"], 2, "{route}");
+    assert_eq!(route.get("merged"), None);
+    let again = harness
+        .call(
+            "review-lead",
+            "start_worker",
+            json!({"role": "reviewer", "proposals": ["P-2"], "priority": true}),
+        )
+        .await;
+    assert_eq!(again["queued"], true, "{again}");
+    assert_eq!(again["merged"], true, "{again}");
+    assert_eq!(again["priority"], true);
+    assert_eq!(
+        again["position"], 1,
+        "the merged entry goes first with priority"
+    );
+    let plain = harness
+        .call("review-lead", "start_worker", reviewer(json!(["P-2"])))
+        .await;
+    assert_eq!(plain["merged"], true, "{plain}");
+    assert_eq!(plain["priority"], true, "a merge keeps the higher priority");
+    assert_eq!(
+        queue_of(&harness).await,
+        [
+            json!({"proposals": ["P-2"], "tasks": [], "name": null, "priority": true}),
+            json!({"proposals": ["P-3"], "tasks": [], "name": null, "priority": false}),
+        ]
+    );
+
+    let partial = harness
+        .refused(
+            "review-lead",
+            "start_worker",
+            reviewer(json!(["P-1", "P-2"])),
+        )
+        .await;
+    assert_eq!(partial["code"], codes::INVALID_REQUEST, "{partial}");
+    assert_eq!(partial["details"]["reason"], "queued_start_overlaps");
+    assert_eq!(partial["details"]["proposals"], json!(["P-2"]));
+    assert!(
+        partial["hint"]
+            .as_str()
+            .unwrap()
+            .contains("exactly its tasks, proposals and name"),
+        "{partial}"
+    );
+    let both = harness
+        .refused(
+            "review-lead",
+            "start_worker",
+            reviewer(json!(["P-3", "P-2"])),
+        )
+        .await;
+    assert_eq!(both["details"]["reason"], "queued_start_overlaps", "{both}");
+    assert_eq!(queue_of(&harness).await.len(), 2);
+
+    let queued: Vec<(Value, Value, Value)> = harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.start_queued")
+        .map(|event| {
+            (
+                event.data["proposals"].clone(),
+                event.data["priority"].clone(),
+                event.data["merged"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        queued,
+        [
+            (json!(["P-3"]), json!(false), Value::Null),
+            (json!(["P-2"]), json!(false), Value::Null),
+            (json!(["P-2"]), json!(true), json!(true)),
+            (json!(["P-2"]), json!(true), json!(true)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_second_queued_restart_merges_and_a_restart_of_work_another_start_waits_for_is_refused() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    let web = start(&harness, WEB_LEAD, "T-1").await;
+    harness
+        .call(MAIN, "stop_worker", json!({"name": web}))
+        .await;
+    let other = start(&harness, WEB_LEAD, "T-4").await;
+    harness
+        .call(MAIN, "stop_worker", json!({"name": other}))
+        .await;
+    start(&harness, WEB_LEAD, "T-2").await;
+    start(&harness, API_LEAD, "T-5").await;
+
+    let first = harness
+        .call(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": web, "queue": true, "instructions": "read the notes"}),
+        )
+        .await;
+    assert_eq!(first["queued"], true, "{first}");
+    assert_eq!(first.get("merged"), None);
+    let second = harness
+        .call(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": web, "queue": true, "priority": true}),
+        )
+        .await;
+    assert_eq!(second["merged"], true, "{second}");
+    assert_eq!(second["priority"], true);
+    assert_eq!(second["position"], 1);
+    assert_eq!(second["name"], web.as_str());
+    assert_eq!(
+        queue_of(&harness).await,
+        [json!({"proposals": [], "tasks": ["T-1"], "name": web, "priority": true})]
+    );
+
+    // A plain start for the same task is another start: the restart names its worker.
+    let unnamed = harness
+        .refused(WEB_LEAD, "start_worker", task_worker("T-1", true))
+        .await;
+    assert_eq!(
+        unnamed["details"]["reason"], "queued_start_overlaps",
+        "{unnamed}"
+    );
+    assert_eq!(unnamed["details"]["name"], web.as_str());
+
+    // A plain start waits for T-4; the restart of the worker that held it is refused.
+    harness
+        .call(WEB_LEAD, "start_worker", task_worker("T-4", true))
+        .await;
+    let restart = harness
+        .refused(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": other, "queue": true}),
+        )
+        .await;
+    assert_eq!(restart["code"], codes::INVALID_REQUEST, "{restart}");
+    assert_eq!(restart["details"]["reason"], "queued_start_overlaps");
+    assert_eq!(restart["details"]["tasks"], json!(["T-4"]));
+    assert!(
+        restart["hint"]
+            .as_str()
+            .unwrap()
+            .contains("wait until it runs or drops, then restart the worker"),
+        "{restart}"
+    );
+    let main_restart = harness
+        .refused(
+            MAIN,
+            "restart_worker",
+            json!({"name": other, "queue": true}),
+        )
+        .await;
+    assert_eq!(main_restart["details"]["reason"], "queued_start_overlaps");
+    assert_eq!(queue_of(&harness).await.len(), 2);
+
+    // The merged restart goes first and runs once.
+    harness
+        .call(MAIN, "set_worker_limits", json!({"task_worker": 3}))
+        .await;
+    let refreshed = eventually(WAIT, async || {
+        harness
+            .events()
+            .await
+            .into_iter()
+            .find(|event| event.kind == "worker.refreshed" && event.data["queued"] == true)
+            .ok_or(())
+    })
+    .await;
+    assert_eq!(refreshed.data["agent"], web.as_str());
+    assert_eq!(
+        queue_of(&harness).await,
+        [json!({"proposals": [], "tasks": ["T-4"], "name": null, "priority": false})]
+    );
+}

@@ -23,7 +23,7 @@ use crate::services::events::{BusMessage, EventBuffer, EventBus};
 use crate::services::messages::tell_actor_in_tx;
 use crate::services::projects::load_config;
 
-/// Where a start waits in the queue: `position` 1 runs first. `priority` starts go before every other waiting start.
+/// Where a start waits in the queue: `position` 1 runs first. `priority` starts go before every other waiting start. `merged` is true when the start joined a waiting start of the same work instead of a new entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedWorkerStart {
     pub position: usize,
@@ -31,6 +31,7 @@ pub struct QueuedWorkerStart {
     pub area: Option<AreaName>,
     pub name: Option<AgentName>,
     pub priority: bool,
+    pub merged: bool,
 }
 
 /// What `start_worker` gave when its caller lets it wait for a place.
@@ -308,6 +309,101 @@ async fn drop_reason(
     Ok(None)
 }
 
+/// What a start puts in the queue that identifies it: its role, its name and its work.
+struct StartKey<'a> {
+    role: Role,
+    name: Option<&'a str>,
+    tasks: &'a [TaskId],
+    proposals: &'a [ProposalId],
+    plan: Option<ReviewPlanId>,
+}
+
+impl StartKey<'_> {
+    fn of(row: &QueuedStartRow) -> StartKey<'_> {
+        StartKey {
+            role: row.role,
+            name: row.name.as_deref(),
+            tasks: &row.tasks,
+            proposals: &row.proposals,
+            plan: row.review_plan,
+        }
+    }
+
+    /// Whether the two starts of one role have a task, a proposal or a review plan in common.
+    fn shares_work(&self, other: &StartKey<'_>) -> bool {
+        self.role == other.role
+            && (self.tasks.iter().any(|task| other.tasks.contains(task))
+                || self.proposals.iter().any(|p| other.proposals.contains(p))
+                || (self.plan.is_some() && self.plan == other.plan))
+    }
+
+    /// Whether the two starts are one start: the same role, name, tasks, proposals and review plan, in any order.
+    fn same_start(&self, other: &StartKey<'_>) -> bool {
+        let set = |items: &[TaskId]| items.iter().copied().collect::<BTreeSet<_>>();
+        let proposal_set = |items: &[ProposalId]| items.iter().copied().collect::<BTreeSet<_>>();
+        self.role == other.role
+            && self.name == other.name
+            && self.plan == other.plan
+            && set(self.tasks) == set(other.tasks)
+            && proposal_set(self.proposals) == proposal_set(other.proposals)
+    }
+}
+
+/// What a new start finds among the waiting starts.
+#[derive(Debug, PartialEq, Eq)]
+enum Overlap<'a> {
+    /// No waiting start shares its work: it waits as a new entry.
+    Free,
+    /// The one waiting start that shares its work is the same start: it merges into that entry.
+    Same(&'a QueuedStartRow),
+    /// A waiting start shares only part of its work, or has another name, or more than one shares it: the start is refused.
+    Partial(&'a QueuedStartRow),
+}
+
+/// How the start `new` meets the `waiting` starts, oldest first.
+fn overlap<'a>(new: &StartKey<'_>, waiting: &'a [QueuedStartRow]) -> Overlap<'a> {
+    let mut sharing = waiting
+        .iter()
+        .filter(|row| new.shares_work(&StartKey::of(row)));
+    match (sharing.next(), sharing.next()) {
+        (None, _) => Overlap::Free,
+        (Some(row), None) if new.same_start(&StartKey::of(row)) => Overlap::Same(row),
+        (Some(row), _) => Overlap::Partial(row),
+    }
+}
+
+/// The refusal of a start that shares only part of its work with the waiting start `row`; `restart` for a queued `restart_worker`.
+fn overlap_refused(row: &QueuedStartRow, restart: bool) -> AgentError {
+    let hint = if restart {
+        "call list_workers: a waiting start holds part of this worker's work; wait until it runs or drops, then restart the worker"
+    } else {
+        "call list_workers: a waiting start holds part of this work; queue a start with exactly its tasks, proposals and name to merge into it, or leave the shared work out"
+    };
+    FoldError::new(
+        codes::INVALID_REQUEST,
+        "a waiting start holds part of the work of this start",
+    )
+    .with_details([
+        ("reason", json!(QUEUED_START_OVERLAPS)),
+        ("tasks", json!(ids(&row.tasks))),
+        ("proposals", json!(ids(&row.proposals))),
+        ("name", json!(row.name)),
+    ])
+    .with_hint(hint)
+    .into()
+}
+
+/// The `details.reason` of a start refused because a waiting start holds part of its work.
+const QUEUED_START_OVERLAPS: &str = "queued_start_overlaps";
+
+/// The refusal of a write to a queued start that ended in the meantime.
+fn queued_start_ended() -> AgentError {
+    FoldError::new(codes::INVALID_REQUEST, "the queued start ended already")
+        .with_details([("reason", json!("queued_start_ended"))])
+        .with_hint("call list_workers")
+        .into()
+}
+
 /// The agent of a stored actor label, `None` for a human and for fold.
 fn agent_of(label: &EventActor) -> Option<AgentName> {
     AgentName::parse(label.agent()?).ok()
@@ -373,12 +469,7 @@ pub(super) async fn mark_started(
     if agents::mark_queued_start_started(tx, id, worker_process_id, now).await? {
         return Ok(());
     }
-    Err(
-        FoldError::new(codes::INVALID_REQUEST, "the queued start ended already")
-            .with_details([("reason", json!("queued_start_ended"))])
-            .with_hint("call list_workers")
-            .into(),
-    )
+    Err(queued_start_ended())
 }
 
 /// Tells the starter `by` that its queued worker `agent` started.
@@ -532,7 +623,7 @@ impl AgentService {
         }
     }
 
-    /// Stores the start in the queue with `worker.start_queued` in one transaction, and gives its place in the order. A new start's name must be free (`worker_exists`). A start whose tasks or proposals already make it drop is refused with `invalid_request` and the drop reason. `restart` is the stopped worker of a queued restart; a `priority` start goes before every other waiting start.
+    /// Stores the start in the queue with `worker.start_queued` in one transaction, and gives its place in the order. A new start's name must be free (`worker_exists`). A start whose tasks or proposals already make it drop is refused with `invalid_request` and the drop reason. `restart` is the stopped worker of a queued restart; a `priority` start goes before every other waiting start. A start that is the same as a waiting start of its role (see [`overlap`]) merges into that entry: the entry keeps its place and its starter, takes the higher priority and the model and instructions of this start when it gives them, and the result and the event carry `merged`. A start that shares only part of its work with waiting starts is refused with `invalid_request` and the reason `queued_start_overlaps`.
     async fn queue_start(
         &self,
         actor: &Actor,
@@ -582,39 +673,67 @@ impl AgentService {
                     .with_hint("call get_task or get_proposal for its work")
                     .into());
                 }
-                let area_id = match (&area, role) {
-                    (Some(area), Role::TaskWorker) => Some(
-                        agents::find_area(tx.conn(), area)
-                            .await?
-                            .ok_or(StoreError::Corrupt("areas"))?
-                            .id,
-                    ),
-                    _ => None,
-                };
                 let name = request.name.as_ref().map(AgentName::as_str);
-                let id = agents::insert_queued_start(
-                    tx,
-                    &NewQueuedStart {
-                        role,
-                        area_id,
-                        name,
-                        tasks: &request.tasks,
-                        proposals: &request.proposals,
-                        review_plan: request.plan,
-                        model: request.model.as_deref(),
-                        instructions: request.instructions.as_deref(),
-                        priority,
-                        queued_by: by.as_str(),
-                        now,
-                    },
-                )
-                .await?;
+                let waiting = agents::waiting_starts(tx.conn()).await?;
+                let key = StartKey {
+                    role,
+                    name,
+                    tasks: &request.tasks,
+                    proposals: &request.proposals,
+                    plan: request.plan,
+                };
+                let (id, priority, merged) = match overlap(&key, &waiting) {
+                    Overlap::Partial(row) => return Err(overlap_refused(row, restart.is_some())),
+                    Overlap::Same(row) => {
+                        if !agents::merge_into_queued_start(
+                            tx,
+                            row.id,
+                            priority,
+                            request.model.as_deref(),
+                            request.instructions.as_deref(),
+                        )
+                        .await?
+                        {
+                            return Err(queued_start_ended());
+                        }
+                        (row.id, row.priority || priority, true)
+                    }
+                    Overlap::Free => {
+                        let area_id = match (&area, role) {
+                            (Some(area), Role::TaskWorker) => Some(
+                                agents::find_area(tx.conn(), area)
+                                    .await?
+                                    .ok_or(StoreError::Corrupt("areas"))?
+                                    .id,
+                            ),
+                            _ => None,
+                        };
+                        let id = agents::insert_queued_start(
+                            tx,
+                            &NewQueuedStart {
+                                role,
+                                area_id,
+                                name,
+                                tasks: &request.tasks,
+                                proposals: &request.proposals,
+                                review_plan: request.plan,
+                                model: request.model.as_deref(),
+                                instructions: request.instructions.as_deref(),
+                                priority,
+                                queued_by: by.as_str(),
+                                now,
+                            },
+                        )
+                        .await?;
+                        (id, priority, false)
+                    }
+                };
                 let position = ordered(tx.conn())
                     .await?
                     .iter()
                     .position(|row| row.id == id)
                     .map_or(0, |at| at + 1);
-                let event = NewEvent::new(types::WORKER_START_QUEUED, by.clone())?.data(json!({
+                let mut data = json!({
                     "role": role.as_str(),
                     "area": area.as_ref().map(AreaName::as_str),
                     "name": name,
@@ -624,7 +743,11 @@ impl AgentService {
                     "restart": restart.is_some(),
                     "priority": priority,
                     "position": position,
-                }))?;
+                });
+                if merged {
+                    data["merged"] = json!(true);
+                }
+                let event = NewEvent::new(types::WORKER_START_QUEUED, by.clone())?.data(data)?;
                 buffer.append(tx, &event, now).await?;
                 Ok::<_, AgentError>(QueuedWorkerStart {
                     position,
@@ -632,6 +755,7 @@ impl AgentService {
                     area: area.clone(),
                     name: request.name.clone(),
                     priority,
+                    merged,
                 })
             })
             .await?;
@@ -1304,6 +1428,131 @@ mod tests {
         }
         for reason in [WaitingFor::Next, WaitingFor::Drops, WaitingFor::AreaLimit] {
             assert!(!reason.holds_role(), "{}", reason.as_str());
+        }
+    }
+
+    fn waiting_row(
+        id: i64,
+        role: Role,
+        name: Option<&str>,
+        tasks: &[u32],
+        proposals: &[u32],
+        plan: Option<u32>,
+    ) -> QueuedStartRow {
+        QueuedStartRow {
+            id,
+            role,
+            area_id: None,
+            area: None,
+            name: name.map(str::to_owned),
+            tasks: tasks
+                .iter()
+                .map(|n| TaskId::from_number(*n).unwrap())
+                .collect(),
+            proposals: proposals
+                .iter()
+                .map(|n| ProposalId::from_number(*n).unwrap())
+                .collect(),
+            review_plan: plan.map(|n| ReviewPlanId::from_number(n).unwrap()),
+            model: None,
+            instructions: None,
+            priority: false,
+            queued_by: "web-lead".to_owned(),
+            queued_at: Timestamp::from_millis(id).unwrap(),
+            end: None,
+        }
+    }
+
+    /// The id of the waiting row `found` names, with `"same"`, `"partial"` or `"free"`.
+    fn found(found: &Overlap<'_>) -> (&'static str, Option<i64>) {
+        match found {
+            Overlap::Free => ("free", None),
+            Overlap::Same(row) => ("same", Some(row.id)),
+            Overlap::Partial(row) => ("partial", Some(row.id)),
+        }
+    }
+
+    #[test]
+    fn a_start_of_the_same_work_merges_and_one_of_part_of_it_is_refused() {
+        let waiting = [
+            waiting_row(1, Role::TaskWorker, None, &[1, 2], &[], None),
+            waiting_row(2, Role::Reviewer, None, &[], &[5], None),
+            waiting_row(3, Role::TaskWorker, Some("w-3"), &[3], &[], None),
+            waiting_row(4, Role::Reviewer, None, &[], &[], Some(7)),
+        ];
+        let start = waiting_row;
+        let cases = [
+            (
+                start(0, Role::TaskWorker, None, &[2, 1], &[], None),
+                ("same", Some(1)),
+            ),
+            (
+                start(0, Role::TaskWorker, None, &[1], &[], None),
+                ("partial", Some(1)),
+            ),
+            (
+                start(0, Role::TaskWorker, None, &[1, 2, 4], &[], None),
+                ("partial", Some(1)),
+            ),
+            (
+                start(0, Role::TaskWorker, Some("w-9"), &[1, 2], &[], None),
+                ("partial", Some(1)),
+            ),
+            (
+                start(0, Role::TaskWorker, Some("w-3"), &[3], &[], None),
+                ("same", Some(3)),
+            ),
+            (
+                start(0, Role::TaskWorker, None, &[3], &[], None),
+                ("partial", Some(3)),
+            ),
+            (
+                start(0, Role::TaskWorker, None, &[2, 3], &[], None),
+                ("partial", Some(1)),
+            ),
+            (
+                start(0, Role::Reviewer, None, &[], &[5], None),
+                ("same", Some(2)),
+            ),
+            (
+                start(0, Role::Reviewer, None, &[], &[6], Some(7)),
+                ("partial", Some(4)),
+            ),
+            (
+                start(0, Role::Reviewer, None, &[1], &[6], None),
+                ("free", None),
+            ),
+            (
+                start(0, Role::Reviewer, None, &[], &[], None),
+                ("free", None),
+            ),
+        ];
+        for (new, expected) in &cases {
+            assert_eq!(
+                found(&overlap(&StartKey::of(new), &waiting)),
+                *expected,
+                "{new:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_overlap_names_the_waiting_work_and_a_step_for_the_call() {
+        let row = waiting_row(1, Role::TaskWorker, Some("w-1"), &[1, 2], &[], None);
+        for (restart, step) in [
+            (false, "queue a start with exactly its tasks"),
+            (true, "then restart the worker"),
+        ] {
+            let AgentError::Fold(error) = overlap_refused(&row, restart) else {
+                panic!("a fold error");
+            };
+            assert_eq!(error.code(), codes::INVALID_REQUEST);
+            let details = error.details().unwrap();
+            assert_eq!(details["reason"], QUEUED_START_OVERLAPS);
+            assert_eq!(details["tasks"], json!(["T-1", "T-2"]));
+            assert_eq!(details["proposals"], json!([]));
+            assert_eq!(details["name"], "w-1");
+            assert!(error.hint().unwrap().contains(step), "{:?}", error.hint());
         }
     }
 

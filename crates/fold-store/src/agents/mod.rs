@@ -41,7 +41,8 @@ pub use questions::{
 };
 pub use start_queue::{
     DropReason, NewQueuedStart, QueueEnd, QueuedStartRow, drop_queued_start, insert_queued_start,
-    last_queued_starts_by_area, mark_queued_start_started, queued_start, waiting_starts,
+    last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start, queued_start,
+    waiting_starts,
 };
 pub use tool_schemas::{record_tool_schema_hashes, tool_schema_hashes};
 pub use turns::{CostSlot, CostTotals, cost_groups, cost_slots, cost_totals};

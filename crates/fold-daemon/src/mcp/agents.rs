@@ -459,7 +459,7 @@ pub async fn start_worker(server: &FoldServer, arguments: &JsonObject) -> Result
 
 /// A start or restart that waits for a place: where it waits, and what comes next.
 fn queued_json(queued: &QueuedWorkerStart) -> Value {
-    json!({
+    let mut value = json!({
         "queued": true,
         "position": queued.position,
         "role": queued.role.as_str(),
@@ -467,7 +467,14 @@ fn queued_json(queued: &QueuedWorkerStart) -> Value {
         "name": queued.name.as_ref().map(AgentName::as_str),
         "priority": queued.priority,
         "hint": "fold runs it when a place frees, after the resumes it owes, and sends you a notice when it starts or drops; list_workers shows the queue",
-    })
+    });
+    if queued.merged {
+        value["merged"] = json!(true);
+        value["hint"] = json!(
+            "this start joined the waiting start of the same work, which keeps its place and its starter's notices; list_workers shows the queue"
+        );
+    }
+    value
 }
 
 fn queue_entry_json(entry: &QueueEntry) -> Value {
