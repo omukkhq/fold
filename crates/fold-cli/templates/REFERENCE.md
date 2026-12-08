@@ -108,6 +108,9 @@ push_on_integrate = false            # true pushes main to this remote after eve
 [integration]
 automatic = true                     # false: an agent that decides reviews, or a human, integrates each ready proposal
 
+[review]
+human_review_all = false             # true: fold marks every new proposal task for human review
+
 [workers]
 task_worker = 4                      # task workers running at once
 reviewer = 3                         # reviewers running at once

@@ -32,6 +32,7 @@ pub struct ProjectConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub remotes: BTreeMap<String, RemoteConfig>,
     pub integration: IntegrationConfig,
+    pub review: ReviewConfig,
     pub workers: WorkersConfig,
     pub main: MainConfig,
     /// The settings of each worker role by role name, as `[roles.<role>]` sections; a role without one takes its defaults.
@@ -213,6 +214,7 @@ impl std::fmt::Debug for RemoteConfig {
 pub const GIT_SECTION: &str = "git";
 pub const REMOTES_SECTION: &str = "remotes";
 pub const INTEGRATION_SECTION: &str = "integration";
+pub const REVIEW_SECTION: &str = "review";
 pub const WORKERS_SECTION: &str = "workers";
 pub const MAIN_SECTION: &str = "main";
 pub const ROLES_SECTION: &str = "roles";
@@ -244,6 +246,14 @@ pub struct MainConfig {
     pub supervised: bool,
 }
 
+/// The `[review]` section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReviewConfig {
+    /// fold marks every new task of kind `proposal` that has no human review mark for a human's review. Open tasks keep what they have.
+    pub human_review_all: bool,
+}
+
 impl Default for IntegrationConfig {
     fn default() -> Self {
         Self { automatic: true }
@@ -266,6 +276,7 @@ impl Default for ProjectConfig {
             git: GitConfig::default(),
             remotes: BTreeMap::new(),
             integration: IntegrationConfig::default(),
+            review: ReviewConfig::default(),
             workers: WorkersConfig::default(),
             main: MainConfig::default(),
             roles: BTreeMap::new(),
@@ -314,6 +325,10 @@ impl ProjectConfig {
             }
             if key == INTEGRATION_SECTION {
                 check_integration_section(value)?;
+                continue;
+            }
+            if key == REVIEW_SECTION {
+                check_review_section(value)?;
                 continue;
             }
             if key == WORKERS_SECTION {
@@ -524,6 +539,21 @@ fn check_integration_section(value: &toml::Value) -> Result<(), FoldError> {
         match key.as_str() {
             "automatic" if value.is_bool() => {}
             "automatic" => return Err(refused(&name, "must be true or false")),
+            _ => return Err(refused(&name, "is not a config key")),
+        }
+    }
+    Ok(())
+}
+
+fn check_review_section(value: &toml::Value) -> Result<(), FoldError> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| refused(REVIEW_SECTION, "must be a table"))?;
+    for (key, value) in table {
+        let name = format!("{REVIEW_SECTION}.{key}");
+        match key.as_str() {
+            "human_review_all" if value.is_bool() => {}
+            "human_review_all" => return Err(refused(&name, "must be true or false")),
             _ => return Err(refused(&name, "is not a config key")),
         }
     }
@@ -766,7 +796,7 @@ mod tests {
         // No remote exists by default, so the template names the section in a comment only.
         assert!(CONFIG_TEMPLATE.contains("`[remotes.<name>]`"));
         assert_eq!(named, fields);
-        assert_eq!(fields.len(), 15);
+        assert_eq!(fields.len(), 16);
         assert_eq!(known_keys().len(), 10);
         // Only comments: the file as written changes nothing.
         let as_written = ProjectConfig::from_toml(CONFIG_TEMPLATE).unwrap();
@@ -1238,6 +1268,41 @@ mod tests {
             ("[main]\nsupervised = 1", "main.supervised"),
             ("[main]\nname = \"main\"", "main.name"),
             ("[roles.main]\nidle_minutes = 5", "roles.main.idle_minutes"),
+        ] {
+            let error = ProjectConfig::from_toml(text).unwrap_err();
+            assert_eq!(error.code(), "invalid_config", "{text}");
+            assert_eq!(
+                error.details().cloned().map(serde_json::Value::Object),
+                Some(serde_json::json!({"key": key})),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_review_section_switches_human_review_of_every_proposal_task() {
+        assert!(!ProjectConfig::default().review.human_review_all);
+        let on = ProjectConfig::from_toml("[review]\nhuman_review_all = true\n").unwrap();
+        assert!(on.review.human_review_all);
+        assert_eq!(on.integration, IntegrationConfig::default());
+        let off = ProjectConfig::from_toml("[review]\nhuman_review_all = false\n").unwrap();
+        assert!(!off.review.human_review_all);
+        let absent = ProjectConfig::from_toml("[review]\n").unwrap();
+        assert!(!absent.review.human_review_all);
+        assert!(
+            !ProjectConfig::from_toml("")
+                .unwrap()
+                .review
+                .human_review_all
+        );
+        for (text, key) in [
+            ("review = true", "review"),
+            ("[review]\nhuman_review_all = 1", "review.human_review_all"),
+            (
+                "[review]\nhuman_review_all = \"true\"",
+                "review.human_review_all",
+            ),
+            ("[review]\nall = true", "review.all"),
         ] {
             let error = ProjectConfig::from_toml(text).unwrap_err();
             assert_eq!(error.code(), "invalid_config", "{text}");

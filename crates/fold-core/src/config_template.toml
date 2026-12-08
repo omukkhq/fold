@@ -28,6 +28,10 @@
 # [integration]
 # Whether fold integrates a ready proposal by itself: the review lead, a reviewer, the main agent or a human approved it, nothing asks for changes, a human approved it when the task is marked for human review, and every prerequisite task is Done. With false, one of those agents or a human integrates it.
 # automatic = true
+# Human review of proposals.
+# [review]
+# With true, fold marks every new task of kind proposal for human review, so a human approves its proposal before it integrates; a task that already has a mark keeps it, and open tasks stay as they are.
+# human_review_all = false
 # The short-lived worker agents fold starts and supervises: at most `task_worker` task workers and at most `reviewer` reviewers run at a time. The area leads and the review lead are outside these limits. The key `max_per_area` also limits the task workers of one area; without it an area has no limit of its own. A limit has no upper bound, and 0 lets no worker of its role start.
 # [workers]
 # task_worker = 4
