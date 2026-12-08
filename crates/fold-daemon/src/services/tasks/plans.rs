@@ -13,8 +13,9 @@ use fold_store::{Store, StoreError, WriteTx, projects, tasks};
 use serde_json::json;
 
 use super::{
-    CreateTask, ItemContent, NewChecklistItem, TaskError, TaskService, TaskView, add_edge_in_tx,
-    areas_of, checklists, insert_in_tx, mark_main_task, recompute, task_not_found,
+    CreateTask, ItemContent, NewChecklistItem, ReviewAll, TaskError, TaskService, TaskView,
+    add_edge_in_tx, areas_of, checklists, insert_in_tx, mark_main_task, mark_new_task, recompute,
+    task_not_found,
 };
 use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
@@ -32,6 +33,7 @@ impl TaskService {
         if let Some((_, refusal)) = unknown_reviewers(&plan, registry).await?.into_iter().next() {
             return Err(refusal.into());
         }
+        let review_all = self.human_review_all().await;
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         let created = self
@@ -44,6 +46,7 @@ impl TaskService {
                     actor,
                     PlanGate::Publisher(&starter),
                     &plan,
+                    review_all,
                     now,
                 )
                 .await?;
@@ -97,13 +100,14 @@ pub(crate) enum PlanGate<'a> {
     ApprovedDraft,
 }
 
-/// Inserts a plan's tasks, checklist items, review marks, holds, parent links and edges inside the caller's transaction, then recomputes the new tasks and their parents. A `#<key>` of another task of the plan in a description or a checklist step becomes that task's `#T-n`, so a plan can name its own tasks before they have ids. An existing task that a need or parent names must exist, else `task_not_found`; every edge goes through the DAG rules of `add_dependency`.
+/// Inserts a plan's tasks, checklist items, review marks, holds, parent links and edges inside the caller's transaction, then recomputes the new tasks and their parents. A task's marks go on in this order, each only when the task has none yet: the plan's own `human_review`, the mark of the project setting `human_review_all` (`review_all`, read by the caller before its transaction), then fold's mark of Main. The setting wins over `main_approves`: while it is on, a task of Main that the plan gives `main_approves` gets the setting's mark, so a human approves its proposal. A `#<key>` of another task of the plan in a description or a checklist step becomes that task's `#T-n`, so a plan can name its own tasks before they have ids. An existing task that a need or parent names must exist, else `task_not_found`; every edge goes through the DAG rules of `add_dependency`.
 pub(crate) async fn insert_plan_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     actor: &Actor,
     gate: PlanGate<'_>,
     plan: &[PlannedTask],
+    review_all: ReviewAll,
     now: Timestamp,
 ) -> Result<Vec<(String, TaskId)>, TaskError> {
     for task in plan {
@@ -158,6 +162,7 @@ pub(crate) async fn insert_plan_in_tx(
                         .task(id).data(json!({"reviewer": mark.reviewer.as_ref().map(HumanName::as_str), "reason": mark.reason, "set_by": mark.set_by.as_str()}))?;
             buffer.append(tx, &event, now).await?;
         }
+        mark_new_task(tx, buffer, id, task.kind, review_all, now).await?;
         let main_marks = in_main_area(&task.labels) && !task.main_approves;
         mark_main_task(tx, buffer, id, main_marks, now).await?;
         if let Some(reason) = &task.hold {

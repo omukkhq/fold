@@ -640,6 +640,38 @@ async fn a_remote_commit_on_an_older_main_commit_keeps_every_later_fold_revision
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sync_task_of_a_conflict_gets_the_mark_of_human_review_all() {
+    let host = Host::new();
+    let project = host.project().await;
+    let remote = host.remote();
+    project.set_remote(&remote, false);
+    let config = project.paths.config();
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}\n[review]\nhuman_review_all = true\n"),
+    )
+    .unwrap();
+    project.add_revision(&[("a.txt", b"one\n")]).await;
+    project.push().await;
+    let clone = host.clone_remote(&remote);
+    remote_commit(&clone, &[("a.txt", "theirs\n")]);
+    project.add_revision(&[("a.txt", b"ours\n")]).await;
+
+    let PullOutcome::Conflicted { task, .. } = project.pull().await.unwrap() else {
+        panic!("expected a sync task");
+    };
+
+    let mark = project.handle.tasks.get(task).await.unwrap().human_review;
+    let mark = mark.expect("the setting marks the sync task");
+    assert_eq!(mark.reason, fold_core::policy::HUMAN_REVIEW_ALL_REASON);
+    assert_eq!(mark.set_by.as_str(), "fold");
+    let set = project.events(&[types::TASK_HUMAN_REVIEW_SET]).await;
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0].task, Some(task));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conflict_becomes_a_sync_task_that_reaches_the_remote() {
     let host = Host::new();
     let project = host.project().await;
@@ -673,6 +705,7 @@ async fn a_conflict_becomes_a_sync_task_that_reaches_the_remote() {
         format!("Sync origin/main @{}", short(&tip))
     );
     assert_eq!(view.created_by, "human:ana");
+    assert_eq!(view.human_review, None);
     assert_eq!(view.status, TaskStatus::InProgress);
     assert!(view.description.as_str().contains(&tip));
     let ws = project

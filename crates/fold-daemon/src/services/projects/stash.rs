@@ -1088,6 +1088,7 @@ pub(super) async fn settle_markers_on_main(handle: &ProjectHandle) -> Result<(),
         description,
         labels: Vec::new(),
     };
+    let review_all = crate::services::tasks::human_review_all(&handle.paths).await;
     let (id, now, revision) = (entry.id, handle.clock.now(), entry.revision);
     let entries = stack.len() - 1;
     let buffer = handle
@@ -1103,6 +1104,7 @@ pub(super) async fn settle_markers_on_main(handle: &ProjectHandle) -> Result<(),
                 &Actor::System,
                 &input,
                 TaskKind::Proposal,
+                review_all,
                 now,
             )
             .await

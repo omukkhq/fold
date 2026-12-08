@@ -787,6 +787,7 @@ impl TaskService {
         request: RequestId,
         expected_version: u32,
     ) -> Result<ApprovedRequest, TaskError> {
+        let review_all = self.human_review_all().await;
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         let tasks = self
@@ -802,12 +803,19 @@ impl TaskService {
                     .find(|draft| draft.version == expected_version)
                     .ok_or(StoreError::Corrupt("request_drafts.version"))?;
                 let plan = draft_plan(&draft.cards, &draft.edges)?;
-                let created: Vec<TaskId> =
-                    insert_plan_in_tx(tx, &mut buffer, actor, PlanGate::ApprovedDraft, &plan, now)
-                        .await?
-                        .into_iter()
-                        .map(|(_, task)| task)
-                        .collect();
+                let created: Vec<TaskId> = insert_plan_in_tx(
+                    tx,
+                    &mut buffer,
+                    actor,
+                    PlanGate::ApprovedDraft,
+                    &plan,
+                    review_all,
+                    now,
+                )
+                .await?
+                .into_iter()
+                .map(|(_, task)| task)
+                .collect();
                 for task in &created {
                     requests::set_task_request(tx, *task, request).await?;
                 }

@@ -20,7 +20,7 @@ use serde_json::json;
 use super::lifecycle::{io_error, rename_into_place, staging_dir};
 use super::{WorkspaceError, WorkspaceService, blocking, capabilities};
 use crate::services::events::EventBuffer;
-use crate::services::tasks::{CreateTask, create_in_tx, recompute};
+use crate::services::tasks::{CreateTask, create_in_tx, human_review_all, recompute};
 use crate::support::{lock, unpoisoned};
 
 /// The most conflicted paths a sync task's description lists; the rest are counted.
@@ -121,14 +121,23 @@ impl WorkspaceService {
         let placed: Mutex<Option<PathBuf>> = Mutex::new(None);
         let root = self.paths.root().to_path_buf();
         let ws_dir = self.paths.ws_dir();
+        let review_all = human_review_all(&self.paths).await;
         let now = self.clock.now();
         let label = actor.event_actor();
         let mut buffer = EventBuffer::new();
         let written = self
             .store
             .write(async |tx| {
-                let task =
-                    create_in_tx(tx, &mut buffer, actor, &input, TaskKind::Proposal, now).await?;
+                let task = create_in_tx(
+                    tx,
+                    &mut buffer,
+                    actor,
+                    &input,
+                    TaskKind::Proposal,
+                    review_all,
+                    now,
+                )
+                .await?;
                 fold_store::tasks::set_remote_commit(tx, task, &sync.remote_commit).await?;
                 let (from, ws) = (staging.clone(), ws_dir.clone());
                 let root = root.clone();

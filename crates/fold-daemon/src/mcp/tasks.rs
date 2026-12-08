@@ -260,7 +260,7 @@ pub struct PlannedTaskInput {
     /// Plain checklist steps to create with the task, in order, so they exist before any worker sees it. Do not add them with add_checklist_item after the plan.
     #[serde(default)]
     pub checklist: Vec<PlannedChecklistItemInput>,
-    /// For a task with the label main only: true when the user said with this plan that you approve the task's proposal yourself. fold then leaves the task's human review mark off; without it a human approves every task of main. Never set it on your own judgement, and do not combine it with human_review.
+    /// For a task with the label main only: true when the user said with this plan that you approve the task's proposal yourself. fold then leaves the task's human review mark off, except while the project setting human_review_all is on: then the task gets that setting's mark and a human approves it. Without it a human approves every task of main. Never set it on your own judgement, and do not combine it with human_review.
     #[serde(default)]
     pub main_approves: bool,
     /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model. Not in a draft: a plan with draft and a task with model is refused with invalid_request (details.reason model_in_draft); publish the draft, then call update_task with model.

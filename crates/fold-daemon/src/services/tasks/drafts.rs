@@ -281,6 +281,7 @@ impl TaskService {
             check_text(summary, "summary")?;
             check_text(approval, "approval")?;
         }
+        let review_all = self.human_review_all().await;
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         let mut count = 0;
@@ -309,7 +310,9 @@ impl TaskService {
                 }
                 let gate = PlanGate::Publisher(&starter);
                 let created =
-                    match insert_plan_in_tx(tx, &mut buffer, actor, gate, &draft, now).await {
+                    match insert_plan_in_tx(tx, &mut buffer, actor, gate, &draft, review_all, now)
+                        .await
+                    {
                         Ok(created) => created,
                         Err(TaskError::Fold(error)) if dry_run => {
                             return Err(Stop::DryRun(vec![error]));

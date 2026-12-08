@@ -666,18 +666,7 @@ async fn a_git_commit_that_records_the_markers_of_an_unstash_drops_the_entry_and
     h.connect_tagged("main", &["main"]).await;
     let mut inbox = h.register_inbox("main").await;
     let dir = root(&h);
-    write(&dir, "README.md", "# mine\n");
-    stash_as_ana(&h).await.unwrap();
-    integrate(&h, "frontend", &[("README.md", "# fold\n")]).await;
-    wait_for(&dir, "README.md", "# fold\n").await;
-    let UnstashOutcome::Conflicted { .. } = unstash_as_ana(&h).await.unwrap() else {
-        panic!("README.md conflicts with main");
-    };
-    let marked = read(&dir, "README.md").unwrap();
-
-    // The human commits the file with the markers left in; the Git job records the commit as any other.
-    git(&dir, &["commit", "--quiet", "-am", "wip"]);
-    sync(&h).await;
+    let marked = commit_unstash_markers(&h, false).await;
     let head = fold_store::workspaces::head(h.handle.store.read())
         .await
         .unwrap()
@@ -705,6 +694,7 @@ async fn a_git_commit_that_records_the_markers_of_an_unstash_drops_the_entry_and
             .contains("Fix the conflict markers of fld unstash on main"),
         "{created}"
     );
+    assert_eq!(created["human_review"], Value::Null, "{created}");
     assert!(created.to_string().contains("README.md"), "{created}");
     let notice = crate::human_changes::notice_with(&mut inbox, &task).await;
     assert!(notice.contains(&task), "{notice}");
@@ -721,4 +711,49 @@ async fn a_git_commit_that_records_the_markers_of_an_unstash_drops_the_entry_and
     // A second follow finds the entry closed and makes no second task.
     sync(&h).await;
     assert_eq!(stored(&h, types::STASH_DROPPED).await.len(), 1);
+}
+
+/// Conflicts an unstash of `README.md` with main, then commits the file with the markers left in, which the Git job records as any commit, and follows main once. With `review_all`, the project setting `human_review_all` goes on just before the commit, after the integration that the conflict needs. Returns the marked text.
+async fn commit_unstash_markers(h: &Harness, review_all: bool) -> String {
+    let dir = root(h);
+    write(&dir, "README.md", "# mine\n");
+    stash_as_ana(h).await.unwrap();
+    integrate(h, "frontend", &[("README.md", "# fold\n")]).await;
+    wait_for(&dir, "README.md", "# fold\n").await;
+    let UnstashOutcome::Conflicted { .. } = unstash_as_ana(h).await.unwrap() else {
+        panic!("README.md conflicts with main");
+    };
+    let marked = read(&dir, "README.md").unwrap();
+    if review_all {
+        let config = h.project.paths().config();
+        let text = std::fs::read_to_string(&config).unwrap_or_default();
+        std::fs::write(
+            &config,
+            format!("{text}\n[review]\nhuman_review_all = true\n"),
+        )
+        .unwrap();
+    }
+    git(&dir, &["commit", "--quiet", "-am", "wip"]);
+    sync(h).await;
+    marked
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_task_of_unstash_markers_on_main_gets_the_mark_of_human_review_all() {
+    let mut h = Harness::start().await;
+    branch_born(&h).await;
+    h.connect_tagged("main", &["main"]).await;
+    commit_unstash_markers(&h, true).await;
+    let dropped = stored(&h, types::STASH_DROPPED).await;
+    let task = dropped[0].data["task"].as_str().unwrap().to_owned();
+    let created = h.call("main", "get_task", json!({"id": task})).await;
+    assert_eq!(
+        created["human_review"]["reason"],
+        fold_core::policy::HUMAN_REVIEW_ALL_REASON,
+        "{created}"
+    );
+    assert_eq!(created["human_review"]["set_by"], "fold", "{created}");
+    let set = stored(&h, types::TASK_HUMAN_REVIEW_SET).await;
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0].actor.as_str(), "fold");
 }

@@ -267,6 +267,14 @@ impl TaskService {
         Ok(self.lease.staleness_minutes(&self.store).await?)
     }
 
+    /// [`human_review_all`] of the project. A service without [`TaskService::with_project_config`] reads the defaults, where the setting is off.
+    async fn human_review_all(&self) -> ReviewAll {
+        match &self.lease {
+            Lease::Config(config) => human_review_all(config.paths()).await,
+            Lease::Minutes(_) => ReviewAll::Off,
+        }
+    }
+
     /// Shares the workspace locks of the project's `WorkspaceService`. A service without them adopts or archives a workspace while a workspace command may still be writing its files.
     #[must_use]
     pub fn with_workspace_locks(mut self, ops: Arc<WorkspaceLocks>) -> Self {
@@ -318,6 +326,7 @@ impl TaskService {
         let mut needs = needs.to_vec();
         let mut seen = BTreeSet::new();
         needs.retain(|need| seen.insert(*need));
+        let review_all = self.human_review_all().await;
         let mut buffer = EventBuffer::new();
         let id = self
             .store
@@ -327,7 +336,8 @@ impl TaskService {
                     let areas = areas_of(tx, &input.labels).await?;
                     policy::can_choose_no_proposal(&starter, &areas).map_err(FoldError::from)?;
                 }
-                let id = create_in_tx(tx, &mut buffer, actor, &input, kind, now).await?;
+                let id =
+                    create_in_tx(tx, &mut buffer, actor, &input, kind, review_all, now).await?;
                 if model.is_some() {
                     tasks::set_model(tx, id, model, now).await?;
                 }
@@ -566,21 +576,50 @@ async fn require_labels(tx: &mut WriteTx, names: &[LabelName]) -> Result<(), Tas
     ))
 }
 
-/// Creates a task of `kind` and its label links inside the caller's transaction and appends `task.created`, whose data names the kind of a task without a proposal or a human task. A task created in Main gets fold's human review mark ([`mark_main_task`]). Task creation, request approval and the sync task of a conflicted pull call it, so each adds its edges and links in the same transaction. The caller runs `recompute` on the new task before it commits, once every edge is in place.
+/// Creates a task of `kind` and its label links inside the caller's transaction and appends `task.created`, whose data names the kind of a task without a proposal or a human task. With `review_all`, which the caller read before its transaction with [`human_review_all`], a proposal task gets the setting's mark ([`mark_new_task`]); a task created in Main then gets fold's mark of Main only when it has no mark yet ([`mark_main_task`]). Task creation, the sync task of a conflicted pull and the task of an unstash conflict call it, so each adds its edges and links in the same transaction. The caller runs `recompute` on the new task before it commits, once every edge is in place.
 pub(crate) async fn create_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     actor: &Actor,
     input: &CreateTask,
     kind: TaskKind,
+    review_all: ReviewAll,
     now: Timestamp,
 ) -> Result<TaskId, TaskError> {
     let id = insert_in_tx(tx, buffer, actor, input, kind, now).await?;
+    mark_new_task(tx, buffer, id, kind, review_all, now).await?;
     mark_main_task(tx, buffer, id, in_main_area(&input.labels), now).await?;
     Ok(id)
 }
 
-/// [`create_in_tx`] without the mark of Main, for a plan, which sets its own marks first.
+/// What the project setting `human_review_all` says for a task made now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewAll {
+    Off,
+    On,
+    /// `.fold/config.toml` could not be read, so fold cannot tell whether the setting is on.
+    Unread,
+}
+
+/// The reason of the mark fold sets on a new proposal task when it cannot read `.fold/config.toml` and so cannot tell whether `human_review_all` is on.
+pub const CONFIG_UNREAD_REASON: &str = "fold could not read .fold/config.toml, so it marked this task for human review; ask a human to fix the file";
+
+/// The project's `review.human_review_all` from `.fold/config.toml`, for a command that makes a task. It is read once before the command's transaction, so a later change of the setting touches no open task. A file that cannot be read fails closed but leaves the command working: the task is made with the mark of [`CONFIG_UNREAD_REASON`], because only the calls that need the lease fail on an invalid file.
+pub(crate) async fn human_review_all(paths: &ProjectPaths) -> ReviewAll {
+    match crate::services::projects::load_config(paths).await {
+        Ok(config) if config.review.human_review_all => ReviewAll::On,
+        Ok(_) => ReviewAll::Off,
+        Err(error) => {
+            tracing::warn!(
+                code = error.log_code(),
+                "the configuration file could not be read; a new proposal task gets the human review mark"
+            );
+            ReviewAll::Unread
+        }
+    }
+}
+
+/// [`create_in_tx`] without the marks, for a plan, which sets its own marks first.
 pub(crate) async fn insert_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -763,7 +802,42 @@ pub(crate) async fn mark_main_task(
     let Some(mark) = policy::main_area_mark(current.as_ref(), entering) else {
         return Ok(());
     };
-    tasks::set_human_review(tx, task, &mark, now).await?;
+    set_fold_mark(tx, buffer, task, &mark, now).await
+}
+
+/// Gives a new task the mark of the project setting `human_review_all` (`review_all`), with `task.human_review_set` by fold, unless it is not a proposal task or has a mark (`policy::human_review_all_mark`). A setting fold could not read marks as if it were on, with [`CONFIG_UNREAD_REASON`]. It runs before [`mark_main_task`], so a new task of Main carries the setting's mark, which [`unmark_main_task`] keeps when the task leaves Main.
+pub(crate) async fn mark_new_task(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    task: TaskId,
+    kind: TaskKind,
+    review_all: ReviewAll,
+    now: Timestamp,
+) -> Result<(), TaskError> {
+    if review_all == ReviewAll::Off {
+        return Ok(());
+    }
+    let current = tasks::fetch(tx.conn(), task)
+        .await?
+        .ok_or_else(|| task_not_found(task))?
+        .human_review;
+    let Some(mut mark) = policy::human_review_all_mark(true, kind, current.as_ref()) else {
+        return Ok(());
+    };
+    if review_all == ReviewAll::Unread {
+        CONFIG_UNREAD_REASON.clone_into(&mut mark.reason);
+    }
+    set_fold_mark(tx, buffer, task, &mark, now).await
+}
+
+async fn set_fold_mark(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    task: TaskId,
+    mark: &HumanReviewMark,
+    now: Timestamp,
+) -> Result<(), TaskError> {
+    tasks::set_human_review(tx, task, mark, now).await?;
     let event = NewEvent::new(types::TASK_HUMAN_REVIEW_SET, mark.set_by.clone())?
         .task(task)
         .data(json!({
