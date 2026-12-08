@@ -3,10 +3,11 @@ use std::fmt;
 use std::time::Duration;
 
 use fold_core::policy::GateRefusal;
-use fold_core::reviews::ProposalStanding;
 use fold_core::reviews::checks::Stage;
-use fold_core::{HumanName, ProposalId, ReviewBatchId, TaskId, TaskStatus, Timestamp};
+use fold_core::reviews::{ProposalStanding, Verdict};
+use fold_core::{CheckRunId, HumanName, ProposalId, ReviewBatchId, TaskId, TaskStatus, Timestamp};
 use fold_store::StoreError;
+use fold_store::reviews::ProposalState;
 use fold_store::reviews::{self, checks};
 use fold_store::tasks;
 
@@ -114,6 +115,54 @@ impl WaitReason {
     }
 }
 
+/// Why fold's own step holds an approved version out of the automatic integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockedReason {
+    /// fold could not run the integration checks on this version and main.
+    FoldFailed,
+    /// The setup of the integration checks failed the first time for this version in fold's check directory, and no clean of the directory came after.
+    CheckDirSetup,
+}
+
+impl BlockedReason {
+    /// The wire name, the same as `details.reason` of the integrate refusal.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BlockedReason::FoldFailed => "fold_failed",
+            BlockedReason::CheckDirSetup => "check_dir_setup",
+        }
+    }
+}
+
+/// The integration run whose fold-side failure holds a version out of the automatic integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockedRun {
+    pub run: CheckRunId,
+    pub reason: BlockedReason,
+    /// When the run ended.
+    pub since: Timestamp,
+}
+
+impl BlockedRun {
+    pub(super) fn of(run: &checks::CheckRunRow, reason: BlockedReason) -> Self {
+        Self {
+            run: run.id,
+            reason,
+            since: run.finished_at.unwrap_or(run.created_at),
+        }
+    }
+}
+
+/// An approved open proposal that the automatic integration skips because of [`BlockedRun`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedIntegration {
+    pub proposal: ProposalId,
+    pub task: TaskId,
+    pub version: u32,
+    pub title: String,
+    pub blocked: BlockedRun,
+}
+
 /// Where an approved open proposal stands for the automatic integration: exactly one of a place or a reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueStanding {
@@ -205,7 +254,7 @@ fn skip_reason(skip: AutomaticSkip) -> WaitReason {
     match skip {
         AutomaticSkip::Conflicted => WaitReason::Conflict,
         AutomaticSkip::ChecksFailed => WaitReason::ChecksFailed,
-        AutomaticSkip::FoldFailed => WaitReason::FoldFailedChecks,
+        AutomaticSkip::FoldFailed(_) => WaitReason::FoldFailedChecks,
         AutomaticSkip::NextVersionRun => WaitReason::NextVersionRun,
         AutomaticSkip::Gate(refusal) => gate_reason(refusal),
         AutomaticSkip::Held | AutomaticSkip::Missing => WaitReason::NotApproved,
@@ -355,6 +404,42 @@ impl ReviewService {
         }
         read.commit().await.map_err(StoreError::from)?;
         Ok(named)
+    }
+}
+
+impl ReviewService {
+    /// The approved open proposals that the automatic integration skips for [`WaitReason::FoldFailedChecks`], in number order, by the same rule as [`ReviewService::integration_queue`]: each ends when the proposal integrates, a newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run. A read: it writes nothing.
+    pub async fn blocked_integrations(&self) -> Result<Vec<BlockedIntegration>, ReviewError> {
+        // Needs you reads this on every change, and most reads find no approved open proposal, so they stop before the queue's reads.
+        let open =
+            reviews::list_proposals(self.store.read(), Some(ProposalState::Open), None).await?;
+        if !open
+            .iter()
+            .any(|row| row.latest_verdict == Some(Verdict::Approve))
+        {
+            return Ok(Vec::new());
+        }
+        let holds = self.batch_holds().await?;
+        let standings = self
+            .automatic_standings(&HashSet::new(), &holds.held, false)
+            .await?;
+        let mut blocked = Vec::new();
+        for (proposal, standing) in standings {
+            let Err(AutomaticSkip::FoldFailed(run)) = standing else {
+                continue;
+            };
+            let Some(row) = reviews::get_proposal(self.store.read(), proposal).await? else {
+                continue;
+            };
+            blocked.push(BlockedIntegration {
+                proposal,
+                task: row.task,
+                version: row.current_version,
+                title: row.title,
+                blocked: run,
+            });
+        }
+        Ok(blocked)
     }
 }
 

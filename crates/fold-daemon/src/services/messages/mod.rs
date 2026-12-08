@@ -32,6 +32,7 @@ pub use asks::{ASK_NOTICE_WAIT, AskStatus, DismissScope, OpenAskView};
 pub(crate) use asks::{asked_proposals, not_open as ask_not_open};
 pub(crate) use forward::{
     forward_in_tx, tell_actor_in_tx, tell_lead_in_tx, tell_main_in_tx, tell_review_decider_in_tx,
+    tell_review_lead_and_main_in_tx,
 };
 pub use inbox::{Acknowledged, InboxItem, StopCarry, unread_count};
 pub(crate) use inbox::{

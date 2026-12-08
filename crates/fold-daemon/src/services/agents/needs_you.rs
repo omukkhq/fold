@@ -8,8 +8,8 @@ use fold_core::turn_waits::{
     LIMIT_WAIT_HINT, LimitKind, NETWORK_WAIT_HINT, WaitReason, login_wait_hint, shows_wait,
 };
 use fold_core::{
-    AddressedAs, AgentName, Choice, HumanName, MessageId, PermissionQuestionId, ProposalId,
-    RequestId, Sender, Target, TaskId, Timestamp, WorkerState,
+    AddressedAs, AgentName, CheckRunId, Choice, HumanName, MessageId, PermissionQuestionId,
+    ProposalId, RequestId, Sender, Target, TaskId, Timestamp, WorkerState,
 };
 use fold_store::agents::{self, QuestionKind};
 use fold_store::reviews;
@@ -19,7 +19,8 @@ use fold_store::{Store, StoreError, messages};
 
 use crate::live::{LiveActivity, LiveState};
 use crate::services::reviews::{
-    awaiting_human_review, awaiting_main_approval, next_main_approval_due,
+    BlockedIntegration, BlockedReason, awaiting_human_review, awaiting_main_approval,
+    next_main_approval_due,
 };
 use crate::services::tasks::PersonAction;
 use fold_store::tasks::claims::{self, ClaimForPerson, ClaimTarget};
@@ -69,6 +70,8 @@ pub enum NeedsYouKind {
     UsageLimit,
     /// A claim went stale: its holder made no fold call for the lease, fold told the holder's lead, or else the main agent, and one more stall window passed without a renewal, or no agent can act on it. `agent` names the holder, `task` its task, `proposal` the proposal of a review claim, `action` and `reason` what the human does. The item ends when the holder renews the claim, which any of its fold calls does, or when the claim is released or taken over.
     StaleClaim,
+    /// The automatic integration skips an approved open proposal because fold's own step failed its integration run: fold could not run the checks (`fold_failed`), or their setup failed the first time for the version in fold's check directory (`check_dir_setup`). `proposal`, `task`, `version` and `run` name it, `blocked` holds the reason, `title` the proposal title and `reason` the next steps. fold told the review lead and the main agent once for the run. The item ends when the proposal integrates, a newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run.
+    IntegrationBlocked,
     /// The API refused the login of turns of the project's workers: the token of an account, or Claude Code's own login for `default`. One item for the project: `agents` names the workers whose turn waits, `title` holds Claude Code's newest message, `account` the account of that newest refusal, which the process ran with, `reason` that account's fix and `actions` the pause and a switch to each account other than the project's and other than a refused one; `reason` names a switch only when there is one. A new token of the account, a switch of the account or a new login of Claude Code runs every waiting turn again at once in its session; the item ends when no turn waits for a working login.
     LoginRefused,
 }
@@ -125,6 +128,7 @@ impl NeedsYouKind {
             NeedsYouKind::UsageLimit => "usage_limit",
             NeedsYouKind::StaleClaim => "stale_claim",
             NeedsYouKind::LoginRefused => "login_refused",
+            NeedsYouKind::IntegrationBlocked => "integration_blocked",
         }
     }
 
@@ -132,7 +136,7 @@ impl NeedsYouKind {
         match self {
             NeedsYouKind::Question => Screen::Messages,
             NeedsYouKind::Permission => Screen::Worker,
-            NeedsYouKind::HumanReview => Screen::Proposal,
+            NeedsYouKind::HumanReview | NeedsYouKind::IntegrationBlocked => Screen::Proposal,
             NeedsYouKind::RequestDraft => Screen::Request,
             NeedsYouKind::HumanTask
             | NeedsYouKind::Hold
@@ -188,7 +192,8 @@ impl NeedsYouKind {
             | NeedsYouKind::WorkerStalled
             | NeedsYouKind::UsageLimit
             | NeedsYouKind::StaleClaim
-            | NeedsYouKind::LoginRefused => NeedsYouGroup::Waiting,
+            | NeedsYouKind::LoginRefused
+            | NeedsYouKind::IntegrationBlocked => NeedsYouGroup::Waiting,
         }
     }
 }
@@ -260,6 +265,12 @@ pub(crate) fn permission_command(tool: &str, input: &serde_json::Value) -> Strin
 pub const MAIN_APPROVAL_REASON: &str =
     "no human review mark: the main agent approves it, or any human approves it";
 
+/// What a human does about an `IntegrationBlocked` item whose run fold could not complete.
+pub const INTEGRATION_FOLD_FAILED_NEXT: &str = "fold could not run the integration checks: read the run's log, fix the fault, then integrate the proposal again";
+
+/// What a human does about an `IntegrationBlocked` item whose setup failed in fold's check folder.
+pub const INTEGRATION_SETUP_NEXT: &str = "the setup of the integration checks failed in fold's check folder: read the run's log, then clean the check folder, and fold integrates the same version once more";
+
 /// What a human does about a `SharedChanged` item.
 pub const SHARED_CHANGED_NEXT: &str =
     "check the shared files in the project folder, then run `fld share --dismiss`";
@@ -320,6 +331,12 @@ pub struct NeedsYouItem {
     pub account: Option<fold_core::accounts::AccountName>,
     /// The end of the setup's log of a `SetupPreflightFailed`.
     pub log: Option<String>,
+    /// The proposal version of an `IntegrationBlocked`.
+    pub version: Option<u32>,
+    /// The integration run of an `IntegrationBlocked`.
+    pub run: Option<CheckRunId>,
+    /// Why fold's own step holds an `IntegrationBlocked`.
+    pub blocked: Option<BlockedReason>,
     /// The current version of the proposal of a `HumanReview` changes `fold-checks.toml` against its base.
     pub changes_checks_file: bool,
 }
@@ -373,8 +390,32 @@ impl NeedsYouItem {
             action: None,
             account: None,
             log: None,
+            version: None,
+            run: None,
+            blocked: None,
             changes_checks_file: false,
         }
+    }
+
+    /// The `IntegrationBlocked` item of `blocked`, keyed by its run, with the next steps for its reason.
+    pub fn integration_blocked(blocked: BlockedIntegration) -> Self {
+        let run = blocked.blocked;
+        let mut item = Self::new(NeedsYouKind::IntegrationBlocked, run.since);
+        item.about = Some(run.run.to_string());
+        item.task = Some(blocked.task);
+        item.proposal = Some(blocked.proposal);
+        item.version = Some(blocked.version);
+        item.run = Some(run.run);
+        item.blocked = Some(run.reason);
+        item.title = Some(blocked.title);
+        item.reason = Some(
+            match run.reason {
+                BlockedReason::FoldFailed => INTEGRATION_FOLD_FAILED_NEXT,
+                BlockedReason::CheckDirSetup => INTEGRATION_SETUP_NEXT,
+            }
+            .to_owned(),
+        );
+        item
     }
 
     /// The `SetupPreflightFailed` item of the failed preflight `row`.

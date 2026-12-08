@@ -835,7 +835,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every item that waits for a human, oldest first: open asks from agents to a human (messages marked as asking, questions with choices and `AskUserQuestion` calls), workers' permission questions, proposals waiting for a human approval, card drafts waiting for their human requester, a Git branch of the project folder that fold did not move, a project folder that waits on changes of the human's that no revision records, which a waiting conflicted human change stands for while it waits, an unstash whose conflict markers wait in the folder, which stands for the folder too, a worker that failed because it cannot reach fold, a worker whose turns fail before they reach the model, the turns that could not reach the model at all and those that reached a usage limit, which fold runs again, a notice target fold turned off, which a person's change of the target or a test send that gets through ends, and the files that changed in the project folder during supervised workers' tool calls, whose paths leave the waiting folder's item, and stale claims whose holder's lead did not act or that no agent can act on. Each item names the screen that answers it. The list changes with the stored events `message.sent`, `message.ask_closed`, `message.ask_reopened`, `worker.permission_asked`, `worker.permission_answered`, `worker.stopped`, `worker.failed`, `review.submitted`, `task.human_review_set`, `task.human_review_cleared`, `proposal.*`, `request.*`, `git.head_moved`, `git.uncommitted_changes`, `git.attention_cleared`, `stash.conflicted`, `stash.dropped`, `stash.discarded`, `worker.started`, `worker.resumed`, `worker.refreshed` and `worker.model_unreachable`, `notify.target_changed`, `folder.agent_changed`, `folder.agent_change_cleared`, `worker.waiting`, `worker.wait_ended`, `claim.*`, and with the live `worker.output` steps `result` and `result_error`, which end a turn, and with the live `workspace.changed` whose `stalled` changed, which starts or ends a `worker_stalled` item. */
+        /** Every item that waits for a human, oldest first: open asks from agents to a human (messages marked as asking, questions with choices and `AskUserQuestion` calls), workers' permission questions, proposals waiting for a human approval, card drafts waiting for their human requester, a Git branch of the project folder that fold did not move, a project folder that waits on changes of the human's that no revision records, which a waiting conflicted human change stands for while it waits, an unstash whose conflict markers wait in the folder, which stands for the folder too, a worker that failed because it cannot reach fold, a worker whose turns fail before they reach the model, the turns that could not reach the model at all and those that reached a usage limit, which fold runs again, a notice target fold turned off, which a person's change of the target or a test send that gets through ends, and the files that changed in the project folder during supervised workers' tool calls, whose paths leave the waiting folder's item, stale claims whose holder's lead did not act or that no agent can act on, and approved proposals that the automatic integration skips because fold's own step failed their integration run. Each item names the screen that answers it. The list changes with the stored events `message.sent`, `message.ask_closed`, `message.ask_reopened`, `worker.permission_asked`, `worker.permission_answered`, `worker.stopped`, `worker.failed`, `review.submitted`, `task.human_review_set`, `task.human_review_cleared`, `proposal.*`, `request.*`, `git.head_moved`, `git.uncommitted_changes`, `git.attention_cleared`, `stash.conflicted`, `stash.dropped`, `stash.discarded`, `worker.started`, `worker.resumed`, `worker.refreshed` and `worker.model_unreachable`, `notify.target_changed`, `folder.agent_changed`, `folder.agent_change_cleared`, `worker.waiting`, `worker.wait_ended`, `claim.*`, `checks.started`, `checks.finished`, `checks.dir_cleaned` and `main.advanced`, and with the live `worker.output` steps `result` and `result_error`, which end a turn, and with the live `workspace.changed` whose `stalled` changed, which starts or ends a `worker_stalled` item. */
         get: operations["list_needs_you"];
         put?: never;
         post?: never;
@@ -4340,6 +4340,11 @@ export interface components {
              */
             expected_version: number;
         };
+        /**
+         * @description Why fold's own step holds an `integration_blocked` item: the same value as `details.reason` of the refusal of `integrate_proposal`.
+         * @enum {string}
+         */
+        IntegrationBlockedReason: "fold_failed" | "check_dir_setup";
         /** @description The place of an approved open proposal in the automatic integration queue, in the order the job takes the turns: the ready review batches first, then the proposals in number order. */
         IntegrationQueuePlace: {
             /**
@@ -4928,6 +4933,7 @@ export interface components {
              *     ]
              */
             humans: string[];
+            integration_reason?: components["schemas"]["IntegrationBlockedReason"] | null;
             kind: components["schemas"]["NeedsYouItemKind"];
             limit: components["schemas"]["UsageLimitKind"] | null;
             /**
@@ -4952,7 +4958,7 @@ export interface components {
             /** @description How many questions a `question` asks as one set, which a human answers together in one reply; 0 for every other kind. */
             questions: number;
             /**
-             * @description The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`.
+             * @description The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`.
              * @example Wait until the design is signed off
              */
             reason: string | null;
@@ -4968,6 +4974,11 @@ export interface components {
              * @description UTC milliseconds of the reset of a `usage_limit`, when Claude Code's message gives the instant; null otherwise.
              */
             resets_at: number | null;
+            /**
+             * @description The integration run of an `integration_blocked`; absent for every other kind.
+             * @example cr-12
+             */
+            run?: string | null;
             screen: components["schemas"]["NeedsYouScreen"];
             /**
              * Format: int64
@@ -4987,7 +4998,7 @@ export interface components {
              */
             thread: string | null;
             /**
-             * @description The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
+             * @description The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
              * @example Database schema for reports
              */
             title: string | null;
@@ -4996,12 +5007,18 @@ export interface components {
              * @example Bash
              */
             tool: string | null;
+            /**
+             * Format: int32
+             * @description The proposal version of an `integration_blocked`; absent for every other kind.
+             * @example 4
+             */
+            version?: number | null;
         };
         /**
          * @description Why an item waits for a human.
          * @enum {string}
          */
-        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused";
+        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "integration_blocked";
         /** @description Every item that waits for a human, oldest first. */
         NeedsYouList: {
             items: components["schemas"]["NeedsYouEntry"][];

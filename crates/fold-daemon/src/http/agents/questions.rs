@@ -15,6 +15,7 @@ use super::super::messages::MessageChoice;
 use crate::daemon::AppState;
 use crate::live::LiveActivity;
 use crate::services::agents::{NeedsYouAction, NeedsYouItem, NeedsYouKind, Screen};
+use crate::services::reviews::BlockedReason;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -166,6 +167,27 @@ pub enum NeedsYouItemKind {
     StaleClaim,
     /// The API refused the login of turns of the project's workers: the token of the account `account`, or Claude Code's own login when `account` is `default`. One item for the project: `agents` names the workers whose turn waits, `title` holds Claude Code's newest message, `account` the account of that newest refusal (the one the process ran with, also after a pause or a switch), `reason` what the human does (`fld account update <account>` with a new token, or `claude login` for `default`) and `actions` a pause and a `switch_account` to each account other than the project's and other than an account whose login a turn found refused, until it gets a token newer than its newest refusal (for `default`, until a turn on it is answered); `reason` names a switch only when `actions` offers one. A new token of the account, a switch of the account or a new login of Claude Code runs each waiting turn again at once in its session, which ends the item.
     LoginRefused,
+    /// The automatic integration skips the approved open `proposal` of `task` because fold's own step failed its integration run `run` of `version`: `integration_reason` `fold_failed` when fold could not run the checks, `check_dir_setup` when their setup failed the first time for the version in fold's check directory. `title` is the proposal title and `reason` what to do: read the run's log, then integrate again after the fault is fixed, or clean the check directory on the user's word. fold told the review lead and the main agent once for the run. The item ends when the proposal integrates, a newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run.
+    IntegrationBlocked,
+}
+
+/// Why fold's own step holds an `integration_blocked` item: the same value as `details.reason` of the refusal of `integrate_proposal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationBlockedReason {
+    /// fold could not run the integration checks on this version and main.
+    FoldFailed,
+    /// The setup of the integration checks failed the first time for this version in fold's check directory, and no clean of the directory came after.
+    CheckDirSetup,
+}
+
+impl From<BlockedReason> for IntegrationBlockedReason {
+    fn from(reason: BlockedReason) -> Self {
+        match reason {
+            BlockedReason::FoldFailed => Self::FoldFailed,
+            BlockedReason::CheckDirSetup => Self::CheckDirSetup,
+        }
+    }
 }
 
 /// A usage limit of Claude Code: `session`, `weekly`, `opus`, `sonnet`, or `usage` for the older message that names no kind.
@@ -294,10 +316,10 @@ pub struct NeedsYouEntry {
     pub header: Option<String>,
     /// How many questions a `question` asks as one set, which a human answers together in one reply; 0 for every other kind.
     pub questions: usize,
-    /// The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
+    /// The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
     #[schema(required = true, example = "Database schema for reports")]
     pub title: Option<String>,
-    /// The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`.
+    /// The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`.
     #[schema(required = true, example = "Wait until the design is signed off")]
     pub reason: Option<String>,
     /// The human's Git commit of a `human_change`.
@@ -335,6 +357,17 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "error: .env not found")]
     pub log: Option<String>,
+    /// The proposal version of an `integration_blocked`; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = 4)]
+    pub version: Option<u32>,
+    /// The integration run of an `integration_blocked`; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "cr-12")]
+    pub run: Option<String>,
+    /// Why fold's own step holds an `integration_blocked`; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub integration_reason: Option<IntegrationBlockedReason>,
     /// The current version of the proposal of a `human_review` changes `fold-checks.toml` against its base, whether or not the task had a human review mark before. Always sent; false for every other kind.
     #[schema(required = false)]
     pub changes_checks_file: bool,
@@ -365,6 +398,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             NeedsYouKind::UsageLimit => NeedsYouItemKind::UsageLimit,
             NeedsYouKind::StaleClaim => NeedsYouItemKind::StaleClaim,
             NeedsYouKind::LoginRefused => NeedsYouItemKind::LoginRefused,
+            NeedsYouKind::IntegrationBlocked => NeedsYouItemKind::IntegrationBlocked,
         };
         let screen = match item.kind.screen() {
             Screen::Messages => NeedsYouScreen::Messages,
@@ -406,6 +440,9 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             action: item.action.map(crate::http::tasks::PersonAction::from),
             account: item.account.map(|name| name.as_str().to_owned()),
             log: item.log,
+            version: item.version,
+            run: item.run.map(|run| run.to_string()),
+            integration_reason: item.blocked.map(IntegrationBlockedReason::from),
             changes_checks_file: item.changes_checks_file,
         }
     }
@@ -474,7 +511,7 @@ pub async fn answer_worker_question(
     Ok(Json(answered.into()))
 }
 
-/// Every item that waits for a human, oldest first: open asks from agents to a human (messages marked as asking, questions with choices and `AskUserQuestion` calls), workers' permission questions, proposals waiting for a human approval, card drafts waiting for their human requester, a Git branch of the project folder that fold did not move, a project folder that waits on changes of the human's that no revision records, which a waiting conflicted human change stands for while it waits, an unstash whose conflict markers wait in the folder, which stands for the folder too, a worker that failed because it cannot reach fold, a worker whose turns fail before they reach the model, the turns that could not reach the model at all and those that reached a usage limit, which fold runs again, a notice target fold turned off, which a person's change of the target or a test send that gets through ends, and the files that changed in the project folder during supervised workers' tool calls, whose paths leave the waiting folder's item, and stale claims whose holder's lead did not act or that no agent can act on. Each item names the screen that answers it. The list changes with the stored events `message.sent`, `message.ask_closed`, `message.ask_reopened`, `worker.permission_asked`, `worker.permission_answered`, `worker.stopped`, `worker.failed`, `review.submitted`, `task.human_review_set`, `task.human_review_cleared`, `proposal.*`, `request.*`, `git.head_moved`, `git.uncommitted_changes`, `git.attention_cleared`, `stash.conflicted`, `stash.dropped`, `stash.discarded`, `worker.started`, `worker.resumed`, `worker.refreshed` and `worker.model_unreachable`, `notify.target_changed`, `folder.agent_changed`, `folder.agent_change_cleared`, `worker.waiting`, `worker.wait_ended`, `claim.*`, and with the live `worker.output` steps `result` and `result_error`, which end a turn, and with the live `workspace.changed` whose `stalled` changed, which starts or ends a `worker_stalled` item.
+/// Every item that waits for a human, oldest first: open asks from agents to a human (messages marked as asking, questions with choices and `AskUserQuestion` calls), workers' permission questions, proposals waiting for a human approval, card drafts waiting for their human requester, a Git branch of the project folder that fold did not move, a project folder that waits on changes of the human's that no revision records, which a waiting conflicted human change stands for while it waits, an unstash whose conflict markers wait in the folder, which stands for the folder too, a worker that failed because it cannot reach fold, a worker whose turns fail before they reach the model, the turns that could not reach the model at all and those that reached a usage limit, which fold runs again, a notice target fold turned off, which a person's change of the target or a test send that gets through ends, and the files that changed in the project folder during supervised workers' tool calls, whose paths leave the waiting folder's item, stale claims whose holder's lead did not act or that no agent can act on, and approved proposals that the automatic integration skips because fold's own step failed their integration run. Each item names the screen that answers it. The list changes with the stored events `message.sent`, `message.ask_closed`, `message.ask_reopened`, `worker.permission_asked`, `worker.permission_answered`, `worker.stopped`, `worker.failed`, `review.submitted`, `task.human_review_set`, `task.human_review_cleared`, `proposal.*`, `request.*`, `git.head_moved`, `git.uncommitted_changes`, `git.attention_cleared`, `stash.conflicted`, `stash.dropped`, `stash.discarded`, `worker.started`, `worker.resumed`, `worker.refreshed` and `worker.model_unreachable`, `notify.target_changed`, `folder.agent_changed`, `folder.agent_change_cleared`, `worker.waiting`, `worker.wait_ended`, `claim.*`, `checks.started`, `checks.finished`, `checks.dir_cleaned` and `main.advanced`, and with the live `worker.output` steps `result` and `result_error`, which end a turn, and with the live `workspace.changed` whose `stalled` changed, which starts or ends a `worker_stalled` item.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/needs-you",

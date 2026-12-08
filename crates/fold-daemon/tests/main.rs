@@ -114,6 +114,7 @@ mod auto_integrate;
 #[cfg(feature = "failpoints")]
 mod auto_integrate_failpoints;
 mod batch_integration;
+mod blocked_integration;
 mod changes_checks_file;
 mod checklists_service;
 mod checks;

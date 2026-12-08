@@ -718,7 +718,7 @@ async fn a_queued_batch_tells_its_caller_of_the_member_fold_could_not_run_in_one
 }
 
 #[tokio::test]
-async fn the_automatic_integration_tells_nobody_of_a_member_fold_could_not_run() {
+async fn the_automatic_integration_tells_main_once_of_a_member_fold_could_not_run() {
     let scene = Scene::with_checks(FOLD_FAILS_FOR_P3, |_, _| {}).await;
     let batch = scene.batch(&[1, 2, 3]).await;
     scene.review(batch, &[1, 2, 3], &[]).await;
@@ -737,7 +737,34 @@ async fn the_automatic_integration_tells_nobody_of_a_member_fold_could_not_run()
             .await,
         1
     );
-    assert_eq!(scene.count(from_fold).await, before);
+    assert_eq!(
+        told(
+            &scene,
+            "review",
+            "fold could not run the integration checks of P-3 "
+        )
+        .await
+        .len(),
+        1,
+        "the main agent hears of the member's own run once"
+    );
+    assert_eq!(
+        scene.count(from_fold).await,
+        before + 1,
+        "and nobody else hears"
+    );
+    scene.fx.reviews().integrate_ready().await.unwrap();
+    assert_eq!(
+        scene.count(from_fold).await,
+        before + 1,
+        "the job tells nobody again"
+    );
+    let blocked = scene.fx.reviews().blocked_integrations().await.unwrap();
+    assert_eq!(
+        blocked.iter().map(|item| item.proposal).collect::<Vec<_>>(),
+        [p(3)],
+        "Needs you lists the member that fold told of"
+    );
 }
 
 #[tokio::test]

@@ -29,7 +29,8 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
-        | NeedsYouKind::LoginRefused => item.about.clone(),
+        | NeedsYouKind::LoginRefused
+        | NeedsYouKind::IntegrationBlocked => item.about.clone(),
         NeedsYouKind::FolderHeld => None,
     };
     match about {
@@ -41,6 +42,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
 /// The public id a notice names for `item`: what its screen opens, the agent of an item about a worker, or the target of a target fold turned off.
 fn public_id(item: &NeedsYouItem) -> Option<String> {
     match item.kind {
+        NeedsYouKind::IntegrationBlocked => item.proposal.map(|id| id.to_string()),
         NeedsYouKind::HumanChange
         | NeedsYouKind::HeadMoved
         | NeedsYouKind::FolderHeld
@@ -121,6 +123,10 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::LoginRefused => {
             fold_core::turn_waits::login_refused_title(item.account.as_ref())
         }
+        NeedsYouKind::IntegrationBlocked => match item.proposal {
+            Some(proposal) => format!("fold could not run the integration of {proposal}"),
+            None => "fold could not run an integration".to_owned(),
+        },
     }
 }
 
@@ -136,7 +142,7 @@ fn path(item: &NeedsYouItem) -> String {
             Some(question) => format!("agents?question={question}"),
             None => "agents".to_owned(),
         },
-        NeedsYouKind::HumanReview => {
+        NeedsYouKind::HumanReview | NeedsYouKind::IntegrationBlocked => {
             format!("proposals/{}", id(item.proposal.map(|p| p.to_string())))
         }
         NeedsYouKind::RequestDraft => {
@@ -296,6 +302,24 @@ mod tests {
         assert_eq!(shown.path, "settings");
         assert!(shown.title.contains("Release bot"));
 
+        let blocked =
+            NeedsYouItem::integration_blocked(crate::services::reviews::BlockedIntegration {
+                proposal: ProposalId::from_number(61).unwrap(),
+                task: TaskId::from_number(9).unwrap(),
+                version: 4,
+                title: "Migrate the schema".to_owned(),
+                blocked: crate::services::reviews::BlockedRun {
+                    run: fold_core::CheckRunId::from_number(12).unwrap(),
+                    reason: crate::services::reviews::BlockedReason::CheckDirSetup,
+                    since: Timestamp::from_millis(40).unwrap(),
+                },
+            });
+        assert_eq!(item_key(&blocked), "integration_blocked:cr-12");
+        let shown = notice_item(&blocked);
+        assert_eq!(shown.item.as_deref(), Some("P-61"));
+        assert_eq!(shown.title, "fold could not run the integration of P-61");
+        assert_eq!(shown.path, "proposals/P-61");
+
         let mut change = of(NeedsYouKind::HumanChange);
         change.paths = vec!["secret/path.rs".to_owned()];
         change.about = Some("tree-1".to_owned());
@@ -342,6 +366,7 @@ mod tests {
             NeedsYouKind::WorkerModelUnreachable,
             NeedsYouKind::ClaudeNotFound,
             NeedsYouKind::NotifyTargetOff,
+            NeedsYouKind::IntegrationBlocked,
         ] {
             let item = notice_item(&of(kind));
             assert!(!item.title.is_empty(), "{kind:?}");

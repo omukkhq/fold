@@ -37,6 +37,7 @@ use super::conflicts::FoundConflict;
 use super::lanes::lane_held_refusal;
 use super::notify;
 use super::proposals::{Retirement, proposal_not_found, retire_proposal};
+use super::queue::{BlockedReason, BlockedRun};
 use super::turns::TurnKind;
 use super::verdicts::update_refusal;
 use super::views::integration_conflicted;
@@ -283,8 +284,8 @@ pub(super) enum AutomaticSkip {
     ChecksFailed,
     /// A review batch holds it back, or it is a lane member behind the front.
     Held,
-    /// fold failed to run its integration checks on this version and main, or their setup failed once in its check directory and no clean of the directory came after.
-    FoldFailed,
+    /// fold failed to run its integration checks on this version and main, or their setup failed once in its check directory and no clean of the directory came after: the run that holds it.
+    FoldFailed(BlockedRun),
     NextVersionRun,
     /// The proposal has no integration facts.
     Missing,
@@ -796,11 +797,14 @@ impl ReviewService {
             .await?
             .into_iter()
             .find(|run| run.stage == Stage::Integration);
-        if newest
-            .as_ref()
-            .is_some_and(|run| run.reason == Some(RunReason::FoldFailed) && run.base == head)
+        if let Some(run) = newest.as_ref()
+            && run.reason == Some(RunReason::FoldFailed)
+            && run.base == head
         {
-            return Ok(Err(AutomaticSkip::FoldFailed));
+            return Ok(Err(AutomaticSkip::FoldFailed(BlockedRun::of(
+                run,
+                BlockedReason::FoldFailed,
+            ))));
         }
         // A version whose setup failed once in fold's check directory, and so was not sent back, goes again on its own only after a clean of the directory; a caller's integrate runs it again at once.
         if let Some(run) = newest.as_ref()
@@ -813,7 +817,10 @@ impl ReviewService {
                 .finished_at
                 .is_some_and(|ended| cleaned.is_some_and(|at| at >= ended));
             if !after_run {
-                return Ok(Err(AutomaticSkip::FoldFailed));
+                return Ok(Err(AutomaticSkip::FoldFailed(BlockedRun::of(
+                    run,
+                    BlockedReason::CheckDirSetup,
+                ))));
             }
         }
         // An approval from before an update or a reviewer's fix started the checks of the next version waits for that run: integrating the older version would end it as workspace_changed.

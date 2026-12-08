@@ -477,13 +477,22 @@ impl ProjectHandle {
         self.cancel_reviews().waits_for(task).await
     }
 
-    /// Every item that waits for a human, oldest first: the stored items with the stalls, the project folder's items and, with `notify`, the notice targets fold turned off. The web app's Needs you, the notices and the main agent's `get_needs_you` read this one list, so they name the same items.
+    /// Every item that waits for a human, oldest first: the stored items with the stalls, the integrations fold's own step blocks, the project folder's items and, with `notify`, the notice targets fold turned off. The web app's Needs you, the notices and the main agent's `get_needs_you` read this one list, so they name the same items.
     pub async fn needs_you(
         &self,
         notify: Option<&crate::services::projects::notify::NotifySettings>,
     ) -> Result<Vec<crate::services::agents::NeedsYouItem>, FoldError> {
+        let mut items = self.agents().needs_you().await.map_err(FoldError::from)?;
+        items.extend(
+            self.cancel_reviews()
+                .blocked_integrations()
+                .await
+                .map_err(FoldError::from)?
+                .into_iter()
+                .map(crate::services::agents::NeedsYouItem::integration_blocked),
+        );
         let items = crate::services::agents::with_folder_attention(
-            self.agents().needs_you().await.map_err(FoldError::from)?,
+            items,
             self.git_attention.head_moved(),
             self.git_attention.folder_held(),
         );

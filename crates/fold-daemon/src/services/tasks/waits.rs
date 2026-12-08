@@ -93,6 +93,8 @@ pub struct ApprovedProposal {
     pub reviewer: String,
     /// The implementation claim holder, else the task's lead, else the main agent, else [`HUMANS`].
     pub author: String,
+    /// The review lead, else the main agent, else [`HUMANS`]: who acts when fold's own step holds the integration.
+    pub lead: String,
 }
 
 /// The wait of each kind that applies to a task, read in one snapshot. [`WaitCandidates::first`] picks the task's wait, except for `integration`, which the caller reads from the integration queue for `approved`.
@@ -137,7 +139,7 @@ fn human(name: Option<&HumanName>) -> String {
     )
 }
 
-/// The `integration` wait of `approved` from its standing in the automatic integration queue: fold acts on a queued proposal and on one that waits for fold's own step; the reason names who acts on the others.
+/// The `integration` wait of `approved` from its standing in the automatic integration queue: fold acts on a queued proposal and on one that waits for its lane, its next version's run or its prerequisites; the reason names who acts on the others, such as the review lead, else the main agent, for a version that fold's own failed integration run holds.
 pub fn integration_wait(approved: &ApprovedProposal, standing: Option<&QueueStanding>) -> WaitsFor {
     let (next, position) = match standing {
         Some(QueueStanding::Queued { place, .. }) => (FOLD.to_owned(), Some(place.position)),
@@ -148,12 +150,13 @@ pub fn integration_wait(approved: &ApprovedProposal, standing: Option<&QueueStan
             | WaitReason::Batch { .. }
             | WaitReason::NotApproved => (approved.reviewer.clone(), None),
             WaitReason::ChecksFailed => (approved.author.clone(), None),
+            WaitReason::FoldFailedChecks => (approved.lead.clone(), None),
             WaitReason::ConfigInvalid | WaitReason::MainChecksInvalid => (HUMANS.to_owned(), None),
             WaitReason::HumanReview { reviewer } => (human(reviewer.as_ref()), None),
             WaitReason::Lane { position, .. } => (FOLD.to_owned(), Some(*position)),
-            WaitReason::FoldFailedChecks
-            | WaitReason::NextVersionRun
-            | WaitReason::Prerequisites { .. } => (FOLD.to_owned(), None),
+            WaitReason::NextVersionRun | WaitReason::Prerequisites { .. } => {
+                (FOLD.to_owned(), None)
+            }
         },
         None => (FOLD.to_owned(), None),
     };
@@ -326,15 +329,13 @@ async fn proposal_waits(
             )
         });
     let main = main_agents(conn).await?.into_iter().next();
-    let reviewer = match &summary.review_claim {
-        Some(holder) => holder.clone(),
-        None => match agents::review_lead(&mut *conn).await? {
-            Some(lead) => lead.to_string(),
-            None => main
-                .as_ref()
-                .map_or_else(|| HUMANS.to_owned(), ToString::to_string),
-        },
+    let lead = match agents::review_lead(&mut *conn).await? {
+        Some(lead) => lead.to_string(),
+        None => main
+            .as_ref()
+            .map_or_else(|| HUMANS.to_owned(), ToString::to_string),
     };
+    let reviewer = summary.review_claim.clone().unwrap_or_else(|| lead.clone());
     let author = first_reader(conn, task).await?;
     let entries = reviews::review_entries(conn, proposal).await?;
     let current = summary.version;
@@ -385,6 +386,7 @@ async fn proposal_waits(
             since: approved_at.unwrap_or(version_at),
             reviewer,
             author,
+            lead,
         });
     }
     Ok(Some(proposal))
@@ -453,8 +455,9 @@ mod tests {
         ApprovedProposal {
             id: ProposalId::from_number(3).unwrap(),
             since: at(50),
-            reviewer: "review-lead".to_owned(),
+            reviewer: "reviewer-4".to_owned(),
             author: "web-worker-1".to_owned(),
+            lead: "review-lead".to_owned(),
         }
     }
 
@@ -485,7 +488,8 @@ mod tests {
 
     #[test]
     fn each_skip_reason_names_who_acts() {
-        let reviewer = ("review-lead".to_owned(), None);
+        let reviewer = ("reviewer-4".to_owned(), None);
+        let lead = ("review-lead".to_owned(), None);
         let author = ("web-worker-1".to_owned(), None);
         let fold = (FOLD.to_owned(), None);
         let humans = (HUMANS.to_owned(), None);
@@ -512,7 +516,7 @@ mod tests {
             position: 3,
         };
         assert_eq!(next_of(waits(lane)), (FOLD.to_owned(), Some(3)));
-        assert_eq!(next_of(waits(WaitReason::FoldFailedChecks)), fold);
+        assert_eq!(next_of(waits(WaitReason::FoldFailedChecks)), lead);
         assert_eq!(next_of(waits(WaitReason::NextVersionRun)), fold);
         let prerequisites = WaitReason::Prerequisites { unfinished: vec![] };
         assert_eq!(next_of(waits(prerequisites)), fold);

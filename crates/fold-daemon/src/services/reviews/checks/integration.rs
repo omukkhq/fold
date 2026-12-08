@@ -22,10 +22,10 @@ use super::{
 };
 use crate::live::QueuedDirect;
 use crate::services::events::EventBuffer;
-use crate::services::messages::{send_from_fold_in_tx, tell_main_in_tx};
+use crate::services::messages::{send_from_fold_in_tx, tell_review_lead_and_main_in_tx};
 use crate::services::reviews::conflicts::{Fixer, Handoff, conflict_fixer, handoff_notice_in_tx};
 use crate::services::reviews::lanes::lane_moved_note;
-use crate::services::reviews::{ReviewError, ReviewService};
+use crate::services::reviews::{BlockedReason, ReviewError, ReviewService};
 use crate::services::tasks::recompute;
 
 /// A passed integration run whose end waits for the integration's own transaction, so a revision never exists without it and a stop before that leaves the run without an end.
@@ -122,7 +122,7 @@ pub(crate) struct Integrating<'a> {
 }
 
 impl ReviewService {
-    /// Runs the integration checks of the merged tree in fold's check directory, under the integration mutex the caller holds, so main cannot move meanwhile. The checks that run are the integration-stage checks of the merged tree's own `fold-checks.toml` whose `files` pattern matches a path the merge changes on main. A passed run of an earlier attempt on the same change, head and tree is reused from `carried`; one on another state ends as `superseded`. A passed run is left in `carried` for the caller's transaction to end; the first run of a proposal's version that failed only in its setup ends here with nobody sent back and a message to the main agent; another failed one ends here, with the proposal sent back to its author, or given to its reviewer when it is a member of a lane that moved since its version's base, and for a direct change with a message to the main agent. A direct change is never held for main's invalid checks file: the main agent waits for its answer, so its run fails on the merged tree's file instead.
+    /// Runs the integration checks of the merged tree in fold's check directory, under the integration mutex the caller holds, so main cannot move meanwhile. The checks that run are the integration-stage checks of the merged tree's own `fold-checks.toml` whose `files` pattern matches a path the merge changes on main. A passed run of an earlier attempt on the same change, head and tree is reused from `carried`; one on another state ends as `superseded`. A passed run is left in `carried` for the caller's transaction to end; a run of one proposal's version that fold could not complete, or the first one that failed only in its setup, ends here with nobody sent back and a message to the review lead and the main agent; another failed one ends here, with the proposal sent back to its author, or given to its reviewer when it is a member of a lane that moved since its version's base, and for a direct change with a message to the main agent. A direct change is never held for main's invalid checks file: the main agent waits for its answer, so its run fails on the merged tree's file instead.
     pub(crate) async fn integration_checks(
         &self,
         actor: &Actor,
@@ -233,7 +233,15 @@ impl ReviewService {
         drop(slot);
         drop(held);
         if verdict == fault {
-            self.end_run_alone(&run, &results, verdict).await?;
+            match at {
+                Checked::Proposal(proposal) if proposal.batch.is_none() => {
+                    self.end_blocked(actor, proposal, &run, &results, verdict)
+                        .await?;
+                }
+                Checked::Proposal(_) | Checked::Direct(_) => {
+                    self.end_run_alone(&run, &results, verdict).await?;
+                }
+            }
             return Ok(IntegrationChecks::FoldFailed(run.id));
         }
         if verdict.state == RunState::Passed {
@@ -245,7 +253,7 @@ impl ReviewService {
             && setup_failed_alone(&results, verdict)
             && !self.setup_failed_before(proposal, run.id).await?
         {
-            self.end_setup_failed(actor, proposal, &run, &results, verdict)
+            self.end_blocked(actor, proposal, &run, &results, verdict)
                 .await?;
             return Ok(IntegrationChecks::SetupFailed(run.id));
         }
@@ -376,8 +384,8 @@ impl ReviewService {
         Ok(())
     }
 
-    /// Ends the run of `at` whose setup failed the first time for its version, with nobody sent back, and in the same transaction tells the main agent, who can clean fold's check directory, unless the main agent is the caller, whose refusal tells it already.
-    async fn end_setup_failed(
+    /// Ends the run of one proposal's version that fold's own step failed, with nobody sent back and the approvals kept: a run fold could not complete (`fold_failed`), or whose setup failed the first time for its version (`check_dir_setup`). The same transaction tells the review lead and the main agent, leaving out the calling agent, whose refusal tells it already. A run ends once, so each such run gives one message, and the automatic integration does not run the version again until main moves, for `fold_failed`, or the check directory is cleaned, for `check_dir_setup`.
+    async fn end_blocked(
         &self,
         actor: &Actor,
         at: Integrating<'_>,
@@ -390,10 +398,12 @@ impl ReviewService {
             Actor::Agent(agent) => Some(&agent.agent),
             Actor::Human { .. } | Actor::System => None,
         };
-        let text = format!(
-            "The setup of the integration checks of {} v{} ({}) failed in fold's check folder on main {}. The version keeps its approvals. Read the setup log with get_check_run; on the user's word, call clean_check_dir, and fold integrates the same version once more.",
-            at.proposal, at.version, run.id, at.head
-        );
+        let reason = if verdict.reason == Some(RunReason::SetupFailed) {
+            BlockedReason::CheckDirSetup
+        } else {
+            BlockedReason::FoldFailed
+        };
+        let text = blocked_message(at, run.id, reason);
         let mut buffer = EventBuffer::new();
         let ended = self
             .store
@@ -402,18 +412,27 @@ impl ReviewService {
                 if !end_run_in_tx(tx, &mut buffer, run, results, verdict, now).await? {
                     return Ok(false);
                 }
-                tell_main_in_tx(tx, &mut buffer, caller, at.task, at.proposal, text, now).await?;
+                tell_review_lead_and_main_in_tx(
+                    tx,
+                    &mut buffer,
+                    caller,
+                    at.task,
+                    at.proposal,
+                    text,
+                    now,
+                )
+                .await?;
                 Ok::<_, ReviewError>(true)
             })
             .await?;
         if ended {
             self.bus.publish(buffer);
-            tracing::info!(run = %run.id, proposal = %at.proposal, "the setup of the integration checks failed; the version keeps its place for one more run");
+            tracing::info!(run = %run.id, proposal = %at.proposal, reason = reason.as_str(), "fold's own step failed the integration checks; the version keeps its approvals");
         }
         Ok(())
     }
 
-    /// Ends a run in a write of its own, with nobody sent back: a run that fold itself could not complete, stopped as `fold_failed`, whose caller tells whoever asked for the integration, who asks again once the fault is fixed, or the failed run of a batch, whose caller integrates the members one at a time.
+    /// Ends a run in a write of its own, with nobody sent back: a run of a batch or a direct change that fold itself could not complete, stopped as `fold_failed`, whose caller tells whoever asked for the integration, who asks again once the fault is fixed, or the failed run of a batch, whose caller integrates the members one at a time.
     async fn end_run_alone(
         &self,
         run: &CheckRunRow,
@@ -780,6 +799,20 @@ pub(crate) fn direct_fold_failed_refusal(at: DirectIntegrating<'_>, run: CheckRu
         ("run", json!(run.to_string())),
     ])
     .with_hint("the fault is fold's, not the change's: call submit_main_change again once it is fixed; the daemon log names its code")
+}
+
+/// fold's message to the review lead and the main agent about a run of `at` that fold's own step failed, with the ids, the reason and the next steps.
+fn blocked_message(at: Integrating<'_>, run: CheckRunId, reason: BlockedReason) -> String {
+    let (proposal, version, head) = (at.proposal, at.version, at.head);
+    let code = reason.as_str();
+    match reason {
+        BlockedReason::CheckDirSetup => format!(
+            "The setup of the integration checks of {proposal} v{version} ({run}) failed in fold's check folder on main {head} (reason {code}). The version keeps its approvals, and the automatic integration does not run it again on its own. Read the setup log with get_check_run; on the user's word, call clean_check_dir, and fold integrates the same version once more."
+        ),
+        BlockedReason::FoldFailed => format!(
+            "fold could not run the integration checks of {proposal} v{version} ({run}) on main {head} (reason {code}). The version keeps its approvals, and the automatic integration does not run it again until main moves. Read the log with get_check_run; after the fault is fixed, call integrate_proposal for {proposal} again; on the user's word, call clean_check_dir."
+        ),
+    }
 }
 
 /// Sends `body` from fold to each worker of `to`, linked to the task and proposal.

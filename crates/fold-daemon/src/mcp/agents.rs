@@ -299,7 +299,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_NEEDS_YOU,
-            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems. Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
+            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, and approved proposals whose integration fold's own step blocks (integration_blocked, with version, run and blocked: fold_failed or check_dir_setup). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
             schema_for_type::<GetNeedsYouInput>(),
         ),
     ]
@@ -926,6 +926,44 @@ mod tests {
         assert_eq!(short["chars"], HANDOFF_PREVIEW_CHARS + 50);
         assert_eq!(short["session"], "s1");
     }
+
+    #[test]
+    fn a_blocked_integration_shows_its_version_run_and_reason_and_other_kinds_do_not() {
+        use crate::services::agents::NeedsYouKind;
+        use crate::services::reviews::{BlockedIntegration, BlockedReason, BlockedRun};
+        let item = NeedsYouItem::integration_blocked(BlockedIntegration {
+            proposal: fold_core::ProposalId::from_number(61).unwrap(),
+            task: fold_core::TaskId::from_number(9).unwrap(),
+            version: 4,
+            title: "Migrate the schema".to_owned(),
+            blocked: BlockedRun {
+                run: fold_core::CheckRunId::from_number(12).unwrap(),
+                reason: BlockedReason::FoldFailed,
+                since: Timestamp::from_millis(1_000).unwrap(),
+            },
+        });
+        let shown = needs_you_json(&item, Timestamp::from_millis(31_000).unwrap());
+        assert_eq!(shown["kind"], "integration_blocked");
+        assert_eq!(shown["id"], "P-61");
+        assert_eq!(shown["task"], "T-9");
+        assert_eq!(shown["version"], 4);
+        assert_eq!(shown["run"], "cr-12");
+        assert_eq!(shown["blocked"], "fold_failed");
+        assert_eq!(shown["age"], "30s");
+        assert!(
+            shown["line"]
+                .as_str()
+                .unwrap()
+                .starts_with("Migrate the schema: fold could not run"),
+            "{shown}"
+        );
+
+        let other = NeedsYouItem::new(NeedsYouKind::Hold, Timestamp::from_millis(1_000).unwrap());
+        let shown = needs_you_json(&other, Timestamp::from_millis(31_000).unwrap());
+        for field in ["version", "run", "blocked"] {
+            assert!(shown.get(field).is_none(), "{field}: {shown}");
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -951,7 +989,7 @@ pub async fn get_needs_you(
 /// The longest `line` of a Needs you item in the main agent's list.
 const NEEDS_YOU_LINE: usize = 120;
 
-/// One item, compact: its kind, the public id a person answers it by, the agent it is about, its age and one line; a field the item does not have is left out.
+/// One item, compact: its kind, the public id a person answers it by, the agent it is about, the version, run and reason of a blocked integration, its age and one line; a field the item does not have is left out.
 fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("kind".into(), json!(item.kind.as_str()));
@@ -970,6 +1008,15 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
         needs_you_id(item) != item.task.map(|t| t.to_string()),
     ) {
         object.insert("task".into(), json!(task.to_string()));
+    }
+    if let Some(version) = item.version {
+        object.insert("version".into(), json!(version));
+    }
+    if let Some(run) = item.run {
+        object.insert("run".into(), json!(run.to_string()));
+    }
+    if let Some(blocked) = item.blocked {
+        object.insert("blocked".into(), json!(blocked.as_str()));
     }
     object.insert("age".into(), json!(age(item.since, now)));
     if item.changes_checks_file {

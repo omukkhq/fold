@@ -80,8 +80,8 @@ pub use proposals::{
     ProposalListing, ProposalSummary, Proposed, Retirement, Turn, VersionView, retire_proposal,
 };
 pub use queue::{
-    ESTIMATE_RUNS, IntegrationQueue, QueueItem, QueuePlace, QueueStanding, QueuedBoard, WaitReason,
-    estimate_starts, places,
+    BlockedIntegration, BlockedReason, BlockedRun, ESTIMATE_RUNS, IntegrationQueue, QueueItem,
+    QueuePlace, QueueStanding, QueuedBoard, WaitReason, estimate_starts, places,
 };
 pub use review_fixes::{FixOutcome, FixedVersion, MAX_CHECKS_CHARS, MAX_FIXES, ReviewFix};
 pub use scopes::{SuggestedScope, scope_suggestion};

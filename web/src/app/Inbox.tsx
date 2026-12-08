@@ -83,6 +83,7 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   request_draft: InboxIcon,
   human_task: UserRound,
   blocker: Hand,
+  integration_blocked: GitPullRequest,
   human_change: GitMerge,
   head_moved: GitBranch,
   folder_held: FolderClock,

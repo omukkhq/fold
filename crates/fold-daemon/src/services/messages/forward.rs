@@ -193,6 +193,32 @@ pub(crate) async fn tell_main_in_tx(
         .map(Some)
 }
 
+/// Tells the project's review lead and the main agent `text` from fold about `proposal` of `task` in one message, leaving out `except`, such as the caller whose own answer says it already. Returns the agents told, review lead first; empty, and nothing is sent, when neither exists or each is `except`. The caller publishes the buffer after the commit.
+pub(crate) async fn tell_review_lead_and_main_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    except: Option<&AgentName>,
+    task: TaskId,
+    proposal: fold_core::ProposalId,
+    text: String,
+    now: Timestamp,
+) -> Result<Vec<AgentName>, MessageError> {
+    let mut told = Vec::new();
+    for agent in [agents::review_lead(tx.conn()).await?, main_agent(tx).await?]
+        .into_iter()
+        .flatten()
+    {
+        if Some(&agent) != except && !told.contains(&agent) {
+            told.push(agent);
+        }
+    }
+    if told.is_empty() {
+        return Ok(told);
+    }
+    tell_agents_in_tx(tx, buffer, &told, task, proposal, text, now).await?;
+    Ok(told)
+}
+
 /// Sends `text` from fold to the main worker of `agent`, linked to `task` and `proposal`.
 async fn tell_agent_in_tx(
     tx: &mut WriteTx,
@@ -203,6 +229,29 @@ async fn tell_agent_in_tx(
     text: String,
     now: Timestamp,
 ) -> Result<AgentName, MessageError> {
+    tell_agents_in_tx(
+        tx,
+        buffer,
+        std::slice::from_ref(&agent),
+        task,
+        proposal,
+        text,
+        now,
+    )
+    .await?;
+    Ok(agent)
+}
+
+/// Sends `text` from fold in one message to the main worker of each of `agents`, linked to `task` and `proposal`.
+async fn tell_agents_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    agents: &[AgentName],
+    task: TaskId,
+    proposal: fold_core::ProposalId,
+    text: String,
+    now: Timestamp,
+) -> Result<(), MessageError> {
     let body = MessageBody::parse(text)?;
     write_message(
         tx,
@@ -223,15 +272,18 @@ async fn tell_agent_in_tx(
             relay: None,
             asks_human: false,
             no_reply: false,
-            recipients: vec![Recipient {
-                target: Target::Worker(WorkerName::main(&agent)),
-                addressed_as: AddressedAs::Agent,
-            }],
+            recipients: agents
+                .iter()
+                .map(|agent| Recipient {
+                    target: Target::Worker(WorkerName::main(agent)),
+                    addressed_as: AddressedAs::Agent,
+                })
+                .collect(),
             now,
         },
     )
     .await?;
-    Ok(agent)
+    Ok(())
 }
 
 /// Sends fold's `text` to `to`, the stored label of an agent's worker or a human; a label of fold itself, or one that names neither, gets nothing and returns false. The caller publishes the buffer after the commit.

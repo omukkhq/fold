@@ -137,7 +137,7 @@ describe("needsYouGroups", () => {
     expect(new Set(Object.values(GROUP_OF))).toEqual(
       new Set(["ask", "wait", "project"]),
     );
-    expect(Object.keys(GROUP_OF)).toHaveLength(22);
+    expect(Object.keys(GROUP_OF)).toHaveLength(23);
   });
 
   it("drops an empty group and words a missing tool", () => {
