@@ -327,6 +327,18 @@ pub fn tells_instead_of_claims(actor: &Actor, standing: AgentStanding) -> bool {
     matches!(actor, Actor::Agent(_)) && !standing.is_main_agent()
 }
 
+/// The step that gives `actor` the id of a check run, for the hint of a refusal that names a run that does not exist. An agent reads it with MCP tools, a human in the Checks tab of the web app, whose ids `fld checks cancel` takes. The system gets the agent's tools, as it gets the tool text in [`tells_instead_of_claims`]. The standing of an agent does not change the step: every agent calls the same two tools.
+pub fn check_run_id_source(actor: &Actor) -> &'static str {
+    match actor {
+        Actor::Human { .. } => {
+            "find the run and its id in the Checks tab of the web app; `fld checks cancel` takes that id"
+        }
+        Actor::Agent(_) | Actor::System => {
+            "call get_proposal to see the check runs of a proposal, or list_check_runs to find runs by task, proposal, changeset or batch"
+        }
+    }
+}
+
 /// A proposal offers the work done under the implementation claim, so only the worker that holds the claim opens one. `holder` is the claim's worker; a human, the system, another worker and an unclaimed task are refused. `standing` is the acting agent's, which only chooses the hint of a refusal. It returns the admitted agent, which becomes the author.
 pub fn can_open_proposal<'a>(
     actor: &'a Actor,
@@ -676,6 +688,37 @@ mod tests {
             assert!(!standing(false, role).claims_requests(), "{role:?}");
         }
         assert!(!AgentStanding::NO_RIGHTS.claims_requests());
+    }
+
+    #[test]
+    fn an_agent_finds_a_check_run_id_with_the_check_tools() {
+        for worker in ["backend/api", "backend", "review", "main"] {
+            let step = check_run_id_source(&agent(worker, &[]));
+            assert!(step.contains("get_proposal"), "{worker}");
+            assert!(step.contains("list_check_runs"), "{worker}");
+            assert!(
+                step.contains("task, proposal, changeset or batch"),
+                "{worker}"
+            );
+            assert!(!step.contains("Checks tab"), "{worker}");
+        }
+    }
+
+    #[test]
+    fn a_human_finds_a_check_run_id_in_the_checks_tab() {
+        let step = check_run_id_source(&human());
+        assert!(step.contains("Checks tab"));
+        assert!(step.contains("`fld checks cancel`"));
+        assert!(!step.contains("get_proposal"));
+        assert!(!step.contains("list_check_runs"));
+    }
+
+    #[test]
+    fn the_system_gets_the_agent_step_for_a_check_run_id() {
+        assert_eq!(
+            check_run_id_source(&Actor::System),
+            check_run_id_source(&agent("backend/api", &[]))
+        );
     }
 
     #[test]
