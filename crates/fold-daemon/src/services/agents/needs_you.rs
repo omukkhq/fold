@@ -320,6 +320,8 @@ pub struct NeedsYouItem {
     pub account: Option<fold_core::accounts::AccountName>,
     /// The end of the setup's log of a `SetupPreflightFailed`.
     pub log: Option<String>,
+    /// The current version of the proposal of a `HumanReview` changes `fold-checks.toml` against its base.
+    pub changes_checks_file: bool,
 }
 
 impl NeedsYouItem {
@@ -371,6 +373,7 @@ impl NeedsYouItem {
             action: None,
             account: None,
             log: None,
+            changes_checks_file: false,
         }
     }
 
@@ -745,9 +748,11 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         item.proposal = Some(waiting.proposal);
         item.human = waiting.reviewer;
         item.reason = reason.map(str::to_owned);
-        item.title = reviews::get_proposal(&mut *conn, waiting.proposal)
-            .await?
-            .map(|proposal| proposal.title);
+        let proposal = reviews::get_proposal(&mut *conn, waiting.proposal).await?;
+        item.changes_checks_file = proposal
+            .as_ref()
+            .is_some_and(|proposal| proposal.changes_checks_file);
+        item.title = proposal.map(|proposal| proposal.title);
         items.push(item);
     }
     items.sort_by_key(|item| item.since);

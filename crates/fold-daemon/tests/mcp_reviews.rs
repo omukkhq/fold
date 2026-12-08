@@ -2350,3 +2350,49 @@ async fn only_the_main_agent_cleans_the_check_directory_through_mcp() {
         json!({"removed": [], "count": 0, "unreadable": [], "unreadable_count": 0})
     );
 }
+
+#[tokio::test]
+async fn a_version_that_changes_the_checks_file_shows_the_flag_and_reaches_the_main_agent() {
+    use crate::common::intents::Covering as _;
+    let fx = Fixture::new().await;
+    let main = connect(&fx, "main").await;
+    give_main_tag(&fx.handle.store, "main").await;
+    let frontend = fx.agent("frontend").await;
+    fx.workspaces()
+        .create_workspace(&frontend, crate::proposal_tools_support::t(1))
+        .await
+        .unwrap();
+    fx.write(
+        1,
+        "fold-checks.toml",
+        "[[check]]\nname = \"later\"\nrun = \"true\"\nstage = [\"integration\"]\n",
+    );
+    fx.reviews()
+        .create_proposal_covering(
+            &frontend,
+            crate::proposal_tools_support::t(1),
+            "Add checks",
+            None,
+        )
+        .await
+        .unwrap()
+        .detail()
+        .unwrap();
+
+    let proposal = ok(&main, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(proposal["changes_checks_file"], true, "{proposal}");
+    let listed = ok(&main, "list_proposals", json!({})).await;
+    assert_eq!(
+        listed["proposals"][0]["changes_checks_file"], true,
+        "{listed}"
+    );
+    let task = ok(&main, "get_task", json!({"id": "T-1"})).await;
+    assert_eq!(task["proposal"]["changes_checks_file"], true, "{task}");
+    let inbox = ok(&main, "get_inbox", json!({})).await;
+    assert!(
+        inbox
+            .to_string()
+            .contains("v1 of #P-1 (#T-1) changes fold-checks.toml"),
+        "{inbox}"
+    );
+}

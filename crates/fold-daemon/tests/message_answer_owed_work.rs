@@ -225,6 +225,9 @@ async fn failed_integration_checks_during_an_answer_beyond_the_limits_wait_for_t
                 event.kind == "message.sent"
                     && event.actor == "fold"
                     && event.proposal.as_deref() == Some("P-1")
+                    && event.data["recipients"].as_array().is_some_and(|names| {
+                        names.iter().any(|name| name.as_str() == Some(TASK_WORKER))
+                    })
             })
             .and_then(|event| event.data["message"].as_str().map(str::to_owned))
             .ok_or(())

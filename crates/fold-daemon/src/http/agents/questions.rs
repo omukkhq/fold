@@ -335,6 +335,9 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "error: .env not found")]
     pub log: Option<String>,
+    /// The current version of the proposal of a `human_review` changes `fold-checks.toml` against its base, whether or not the task had a human review mark before. Always sent; false for every other kind.
+    #[schema(required = false)]
+    pub changes_checks_file: bool,
 }
 
 impl From<NeedsYouItem> for NeedsYouEntry {
@@ -403,6 +406,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             action: item.action.map(crate::http::tasks::PersonAction::from),
             account: item.account.map(|name| name.as_str().to_owned()),
             log: item.log,
+            changes_checks_file: item.changes_checks_file,
         }
     }
 }

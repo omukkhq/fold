@@ -91,6 +91,9 @@ async fn failed_integration_checks_between_the_read_and_the_answer_start_are_tol
                 event.kind == "message.sent"
                     && event.actor == "fold"
                     && event.proposal.as_deref() == Some("P-1")
+                    && event.data["recipients"].as_array().is_some_and(|names| {
+                        names.iter().any(|name| name.as_str() == Some(TASK_WORKER))
+                    })
             })
             .ok_or(())
     })

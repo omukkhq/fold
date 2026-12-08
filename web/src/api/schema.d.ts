@@ -4901,6 +4901,8 @@ export interface components {
              *     ]
              */
             agents: string[];
+            /** @description The current version of the proposal of a `human_review` changes `fold-checks.toml` against its base, whether or not the task had a human review mark before. Always sent; false for every other kind. */
+            changes_checks_file?: boolean;
             /** @description The options of a `question` with choices; empty otherwise. */
             choices: components["schemas"]["MessageChoice"][];
             /**
@@ -5536,6 +5538,8 @@ export interface components {
         ProposalSummary: {
             /** @description The worker that opened the proposal, named as its agent. */
             author: string;
+            /** @description The current version changes `fold-checks.toml` against its base. It comes from the version's changed files, so it holds with or without a human review mark. Always sent; false for a version made before fold stored the flag. */
+            changes_checks_file?: boolean;
             /** @description The integration checks of the current version failed on its merge with main, so the proposal is with its author until a new version. */
             checks_failed: boolean;
             /** @description Why a closed proposal closed. */
@@ -5601,6 +5605,8 @@ export interface components {
              * @example r17
              */
             base: string;
+            /** @description This version changes `fold-checks.toml` against its base. Always sent; false for a version made before fold stored the flag. */
+            changes_checks_file?: boolean;
             /**
              * @description The changeset that holds the proposed tree.
              * @example C-40
@@ -7061,6 +7067,8 @@ export interface components {
             plans: components["schemas"]["TaskPlanRecord"][];
         };
         TaskProposal: {
+            /** @description The current version changes `fold-checks.toml` against its base, whether or not the task has a human review mark. Always sent; false for a version made before fold stored the flag. */
+            changes_checks_file?: boolean;
             /** @description The integration checks of the current version failed, so the proposal is back with its author until a new version. */
             checks_failed: boolean;
             /**

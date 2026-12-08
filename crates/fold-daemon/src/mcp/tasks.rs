@@ -677,11 +677,17 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
             "id": changeset.id,
             "message": changeset.message,
         })).collect::<Vec<_>>(),
-        "proposal": detail.proposal.as_ref().map(|proposal| json!({
-            "id": proposal.id,
-            "state": proposal.standing.as_str(),
-            "version": proposal.version,
-        })),
+        "proposal": detail.proposal.as_ref().map(|proposal| {
+            let mut shown = json!({
+                "id": proposal.id,
+                "state": proposal.standing.as_str(),
+                "version": proposal.version,
+            });
+            if proposal.changes_checks_file {
+                shown["changes_checks_file"] = json!(true);
+            }
+            shown
+        }),
         "integration": detail.integration.as_ref().map(|integration| json!({
             "revision": integration.revision,
             "proposal": integration.proposal,

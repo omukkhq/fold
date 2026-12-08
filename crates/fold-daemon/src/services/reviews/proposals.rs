@@ -30,6 +30,7 @@ use super::human_review::{
 };
 use super::{ReviewError, ReviewService};
 use crate::services::events::EventBuffer;
+use crate::services::messages::tell_main_in_tx;
 use crate::services::page_limit;
 use crate::services::tasks::{
     closed_refusal, proposal_kind_refusal, recompute, task_in_main_area, task_not_found, worker_row,
@@ -130,6 +131,8 @@ pub struct ProposalSummary {
     pub human_approval: HumanApproval,
     /// `human_approval` is `Approved` only because a human approval of an earlier version is kept on a conflict-only version: no human approved the current version itself.
     pub human_approval_kept: bool,
+    /// The current version changes `fold-checks.toml` against its base, whether or not the task has a human review mark.
+    pub changes_checks_file: bool,
     pub close_reason: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -148,6 +151,7 @@ impl ProposalSummary {
             latest_verdict: row.latest_verdict,
             human_approval,
             human_approval_kept,
+            changes_checks_file: row.changes_checks_file,
             id: row.id,
             task: row.task,
             title: row.title,
@@ -186,6 +190,8 @@ pub struct VersionView {
     pub review_again: bool,
     /// The review checkout in which the reviewer that holds the review claim fixed the version before; `created_by` is that reviewer. `None` for the author's versions and human edits.
     pub fixed_in_checkout: Option<WorkspaceId>,
+    /// This version changes `fold-checks.toml` against its base; false for a version made before fold stored the flag.
+    pub changes_checks_file: bool,
 }
 
 impl From<VersionRow> for VersionView {
@@ -203,6 +209,7 @@ impl From<VersionRow> for VersionView {
             created_at: row.created_at,
             review_again: row.review_again,
             fixed_in_checkout: row.fixed_in_checkout,
+            changes_checks_file: row.changes_checks_file,
         }
     }
 }
@@ -324,7 +331,7 @@ pub(super) struct VersionInput<'a> {
 }
 
 impl ReviewService {
-    /// Opens a proposal for `task` with version 1, by the worker that holds the task's implementation claim and owns its active task workspace. The workspace is snapshotted first, outside the transaction, so every object exists before a row names it; the snapshot follows the rules of `record_changes`, so a workspace with an unresolved conflict or a sync or restore that stopped part-way is refused, and a resolved conflict list is cleared with the proposal. When the snapshot's `fold-checks.toml` has a proposal check that runs for the change and no passed run of the same files on the same base stands, nothing more is written now: fold runs the checks in the background (`Proposed::Checking`) and makes the proposal only when they pass. Otherwise the first step of the transaction is an automatic `before_proposal` checkpoint of the snapshot, unless the latest checkpoint already holds it on the same base, so a checkpoint that cannot be taken refuses the proposal. When the snapshot differs from the workspace's latest changeset, a changeset with the title as its message is recorded with it. The task moves to Review. A version that adds, changes or removes the checks file gives the task the human review mark when it has none.
+    /// Opens a proposal for `task` with version 1, by the worker that holds the task's implementation claim and owns its active task workspace. The workspace is snapshotted first, outside the transaction, so every object exists before a row names it; the snapshot follows the rules of `record_changes`, so a workspace with an unresolved conflict or a sync or restore that stopped part-way is refused, and a resolved conflict list is cleared with the proposal. When the snapshot's `fold-checks.toml` has a proposal check that runs for the change and no passed run of the same files on the same base stands, nothing more is written now: fold runs the checks in the background (`Proposed::Checking`) and makes the proposal only when they pass. Otherwise the first step of the transaction is an automatic `before_proposal` checkpoint of the snapshot, unless the latest checkpoint already holds it on the same base, so a checkpoint that cannot be taken refuses the proposal. When the snapshot differs from the workspace's latest changeset, a changeset with the title as its message is recorded with it. The task moves to Review. A version that adds, changes or removes the checks file gives the task the human review mark when it has none, and tells the main agent.
     pub async fn create_proposal(
         &self,
         actor: &Actor,
@@ -607,7 +614,7 @@ impl ReviewService {
     }
 }
 
-/// The writes of a new proposal in the caller's transaction: the refusals of `create_proposal` again, the automatic checkpoint and changeset, the proposal with version 1, `proposal.opened`, the mark of a changed checks file and the recalculated status. `version_at`, read on the writer, dates the proposal and its version; the snapshot's time dates the rest.
+/// The writes of a new proposal in the caller's transaction: the refusals of `create_proposal` again, the automatic checkpoint and changeset, the proposal with version 1, `proposal.opened`, the mark and the message to the main agent for a changed checks file, and the recalculated status. `version_at`, read on the writer, dates the proposal and its version; the snapshot's time dates the rest.
 pub(super) async fn open_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -659,6 +666,7 @@ pub(super) async fn open_in_tx(
         created_by: worker.name.as_str(),
         fixed_in_checkout: None,
         conflict_only: false,
+        changes_checks_file: input.checks_changed,
     };
     match reviews::open_proposal(tx, &new, &first, version_at).await {
         Ok(()) => {}
@@ -686,7 +694,7 @@ pub(super) async fn open_in_tx(
             "author": worker.name.as_str(),
         }))?;
     buffer.append(tx, &event, now).await?;
-    mark_checks_change(tx, buffer, task, input.checks_changed, now).await?;
+    mark_checks_change(tx, buffer, task, (id, 1), input.checks_changed, now).await?;
     if let Some(human) = cleared_by
         && !input.checks_changed
     {
@@ -696,7 +704,7 @@ pub(super) async fn open_in_tx(
     Ok(id)
 }
 
-/// The writes of a new version in the caller's transaction: the refusals of `update_proposal` again, `version_unchanged` against the current version, the automatic checkpoint and changeset, the version, `proposal.version_added`, the mark of a changed checks file and the recalculated status. Returns the new version's number. `version_at`, read on the writer, dates the version; the snapshot's time dates the rest.
+/// The writes of a new version in the caller's transaction: the refusals of `update_proposal` again, `version_unchanged` against the current version, the automatic checkpoint and changeset, the version, `proposal.version_added`, the mark and the message to the main agent for a changed checks file, and the recalculated status. Returns the new version's number. `version_at`, read on the writer, dates the version; the snapshot's time dates the rest.
 pub(super) async fn add_version_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -751,6 +759,7 @@ pub(super) async fn add_version_in_tx(
         conflict_only: input
             .conflict_only
             .is_some_and(|decided| decided.holds(current.version, live.base, recorded.tree)),
+        changes_checks_file: input.checks_changed,
     };
     reviews::add_version(tx, proposal, version, &new, version_at).await?;
     super::pending_fixes::drop_in_tx(
@@ -768,7 +777,15 @@ pub(super) async fn add_version_in_tx(
         .revision(live.base)
         .data(json!({"version": version, "changeset": head.to_string()}))?;
     buffer.append(tx, &event, now).await?;
-    mark_checks_change(tx, buffer, row.task, input.checks_changed, now).await?;
+    mark_checks_change(
+        tx,
+        buffer,
+        row.task,
+        (proposal, version),
+        input.checks_changed,
+        now,
+    )
+    .await?;
     buffer.extend(recompute(tx, &[row.task], now).await?.events);
     Ok(version)
 }
@@ -825,30 +842,36 @@ impl ReviewService {
     }
 }
 
-/// Gives the task the human review mark fold sets for a change of the checks file, with `task.human_review_set`, when the version changes the file and the task has no mark.
+/// What a version that changes the checks file causes in its own transaction: the human review mark fold sets, with `task.human_review_set`, when the task has none, and one message from fold to the main agent naming the proposal and version, whether or not the task already had a mark. A version that leaves the file alone causes neither.
 pub(super) async fn mark_checks_change(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     task: TaskId,
+    version: (ProposalId, u32),
     checks_changed: bool,
     now: Timestamp,
 ) -> Result<(), ReviewError> {
+    if !checks_changed {
+        return Ok(());
+    }
     let current = tasks::fetch(tx.conn(), task)
         .await?
         .ok_or_else(|| task_not_found(task))?
         .human_review;
-    let Some(mark) = policy::checks_file_mark(current.as_ref(), checks_changed) else {
-        return Ok(());
-    };
-    tasks::set_human_review(tx, task, &mark, now).await?;
-    let event = NewEvent::new(types::TASK_HUMAN_REVIEW_SET, mark.set_by.clone())?
-        .task(task)
-        .data(json!({
-            "reviewer": null,
-            "reason": mark.reason,
-            "set_by": mark.set_by.as_str(),
-        }))?;
-    buffer.append(tx, &event, now).await?;
+    if let Some(mark) = policy::checks_file_mark(current.as_ref(), checks_changed) {
+        tasks::set_human_review(tx, task, &mark, now).await?;
+        let event = NewEvent::new(types::TASK_HUMAN_REVIEW_SET, mark.set_by.clone())?
+            .task(task)
+            .data(json!({
+                "reviewer": null,
+                "reason": mark.reason,
+                "set_by": mark.set_by.as_str(),
+            }))?;
+        buffer.append(tx, &event, now).await?;
+    }
+    let (proposal, number) = version;
+    let text = format!("v{number} of #{proposal} (#{task}) changes fold-checks.toml");
+    tell_main_in_tx(tx, buffer, None, task, proposal, text, now).await?;
     Ok(())
 }
 

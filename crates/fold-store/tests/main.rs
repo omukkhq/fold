@@ -37,6 +37,7 @@ mod model_columns_schema;
 mod notify_outbox;
 mod owed_starts;
 mod pending_review_fixes_schema;
+mod proposal_changes_checks_file_schema;
 mod proposal_conflict_only_schema;
 mod proposals_schema;
 mod registry;

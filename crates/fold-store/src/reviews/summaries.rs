@@ -33,6 +33,8 @@ pub struct ProposalSummary {
     pub checks_failed: bool,
     /// The highest version number.
     pub version: u32,
+    /// The highest version changes `fold-checks.toml` against its base.
+    pub changes_checks_file: bool,
     /// The latest verdict on the current version that is not a comment.
     pub verdict: Option<Verdict>,
     /// Set once the proposal is integrated.
@@ -113,6 +115,7 @@ pub async fn proposal_summaries(
                   p.checks_failed AS "checks_failed: bool",
                   (SELECT MAX(v.version) FROM proposal_versions v WHERE v.proposal_id = p.id) AS "version?: i64",
                   (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) AS "verdict?: String",
+                  COALESCE((SELECT v.changes_checks_file FROM proposal_versions v WHERE v.proposal_id = p.id ORDER BY v.version DESC LIMIT 1), 0) AS "changes_checks_file!: bool",
                   rev.number AS "revision?: i64",
                   i.actor AS "integrated_by?: String",
                   i.created_at AS "integrated_at?: i64",
@@ -164,6 +167,7 @@ pub async fn proposal_summaries(
                     .version
                     .and_then(|value| u32::try_from(value).ok())
                     .ok_or(StoreError::Corrupt("proposal_versions.version"))?,
+                changes_checks_file: row.changes_checks_file,
                 verdict: row.verdict.as_deref().map(parse_verdict).transpose()?,
                 integration,
             })

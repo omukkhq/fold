@@ -207,6 +207,7 @@ fn version(changeset: u32, created_by: &str) -> NewVersion<'_> {
         created_by,
         fixed_in_checkout: None,
         conflict_only: false,
+        changes_checks_file: false,
     }
 }
 
@@ -712,4 +713,51 @@ async fn failed_integration_checks_let_the_author_claim_go_stale_again() {
         .await
         .unwrap();
     assert!(!author_claim_sent(&store).await);
+}
+
+#[tokio::test]
+async fn the_changes_checks_file_flag_is_stored_with_each_version_and_read_for_the_current_one() {
+    let (_dir, store) = seeded().await;
+    let task = TaskId::from_number(1).unwrap();
+    let flagged = |flag: bool| NewVersion {
+        changes_checks_file: flag,
+        ..version(1, "backend")
+    };
+    let at = Timestamp::from_millis(5).unwrap();
+    store
+        .write(async |tx| {
+            let new = NewProposal {
+                id: p(1),
+                task,
+                author_worker_id: 1,
+                title: "Add the report",
+            };
+            reviews::open_proposal(tx, &new, &flagged(true), at).await
+        })
+        .await
+        .unwrap();
+    let current = async |store: &Store| {
+        let row = reviews::get_proposal(store.read(), p(1))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut conn = store.read().acquire().await.unwrap();
+        let summary = reviews::proposal_summaries(&mut conn, Some(task))
+            .await
+            .unwrap();
+        (row.changes_checks_file, summary[0].changes_checks_file)
+    };
+    assert_eq!(current(&store).await, (true, true));
+
+    for (number, flag) in [(2_u32, false), (3, true)] {
+        let later = Timestamp::from_millis(5 + i64::from(number)).unwrap();
+        store
+            .write(async |tx| reviews::add_version(tx, p(1), number, &flagged(flag), later).await)
+            .await
+            .unwrap();
+        assert_eq!(current(&store).await, (flag, flag), "v{number}");
+    }
+    let versions = reviews::list_versions(store.read(), p(1)).await.unwrap();
+    let flags: Vec<bool> = versions.iter().map(|row| row.changes_checks_file).collect();
+    assert_eq!(flags, [true, false, true]);
 }

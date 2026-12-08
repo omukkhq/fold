@@ -72,6 +72,8 @@ pub struct TaskProposal {
     pub version: u32,
     /// The integration checks of the current version failed.
     pub checks_failed: bool,
+    /// The current version changes `fold-checks.toml` against its base.
+    pub changes_checks_file: bool,
     /// Newest first.
     pub reviews: Vec<ReviewEntry>,
 }
@@ -414,6 +416,7 @@ impl TaskService {
                 files: summary.files,
                 version: summary.version,
                 checks_failed: summary.checks_failed,
+                changes_checks_file: summary.changes_checks_file,
                 reviews: reviews::review_entries(&mut tx, summary.id).await?,
                 id: summary.id,
             }),

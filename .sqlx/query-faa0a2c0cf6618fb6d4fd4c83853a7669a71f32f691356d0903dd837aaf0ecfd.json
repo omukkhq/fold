@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT p.number AS \"number!: i64\", t.number AS \"task!: i64\", p.state, p.title,\n                  (SELECT k.name FROM claims c JOIN workers k ON k.id = c.worker_id\n                   WHERE c.proposal_id = p.id AND c.kind = 'review' AND c.released_at IS NULL) AS \"review_claim?: String\",\n                  (SELECT cs.stats FROM proposal_versions v JOIN changesets cs ON cs.id = v.head_changeset_id\n                   WHERE v.proposal_id = p.id ORDER BY v.version DESC LIMIT 1) AS \"stats?: String\",\n                  p.conflicted AS \"conflicted: bool\",\n                  p.checks_failed AS \"checks_failed: bool\",\n                  (SELECT MAX(v.version) FROM proposal_versions v WHERE v.proposal_id = p.id) AS \"version?: i64\",\n                  (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) AS \"verdict?: String\",\n                  rev.number AS \"revision?: i64\",\n                  i.actor AS \"integrated_by?: String\",\n                  i.created_at AS \"integrated_at?: i64\",\n                  rc.\"commit\" AS \"git_commit?: String\"\n           FROM proposals p\n           JOIN tasks t ON t.id = p.task_id\n           LEFT JOIN integrations i ON i.proposal_id = p.id AND i.result = 'succeeded'\n           LEFT JOIN revisions rev ON rev.id = i.revision_id\n           LEFT JOIN revision_commits rc ON rc.revision_id = rev.id\n           WHERE p.state IN ('open', 'integrated')\n             AND (?1 IS NULL OR t.number = ?1)\n             AND p.number = (\n                     SELECT MAX(q.number) FROM proposals q\n                     WHERE q.task_id = p.task_id AND q.state IN ('open', 'integrated')\n                 )\n           ORDER BY t.number",
+  "query": "SELECT p.number AS \"number!: i64\", t.number AS \"task!: i64\", p.state, p.title,\n                  (SELECT k.name FROM claims c JOIN workers k ON k.id = c.worker_id\n                   WHERE c.proposal_id = p.id AND c.kind = 'review' AND c.released_at IS NULL) AS \"review_claim?: String\",\n                  (SELECT cs.stats FROM proposal_versions v JOIN changesets cs ON cs.id = v.head_changeset_id\n                   WHERE v.proposal_id = p.id ORDER BY v.version DESC LIMIT 1) AS \"stats?: String\",\n                  p.conflicted AS \"conflicted: bool\",\n                  p.checks_failed AS \"checks_failed: bool\",\n                  (SELECT MAX(v.version) FROM proposal_versions v WHERE v.proposal_id = p.id) AS \"version?: i64\",\n                  (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) AS \"verdict?: String\",\n                  COALESCE((SELECT v.changes_checks_file FROM proposal_versions v WHERE v.proposal_id = p.id ORDER BY v.version DESC LIMIT 1), 0) AS \"changes_checks_file!: bool\",\n                  rev.number AS \"revision?: i64\",\n                  i.actor AS \"integrated_by?: String\",\n                  i.created_at AS \"integrated_at?: i64\",\n                  rc.\"commit\" AS \"git_commit?: String\"\n           FROM proposals p\n           JOIN tasks t ON t.id = p.task_id\n           LEFT JOIN integrations i ON i.proposal_id = p.id AND i.result = 'succeeded'\n           LEFT JOIN revisions rev ON rev.id = i.revision_id\n           LEFT JOIN revision_commits rc ON rc.revision_id = rev.id\n           WHERE p.state IN ('open', 'integrated')\n             AND (?1 IS NULL OR t.number = ?1)\n             AND p.number = (\n                     SELECT MAX(q.number) FROM proposals q\n                     WHERE q.task_id = p.task_id AND q.state IN ('open', 'integrated')\n                 )\n           ORDER BY t.number",
   "describe": {
     "columns": [
       {
@@ -109,8 +109,14 @@
         }
       },
       {
-        "name": "revision?: i64",
+        "name": "changes_checks_file!: bool",
         "ordinal": 10,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "revision?: i64",
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -121,7 +127,7 @@
       },
       {
         "name": "integrated_by?: String",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -132,7 +138,7 @@
       },
       {
         "name": "integrated_at?: i64",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -143,7 +149,7 @@
       },
       {
         "name": "git_commit?: String",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -167,11 +173,12 @@
       false,
       true,
       true,
-      true,
+      false,
+      false,
       false,
       false,
       true
     ]
   },
-  "hash": "332a4c418efddda37e09ac0bbdeed18581f5380de3f189cd63e8325e38d47d81"
+  "hash": "faa0a2c0cf6618fb6d4fd4c83853a7669a71f32f691356d0903dd837aaf0ecfd"
 }

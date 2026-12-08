@@ -719,6 +719,9 @@ pub struct TaskProposal {
     pub version: u32,
     /// The integration checks of the current version failed, so the proposal is back with its author until a new version.
     pub checks_failed: bool,
+    /// The current version changes `fold-checks.toml` against its base, whether or not the task has a human review mark. Always sent; false for a version made before fold stored the flag.
+    #[schema(required = false)]
+    pub changes_checks_file: bool,
     /// Newest first.
     pub reviews: Vec<TaskReview>,
 }
@@ -1022,6 +1025,7 @@ impl From<service::TaskDetail> for TaskView {
                 state: proposal.standing.into(),
                 version: proposal.version,
                 checks_failed: proposal.checks_failed,
+                changes_checks_file: proposal.changes_checks_file,
                 reviews: proposal
                     .reviews
                     .into_iter()

@@ -885,6 +885,21 @@ mod tests {
     use fold_core::Timestamp;
 
     use super::*;
+    use crate::services::agents::NeedsYouKind;
+
+    #[test]
+    fn a_human_review_item_names_a_changed_checks_file_only_when_it_changes() {
+        let since = Timestamp::from_millis(5).unwrap();
+        let mut item = NeedsYouItem::new(NeedsYouKind::HumanReview, since);
+        item.proposal = Some(fold_core::ProposalId::from_number(3).unwrap());
+        assert!(
+            needs_you_json(&item, since)
+                .get("changes_checks_file")
+                .is_none()
+        );
+        item.changes_checks_file = true;
+        assert_eq!(needs_you_json(&item, since)["changes_checks_file"], true);
+    }
 
     #[test]
     fn a_listed_hand_off_note_shows_its_start_and_its_length() {
@@ -950,6 +965,9 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
         object.insert("task".into(), json!(task.to_string()));
     }
     object.insert("age".into(), json!(age(item.since, now)));
+    if item.changes_checks_file {
+        object.insert("changes_checks_file".into(), json!(true));
+    }
     if let Some(line) = needs_you_line(item) {
         object.insert("line".into(), json!(shorten(&line, NEEDS_YOU_LINE)));
     }

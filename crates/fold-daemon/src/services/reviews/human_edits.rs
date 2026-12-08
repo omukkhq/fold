@@ -79,6 +79,7 @@ impl ReviewService {
             self.check_coverage(kept, current.base, edited.tree, "edit_proposal_file")
                 .await?;
         }
+        let changes_checks_file = self.changes_checks_file(current.base, edited.tree).await?;
         let now = edited.taken_at;
         let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
@@ -145,6 +146,7 @@ impl ReviewService {
                     created_by: by.as_str(),
                     fixed_in_checkout: None,
                     conflict_only: false,
+                    changes_checks_file,
                 };
                 reviews::add_version(tx, proposal, next, &new, version_at).await?;
                 super::pending_fixes::drop_in_tx(

@@ -28,7 +28,7 @@ use super::{ReviewError, ReviewService};
 use crate::services::events::{EventBuffer, EventBus};
 use crate::services::messages::send_from_fold_in_tx;
 use crate::services::tasks::{TaskError, closed_refusal, proposal_kind_refusal, task_not_found};
-use crate::services::workspaces::ProposalSnapshot;
+use crate::services::workspaces::{ChecksInput, ProposalSnapshot};
 
 mod cancel;
 mod clean;
@@ -340,10 +340,7 @@ impl ReviewService {
         base: fold_core::RevisionId,
         tree: ObjectHash,
     ) -> Result<(Option<GateJob>, bool), ReviewError> {
-        let base_tree = workspaces::get_by_number(self.store.read(), base)
-            .await?
-            .tree_hash;
-        let input = self.workspaces.checks_input(base_tree, tree).await?;
+        let input = self.checks_input_of(base, tree).await?;
         let checks_changed =
             checks_file_changed(input.base_entry.as_ref(), input.tree_entry.as_ref());
         let Some(text) = input.file else {
@@ -361,6 +358,31 @@ impl ReviewService {
             max_parallel_runs: file.max_parallel_runs,
         };
         Ok((Some(job), checks_changed))
+    }
+
+    /// The checks file and the changed paths between the tree of revision `base` and `tree`.
+    async fn checks_input_of(
+        &self,
+        base: fold_core::RevisionId,
+        tree: ObjectHash,
+    ) -> Result<ChecksInput, ReviewError> {
+        let base_tree = workspaces::get_by_number(self.store.read(), base)
+            .await?
+            .tree_hash;
+        Ok(self.workspaces.checks_input(base_tree, tree).await?)
+    }
+
+    /// Whether `tree` adds, changes or removes the checks file against the tree of revision `base`.
+    pub(super) async fn changes_checks_file(
+        &self,
+        base: fold_core::RevisionId,
+        tree: ObjectHash,
+    ) -> Result<bool, ReviewError> {
+        let input = self.checks_input_of(base, tree).await?;
+        Ok(checks_file_changed(
+            input.base_entry.as_ref(),
+            input.tree_entry.as_ref(),
+        ))
     }
 
     /// The proposal checks of a version about to be made from `snapped` with `tree`. The tracker is the workspace's newest ended run: when its checks passed on the workspace's base and this tree, the same files were checked already and nothing runs again. That holds also for a run that passed but whose command was refused by then, such as one whose claim was lost meanwhile.

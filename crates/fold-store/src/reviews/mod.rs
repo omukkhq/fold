@@ -104,6 +104,8 @@ pub struct ProposalRow {
     pub changes_requested: bool,
     /// The latest verdict on the current version, comments left out, by the same rule.
     pub latest_verdict: Option<Verdict>,
+    /// The current version changes `fold-checks.toml` against its base.
+    pub changes_checks_file: bool,
     /// The worker that holds the unreleased review claim.
     pub review_claim: Option<WorkerName>,
     /// The task's human review mark as it stands now.
@@ -130,6 +132,8 @@ pub struct VersionRow {
     pub review_again: bool,
     /// The review checkout whose files the reviewer fixed to make this version; `None` for the author's versions and human edits.
     pub fixed_in_checkout: Option<WorkspaceId>,
+    /// The version changes `fold-checks.toml` against its base; `false` for a version made before the column existed.
+    pub changes_checks_file: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +158,8 @@ pub struct NewVersion<'a> {
     pub fixed_in_checkout: Option<WorkspaceId>,
     /// The version only resolves the integration conflict fold recorded for the version before it, as `fold_core::reviews::conflict_only` decides when the version is made.
     pub conflict_only: bool,
+    /// The version changes `fold-checks.toml` against its base, as the proposal gate decides from the base and version trees when the version is made.
+    pub changes_checks_file: bool,
 }
 
 /// Inserts an open proposal and its version 1 in the caller's write. A second open proposal for the task fails on `proposals.task_id`, so the partial unique index decides a race. A task, base revision or changeset that does not exist is refused.
@@ -224,9 +230,10 @@ async fn insert_version(
     let inserted = sqlx::query_scalar!(
         r#"INSERT INTO proposal_versions (proposal_id, version, base_revision_id, tree_hash,
                                         head_changeset_id, evidence, created_by, created_at,
-                                        fixed_in_checkout_id, intent_summary, conflict_only)
+                                        fixed_in_checkout_id, intent_summary, conflict_only,
+                                        changes_checks_file)
          SELECT p.id, ?2, r.id, ?4, c.id, ?6, ?7, ?8,
-                (SELECT w.id FROM workspaces w WHERE w.number = ?9), ?10, ?11
+                (SELECT w.id FROM workspaces w WHERE w.number = ?9), ?10, ?11, ?12
          FROM proposals p, revisions r, changesets c
          WHERE p.number = ?1 AND r.number = ?3 AND c.number = ?5
            AND (?9 IS NULL OR EXISTS (SELECT 1 FROM workspaces w WHERE w.number = ?9))
@@ -241,7 +248,8 @@ async fn insert_version(
         now,
         checkout,
         summary,
-        new.conflict_only
+        new.conflict_only,
+        new.changes_checks_file
     )
     .fetch_optional(tx.conn())
     .await?;
@@ -421,6 +429,7 @@ struct RawProposal {
     close_reason: Option<String>,
     current_version: Option<i64>,
     verdict: Option<String>,
+    changes_checks_file: bool,
     review_claim: Option<String>,
     human_review: bool,
     human_reviewer: Option<String>,
@@ -456,6 +465,7 @@ impl RawProposal {
             current_version,
             changes_requested: row.verdict.as_deref() == Some("request_changes"),
             latest_verdict: row.verdict.as_deref().map(parse_verdict).transpose()?,
+            changes_checks_file: row.changes_checks_file,
             review_claim: row.review_claim.as_deref().map(worker).transpose()?,
             human_review: crate::tasks::mark(
                 row.human_review,
@@ -494,6 +504,7 @@ macro_rules! select_proposals {
                       p.close_reason,
                       (SELECT MAX(v.version) FROM proposal_versions v WHERE v.proposal_id = p.id) AS "current_version?: i64",
                       (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) AS "verdict?: String",
+                      COALESCE((SELECT v.changes_checks_file FROM proposal_versions v WHERE v.proposal_id = p.id ORDER BY v.version DESC LIMIT 1), 0) AS "changes_checks_file!: bool",
                       (
                           SELECT k.name FROM claims c JOIN workers k ON k.id = c.worker_id
                           WHERE c.proposal_id = p.id AND c.kind = 'review' AND c.released_at IS NULL
@@ -560,7 +571,8 @@ pub async fn list_versions(
         r#"SELECT v.version, r.number AS "base!: i64", v.tree_hash,
                   c.number AS "changeset!: i64", c.stats, v.evidence, vi.intent AS "intent?: String", v.created_by, v.created_at,
                   EXISTS (SELECT 1 FROM review_again_requests q WHERE q.version_id = v.id) AS "review_again!: bool",
-                  f.number AS "fixed_in?: i64"
+                  f.number AS "fixed_in?: i64",
+                  v.changes_checks_file AS "changes_checks_file!: bool"
            FROM proposal_versions v
            JOIN proposals p ON p.id = v.proposal_id
            JOIN revisions r ON r.id = v.base_revision_id
@@ -592,6 +604,7 @@ pub async fn list_versions(
                 created_by: row.created_by,
                 created_at: time(row.created_at, "proposal_versions.created_at")?,
                 review_again: row.review_again,
+                changes_checks_file: row.changes_checks_file,
                 fixed_in_checkout: row
                     .fixed_in
                     .map(|value| {

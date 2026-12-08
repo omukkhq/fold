@@ -650,6 +650,7 @@ pub(super) async fn fix_in_tx(
         conflict_only: input
             .conflict_only
             .holds(current.version, input.base, fixed.tree),
+        changes_checks_file: input.checks_changed,
     };
     reviews::add_version(tx, proposal, next, &new, version_at).await?;
     if !workspaces::move_review_checkout(tx, checkout_id, proposal, next).await? {
@@ -669,7 +670,15 @@ pub(super) async fn fix_in_tx(
             "files": input.fix.files,
         }))?;
     buffer.append(tx, &event, now).await?;
-    mark_checks_change(tx, buffer, row.task, input.checks_changed, now).await?;
+    mark_checks_change(
+        tx,
+        buffer,
+        row.task,
+        (proposal, next),
+        input.checks_changed,
+        now,
+    )
+    .await?;
     if input.applying {
         pending_fixes::delete(tx, proposal).await?;
         let body = format!(
