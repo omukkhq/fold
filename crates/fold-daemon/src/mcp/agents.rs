@@ -25,8 +25,8 @@ use super::parse;
 use super::{FoldServer, FooterCounts, FooterPart, FooterSource};
 use crate::services::agents::{
     AgentOverview, ClaimSummary, OverviewFilter, PauseState, ProposalSummary, QueueEntry,
-    QueuedWorkerStart, RestartOutcome, StartOutcome, StartWorker, StartedWorker, WorkerOverview,
-    WorkspaceSummary,
+    QueuedWorkerStart, RestartOutcome, StartOutcome, StartWorker, StartedWorker, WaitingFor,
+    WorkerOverview, WorkspaceSummary,
 };
 use crate::services::agents::{AgentService, NeedsYouGroup, NeedsYouItem, SessionContext};
 
@@ -269,7 +269,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             LIST_WORKERS,
-            "List the areas with their leads, models, advisors and MCP servers, and the workers that run or failed, each with its role, state, bound tasks or proposals, turns, cost, context size, newest hand-off note (its session, time and length; pass include_handoffs true for the start of its text) and, for a worker that had earlier sessions, the newest three of them and their count. A worker whose turns fail also has last_error, Claude Code's error text, and failed_turns, the turns in a row that reached no model; one that cannot reach the model has a hint for the human. A worker whose last turn ended because Claude Code could not reach the model or reached a usage limit, or whose login the API refused, has waits_for, network, usage_limit or login: fold runs that turn again in its session once the cause has passed (for login, once a person gives the account a working token or switches the account), so do not restart or replace it. stopped_count counts the stopped workers; pass include_stopped true to list them, such as to read a finished worker's sessions, and include_instructions true for each area's instructions. queue lists the worker starts that wait for a place, in the order fold runs them. A reviewer that fixes a member of a serial lane on main, after a conflict or failed integration checks once the lane moved, has lane_fix: each proposal with its lane name, position and held reason.",
+            "List the areas with their leads, models, advisors and MCP servers, and the workers that run or failed, each with its role, state, bound tasks or proposals, turns, cost, context size, newest hand-off note (its session, time and length; pass include_handoffs true for the start of its text) and, for a worker that had earlier sessions, the newest three of them and their count. A worker whose turns fail also has last_error, Claude Code's error text, and failed_turns, the turns in a row that reached no model; one that cannot reach the model has a hint for the human. A worker whose last turn ended because Claude Code could not reach the model or reached a usage limit, or whose login the API refused, has waits_for, network, usage_limit or login: fold runs that turn again in its session once the cause has passed (for login, once a person gives the account a working token or switches the account), so do not restart or replace it. stopped_count counts the stopped workers; pass include_stopped true to list them, such as to read a finished worker's sessions, and include_instructions true for each area's instructions. queue lists the worker starts that wait for a place, in the order fold runs them, each with waiting_for, why it waits now: next (nothing holds it; the next pass starts it), owed_resume (a resume fold owes the stopped worker owed_agent takes the free place first), setup_of_main (the setup preflight of main runs), setup_of_main_failed (it failed and no human let starts continue), role_limit, area_limit, project_paused, or drops (its work is taken or has ended; the next pass drops it); null while fold cannot read .fold/config.toml. A reviewer that fixes a member of a serial lane on main, after a conflict or failed integration checks once the lane moved, has lane_fix: each proposal with its lane name, position and held reason.",
             schema_for_type::<ListWorkersInput>(),
         ),
         Tool::new(
@@ -482,6 +482,11 @@ fn queue_entry_json(entry: &QueueEntry) -> Value {
         "priority": entry.priority,
         "queued_by": entry.queued_by,
         "queued_at": entry.queued_at,
+        "waiting_for": entry.waiting_for.as_ref().map(WaitingFor::as_str),
+        "owed_agent": match &entry.waiting_for {
+            Some(WaitingFor::OwedResume { agent }) => Some(agent.as_str()),
+            _ => None,
+        },
     })
 }
 

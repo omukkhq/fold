@@ -342,7 +342,7 @@ impl Supervisor {
                     Tells::Work(told) => owed.without(told),
                 };
                 check_running(
-                    tx,
+                    tx.conn(),
                     limits,
                     row.role,
                     row.area_id.zip(row.area.as_ref()),
@@ -1107,7 +1107,7 @@ impl Supervisor {
                 refuse_while_paused(tx).await?;
                 // The resume this session continues was served already, so only the limits apply.
                 check_running(
-                    tx,
+                    tx.conn(),
                     limits,
                     row.role,
                     row.area_id.zip(row.area.as_ref()),

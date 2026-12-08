@@ -51,7 +51,7 @@ pub use process::{
 };
 pub(crate) use queue::ordered as ordered_starts;
 pub use queue::{
-    QueueEntry, QueuedWorkerStart, RestartOutcome, StartOutcome, follow_queued_starts,
+    QueueEntry, QueuedWorkerStart, RestartOutcome, StartOutcome, WaitingFor, follow_queued_starts,
 };
 pub use resume_groups::{DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP};
 pub use streams::{StreamFacts, WorkerStreams};
@@ -149,7 +149,12 @@ fn not_supervised(agent: &AgentName) -> AgentError {
 
 /// Refuses a start inside the transaction that would move a row to `starting` while the project's agents are paused. An automatic resume that this refuses stays owed and is served at the resume.
 pub(super) async fn refuse_while_paused(tx: &mut WriteTx) -> Result<(), AgentError> {
-    if agents::pause_state(tx.conn()).await?.is_paused() {
+    refuse_while_paused_on(tx.conn()).await
+}
+
+/// [`refuse_while_paused`] on any connection, such as a read that checks a queued start's place before its start.
+pub(super) async fn refuse_while_paused_on(conn: &mut SqliteConnection) -> Result<(), AgentError> {
+    if agents::pause_state(conn).await?.is_paused() {
         return Err(FoldError::new(
             codes::PROJECT_PAUSED,
             "the agents of this project are paused, so fold starts no worker",
@@ -450,10 +455,14 @@ impl AgentService {
         if let Some(reviews) = &self.reviews {
             return Ok(reviews.setup_preflight_due().await?);
         }
-        Ok(self
-            .preflight
+        Ok(self.preflight_held())
+    }
+
+    /// Whether a setup preflight of main holds its lock now; `false` for a service without the lock. The queue reads only this, as the start of a queued task worker does.
+    fn preflight_held(&self) -> bool {
+        self.preflight
             .as_ref()
-            .is_some_and(|lock| lock.try_lock().is_err()))
+            .is_some_and(|lock| lock.try_lock().is_err())
     }
 
     /// The live task workspaces of `tasks` that a new task worker may adopt, each with its operation lock held, taken before the start's transaction as `claim_task` takes it: the adoption then waits for a sync, restore or record of the old owner. Only a task worker is started for tasks.
@@ -631,7 +640,7 @@ impl AgentService {
                     None => limits::Turn::of(actor, "start_worker"),
                 };
                 limits::check_running(
-                    tx,
+                    tx.conn(),
                     limits,
                     role,
                     area_row.as_ref().map(|area| (area.id, &area.name)),

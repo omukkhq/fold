@@ -16,7 +16,7 @@ use super::super::Project;
 use super::super::actor::Human;
 use super::super::error::{ApiError, ApiJson, ErrorEnvelope, fold};
 use crate::daemon::AppState;
-use crate::services::agents::{PauseState, ProjectAccount, StartWorker};
+use crate::services::agents::{PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -50,6 +50,95 @@ pub struct WorkerList {
     /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on.
     pub main_supervised: bool,
     pub account: ProjectAccountEntry,
+    /// The task worker and reviewer starts that wait for a place, in the order fold runs them.
+    pub queue: Option<Vec<QueuedStartEntry>>,
+}
+
+/// Why a waiting worker start has not started, as a pass of the queue finds it now:
+/// - `next`: nothing holds it; the next pass starts it.
+/// - `owed_resume`: a resume that fold owes the stopped worker `owed_agent` takes the free place first.
+/// - `setup_of_main`: a task worker start waits while the setup preflight of main runs.
+/// - `setup_of_main_failed`: the newest setup preflight of main failed, and no human let task worker starts continue.
+/// - `role_limit`: the running workers fill the limit of the start's role.
+/// - `area_limit`: the running workers fill the limit of the start's area.
+/// - `project_paused`: the agents of the project are paused.
+/// - `drops`: its work is taken or has ended, or the worker it restarts runs again; the next pass drops it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueWaitReason {
+    Next,
+    OwedResume,
+    SetupOfMain,
+    SetupOfMainFailed,
+    RoleLimit,
+    AreaLimit,
+    ProjectPaused,
+    Drops,
+}
+
+impl From<&WaitingFor> for QueueWaitReason {
+    fn from(reason: &WaitingFor) -> Self {
+        match reason {
+            WaitingFor::Next => Self::Next,
+            WaitingFor::OwedResume { .. } => Self::OwedResume,
+            WaitingFor::SetupOfMain => Self::SetupOfMain,
+            WaitingFor::SetupOfMainFailed => Self::SetupOfMainFailed,
+            WaitingFor::RoleLimit => Self::RoleLimit,
+            WaitingFor::AreaLimit => Self::AreaLimit,
+            WaitingFor::ProjectPaused => Self::ProjectPaused,
+            WaitingFor::Drops => Self::Drops,
+        }
+    }
+}
+
+/// One worker start that waits for a place: a queued `start_worker`, or the queued `restart_worker` of the stopped worker `name`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct QueuedStartEntry {
+    /// 1 runs first.
+    pub position: usize,
+    pub role: WorkerRole,
+    pub area: Option<String>,
+    /// The agent name the start asked for, or the worker a queued restart starts again.
+    pub name: Option<String>,
+    #[schema(example = json!(["T-12"]))]
+    pub tasks: Vec<String>,
+    #[schema(example = json!(["P-3"]))]
+    pub proposals: Vec<String>,
+    /// The review plan a reviewer starts for.
+    pub plan: Option<String>,
+    /// Whether it goes before every start without priority.
+    pub priority: bool,
+    /// Who queued it: an agent such as `web-lead`, or a human such as `human:tanim`.
+    pub queued_by: String,
+    /// UTC milliseconds of the queueing.
+    #[schema(value_type = i64)]
+    pub queued_at: Timestamp,
+    /// Why it waits now; null while fold cannot read `.fold/config.toml`.
+    pub waiting_for: Option<QueueWaitReason>,
+    /// The stopped worker whose owed resume goes first, with `waiting_for` `owed_resume`; else null.
+    pub owed_agent: Option<String>,
+}
+
+impl From<QueueEntry> for QueuedStartEntry {
+    fn from(entry: QueueEntry) -> Self {
+        Self {
+            position: entry.position,
+            role: entry.role.into(),
+            area: entry.area.map(|area| area.to_string()),
+            name: entry.name.map(|name| name.to_string()),
+            tasks: entry.tasks.iter().map(ToString::to_string).collect(),
+            proposals: entry.proposals.iter().map(ToString::to_string).collect(),
+            plan: entry.plan.map(|plan| plan.to_string()),
+            priority: entry.priority,
+            queued_by: entry.queued_by,
+            queued_at: entry.queued_at,
+            owed_agent: match &entry.waiting_for {
+                Some(WaitingFor::OwedResume { agent }) => Some(agent.to_string()),
+                _ => None,
+            },
+            waiting_for: entry.waiting_for.as_ref().map(Into::into),
+        }
+    }
 }
 
 /// The Claude account of the project's workers and the host's accounts it can choose, by name only; a token never leaves the host's data folder.
@@ -597,6 +686,14 @@ pub async fn list_workers(project: Project) -> Result<Json<WorkerList>, ApiError
         pause: agents.pause_state().await?.into(),
         main_supervised: config.as_ref().is_some_and(|config| config.main.supervised),
         account: agents.project_account().await.into(),
+        queue: Some(
+            agents
+                .queued_starts()
+                .await?
+                .into_iter()
+                .map(QueuedStartEntry::from)
+                .collect(),
+        ),
     }))
 }
 

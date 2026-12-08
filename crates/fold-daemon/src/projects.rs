@@ -446,9 +446,10 @@ impl ProjectHandle {
         self.cleanup_due.notify_one();
     }
 
-    /// The agent service of this project: its store, bus, clock, configured lease, seen presence, push targets and the review service of its check cancels.
+    /// The agent service of this project: its store, bus, clock, configured lease, seen presence, push targets, the lock of its setup preflight, which the queue view reads as the queue does, and the review service of its check cancels.
     pub fn agents(&self) -> AgentService {
         AgentService::new(self.store.clone(), self.bus.clone(), self.clock.clone())
+            .with_preflight_lock(self.checks.preflight())
             .with_project_config(self.paths.clone())
             .with_seen_presence(self.presence.clone())
             .with_push_targets(self.push.clone())

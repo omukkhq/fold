@@ -5701,6 +5701,19 @@ export interface components {
             /** @description The human's note to the worker, or the reason of fold's deny. */
             message: string | null;
         };
+        /**
+         * @description Why a waiting worker start has not started, as a pass of the queue finds it now:
+         *     - `next`: nothing holds it; the next pass starts it.
+         *     - `owed_resume`: a resume that fold owes the stopped worker `owed_agent` takes the free place first.
+         *     - `setup_of_main`: a task worker start waits while the setup preflight of main runs.
+         *     - `setup_of_main_failed`: the newest setup preflight of main failed, and no human let task worker starts continue.
+         *     - `role_limit`: the running workers fill the limit of the start's role.
+         *     - `area_limit`: the running workers fill the limit of the start's area.
+         *     - `project_paused`: the agents of the project are paused.
+         *     - `drops`: its work is taken or has ended, or the worker it restarts runs again; the next pass drops it.
+         * @enum {string}
+         */
+        QueueWaitReason: "next" | "owed_resume" | "setup_of_main" | "setup_of_main_failed" | "role_limit" | "area_limit" | "project_paused" | "drops";
         /** @description An integration that waits for its turn and has no run yet. */
         QueuedCheckRun: {
             /**
@@ -5762,6 +5775,41 @@ export interface components {
          * @enum {string}
          */
         QueuedCheckRunWait: "next" | "behind_run" | "behind_queue" | "main_checks_invalid";
+        /** @description One worker start that waits for a place: a queued `start_worker`, or the queued `restart_worker` of the stopped worker `name`. */
+        QueuedStartEntry: {
+            area?: string | null;
+            /** @description The agent name the start asked for, or the worker a queued restart starts again. */
+            name?: string | null;
+            /** @description The stopped worker whose owed resume goes first, with `waiting_for` `owed_resume`; else null. */
+            owed_agent?: string | null;
+            /** @description The review plan a reviewer starts for. */
+            plan?: string | null;
+            /** @description 1 runs first. */
+            position: number;
+            /** @description Whether it goes before every start without priority. */
+            priority: boolean;
+            /**
+             * @example [
+             *       "P-3"
+             *     ]
+             */
+            proposals: string[];
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the queueing.
+             */
+            queued_at: number;
+            /** @description Who queued it: an agent such as `web-lead`, or a human such as `human:tanim`. */
+            queued_by: string;
+            role: components["schemas"]["WorkerRole"];
+            /**
+             * @example [
+             *       "T-12"
+             *     ]
+             */
+            tasks: string[];
+            waiting_for?: components["schemas"]["QueueWaitReason"] | null;
+        };
         /**
          * @description Why a reader is offered for a human's feedback on a task.
          * @enum {string}
@@ -7569,6 +7617,8 @@ export interface components {
             /** @description Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on. */
             main_supervised: boolean;
             pause: components["schemas"]["PauseEntry"];
+            /** @description The task worker and reviewer starts that wait for a place, in the order fold runs them. */
+            queue?: components["schemas"]["QueuedStartEntry"][] | null;
             /** @description Each role with the cache time a new worker of the role gets; empty when fold cannot read `.fold/config.toml`. */
             roles: components["schemas"]["RoleEntry"][];
             /** @description In start order. */

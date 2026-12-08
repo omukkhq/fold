@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use axum::http::{Method, StatusCode};
 use fold_core::codes;
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
@@ -789,4 +790,114 @@ async fn an_area_limit_of_0_with_a_full_role_limit_refuses_and_queues_nothing() 
         .await;
     let queued = harness.call(WEB_LEAD, "start_worker", plain).await;
     assert_eq!(queued["queued"], true, "{queued}");
+}
+
+/// The `waiting_for` of each queued start in `list_workers`, in queue order.
+async fn waiting_for(harness: &Harness) -> Vec<Value> {
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    listed["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["waiting_for"].clone())
+        .collect()
+}
+
+/// Writes `.fold/config.toml` without `set_worker_limits`, so no event wakes the queue and the queue shows what a pass would find.
+///
+/// The test reads the view between passes only because a hand edit of the limits runs no pass of the queue. That is a standstill of the queue, not a rule this test sets: a start that shows `next` here should start without another event.
+fn write_config(harness: &Harness, text: &str) {
+    std::fs::write(
+        std::path::Path::new(harness.root()).join(".fold/config.toml"),
+        text,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn each_queued_start_shows_why_it_waits_as_a_pass_finds_it() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+    for task in ["T-2", "T-3"] {
+        let queued = harness
+            .call(WEB_LEAD, "start_worker", task_worker(task, true))
+            .await;
+        assert_eq!(queued["queued"], true, "{queued}");
+    }
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("role_limit"), json!("role_limit")],
+        "the second start waits for the role the first one waits for"
+    );
+    let (status, listed) = harness
+        .http(
+            Method::GET,
+            "/api/v1/projects/demo/workers",
+            None,
+            crate::common::acceptance::HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let entry = &listed["queue"][0];
+    assert_eq!(entry["waiting_for"], "role_limit", "{listed}");
+    assert_eq!(entry["owed_agent"], Value::Null);
+    assert_eq!(entry["position"], 1);
+    assert_eq!(entry["role"], "task_worker");
+    assert_eq!(entry["area"], "web");
+    assert_eq!(entry["tasks"], json!(["T-2"]));
+    assert_eq!(entry["queued_by"], WEB_LEAD);
+
+    write_config(&harness, "[workers]\ntask_worker = 4\nmax_per_area = 1\n");
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("area_limit"), json!("area_limit")],
+        "a full area holds no other start of the role"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = 3\n");
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("next"), json!("next")],
+        "a free place and no pass yet"
+    );
+
+    harness
+        .handle
+        .store
+        .write(async |tx| {
+            sqlx::query("UPDATE tasks SET archived_at = 1 WHERE number = 3")
+                .execute(tx.conn())
+                .await?;
+            Ok::<_, fold_store::StoreError>(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("next"), json!("drops")],
+        "the next pass drops the start of an archived task"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = -1\n");
+    assert_eq!(
+        waiting_for(&harness).await,
+        [Value::Null, json!("drops")],
+        "fold cannot read the limits"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = 2\n");
+    harness.call(MAIN, "pause_project", json!({})).await;
+    harness
+        .call(MAIN, "set_worker_limits", json!({"task_worker": 3}))
+        .await;
+    until_dropped(&harness, &Value::Null).await;
+    assert_eq!(waiting_for(&harness).await, [json!("project_paused")]);
+
+    harness.call(MAIN, "resume_project", json!({})).await;
+    let started = until_queued_started(&harness, 1).await;
+    assert_eq!(started[0]["tasks"], json!(["T-2"]));
+    assert_eq!(waiting_for(&harness).await, Vec::<Value>::new());
 }

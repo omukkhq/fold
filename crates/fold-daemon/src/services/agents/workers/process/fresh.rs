@@ -184,7 +184,7 @@ impl Supervisor {
                         }
                     };
                     check_running(
-                        tx,
+                        tx.conn(),
                         limits,
                         current.role,
                         current.area_id.zip(current.area.as_ref()),

@@ -8,7 +8,7 @@ use fold_core::{
     Actor, AgentName, AreaName, FoldError, NewEvent, ProjectConfig, ProjectPaths, Role, codes,
     policy,
 };
-use fold_store::{WriteTx, agents};
+use fold_store::{SqliteConnection, agents};
 use fold_vcs::atomic::{EditLock, write_atomic};
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value as TomlValue, value};
@@ -52,7 +52,7 @@ impl Turn<'_> {
 
 /// Refuses one more worker of `role` in `area`, with its row id and name, when the running workers already fill a limit, or, for a [`Turn::Owed`] start, when the place it would take goes to an owed resume first. A [`Turn::BeyondLimits`] start is never refused. Read on the writer inside the start, so two starts cannot both take the last place.
 pub(super) async fn check_running(
-    tx: &mut WriteTx,
+    conn: &mut SqliteConnection,
     limits: WorkerLimits,
     role: Role,
     area: Option<(i64, &AreaName)>,
@@ -62,12 +62,12 @@ pub(super) async fn check_running(
         return Ok(());
     }
     let (running, in_area) =
-        agents::running_counts(tx.conn(), role, area.map(|(id, _)| id)).await?;
+        agents::running_counts(&mut *conn, role, area.map(|(id, _)| id)).await?;
     let area = area.map(|(_, name)| (name, in_area));
     if let Turn::Owed { agent, tool } = turn
         && limits.of(role).is_some()
     {
-        let owed: Vec<OwedResume> = agents::owed_starts(tx.conn())
+        let owed: Vec<OwedResume> = agents::owed_starts(&mut *conn)
             .await?
             .into_iter()
             .filter(|owed| owed.role == role)
