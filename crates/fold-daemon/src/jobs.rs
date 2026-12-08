@@ -860,6 +860,10 @@ async fn integrate_ready(
     handle: &ProjectHandle,
     progress: &watch::Sender<JobProgress>,
 ) {
+    // A hold for a lane's refresh that main no longer asks for ends whether fold integrates automatically or not, so the version is ready for a caller's integrate too.
+    if let Err(error) = handle.reviews(&state.registry).end_lane_refreshes().await {
+        tracing::warn!(project = %handle.slug, code = error.log_code(), "the lane refresh holds could not be read again; the next event tries again");
+    }
     // A batch that waits on a member with only comments waits whether fold integrates automatically or not.
     if let Err(error) = handle.reviews(&state.registry).note_batch_waits().await {
         tracing::warn!(project = %handle.slug, code = error.log_code(), "the waits of the review batches could not be told; the next event tries again");

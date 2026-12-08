@@ -248,6 +248,12 @@ describe("eventLine", () => {
         reason: "worker_busy",
       }),
     ).toBe("dropped a review fix of v3 of P-4");
+    expect(line("proposal.lane_refresh_ended", { version: 3 })).toBe(
+      "ended the lane refresh hold of v3 of P-4",
+    );
+    expect(line("proposal.lane_refresh_ended")).toBe(
+      "ended the lane refresh hold of P-4",
+    );
     expect(
       line("review.scope_chosen", { scope: "full", version: 3, reason: "API" }),
     ).toBe("chose a full review of P-4 v3");

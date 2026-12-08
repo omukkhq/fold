@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE proposals SET conflicted = 0, updated_at = ?3\n          WHERE number = ?1 AND state = 'open' AND conflicted = 1\n            AND (SELECT MAX(v.version) FROM proposal_versions v WHERE v.proposal_id = proposals.id) = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "05bae3ef83da97f1e18b8e597ac75c8fd950c502d6849d5f619a2cf36737ac3b"
+}

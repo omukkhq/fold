@@ -1,8 +1,9 @@
+use fold_core::events::types;
 use fold_core::object::ObjectHash;
 use fold_core::reviews::Verdict;
 use fold_core::reviews::checks::{ChecksFile, Lane};
-use fold_core::reviews::lanes::{LaneMember, LanePlace, lane_places};
-use fold_core::{FoldError, HumanName, ProposalId, codes};
+use fold_core::reviews::lanes::{LaneMember, LanePlace, RefreshEnd, lane_places, refresh_end};
+use fold_core::{Actor, FoldError, HumanName, NewEvent, ProposalId, RevisionId, TaskId, codes};
 use fold_store::reviews::{self, ProposalState};
 use fold_store::{StoreError, workspaces};
 use serde_json::json;
@@ -10,6 +11,8 @@ use serde_json::json;
 use super::conflicts::{ConflictedReason, conflicted_reason};
 use super::queue::IntegrationQueue;
 use super::{ProposalFilter, ProposalListing, ProposalSummary, ReviewError, ReviewService};
+use crate::services::events::EventBuffer;
+use crate::services::tasks::recompute;
 
 impl ReviewService {
     /// The lanes of main's own `fold-checks.toml`; empty when main has no checks file, an invalid one or no `[[serial]]` table. Every member is placed by main's lanes, so one definition orders a lane whatever a proposal's own copy of the file says.
@@ -203,6 +206,125 @@ impl ReviewService {
             }
         }
         Ok(fixes)
+    }
+}
+
+/// An open proposal flagged for its lane's refresh: the version and the lane its hold names.
+struct RefreshHold {
+    proposal: ProposalId,
+    task: TaskId,
+    version: u32,
+    lane: String,
+}
+
+impl ReviewService {
+    /// Ends the hold of each open proposal flagged for its lane's refresh that main's `fold-checks.toml` no longer asks for: [`ReviewService::refresh_due`], the rule that records a refresh, finds none due for the version on the current main. [`refresh_end`] names why from main's lane of the name the hold names: gone, without a `refresh`, or not moved since the version's base. Each end is one write that clears the flag and appends `proposal.lane_refresh_ended`, so the automatic integration takes the version again; its own merge records a refresh again when one is due on a later main. A content conflict and a lane's failed integration checks keep their flag, and nothing ends while main's checks file is invalid. Returns the proposals whose hold ended.
+    pub async fn end_lane_refreshes(&self) -> Result<Vec<ProposalId>, ReviewError> {
+        let holds = self.refresh_holds().await?;
+        if holds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let head = workspaces::head(self.store.read())
+            .await?
+            .ok_or(StoreError::Corrupt("refs.main"))?;
+        let input = self
+            .workspaces
+            .checks_input(head.tree_hash, head.tree_hash)
+            .await?;
+        let file = match input.file.map(|text| ChecksFile::parse(&text)) {
+            Some(Ok(file)) => Some(file),
+            Some(Err(_)) => return Ok(Vec::new()),
+            None => None,
+        };
+        let mut ended = Vec::new();
+        for hold in holds {
+            let lane = file
+                .as_ref()
+                .and_then(|file| file.lanes.iter().find(|lane| lane.name == hold.lane));
+            let due = self
+                .refresh_due(hold.proposal, head.tree_hash)
+                .await?
+                .is_some();
+            let Some(end) = refresh_end(lane, due) else {
+                continue;
+            };
+            if self.record_refresh_end(&hold, end, head.number).await? {
+                ended.push(hold.proposal);
+            }
+        }
+        Ok(ended)
+    }
+
+    /// The open proposals flagged for their lane's refresh, in number order.
+    async fn refresh_holds(&self) -> Result<Vec<RefreshHold>, ReviewError> {
+        let mut read = self.store.read().begin().await.map_err(StoreError::from)?;
+        let open = reviews::list_proposals(&mut *read, Some(ProposalState::Open), None).await?;
+        let mut holds = Vec::new();
+        for row in open.into_iter().filter(|row| row.conflicted) {
+            if let Some(ConflictedReason::LaneRefresh { lane, .. }) =
+                conflicted_reason(&mut read, row.id, row.current_version).await?
+            {
+                holds.push(RefreshHold {
+                    proposal: row.id,
+                    task: row.task,
+                    version: row.current_version,
+                    lane,
+                });
+            }
+        }
+        read.commit().await.map_err(StoreError::from)?;
+        Ok(holds)
+    }
+
+    /// Clears the flag of `hold` with `proposal.lane_refresh_ended` in one write, by fold. False, with nothing written, when main moved past `main`, or the version is no longer flagged for that lane's refresh, so the next move of main decides again.
+    async fn record_refresh_end(
+        &self,
+        hold: &RefreshHold,
+        end: RefreshEnd,
+        main: RevisionId,
+    ) -> Result<bool, ReviewError> {
+        let clock = &*self.clock;
+        let mut buffer = EventBuffer::new();
+        let ended = self
+            .store
+            .write(async |tx| {
+                let now = crate::services::start_ordered_now(tx, clock).await?;
+                if workspaces::main_head(tx.conn()).await? != Some(main) {
+                    return Ok(false);
+                }
+                let still_held = matches!(
+                    conflicted_reason(tx.conn(), hold.proposal, hold.version).await?,
+                    Some(ConflictedReason::LaneRefresh { ref lane, .. }) if *lane == hold.lane
+                );
+                if !still_held
+                    || !reviews::clear_conflicted(tx, hold.proposal, hold.version, now).await?
+                {
+                    return Ok(false);
+                }
+                let event = NewEvent::new(
+                    types::PROPOSAL_LANE_REFRESH_ENDED,
+                    Actor::System.event_actor(),
+                )?
+                .task(hold.task)
+                .proposal(hold.proposal)
+                .revision(main)
+                .data(json!({
+                    "proposal": hold.proposal.to_string(),
+                    "version": hold.version,
+                    "lane": hold.lane,
+                    "reason": end.as_str(),
+                    "main_revision": main.to_string(),
+                }))?;
+                buffer.append(tx, &event, now).await?;
+                buffer.extend(recompute(tx, &[hold.task], now).await?.events);
+                Ok::<_, ReviewError>(true)
+            })
+            .await?;
+        if ended {
+            self.bus.publish(buffer);
+            tracing::info!(proposal = %hold.proposal, version = hold.version, revision = %main, reason = end.as_str(), "main no longer asks for the lane's refresh; the proposal goes back into the integration queue");
+        }
+        Ok(ended)
     }
 }
 

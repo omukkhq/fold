@@ -168,6 +168,7 @@ fn all_equals_the_plans_event_types() {
         "proposal.review_fix_pending",
         "proposal.review_fix_dropped",
         "message.ask_reopened",
+        "proposal.lane_refresh_ended",
     ]);
     assert_eq!(declared, expected);
 }

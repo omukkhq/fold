@@ -697,6 +697,15 @@ const SPECS: Record<EventType, Spec> = {
         : `dropped ${fix}`;
     },
   },
+  "proposal.lane_refresh_ended": {
+    icon: Undo2,
+    text: (e) => {
+      const version = count(e.data.version);
+      return version === null
+        ? `ended the lane refresh hold of ${proposalOf(e)}`
+        : `ended the lane refresh hold of v${String(version)} of ${proposalOf(e)}`;
+    },
+  },
   "proposal.review_again_requested": {
     icon: RotateCcw,
     text: (e) => {

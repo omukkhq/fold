@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use crate::ProposalId;
+use crate::reviews::checks::Lane;
 use crate::time::Timestamp;
 
 /// One open proposal whose current version changes a path of a lane, with the time of its first approval on any of its versions; `None` while no version has an approval.
@@ -102,10 +103,70 @@ pub fn group_held(places: &[LanePlace], group: &[ProposalId]) -> bool {
     })
 }
 
+/// Why the hold of a version for its lane's refresh ends: main's checks file no longer asks for that refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshEnd {
+    /// main's checks file has no lane of the name the hold names.
+    LaneGone,
+    /// main's lane of that name has no `refresh`.
+    NoRefresh,
+    /// The lane names a `refresh`, but main changed no path of the version's lane since its base.
+    NotMoved,
+}
+
+impl RefreshEnd {
+    /// The wire name, as the `reason` of `proposal.lane_refresh_ended`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RefreshEnd::LaneGone => "lane_gone",
+            RefreshEnd::NoRefresh => "no_refresh",
+            RefreshEnd::NotMoved => "not_moved",
+        }
+    }
+}
+
+/// Whether a version held for the refresh of a lane is still held on main: `lane` is main's lane of the name the hold names, `None` when main has none, and `due` whether a refresh is due for the version on main, by the rule that records one: main changed a path of the version's lane since its base and that lane names a `refresh`. `None` while the hold stands.
+pub fn refresh_end(lane: Option<&Lane>, due: bool) -> Option<RefreshEnd> {
+    if due {
+        return None;
+    }
+    Some(match lane {
+        None => RefreshEnd::LaneGone,
+        Some(lane) if lane.refresh.is_none() => RefreshEnd::NoRefresh,
+        Some(_) => RefreshEnd::NotMoved,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reviews::checks::ChecksFile;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_refresh_hold_ends_when_main_no_longer_asks_for_it() {
+        let file = ChecksFile::parse(
+            "[[serial]]\nname = \"m\"\npaths = [\"db/*.sql\"]\nrefresh = \"redo it\"\n\n[[serial]]\nname = \"plain\"\npaths = [\"gen/*.ts\"]\n",
+        )
+        .unwrap();
+        let lane = |name: &str| file.lanes.iter().find(|lane| lane.name == name);
+        assert_eq!(refresh_end(lane("m"), true), None, "a refresh is due");
+        assert_eq!(refresh_end(lane("gone"), false), Some(RefreshEnd::LaneGone));
+        assert_eq!(
+            refresh_end(lane("plain"), false),
+            Some(RefreshEnd::NoRefresh)
+        );
+        assert_eq!(refresh_end(lane("m"), false), Some(RefreshEnd::NotMoved));
+        let names: Vec<&str> = [
+            RefreshEnd::LaneGone,
+            RefreshEnd::NoRefresh,
+            RefreshEnd::NotMoved,
+        ]
+        .iter()
+        .map(|end| end.as_str())
+        .collect();
+        assert_eq!(names, ["lane_gone", "no_refresh", "not_moved"]);
+    }
 
     fn p(number: u32) -> ProposalId {
         ProposalId::from_number(number).unwrap()

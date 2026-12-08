@@ -650,6 +650,92 @@ async fn a_conflicted_proposal_keeps_its_task_in_review_and_stays_conflicted() {
     assert!(row.conflicted && !row.checks_failed);
 }
 
+#[cfg(test)]
+async fn clear_conflicted(store: &Store, proposal: u32, version: u32) -> bool {
+    let at = Timestamp::from_millis(11).unwrap();
+    store
+        .write(async |tx| reviews::clear_conflicted(tx, p(proposal), version, at).await)
+        .await
+        .unwrap()
+}
+
+#[cfg(test)]
+async fn conflicted(store: &Store, proposal: u32) -> bool {
+    reviews::get_proposal(store.read(), p(proposal))
+        .await
+        .unwrap()
+        .unwrap()
+        .conflicted
+}
+
+#[tokio::test]
+async fn clear_conflicted_clears_only_a_flagged_open_proposal_at_its_current_version() {
+    let (_dir, store) = seeded().await;
+    open_proposal(&store, 1, 1, 1).await;
+    assert!(!clear_conflicted(&store, 1, 1).await, "not flagged");
+    exec(
+        &store,
+        "UPDATE proposals SET conflicted = 1 WHERE number = 1",
+    )
+    .await
+    .unwrap();
+    assert!(!clear_conflicted(&store, 1, 2).await, "no version 2");
+    assert!(conflicted(&store, 1).await);
+    assert!(clear_conflicted(&store, 1, 1).await);
+    let row = reviews::get_proposal(store.read(), p(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!row.conflicted && row.state == ProposalState::Open);
+    assert_eq!(row.current_version, 1);
+    assert_eq!(
+        count(&store, "SELECT updated_at FROM proposals WHERE number = 1").await,
+        11
+    );
+    assert!(!clear_conflicted(&store, 1, 1).await, "cleared already");
+
+    exec(
+        &store,
+        "UPDATE proposals SET conflicted = 1 WHERE number = 1",
+    )
+    .await
+    .unwrap();
+    let later = Timestamp::from_millis(9).unwrap();
+    store
+        .write(async |tx| reviews::add_version(tx, p(1), 2, &version(1, "backend"), later).await)
+        .await
+        .unwrap();
+    exec(
+        &store,
+        "UPDATE proposals SET conflicted = 1 WHERE number = 1",
+    )
+    .await
+    .unwrap();
+    assert!(
+        !clear_conflicted(&store, 1, 1).await,
+        "version 1 is stale once version 2 exists"
+    );
+    assert!(conflicted(&store, 1).await);
+    assert!(clear_conflicted(&store, 1, 2).await);
+
+    for (state, number) in [(RetiredState::Integrated, 2), (RetiredState::Closed, 3)] {
+        open_proposal(&store, number, 2, 2).await;
+        exec(
+            &store,
+            &format!("UPDATE proposals SET conflicted = 1 WHERE number = {number}"),
+        )
+        .await
+        .unwrap();
+        let reason = (state == RetiredState::Closed).then_some("replaced");
+        store
+            .write(async |tx| reviews::retire(tx, p(number), state, reason, later).await)
+            .await
+            .unwrap();
+        assert!(!clear_conflicted(&store, number, 1).await, "{state:?}");
+        assert!(conflicted(&store, number).await, "{state:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_proposal_with_failed_checks_moves_its_task_back_to_in_progress() {
     use fold_core::status::TaskStatus;

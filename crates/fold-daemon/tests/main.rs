@@ -99,6 +99,7 @@ mod acceptance_85_a_conflict_only_fix_keeps_the_human_approval;
 mod acceptance_86_a_restart_runs_the_model_of_the_request_task_area_or_role;
 mod acceptance_87_list_check_runs;
 mod acceptance_88_a_draft_of_a_stopped_requester_waits_for_main_or_a_human;
+mod acceptance_89_a_lane_refresh_hold_ends_when_main_drops_it;
 mod acceptance_8_restart_recovery;
 mod acceptance_9_offline;
 mod accounts;

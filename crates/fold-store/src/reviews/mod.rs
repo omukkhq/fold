@@ -31,9 +31,9 @@ pub use claims::{
 };
 pub use human_edits::{keep_approvals, request_review_again};
 pub use integrations::{
-    IntegrationFacts, IntegrationSubject, NewIntegration, conflict_report, human_approval_kept,
-    insert_conflicted, insert_refused, insert_succeeded, integration_facts, mark_checks_failed,
-    mark_conflicted,
+    IntegrationFacts, IntegrationSubject, NewIntegration, clear_conflicted, conflict_report,
+    human_approval_kept, insert_conflicted, insert_refused, insert_succeeded, integration_facts,
+    mark_checks_failed, mark_conflicted,
 };
 pub use scopes::{ScopeChoiceRow, insert_review_scope, insert_scope_choice, latest_scope_choice};
 pub use summaries::{
