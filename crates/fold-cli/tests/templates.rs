@@ -211,10 +211,10 @@ const FOLD_TOOLS: [&str; 116] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 1] = ["change_shared_file"];
+const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 211] = [
+const FOLD_ERROR_CODES: [&str; 212] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -426,13 +426,14 @@ const FOLD_ERROR_CODES: [&str; 211] = [
     "project_not_shared",
     "shared_command_refused",
     "linked_human_refused",
+    "path_not_shared",
 ];
 
 /// The codes of `FOLD_ERROR_CODES` that `fold_core::codes` does not define yet. A code leaves this list in the change that adds it.
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 25] = [
+const INVALID_REQUEST_REASONS: [&str; 31] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -458,9 +459,15 @@ const INVALID_REQUEST_REASONS: [&str; 25] = [
     "fixes_mismatch",
     "queued_start_overlaps",
     "queued_start_ended",
+    "content_xor_edits",
+    "no_edits",
+    "empty_old_text",
+    "edit_not_found",
+    "edit_ambiguous",
+    "not_text",
 ];
 
-const NON_TOOL_NAMES: [&str; 136] = [
+const NON_TOOL_NAMES: [&str; 144] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -597,6 +604,14 @@ const NON_TOOL_NAMES: [&str; 136] = [
     "conflicted_reason",
     "lane_refresh_ended",
     "session_lost",
+    "old_text",
+    "new_text",
+    "size_before",
+    "size_after",
+    "file_changed",
+    "not_a_file",
+    "not_a_folder",
+    "missing_folder",
 ];
 
 /// The sections of the index before the shared ones.
@@ -679,6 +694,7 @@ fn role_steps(role: Role) -> &'static [&'static str] {
             "list_open_asks",
             "get_needs_you",
             "share_paths",
+            "change_shared_file",
         ],
         Role::AreaLead => &[
             "get_task_graph",
@@ -2803,6 +2819,74 @@ fn the_templates_describe_the_checks_file_flag_the_review_setting_and_a_blocked_
     let readme = include_str!("../../../README.md");
     assert!(readme.contains("`human_review_all = true` under `[review]`"));
     assert!(readme.contains("whose integration checks fold could not run"));
+}
+
+/// The main agent changes a shared file with `change_shared_file`, never by hand in the project folder, whenever it, the user, a worker or a lead wants the change; the other agents ask it.
+#[test]
+fn the_templates_teach_change_shared_file_and_send_the_main_agent_to_no_hand_edit() {
+    let project_folder = skill_text(ON_DEMAND_FILES[7]);
+    for needle in [
+        "When you or the user want a shared text file changed, or a worker or a lead asks for it, change it with `change_shared_file(path, content?, edits?)`, never with an edit in the project folder",
+        "`size_before` (null for a new file)",
+        "so no sync is needed",
+        "never reports it as a worker's change",
+        "`shared.file_changed`",
+        "`wait_for_events` with `shared.*`",
+    ] {
+        assert!(project_folder.contains(needle), "{needle}");
+    }
+    assert!(role_skill(Role::Main).contains("`share_paths` and `change_shared_file`"));
+    for role in Role::ALL {
+        assert!(
+            role_skill(role).contains("To change it, ask the main agent with `send_message`; the main agent changes it with `change_shared_file`."),
+            "{role}"
+        );
+    }
+    assert!(REFERENCE.contains("`change_shared_file(path, content?, edits?)` (the main agent, when it or the user wants the change or a worker or a lead asks for it"));
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    for row in ["| `invalid_path` |", "| `path_not_shared` |"] {
+        assert!(errors.contains(row), "{row}");
+    }
+    for reason in [
+        "content_xor_edits",
+        "no_edits",
+        "empty_old_text",
+        "edit_not_found",
+        "edit_ambiguous",
+        "not_text",
+        "too_large",
+        "link",
+        "not_a_file",
+        "not_a_folder",
+        "missing",
+        "missing_folder",
+    ] {
+        assert!(errors.contains(&format!("`{reason}`")), "{reason}");
+    }
+    let readme = include_str!("../../../README.md");
+    assert!(readme.contains(
+        "or the main agent changes a shared text file with its tool `change_shared_file`"
+    ));
+    for (name, text) in skill_files().into_iter().chain([
+        ("REFERENCE.md", REFERENCE),
+        ("README.md", readme),
+        ("agents_section.md", AGENTS_SECTION),
+    ]) {
+        for old in [
+            "you or the user change it in the project folder",
+            "you or the main agent change it in the project folder",
+            "the user's or the main agent's edit",
+        ] {
+            assert!(!text.contains(old), "{name}: {old}");
+        }
+        for sentence in text.split(". ") {
+            assert!(
+                !(sentence.contains("change_shared_file")
+                    && sentence.contains("when the user asks")),
+                "{name}: {sentence}"
+            );
+        }
+    }
 }
 
 /// The live log of a running command, as the web app reads it.
