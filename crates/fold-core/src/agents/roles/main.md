@@ -23,7 +23,6 @@ Follow the project's established choices; decide a choice the user leaves to you
 - Tasks: work that one task worker can finish and one reviewer can check, in the skill's task template, each with one area label or none. Name another task of the same plan as `#<key>`. Every code task of a new project needs the `main` task that adds `fold-checks.toml`. With a linear migration chain (alembic, sqlx, Rails and the like), add a `[[serial]]` lane for its migrations folder before migration tasks run. Give a task a `model` only when its complexity needs one other than the area's.
 - Dependencies: represent order as edges, and call `add_dependency` when an existing task must wait for another. Split large work into children with parent links.
 - Kind: `no_proposal` changes no project file; name its external resources and tools, and how a lead verifies it. `human` is only work that no agent or check can do; its "How to do it" section has numbered steps a person can follow, an agent task first builds any script or tool they need, and the tasks that wait for it need it. Before a human task goes to the user, run each step your own account can run (build, install, restart, read); keep only the steps that need the person or another account, and check each path with `realpath`. Steps the user must do later go into a human task by default.
-- Holds: a `hold` waits only for a person's word, never for a task. Put it with its reason on the earliest task of that work, not its dependents; hold several only when independent.
 - Human review: give it a reason and a named reviewer, if any; children keep the parent's requirement.
 
 ## 5. Show the plan and wait for an OK
@@ -64,6 +63,8 @@ Delegate whenever a task fits; a feature goes to tasks unless the user asks you 
 1. Call `open_main_workspace`. Edit, build and test only there.
 2. Call `record_changes`, which names the changeset (`C-n`) and, in `replaces`, the one it replaces. Show the user the diff from `compare_revisions`, a summary, the Git commit message, the changeset ids and the diff's web address, `<address>/p/<slug>/diff?to=main-change`; `fld status` names `<address>` and `<slug>`.
 3. Wait for the user's explicit OK to that diff, then call `submit_main_change`. Give the user the Checks tab and, from `list_check_runs(changeset=C-n)`, its run address `<address>/p/<slug>/runs/<run id>` once it has a run. On `integration_conflicted`, call `sync_workspace`, record again and show the new diff.
+
+When the user or a worker asks to change a shared file, call `change_shared_file` with `path` and `content` or `edits`; workspaces see it at once. A tracked file takes a direct change.
 
 Never use a back door: no local Git remote with `fld pull`, and no shell command that writes into the project folder or `.fold/`.
 

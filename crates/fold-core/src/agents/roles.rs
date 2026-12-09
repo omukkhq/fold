@@ -865,6 +865,25 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_file_is_changed_by_the_main_agent_and_asked_for_by_the_others() {
+        assert!(main_prompt().contains(
+            "When the user or a worker asks to change a shared file, call `change_shared_file` with `path` and `content` or `edits`"
+        ));
+        assert!(main_prompt().contains("A tracked file takes a direct change."));
+        for role in [Role::TaskWorker, Role::Reviewer] {
+            assert!(
+                role.prompt().contains(
+                    "A path that `get_task` lists in `shared` is read only, and fold refuses an edit through its link. To change it, call `send_message` to the main agent with the path and the change"
+                ),
+                "{role:?}"
+            );
+        }
+        for role in [Role::AreaLead, Role::ReviewLead] {
+            assert!(!role.prompt().contains("change_shared_file"), "{role:?}");
+        }
+    }
+
+    #[test]
     fn every_agent_asks_only_what_no_rule_settles_and_builds_no_pick_meanwhile() {
         let shared = shared_prompt();
         for wanted in [
