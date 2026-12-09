@@ -147,7 +147,7 @@ impl StatIndex {
     pub(crate) fn mark_boundary_in(&mut self, dir: &DirHandle) -> io::Result<()> {
         let number = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let probe = format!("boundary-{}-{number}", std::process::id()).into_bytes();
-        let file = dir.create_file(&probe)?;
+        let file = dir.create_file(&probe, 0o666)?;
         let marked = file.metadata().map(|meta| mtime_ns(&meta));
         drop(file);
         dir.remove_file(&probe)?;

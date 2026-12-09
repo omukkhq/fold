@@ -488,13 +488,13 @@ fn stage(
             staging.symlink(&target, tmp)?;
             return Ok((SymlinkOutcome::Created, None, staging.metadata(tmp)?));
         }
-        let mut file = staging.create_file(tmp)?;
+        let mut file = staging.create_file(tmp, 0o666)?;
         file.write_all(&target)?;
         set_file_mode(&file, false, opts.read_only, opts.group_write, &opts.caps)?;
         let meta = file.metadata()?;
         return Ok((SymlinkOutcome::Emulated, Some(file), meta));
     }
-    let mut file = staging.create_file(tmp)?;
+    let mut file = staging.create_file(tmp, 0o666)?;
     io::copy(&mut blob, &mut file)?;
     set_file_mode(
         &file,
