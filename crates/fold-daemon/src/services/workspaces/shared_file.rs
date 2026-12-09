@@ -1,12 +1,11 @@
-use std::io::ErrorKind;
 use std::path::Path;
 
 use fold_core::events::types;
 use fold_core::policy::{self, shared_file_path};
 use fold_core::text::as_text;
 use fold_core::{Actor, FoldError, NewEvent, codes};
-use fold_vcs::atomic::write_atomic;
 use fold_vcs::diff::MAX_INLINE_BYTES;
+use fold_vcs::nofollow::{NoFollowError, read_file, stat_file, write_file};
 use fold_vcs::paths::RepoPath;
 use fold_vcs::shared::{FileStamp, read_shared};
 use serde_json::json;
@@ -42,7 +41,7 @@ pub struct SharedFileChanged {
 }
 
 impl WorkspaceService {
-    /// Changes the shared file `path` of the project folder for the main agent or a human (`policy::can_change_shared_file`), which every workspace reads at once through its link. `path` must be a shared path or lie in a shared folder (`policy::shared_file_path`), and no component of it may be a symbolic link, which is never followed. It names an existing regular file, or a new file in a folder that exists inside a shared folder; no folder is made. The content is text of at most [`MAX_INLINE_BYTES`], so a change of either kind reads the same text a diff shows. The file is replaced atomically through a temporary file in its folder; a file that exists keeps its mode, and a new one gets the mode of any file fold makes (`0644` less the umask). `SharedFileChange::Edits` replace each `old_text` that occurs once, in order, in the file as the earlier edits left it, and refuse the change as a whole otherwise. `shared.file_changed` names the path and the actor after the write, and the file's size and time go into the project's tool windows, so the detection of a worker's changes never reports it. A failure of the event after the write leaves the new file and no event. Returns the sizes and the number of edits, never the content.
+    /// Changes the shared file `path` of the project folder for the main agent or a human (`policy::can_change_shared_file`), which every workspace reads at once through its link. `path` must be a shared path or lie in a shared folder (`policy::shared_file_path`), and no component of it may be a symbolic link, which is never followed. It names an existing regular file, or a new file in a folder that exists inside a shared folder; no folder is made. The content is text of at most [`MAX_INLINE_BYTES`], so a change of either kind reads the same text a diff shows. Every file-system step goes through the no-follow handles of `fold_vcs::nofollow`, so a folder swapped for a link while the call runs is refused with `invalid_path` reason `link` and the write never leaves the project folder. The file is replaced atomically through a temporary file in its folder; a file that exists keeps its mode, and a new one gets the mode of any file fold makes (`0644` less the umask). `SharedFileChange::Edits` replace each `old_text` that occurs once, in order, in the file as the earlier edits left it, and refuse the change as a whole otherwise. `shared.file_changed` names the path and the actor after the write, and the file's size and time go into the project's tool windows, so the detection of a worker's changes never reports it. A failure of the event after the write leaves the new file and no event. Returns the sizes and the number of edits, never the content.
     pub async fn change_shared_file(
         &self,
         actor: &Actor,
@@ -56,37 +55,34 @@ impl WorkspaceService {
         let requested = path.to_owned();
         let tool_windows = self.tool_windows.clone();
         let changed = blocking(move || {
-            let shared = read_shared(&fold_dir).map_err(|error| io_error("read .fold/shared", &error))?;
+            let shared =
+                read_shared(&fold_dir).map_err(|error| io_error("read .fold/shared", &error))?;
             let names: Vec<String> = shared.iter().map(ToString::to_string).collect();
             let path = shared_file_path(&names, &requested).map_err(FoldError::from)?;
-            let before = locate(&root, &shared, &path)?;
+            let rel = RepoPath::parse(path.as_bytes()).map_err(FoldError::from)?;
+            let before = locate(&root, &shared, &rel, &path)?;
             // Held until the file is noted, so no look at the shared files meets the temporary file or reads the new file unnoted.
             let mut writes = tool_windows.writes.exclusive();
             let (bytes, edits) = match change {
                 SharedFileChange::Content(text) => (text.into_bytes(), 0),
                 SharedFileChange::Edits(edits) => {
                     let Some(size) = before else {
-                        return Err(refusal(
-                            codes::INVALID_PATH,
-                            "missing",
-                            format!("{path} does not exist, so no edit can change it"),
-                            "give the whole content to make a new file in a shared folder, or edit a file that exists",
-                        ));
+                        return Err(missing_for_edit(&path));
                     };
                     let count = edits.len();
-                    (apply_edits(&root, &path, size, &edits)?, count)
+                    (apply_edits(&root, &rel, &path, size, &edits)?, count)
                 }
             };
             ensure_fits(bytes.len() as u64)?;
-            let target = root.join(&path);
-            write_atomic(&target, &bytes).map_err(|error| io_error(&format!("write {path}"), &error))?;
-            let meta = std::fs::symlink_metadata(&target)
-                .map_err(|error| io_error(&format!("read {path} after the write"), &error))?;
+            #[cfg(feature = "failpoints")]
+            fail::fail_point!("shared_file_before_write");
+            let stamp = write_file(&root, &rel, &bytes)
+                .map_err(|error| walk_error(&path, "write", error))?;
             writes.wrote(
                 &path,
                 FileStamp {
-                    size: meta.len(),
-                    modified: meta.modified().ok(),
+                    size: stamp.size,
+                    modified: stamp.modified,
                 },
             );
             Ok(SharedFileChanged {
@@ -183,64 +179,77 @@ fn not_text(what: &str) -> FoldError {
 }
 
 /// The size of the file at `path`, or `None` for a file that is not there yet and may be made. No component is a symbolic link, each folder above exists, and the target is a regular file; a new file lies strictly inside a shared folder.
-fn locate(root: &Path, shared: &[RepoPath], path: &str) -> Result<Option<u64>, FoldError> {
-    let parts: Vec<&str> = path.split('/').collect();
-    let mut at = root.to_path_buf();
-    for (index, part) in parts.iter().enumerate() {
-        at.push(part);
-        let last = index + 1 == parts.len();
-        match std::fs::symlink_metadata(&at) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(refusal(
+fn locate(
+    root: &Path,
+    shared: &[RepoPath],
+    rel: &RepoPath,
+    path: &str,
+) -> Result<Option<u64>, FoldError> {
+    match stat_file(root, rel) {
+        Ok(stamp) => Ok(Some(stamp.size)),
+        Err(NoFollowError::MissingFile) => {
+            let inside = shared
+                .iter()
+                .any(|name| path.starts_with(&format!("{name}/")));
+            if inside {
+                Ok(None)
+            } else {
+                Err(refusal(
                     codes::INVALID_PATH,
-                    "link",
+                    "missing",
                     format!(
-                        "{path} or a folder above it is a symbolic link, which fold never follows"
+                        "{path} does not exist and lies in no shared folder, so fold makes no file there"
                     ),
-                    "name the file the link leads to if it lies in a shared path; a person replaces a link in the project folder, so the main agent asks the user",
-                ));
+                    "name a file that exists, or a new file inside a shared folder",
+                ))
             }
-            Ok(meta) if last && meta.is_file() => return Ok(Some(meta.len())),
-            Ok(_) if last => {
-                return Err(refusal(
-                    codes::INVALID_PATH,
-                    "not_a_file",
-                    format!("{path} is no regular file"),
-                    "name a regular file in the shared path",
-                ));
-            }
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => {
-                return Err(refusal(
-                    codes::INVALID_PATH,
-                    "not_a_folder",
-                    format!("a part of {path} above the file is no folder"),
-                    "name a file in a folder that exists",
-                ));
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                if !last {
-                    return Err(missing_folder(path));
-                }
-                let inside = shared
-                    .iter()
-                    .any(|name| path.starts_with(&format!("{name}/")));
-                if !inside {
-                    return Err(refusal(
-                        codes::INVALID_PATH,
-                        "missing",
-                        format!(
-                            "{path} does not exist and lies in no shared folder, so fold makes no file there"
-                        ),
-                        "name a file that exists, or a new file inside a shared folder",
-                    ));
-                }
-                return Ok(None);
-            }
-            Err(error) => return Err(io_error(&format!("read {path}"), &error)),
         }
+        Err(error) => Err(walk_error(path, "read", error)),
     }
-    Ok(None)
+}
+
+/// The refusal for a failure of a no-follow step on `path`; `action` names the step in an I/O error.
+fn walk_error(path: &str, action: &str, error: NoFollowError) -> FoldError {
+    match error {
+        NoFollowError::Link => refusal(
+            codes::INVALID_PATH,
+            "link",
+            format!("{path} or a folder above it is a symbolic link, which fold never follows"),
+            "name the file the link leads to if it lies in a shared path; a person replaces a link in the project folder, so the main agent asks the user",
+        ),
+        NoFollowError::NotADirectory => refusal(
+            codes::INVALID_PATH,
+            "not_a_folder",
+            format!("a part of {path} above the file is no folder"),
+            "name a file in a folder that exists",
+        ),
+        NoFollowError::NotRegular => refusal(
+            codes::INVALID_PATH,
+            "not_a_file",
+            format!("{path} is no regular file"),
+            "name a regular file in the shared path",
+        ),
+        NoFollowError::MissingParent => missing_folder(path),
+        NoFollowError::MissingFile => missing_for_edit(path),
+        NoFollowError::TooLarge => refusal(
+            codes::INVALID_REQUEST,
+            "too_large",
+            format!(
+                "{path} is larger than {MAX_INLINE_BYTES} bytes, and fold changes a shared file by at most that"
+            ),
+            "change a smaller file; a person changes a larger one in the project folder, so the main agent asks the user",
+        ),
+        NoFollowError::Io(error) => io_error(&format!("{action} {path}"), &error),
+    }
+}
+
+fn missing_for_edit(path: &str) -> FoldError {
+    refusal(
+        codes::INVALID_PATH,
+        "missing",
+        format!("{path} does not exist, so no edit can change it"),
+        "give the whole content to make a new file in a shared folder, or edit a file that exists",
+    )
 }
 
 fn missing_folder(path: &str) -> FoldError {
@@ -255,13 +264,14 @@ fn missing_folder(path: &str) -> FoldError {
 /// The content of the text file `path` of `size` bytes with `edits` made in order, each once.
 fn apply_edits(
     root: &Path,
+    rel: &RepoPath,
     path: &str,
     size: u64,
     edits: &[TextEdit],
 ) -> Result<Vec<u8>, FoldError> {
     ensure_fits(size)?;
-    let bytes = std::fs::read(root.join(path))
-        .map_err(|error| io_error(&format!("read {path}"), &error))?;
+    let (bytes, _) = read_file(root, rel, MAX_INLINE_BYTES as u64)
+        .map_err(|error| walk_error(path, "read", error))?;
     let mut text = as_text(&bytes).ok_or_else(|| not_text(path))?.to_owned();
     for (at, edit) in edits.iter().enumerate() {
         let Some(first) = text.find(&edit.old_text) else {

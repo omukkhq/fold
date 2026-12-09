@@ -280,6 +280,8 @@ mod services_question_sets;
 mod session_context;
 mod session_push;
 #[cfg(feature = "failpoints")]
+mod shared_file_failpoints;
+#[cfg(feature = "failpoints")]
 mod shutdown_failpoints;
 mod socket_peers;
 mod sse_stream;
