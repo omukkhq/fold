@@ -8,8 +8,10 @@ use fold_cli::claude_files;
 use fold_cli::daemon_client::{self, ClientConfig, ClientError, DaemonClient};
 use fold_cli::main_reload::{self, Current, Loaded, Turn, prompt_turn};
 use fold_core::layout::{SHELL_TOOLS, START_DIR_ENV};
+use fold_core::policy::{self, Starter};
 use fold_core::roles::{HandoffAt, MAIN_HANDOFF_NOTE, Role, handoff_due};
 use fold_core::{AgentName, ProjectConfig, ProjectPaths, Timestamp, codes};
+use fold_vcs::paths::RepoPath;
 use hyper::Method;
 use serde_json::{Value, json};
 
@@ -741,6 +743,10 @@ fn edit_decision(
     let reason = match edit_guard(Path::new(&cwd), Path::new(&file)) {
         EditGuard::Allow => return Ok(None),
         EditGuard::Deny(reason) => reason,
+        EditGuard::Shared(path) => format!(
+            "{path} is a shared file of the project folder, and no edit tool changes it: {}.",
+            shared_step(&starter_of(start))
+        ),
         EditGuard::AskDaemon { root, workspace } => match ask(&root, &workspace) {
             Ok(None) => return Ok(None),
             Ok(Some(reason)) => reason,
@@ -767,6 +773,8 @@ fn deny(reason: &str) -> Value {
 enum EditGuard {
     Allow,
     Deny(String),
+    /// The file is the shared path `Shared.0` of the project or lies inside it, in the project folder or through a workspace's link.
+    Shared(String),
     /// The file is in the review checkout `workspace`, a path relative to the project folder `root`; only the daemon knows whose it is.
     AskDaemon {
         root: PathBuf,
@@ -777,7 +785,24 @@ enum EditGuard {
 /// The batch checkouts' directories start with this below `.fold/ws/`; every other `review-` directory is the checkout of one proposal.
 const BATCH_CHECKOUT_PREFIX: &str = "review-rb-";
 
-/// What the guard decides for `file`. Inside the fold project that holds `cwd`, an agent changes files only inside one workspace below `.fold/ws/`: the project folder is main, which changes only through integration, and the rest of `.fold/` is fold's data. A review checkout of one proposal is edited only by the reviewer it belongs to, which the daemon decides, and a batch checkout never, because its files mix every member's work and never become a version. A path outside the project is left to Claude Code's own rules. `..` and the symlinks of the folders that exist are resolved first, so neither leads into or out of a workspace unseen.
+/// The standing of the session a guard judges. A hook judges only a session whose agent fold named (`FOLD_AGENT`), and fold gives every worker it supervises a start folder except the main agent, so a session without one is the main agent that `fld claude` starts or the supervised main. The shared-file policy refuses every worker with a start folder alike, so each counts as a short-lived worker.
+fn starter_of(start: Option<&Path>) -> Starter {
+    if start.is_some() {
+        Starter::ShortLived
+    } else {
+        Starter::MainAgent
+    }
+}
+
+/// The step that a refusal of a change to a shared path names for `starter`, chosen by the shared-file policy: the main agent, which it admits, calls `change_shared_file`; every other actor gets the policy's hint.
+fn shared_step(starter: &Starter) -> String {
+    match policy::can_change_shared_file(starter) {
+        Ok(()) => "call change_shared_file to change it".to_owned(),
+        Err(denied) => format!("{}, and name the path and the change", denied.hint()),
+    }
+}
+
+/// What the guard decides for `file`. Inside the fold project that holds `cwd`, an agent changes files only inside one workspace below `.fold/ws/`: the project folder is main, which changes only through integration, and the rest of `.fold/` is fold's data. A shared path of the project, or a path inside a shared folder, is refused with its own step (see [`shared_step`]). A review checkout of one proposal is edited only by the reviewer it belongs to, which the daemon decides, and a batch checkout never, because its files mix every member's work and never become a version. A path outside the project is left to Claude Code's own rules. `..` and the symlinks of the folders that exist are resolved first, so neither leads into or out of a workspace unseen.
 fn edit_guard(cwd: &Path, file: &Path) -> EditGuard {
     let Some((root, inside)) = std::fs::canonicalize(cwd).ok().and_then(|cwd| {
         let root = project_root_at_or_above(&cwd)?;
@@ -795,6 +820,9 @@ fn edit_guard(cwd: &Path, file: &Path) -> EditGuard {
         .and_then(|below| below.components().next())
         .and_then(|first| first.as_os_str().to_str())
     else {
+        if let Some(path) = shared_path_of(&root, &root.join(&inside)) {
+            return EditGuard::Shared(path);
+        }
         return EditGuard::Deny(
             "the project folder is fold main and changes only through integration; edit the file in your own workspace under .fold/ws/".to_owned(),
         );
@@ -835,7 +863,8 @@ fn shell_guard(cwd: &Path, command: &str, start: &Path) -> Option<String> {
     if allowed(&cwd) || moves_back() {
         return shared_write(&root, &cwd, command).map(|path| {
             format!(
-                "this command writes to {path}, a shared file of the project folder that your workspace links to; workers only read shared files, and a change there cannot be undone. Ask the main agent with send_message to change it."
+                "this command writes to {path}, a shared file of the project folder that your workspace links to; workers only read shared files, and a change there cannot be undone: {}.",
+                shared_step(&Starter::ShortLived)
             )
         });
     }
@@ -847,7 +876,7 @@ fn shell_guard(cwd: &Path, command: &str, start: &Path) -> Option<String> {
 
 /// The shared path of the project at `root` that `command`, run in `cwd`, names as a write target in one of the forms [`crate::shell_targets::write_targets`] reads, through a workspace's link or by its path in the project folder. A net for the common mistakes, not a boundary.
 fn shared_write(root: &Path, cwd: &Path, command: &str) -> Option<String> {
-    let shared = fold_vcs::shared::read_shared(&ProjectPaths::new(root).fold_dir()).ok()?;
+    let shared = shared_paths(root);
     if shared.is_empty() {
         return None;
     }
@@ -855,12 +884,26 @@ fn shared_write(root: &Path, cwd: &Path, command: &str) -> Option<String> {
         .into_iter()
         .find_map(|(dir, target)| {
             let base = dir.map_or_else(|| cwd.to_path_buf(), |dir| cwd.join(dir));
-            let real = resolve(&base.join(target));
-            shared
-                .iter()
-                .find(|path| real.starts_with(root.join(path.to_string())))
-                .map(ToString::to_string)
+            shared_path_in(root, &shared, &resolve(&base.join(target)))
         })
+}
+
+/// The shared paths of the project at `root`; none when the list cannot be read.
+fn shared_paths(root: &Path) -> Vec<RepoPath> {
+    fold_vcs::shared::read_shared(&ProjectPaths::new(root).fold_dir()).unwrap_or_default()
+}
+
+/// The shared path of `shared` that the resolved path `real` is or lies inside.
+fn shared_path_in(root: &Path, shared: &[RepoPath], real: &Path) -> Option<String> {
+    shared
+        .iter()
+        .find(|path| real.starts_with(root.join(path.to_string())))
+        .map(ToString::to_string)
+}
+
+/// The shared path of the project at `root` that the resolved path `real` is or lies inside.
+fn shared_path_of(root: &Path, real: &Path) -> Option<String> {
+    shared_path_in(root, &shared_paths(root), real)
 }
 
 /// The folder of a command that starts with `cd <folder>`, alone or followed by `&&`: one word, bare or in quotes, that holds no expansion, so the folder is the one the shell goes to. `None` for every other command.
@@ -998,10 +1041,10 @@ mod tests {
 
     use super::*;
 
-    /// The local refusal alone: a review checkout that the daemon would decide counts as not refused here.
+    /// The local refusal alone, a shared path by its name: a review checkout that the daemon would decide counts as not refused here.
     fn edit_refusal(cwd: &Path, file: &Path) -> Option<String> {
         match edit_guard(cwd, file) {
-            EditGuard::Deny(reason) => Some(reason),
+            EditGuard::Deny(reason) | EditGuard::Shared(reason) => Some(reason),
             EditGuard::Allow | EditGuard::AskDaemon { .. } => None,
         }
     }
@@ -1647,6 +1690,119 @@ mod tests {
         std::fs::create_dir_all(&start).unwrap();
         assert!(shell_guard(&workspace.join("design"), "touch x", &start).is_some());
         assert!(shell_guard(&workspace, "cat design/home.pen", &start).is_none());
+    }
+
+    #[test]
+    fn an_edit_of_a_shared_file_names_the_step_of_the_actor() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("app");
+        let workspace = root.join(".fold/ws/t-1");
+        let start = root.join(".fold/workers/web-worker/start");
+        for folder in [&workspace, &start, &root.join("design"), &root.join("src")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(root.join(".fold/fold.db"), "").unwrap();
+        std::fs::write(root.join(".fold/shared"), "design\nnotes.md\n").unwrap();
+        std::fs::write(root.join("notes.md"), "n").unwrap();
+        symlink(root.join("design"), workspace.join("design")).unwrap();
+        symlink(root.join("notes.md"), workspace.join("notes.md")).unwrap();
+        let reason = |tool: &str, cwd: &Path, file: &str, start: Option<&Path>| {
+            let input = json!({
+                "tool_name": tool,
+                "tool_input": {"file_path": file, "content": ""},
+                "cwd": cwd.to_str().unwrap(),
+            })
+            .to_string();
+            let answer = edit_decision(input.as_bytes(), MAX_EDIT_INPUT, start, no_daemon)
+                .unwrap()
+                .unwrap();
+            assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
+            answer["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        // Through the workspace's link, an existing file and a new file of a shared folder, and by the path in the project folder.
+        let targets = [
+            (&workspace, "design/home.pen"),
+            (&workspace, "design/new.pen"),
+            (&workspace, "notes.md"),
+            (&root, "design/home.pen"),
+            (&root, "notes.md"),
+        ];
+        for tool in ["Edit", "Write"] {
+            for (cwd, file) in targets {
+                // A task worker, a reviewer and a lead all have a start folder.
+                let worker = reason(tool, cwd, file, Some(&start));
+                assert!(worker.contains("send_message"), "{tool} {file}: {worker}");
+                assert!(worker.contains("name the path and the change"), "{worker}");
+                assert!(!worker.contains("change_shared_file"), "{worker}");
+                let main = reason(tool, cwd, file, None);
+                assert!(main.contains("change_shared_file"), "{tool} {file}: {main}");
+                assert!(!main.contains("send_message"), "{main}");
+            }
+        }
+        // The shell guard gives a worker the same step.
+        let shell = shell_guard(&workspace, "echo x > design/a.md", &start).unwrap();
+        assert!(shell.contains(&shared_step(&starter_of(Some(&start)))));
+        // Every other refusal keeps its text.
+        for start in [Some(start.as_path()), None] {
+            let other = reason("Edit", &root, "src/lib.rs", start);
+            assert_eq!(
+                other,
+                "the project folder is fold main and changes only through integration; edit the file in your own workspace under .fold/ws/"
+            );
+        }
+    }
+
+    #[test]
+    fn the_shared_step_follows_the_shared_file_policy_for_each_actor() {
+        let refused = shared_step(&Starter::ShortLived);
+        assert!(refused.contains("send_message"), "{refused}");
+        // Every actor that the policy refuses gets the same step; the hook can tell only a start folder from none.
+        for starter in [
+            Starter::AreaLead(fold_core::AreaName::parse("web").unwrap()),
+            Starter::ReviewLead,
+            Starter::Unsupervised,
+        ] {
+            assert_eq!(shared_step(&starter), refused);
+        }
+        assert_eq!(starter_of(Some(Path::new("/start"))), Starter::ShortLived);
+        assert_eq!(starter_of(None), Starter::MainAgent);
+        assert_eq!(
+            shared_step(&Starter::MainAgent),
+            "call change_shared_file to change it"
+        );
+        assert_eq!(
+            shared_step(&Starter::Human),
+            shared_step(&Starter::MainAgent)
+        );
+    }
+
+    #[test]
+    fn only_a_shared_path_or_a_path_inside_it_gets_the_shared_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("app");
+        let workspace = root.join(".fold/ws/t-1");
+        for folder in [&workspace, &root.join("data"), &root.join("database")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(root.join(".fold/fold.db"), "").unwrap();
+        std::fs::write(root.join(".fold/shared"), "data\n").unwrap();
+        symlink(root.join("data"), workspace.join("data")).unwrap();
+        // A link of the workspace's own into a folder of main that is not shared.
+        symlink(root.join("database"), workspace.join("escape")).unwrap();
+        assert_eq!(
+            edit_guard(&workspace, Path::new("data/rows.csv")),
+            EditGuard::Shared("data".to_owned())
+        );
+        // Whole segments: `database` is not inside `data`.
+        for (cwd, file) in [(&root, "database/x"), (&workspace, "escape/x")] {
+            assert!(
+                matches!(edit_guard(cwd, Path::new(file)), EditGuard::Deny(_)),
+                "{file}"
+            );
+        }
     }
 
     #[test]
