@@ -275,7 +275,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CHANGE_SHARED_FILE,
-            "Main agent only, when the user asks. Change a shared text file in the project folder, with its whole new content or with exact replacements, and nothing else: no approval of a diff is needed because main never tracks a shared file. The path must be a shared path (see share_paths) or a file in a shared folder, with no symbolic link on the way, and the text at most 1 MiB. Every workspace sees the new content at once through its read-only link, so no sync is needed. fold does not report the change as a worker's change. The result names the path, the sizes and the number of edits, never the content.",
+            "Only the main agent, the session with the main tag: any other session, also one opened by hand, gets main_agent_required, and a human changes a shared file by hand in the project folder. Change a shared text file in the project folder, with its whole new content or with exact replacements, and nothing else: no approval of a diff is needed because main never tracks a shared file. The path must be a shared path (see share_paths) or a file in a shared folder, with no symbolic link on the way, and the text at most 1 MiB. Every workspace sees the new content at once through its read-only link, so no sync is needed. fold does not report the change as a worker's change. The result names the path, the sizes and the number of edits, never the content.",
             schema_for_type::<ChangeSharedFileInput>(),
         ),
     ]
