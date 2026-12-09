@@ -27,12 +27,12 @@ pub enum WorkspaceFact {
 pub enum ProposalTurn {
     /// Reviewers or the integration. A new version always starts here: it has no verdict, and its conflict and check flags start clear.
     Others,
-    /// Its author, since the proposal came back: changes were requested, or the version was flagged as conflicting with main or failing its integration checks.
+    /// Its author, since the proposal came back: changes were requested, or the version was flagged as failing its integration checks. A conflict with main never gives the author a turn.
     Author { since: Timestamp },
 }
 
 impl ProposalTurn {
-    /// From the time the latest verdict on the current version requested changes and the time the proposal was flagged as conflicting or failing its checks, each `None` when it does not apply. These are the facts that put the next move with the author in the task status too; the later time is the one the author answers.
+    /// From the time the latest verdict on the current version requested changes and the time the proposal was flagged as failing its integration checks, each `None` when it does not apply. These are the facts that put the next move with the author in the task status too; the later time is the one the author answers.
     pub fn of(changes_requested_at: Option<Timestamp>, flagged_at: Option<Timestamp>) -> Self {
         match changes_requested_at.max(flagged_at) {
             Some(since) => Self::Author { since },
@@ -1618,6 +1618,30 @@ mod tests {
                 slot: Slot::TaskWorker,
                 since: back
             }
+        );
+    }
+
+    #[test]
+    fn a_conflict_after_the_park_leaves_the_park_with_the_author_waiting_on_others() {
+        let parked_at = at(10 * MINUTE);
+        let stopped = WorkerStream::Ended {
+            at: parked_at,
+            failed: false,
+        };
+        // The inputs of `stall_inputs` for a proposal that only conflicts with main, flagged after the park: no verdict asks for changes and no flag counts.
+        let turn = ProposalTurn::of(None, None);
+        assert_eq!(turn, ProposalTurn::Others);
+        let facts = StallFacts {
+            workspace: present_workspace(Some(false), Some(turn)),
+            parked: Some(parked_at),
+            given_at: turn_given_at(Some(turn), NONE, IDLE),
+            returned_at: None,
+            ..CLAIMED
+        };
+        assert_eq!(facts.workspace, WorkspaceFact::Sent);
+        assert_eq!(
+            activity(at(25 * MINUTE), &facts, stopped, parked_at, 5),
+            Activity::Parked { since: parked_at }
         );
     }
 

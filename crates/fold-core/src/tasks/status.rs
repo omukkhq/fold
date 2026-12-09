@@ -26,9 +26,9 @@ pub enum ProposalFact {
 }
 
 impl ProposalFact {
-    /// Builds the fact for an open proposal. `changes_requested` is true when the latest verdict on the current version is `request_changes`; comments are not verdicts and never set it.
-    pub fn open(changes_requested: bool, conflicted: bool) -> Self {
-        if changes_requested || conflicted {
+    /// Builds the fact for an open proposal. `changes_requested` is true when the latest verdict on the current version is `request_changes`; comments are not verdicts and never set it. `checks_failed` is true while the proposal's integration checks failed.
+    pub fn open(changes_requested: bool, checks_failed: bool) -> Self {
+        if changes_requested || checks_failed {
             Self::WithAuthor
         } else {
             Self::WithReviewer
@@ -309,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn proposal_fact_open_follows_verdict_and_conflict() {
+    fn proposal_fact_open_follows_verdict_and_failed_integration_checks() {
         assert_eq!(ProposalFact::open(false, false), WithReviewer);
         assert_eq!(ProposalFact::open(true, false), WithAuthor);
         assert_eq!(ProposalFact::open(false, true), WithAuthor);
@@ -386,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn event_conflict_moves_review_to_in_progress() {
+    fn event_failed_integration_checks_move_review_to_in_progress() {
         let before = facts(false, ProposalFact::open(false, false), true, &[]);
         let after = facts(false, ProposalFact::open(false, true), true, &[]);
         assert_eq!(moves(&before, &after), (Review, InProgress));
@@ -394,11 +394,11 @@ mod tests {
 
     #[test]
     fn event_new_version_moves_in_progress_to_review() {
-        // A new version has no verdict and (after sync) no conflict.
-        for (changes_requested, conflicted) in [(true, false), (false, true)] {
+        // A new version has no verdict and clear integration check flags.
+        for (changes_requested, checks_failed) in [(true, false), (false, true)] {
             let before = facts(
                 false,
-                ProposalFact::open(changes_requested, conflicted),
+                ProposalFact::open(changes_requested, checks_failed),
                 true,
                 &[],
             );

@@ -57,7 +57,7 @@ pub struct OpenTurn {
     pub proposal: ProposalId,
     /// The time of the latest verdict on the current version when that verdict requests changes.
     pub changes_requested_at: Option<Timestamp>,
-    /// While the proposal is flagged as conflicting or failing its integration checks: the last change of its row, which is the flag or a later handover to a new author.
+    /// While the proposal is flagged as failing its integration checks: the last change of its row, which is the flag or a later handover to a new author. A conflict with main never sets it: the fix of a conflict is not the author's.
     pub flagged_at: Option<Timestamp>,
 }
 
@@ -65,7 +65,7 @@ pub struct OpenTurn {
 pub async fn open_turns(conn: &mut SqliteConnection) -> Result<Vec<OpenTurn>, StoreError> {
     let rows = sqlx::query!(
         r#"SELECT t.number AS "task!: i64", p.number AS "proposal!: i64",
-                  CASE WHEN p.conflicted OR p.checks_failed THEN p.updated_at END AS "flagged_at?: i64",
+                  CASE WHEN p.checks_failed THEN p.updated_at END AS "flagged_at?: i64",
                   CASE WHEN (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) = 'request_changes'
                        THEN (SELECT MAX(r.created_at) FROM reviews r
                              WHERE r.verdict = 'request_changes'
