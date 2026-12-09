@@ -1307,7 +1307,11 @@ fn the_approving_reviewer_keeps_its_claim_until_the_proposal_ends() {
         ),
         (
             Role::ReviewLead,
-            "or when its session is gone, fold sends you a notice",
+            "or when it cannot take the conflict (it lost the claim, another agent parked it, its session is lost, also after fold gave it the conflict, its running process did not take the turn, or its resume ended before it ran outside a pause), fold sends you one notice",
+        ),
+        (
+            Role::ReviewLead,
+            "Until a reviewer takes the review claim at or after that notice, `waits_for.next` names you and `conflicted_reason.fixer` is null; then both name that reviewer.",
         ),
     ] {
         assert!(role_skill(role).contains(rule), "{role}: {rule}");
@@ -2512,7 +2516,7 @@ fn the_templates_give_the_main_agents_steps_for_a_conflict_of_a_task_of_main() {
 fn the_templates_owe_the_author_no_resume_for_a_conflict() {
     for text in [
         "fold owes its stopped or failed worker a resume (`position` null) for requested changes, failed integration checks, a send-back or failed proposal checks, never for a conflict, a lane's refresh or a lane's failed integration checks;",
-        "A conflicted proposal (a merge conflict, a lane's refresh or a lane's failed integration checks) waits for its author only when its latest verdict requests changes; else `next` is the main agent for a task of area `main`, else `conflicted_reason.fixer` of `get_proposal`, else the review lead, else the main agent, else `humans`. `conflicted_reason.fixer` names the review claim holder only when it is a reviewer that approved the version or it took the claim at or after the handoff, and fold did not find its session lost (a worker failed with `session_lost`); else it is null and the review lead acts.",
+        "A conflicted proposal (a merge conflict, a lane's refresh or a lane's failed integration checks) waits for its author only when its latest verdict requests changes; else `next` is the main agent for a task of area `main`, else `conflicted_reason.fixer` of `get_proposal`, else the review lead, else the main agent, else `humans`. `conflicted_reason.fixer` names the review claim holder only when fold did not find its session lost (a worker failed with `session_lost`) and either it is the reviewer that approved the version and fold did not tell the review lead, or it took the claim at or after the handoff, and at or after the notice when fold told the review lead; else it is null and the review lead acts. The conflict notice, `waits_for.next` and `fixer` name the same agent. fold stores `worker.resumed` with reason `conflict` for the version when the approving reviewer's resume for the conflict runs (`resumed` true) and when fold tells the review lead instead (`resumed` false).",
     ] {
         assert!(REFERENCE.contains(text), "{text}");
     }
@@ -2523,9 +2527,16 @@ fn the_templates_owe_the_author_no_resume_for_a_conflict() {
     );
     let integration = skill_text(ON_DEMAND_FILES[6]);
     assert!(integration.contains(
-        "`conflicted_reason.fixer` of `get_proposal` names the agent that acts now: the review claim holder only when it is a reviewer that approved the version or it took the claim at or after the handoff, and fold did not find its session lost (a worker failed with `session_lost`); else it is null and the review lead acts."
+        "`conflicted_reason.fixer` of `get_proposal` names the agent that acts now, as `waits_for.next` does: the review claim holder only when fold did not find its session lost (a worker failed with `session_lost`) and either it is the reviewer that approved the version and fold did not tell the review lead, or it took the claim at or after the handoff, and at or after the notice when fold told the review lead; else it is null and the review lead acts."
+    ));
+    assert!(integration.contains(
+        "the review lead gets one notice to start a reviewer, and fold stores `worker.resumed` with reason `conflict` and `resumed` false for the version."
     ));
     let workers = skill_text(ON_DEMAND_FILES[0]);
+    for text in [integration, workers] {
+        assert!(!text.contains("when the resume cannot run"));
+        assert!(text.contains("its running process did not take the turn, or its resume ended before it ran outside a pause)"));
+    }
     for text in [
         "a conflicted proposal whose latest verdict requests changes owes its author one resume.",
         "so `list_workers` shows no `owed_resume` and `start_worker` gives no `owed_resume_waits` for an author whose proposal a reviewer fixes.",
