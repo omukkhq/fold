@@ -317,6 +317,7 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "add_exclude_patterns",
             "settle_agent_changes",
             "share_paths",
+            "change_shared_file",
             "get_task_graph",
             "get_ready_tasks",
             "get_task",

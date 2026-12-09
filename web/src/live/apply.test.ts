@@ -921,6 +921,7 @@ describe("invalidation rules", () => {
       "shared.changed",
       "shared.changes_dismissed",
       "shared.paths_changed",
+      "shared.file_changed",
     ]) {
       invalidated = [];
       applyEvent(client, slug, ev(type));

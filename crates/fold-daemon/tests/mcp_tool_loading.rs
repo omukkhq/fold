@@ -48,6 +48,7 @@ async fn each_role_loads_its_frequent_tools_at_once_and_defers_the_rare_ones() {
         "add_exclude_patterns",
         "settle_agent_changes",
         "share_paths",
+        "change_shared_file",
         "list_review_batches",
         "release_task",
     ];

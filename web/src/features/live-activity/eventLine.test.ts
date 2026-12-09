@@ -850,6 +850,17 @@ describe("eventLine", () => {
     );
   });
 
+  it("names the shared file a person or the main agent changed", () => {
+    expect(
+      eventLine(
+        event("shared.file_changed", { data: { path: "design/home.pen" } }),
+      ).text,
+    ).toBe("changed the shared file design/home.pen");
+    expect(eventLine(event("shared.file_changed")).text).toBe(
+      "changed a shared file",
+    );
+  });
+
   it("keeps a backtick in a path from pairing with the marks of a command", () => {
     const line = eventLine(
       event("git.uncommitted_changes", {

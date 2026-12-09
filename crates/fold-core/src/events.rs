@@ -174,6 +174,7 @@ define_event_types! {
     SHARED_CHANGED = "shared.changed",
     SHARED_CHANGES_DISMISSED = "shared.changes_dismissed",
     SHARED_PATHS_CHANGED = "shared.paths_changed",
+    SHARED_FILE_CHANGED = "shared.file_changed",
     STASH_DISCARDED = "stash.discarded",
     WORKER_STALLED = "worker.stalled",
     WORKERS_ACCOUNT_CHANGED = "workers.account_changed",

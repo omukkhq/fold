@@ -1234,6 +1234,15 @@ const SPECS: Record<EventType, Spec> = {
         : parts.join(", and ");
     },
   },
+  "shared.file_changed": {
+    icon: Link2,
+    text: (e) => {
+      const path = text(e.data.path);
+      return path === null
+        ? "changed a shared file"
+        : `changed the shared file ${path}`;
+    },
+  },
   "workers.account_changed": { icon: Bot, text: accountChangedText },
   "worker.waiting": { icon: Hourglass, text: waitingText },
   "worker.wait_ended": {

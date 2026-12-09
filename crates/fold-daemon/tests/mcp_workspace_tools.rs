@@ -540,8 +540,8 @@ async fn the_workspace_tools_need_a_registered_agent() {
 #[test]
 fn every_workspace_tool_field_has_a_description() {
     let tools = fold_daemon::mcp::workspaces::tools();
-    // With `settle_agent_changes` and `share_paths`.
-    assert_eq!(tools.len(), 16);
+    // With `settle_agent_changes`, `share_paths` and `change_shared_file`.
+    assert_eq!(tools.len(), 17);
     for tool in &tools {
         assert!(tool.description.is_some(), "{}", tool.name);
         let properties = tool

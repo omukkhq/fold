@@ -13,8 +13,8 @@ use super::error::from_workspace;
 use super::{FoldServer, parse};
 use crate::services::reviews::checks::SetupState;
 use crate::services::workspaces::{
-    ChangesView, CheckoutChanges, RevisionSummary, StateRef, StateSummary, WorkspaceChanges,
-    WorkspaceRef,
+    ChangesView, CheckoutChanges, RevisionSummary, SharedFileChange, StateRef, StateSummary,
+    TextEdit, WorkspaceChanges, WorkspaceRef,
 };
 
 pub const GET_REPOSITORY_STATE: &str = "get_repository_state";
@@ -34,6 +34,7 @@ pub const OPEN_MAIN_WORKSPACE: &str = "open_main_workspace";
 pub const ADD_EXCLUDE_PATTERNS: &str = "add_exclude_patterns";
 pub const SETTLE_AGENT_CHANGES: &str = "settle_agent_changes";
 pub const SHARE_PATHS: &str = "share_paths";
+pub const CHANGE_SHARED_FILE: &str = "change_shared_file";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -168,6 +169,28 @@ pub struct SharePathsInput {
     pub paths: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ChangeSharedFileInput {
+    /// The shared file, relative to the project folder, such as design/notes.md: a path from share_paths or a file in a shared folder. A file that does not exist yet is made when its folder exists inside a shared folder.
+    pub path: String,
+    /// The whole new text of the file. Give content or edits, never both.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// Exact replacements in the file's text, made in order. Each old_text occurs once in the text as the edits before it left it. Give edits or content, never both.
+    #[serde(default)]
+    pub edits: Option<Vec<TextEditInput>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct TextEditInput {
+    /// The text to replace. It occurs exactly once; add text around it when it does not.
+    pub old_text: String,
+    /// The text that takes its place; empty removes old_text.
+    pub new_text: String,
+}
+
 pub fn tools() -> Vec<Tool> {
     vec![
         Tool::new(
@@ -249,6 +272,11 @@ pub fn tools() -> Vec<Tool> {
             SHARE_PATHS,
             "Main agent only, when the user asks. Share ignored files or folders of the project folder, such as design files, with every workspace through read-only links: each workspace gets a link to the project folder's copy at its next create or sync, and workers read it but never change it. A shared path must be in the project folder and left out by .gitignore, .foldignore or .fold/exclude; fold never shares one the user did not choose, because many ignored files are secrets.",
             schema_for_type::<SharePathsInput>(),
+        ),
+        Tool::new(
+            CHANGE_SHARED_FILE,
+            "Main agent only, when the user asks. Change a shared text file in the project folder, with its whole new content or with exact replacements, and nothing else: no approval of a diff is needed because main never tracks a shared file. The path must be a shared path (see share_paths) or a file in a shared folder, with no symbolic link on the way, and the text at most 1 MiB. Every workspace sees the new content at once through its read-only link, so no sync is needed. fold does not report the change as a worker's change. The result names the path, the sizes and the number of edits, never the content.",
+            schema_for_type::<ChangeSharedFileInput>(),
         ),
     ]
 }
@@ -751,6 +779,41 @@ pub async fn call(
                 .await
                 .map_err(from_workspace)?;
             json!({"file": ".fold/shared", "added": added})
+        }
+        CHANGE_SHARED_FILE => {
+            let input: ChangeSharedFileInput = parse(arguments)?;
+            let actor = server.actor().await?;
+            let change = match (input.content, input.edits) {
+                (Some(content), None) => SharedFileChange::Content(content),
+                (None, Some(edits)) => SharedFileChange::Edits(
+                    edits
+                        .into_iter()
+                        .map(|edit| TextEdit {
+                            old_text: edit.old_text,
+                            new_text: edit.new_text,
+                        })
+                        .collect(),
+                ),
+                _ => {
+                    return Err(FoldError::new(
+                        codes::INVALID_REQUEST,
+                        "give content or edits, not both and not neither",
+                    )
+                    .with_details([("reason", json!("content_xor_edits"))])
+                    .with_hint("give the whole text as content, or a list of edits"));
+                }
+            };
+            let changed = server
+                .workspaces
+                .change_shared_file(&actor, &input.path, change)
+                .await
+                .map_err(from_workspace)?;
+            json!({
+                "path": changed.path,
+                "size_before": changed.size_before,
+                "size_after": changed.size_after,
+                "edits": changed.edits,
+            })
         }
         _ => return Ok(None),
     };

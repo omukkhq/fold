@@ -12,7 +12,7 @@ use thiserror::Error;
 use tokio::sync::{OwnedMutexGuard, RwLock};
 
 use super::events::EventBus;
-use super::projects::{Lease, ProjectError, load_config};
+use super::projects::{Lease, ProjectError, ToolWindows, load_config};
 use super::tasks::TaskError;
 use crate::live::LiveState;
 use crate::projects::ProjectHandle;
@@ -40,6 +40,7 @@ mod reconcile;
 mod repository;
 mod review_fix;
 mod shared;
+mod shared_file;
 mod stalls;
 mod sync;
 mod sync_task;
@@ -78,6 +79,7 @@ pub use repository::{
 };
 pub(crate) use review_fix::ReviewFixTree;
 pub use shared::{LISTED_UNSEEN, SharedFileKind, SharedFileState, SharedState};
+pub use shared_file::{SharedFileChange, SharedFileChanged, TextEdit};
 pub use stalls::{check_stalls, follow_stall_turns};
 pub use sync::Synced;
 pub use sync_task::{SyncTaskCreated, SyncWorkspace, short_commit};
@@ -141,6 +143,8 @@ pub struct WorkspaceService {
     carries: Arc<CarryCache>,
     /// The project's merged batches (`ProjectHandle::batch_merges`), so a batch's file list and each of its file reads share one merge.
     batch_merges: Arc<BatchMergeCache>,
+    /// The project's tool windows (`ProjectHandle::tool_windows`), whose list of written files [`WorkspaceService::change_shared_file`] keeps out of the detection of a worker's changes.
+    tool_windows: Arc<ToolWindows>,
 }
 
 impl std::fmt::Debug for WorkspaceService {
@@ -172,6 +176,7 @@ impl WorkspaceService {
             live: None,
             carries: Arc::new(CarryCache::default()),
             batch_merges: Arc::new(BatchMergeCache::default()),
+            tool_windows: Arc::default(),
         }
     }
 
@@ -190,6 +195,7 @@ impl WorkspaceService {
         .with_live(handle.live.clone())
         .with_carries(handle.carries.clone())
         .with_batch_merges(handle.batch_merges.clone())
+        .with_tool_windows(handle.tool_windows.clone())
     }
 
     /// Reads the claim lease from the service's project `config.toml` on every command that takes a claim; an invalid file fails that command with `invalid_config`.
@@ -227,6 +233,13 @@ impl WorkspaceService {
     #[must_use]
     pub fn with_batch_merges(mut self, batch_merges: Arc<BatchMergeCache>) -> Self {
         self.batch_merges = batch_merges;
+        self
+    }
+
+    /// Shares the project's tool windows, so the files this service writes in the project folder are no change of a worker.
+    #[must_use]
+    pub fn with_tool_windows(mut self, tool_windows: Arc<ToolWindows>) -> Self {
+        self.tool_windows = tool_windows;
         self
     }
 
