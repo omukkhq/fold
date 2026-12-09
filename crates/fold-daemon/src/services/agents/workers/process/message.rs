@@ -16,15 +16,14 @@ use super::own_work::ENDED;
 use super::resume::{Resumed, SessionStart};
 use super::{Input, Supervisor, lock};
 use crate::services::agents::AgentError;
-use crate::services::agents::workers::{code_of, is_limit_refusal, is_paused_refusal};
+use crate::services::agents::workers::{
+    SESSION_LOST, code_of, is_limit_refusal, is_paused_refusal, session_lost,
+};
 use crate::services::events::EventBuffer;
 use crate::services::messages::{
     forward_in_tx, record_pushed, undelivered_needing_turn, unshown_without_owed_work,
 };
 use crate::services::projects::load_config;
-
-/// The failure reason of a worker whose session a start for a message found gone.
-pub(super) const SESSION_LOST: &str = "session_lost";
 
 impl Supervisor {
     /// Starts each stopped or failed worker again that has a message to answer; see [`Supervisor::answer_messages`]. A paused project leaves the messages owed, and the resume of the pause serves them.
@@ -87,7 +86,7 @@ impl Supervisor {
         {
             return Ok(());
         }
-        if row.state == WorkerState::Failed && row.failed_reason.as_deref() == Some(SESSION_LOST) {
+        if session_lost(&row) {
             drop(resuming);
             return self.forward(&row, &owed, false).await;
         }

@@ -366,13 +366,13 @@ impl From<LanePlace> for ProposalLane {
     }
 }
 
-/// Why an open proposal is `conflicted` on its current version, as its newest handoff to a fixer stored it.
+/// Why an open proposal is `conflicted` on its current version, from its newest handoff, with the agent that acts on that handoff now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConflictedReason {
     /// The merge with main conflicted; `conflict` on the proposal detail holds the report.
     MergeConflict {
-        /// The reviewer agent that fixes it; null when the review lead got the conflict to start a reviewer for it.
+        /// The agent that fixes it now: the review claim holder when it approved the version or took the claim after the handoff, and fold did not find its session gone; null when the review lead acts, to start a reviewer for it.
         #[schema(required = true, example = "reviewer")]
         fixer: Option<String>,
     },
@@ -383,7 +383,7 @@ pub enum ConflictedReason {
         /// The lane's `refresh` text from main's `fold-checks.toml`.
         #[schema(example = "regenerate the migration on the current head")]
         refresh: String,
-        /// The reviewer agent that redoes it; null when the review lead got the refresh to start a reviewer for it.
+        /// The agent that redoes it now, chosen as for `merge_conflict`; null when the review lead acts, to start a reviewer for it.
         #[schema(required = true, example = "reviewer")]
         fixer: Option<String>,
     },
@@ -394,7 +394,7 @@ pub enum ConflictedReason {
         /// The failed integration check run.
         #[schema(example = "cr-4")]
         run: String,
-        /// The reviewer agent that fixes it; null when the review lead got the failure to start a reviewer for it.
+        /// The agent that fixes it now, chosen as for `merge_conflict`; null when the review lead acts, to start a reviewer for it.
         #[schema(required = true, example = "reviewer")]
         fixer: Option<String>,
     },

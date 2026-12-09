@@ -5,7 +5,7 @@ use fold_core::merge::{Conflict, ConflictReport, ReportTrees};
 use fold_core::reviews::{Approver, Verdict};
 use fold_core::{
     Actor, AgentName, CheckRunId, Event, HumanName, IdKind, IntegrationId, NewEvent, ProposalId,
-    RevisionId, Role, TaskId, WorkerName,
+    RevisionId, Role, TaskId, Timestamp, WorkerName,
 };
 use fold_store::reviews::{self, IntegrationSubject, NewIntegration};
 use fold_store::{
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::integrate::{caller_facts, decide};
 use super::lanes::lane_moved_note;
 use super::{ReviewError, ReviewService};
+use crate::services::agents::session_lost;
 use crate::services::events::EventBuffer;
 use crate::services::messages::tell_review_decider_in_tx;
 use crate::services::tasks::recompute;
@@ -216,8 +217,25 @@ pub(super) async fn conflict_fixer(
     proposal: ProposalId,
     version: u32,
 ) -> Result<Fixer, StoreError> {
-    let facts = reviews::review_facts(tx.conn(), proposal, version).await?;
-    let holder = reviews::unreleased_review_claim(tx.conn(), proposal)
+    Ok(
+        match approving_holder(tx.conn(), proposal, version).await? {
+            Ok(agent) => Fixer::Reviewer(agent),
+            Err(why) => Fixer::ReviewLead(why.unwrap_or_else(|| match actor {
+                Actor::Human { name } => NoReviewer::Human(name.clone()),
+                Actor::Agent(_) | Actor::System => NoReviewer::ClaimGone,
+            })),
+        },
+    )
+}
+
+/// The reviewer worker's agent that approved `version` and holds the unreleased review claim of `proposal`; else why no such reviewer takes a handoff of the version, from its newest approval, or `None` when nobody approved it.
+async fn approving_holder(
+    conn: &mut SqliteConnection,
+    proposal: ProposalId,
+    version: u32,
+) -> Result<Result<AgentName, Option<NoReviewer>>, StoreError> {
+    let facts = reviews::review_facts(&mut *conn, proposal, version).await?;
+    let holder = reviews::unreleased_review_claim(&mut *conn, proposal)
         .await?
         .map(|claim| claim.worker.agent());
     let mut fallback = None;
@@ -236,13 +254,13 @@ pub(super) async fn conflict_fixer(
                 else {
                     continue;
                 };
-                let role = agents::find_worker_process(tx.conn(), &agent)
+                let role = agents::find_worker_process(&mut *conn, &agent)
                     .await?
                     .map(|row| row.role);
                 if role != Some(Role::Reviewer) {
                     NoReviewer::Agent(agent)
                 } else if holder.as_ref() == Some(&agent) {
-                    return Ok(Fixer::Reviewer(agent));
+                    return Ok(Ok(agent));
                 } else {
                     NoReviewer::ClaimGone
                 }
@@ -250,11 +268,30 @@ pub(super) async fn conflict_fixer(
         };
         fallback.get_or_insert(why);
     }
-    let integrator = match actor {
-        Actor::Human { name } => NoReviewer::Human(name.clone()),
-        Actor::Agent(_) | Actor::System => NoReviewer::ClaimGone,
+    Ok(Err(fallback))
+}
+
+/// The agent that acts on the handoff of `version` that fold made at `handed_at`: the holder of the review claim of `proposal` when the handoff went to it, as the reviewer that approved the version, or when it took the claim at or after the handoff, such as a reviewer that the review lead started for it. A holder whose session fold found gone acts on nothing. `None` when the review lead acts. The handoff's own `fixer` is not read, because it is written once and the claim moves after it.
+async fn acting_fixer(
+    conn: &mut SqliteConnection,
+    proposal: ProposalId,
+    version: u32,
+    handed_at: Timestamp,
+) -> Result<Option<AgentName>, StoreError> {
+    let Some(claim) = reviews::unreleased_review_claim(&mut *conn, proposal).await? else {
+        return Ok(None);
     };
-    Ok(Fixer::ReviewLead(fallback.unwrap_or(integrator)))
+    let holder = claim.worker.agent();
+    let lost = agents::find_worker_process(&mut *conn, &holder)
+        .await?
+        .is_some_and(|worker| session_lost(&worker));
+    if lost {
+        return Ok(None);
+    }
+    if claim.acquired_at >= handed_at {
+        return Ok(Some(holder));
+    }
+    Ok(approving_holder(conn, proposal, version).await?.ok())
 }
 
 /// The conflicting paths of `report`, the first few by name and the count of the rest.
@@ -690,7 +727,7 @@ mod tests {
             Some(ConflictedReason::LaneRefresh {
                 lane: "m".to_owned(),
                 refresh: "redo it".to_owned(),
-                fixer: Some(AgentName::parse("reviewer-2").unwrap()),
+                fixer: None,
                 before_turn: true,
             })
         );
@@ -856,12 +893,12 @@ mod tests {
     }
 }
 
-/// Why an open proposal is flagged `conflicted`, from the newest handoff event of its current version, so it reads the same after a daemon restart.
+/// Why an open proposal is flagged `conflicted`, from the newest handoff event of its current version, so it reads the same after a daemon restart, with the agent that acts on the handoff now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConflictedReason {
     /// The merge with main conflicted: the conflict report holds the files.
     MergeConflict {
-        /// The reviewer that fixes it; `None` when the review lead got the conflict.
+        /// The agent that fixes it now (see [`acting_fixer`]); `None` when the review lead acts.
         fixer: Option<AgentName>,
         /// fold found the conflict by its test-merge after another integration moved main, before the version's own turn.
         before_turn: bool,
@@ -871,7 +908,7 @@ pub enum ConflictedReason {
         lane: String,
         /// The lane's `refresh` text.
         refresh: String,
-        /// The reviewer that redoes it; `None` when the review lead got the refresh.
+        /// The agent that redoes it now (see [`acting_fixer`]); `None` when the review lead acts.
         fixer: Option<AgentName>,
         /// fold found it by its test-merge after another integration moved main, before the version's own turn.
         before_turn: bool,
@@ -880,21 +917,36 @@ pub enum ConflictedReason {
     LaneChecksFailed {
         lane: String,
         run: CheckRunId,
-        /// The reviewer that fixes it; `None` when the review lead got the failure.
+        /// The agent that fixes it now (see [`acting_fixer`]); `None` when the review lead acts.
         fixer: Option<AgentName>,
     },
 }
 
-/// The reason of a handoff event of `version`: `integration.conflicted`, or a failed integration `checks.finished` with a `lane`; `None` for any other event.
+impl ConflictedReason {
+    /// The agent that acts on the handoff now; `None` when the review lead acts.
+    pub fn fixer(&self) -> Option<&AgentName> {
+        match self {
+            Self::MergeConflict { fixer, .. }
+            | Self::LaneRefresh { fixer, .. }
+            | Self::LaneChecksFailed { fixer, .. } => fixer.as_ref(),
+        }
+    }
+
+    fn fixer_mut(&mut self) -> &mut Option<AgentName> {
+        match self {
+            Self::MergeConflict { fixer, .. }
+            | Self::LaneRefresh { fixer, .. }
+            | Self::LaneChecksFailed { fixer, .. } => fixer,
+        }
+    }
+}
+
+/// The reason of a handoff event of `version`, without its fixer: `integration.conflicted`, or a failed integration `checks.finished` with a `lane`; `None` for any other event.
 fn handoff_reason(event: &Event, version: u32) -> Option<ConflictedReason> {
     let data = &event.data;
     if data.get("version").and_then(Value::as_u64) != Some(u64::from(version)) {
         return None;
     }
-    let fixer = data
-        .get("fixer")
-        .and_then(Value::as_str)
-        .and_then(|name| AgentName::parse(name).ok());
     if event.event_type == types::INTEGRATION_CONFLICTED {
         let before_turn = data
             .get("before_turn")
@@ -907,11 +959,14 @@ fn handoff_reason(event: &Event, version: u32) -> Option<ConflictedReason> {
             return Some(ConflictedReason::LaneRefresh {
                 lane: lane.to_owned(),
                 refresh: refresh.to_owned(),
-                fixer,
+                fixer: None,
                 before_turn,
             });
         }
-        return Some(ConflictedReason::MergeConflict { fixer, before_turn });
+        return Some(ConflictedReason::MergeConflict {
+            fixer: None,
+            before_turn,
+        });
     }
     if event.event_type != types::CHECKS_FINISHED {
         return None;
@@ -921,23 +976,27 @@ fn handoff_reason(event: &Event, version: u32) -> Option<ConflictedReason> {
     Some(ConflictedReason::LaneChecksFailed {
         lane: lane.to_owned(),
         run,
-        fixer,
+        fixer: None,
     })
 }
 
-/// The reason `proposal` is flagged for `version`, from its newest handoff event of that version; `None` when it has none. It pages the proposal's own events newest first and stops at the first handoff.
-pub(super) async fn conflicted_reason(
+/// The reason `proposal` is flagged for `version`, from its newest handoff event of that version, with the agent that acts on it now from [`acting_fixer`]; `None` when it has none. It pages the proposal's own events newest first and stops at the first handoff.
+pub(crate) async fn conflicted_reason(
     conn: &mut SqliteConnection,
     proposal: ProposalId,
     version: u32,
-) -> Result<Option<ConflictedReason>, ReviewError> {
+) -> Result<Option<ConflictedReason>, StoreError> {
     let handoffs = [types::INTEGRATION_CONFLICTED, types::CHECKS_FINISHED];
     let mut before = None;
     loop {
         let page =
             events::newest_for_proposal(&mut *conn, proposal, &handoffs, before, events::MAX_PAGE)
                 .await?;
-        if let Some(reason) = page.iter().find_map(|event| handoff_reason(event, version)) {
+        let found = page
+            .iter()
+            .find_map(|event| Some((event.created_at, handoff_reason(event, version)?)));
+        if let Some((handed_at, mut reason)) = found {
+            *reason.fixer_mut() = acting_fixer(conn, proposal, version, handed_at).await?;
             return Ok(Some(reason));
         }
         match page.last() {

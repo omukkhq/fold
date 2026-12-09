@@ -823,7 +823,7 @@ pub enum TaskWaitKind {
     HumanMark,
     /// The open proposal of a task of the area Main waits for the main agent's approval.
     MainApproval,
-    /// The open proposal waits for a reviewer, or for its author after a request for changes or a conflict.
+    /// The open proposal waits for a reviewer, or for its author after a request for changes. A conflict, lane refresh or lane check failure waits for the agent that acts on its handoff: the review claim holder when it approved the version or took the claim after the handoff and fold did not find its session gone, else the review lead; for a task of the area Main, the main agent.
     ReviewTurn,
     /// The approved proposal waits in the automatic integration queue or for the reason the queue skips it.
     Integration,

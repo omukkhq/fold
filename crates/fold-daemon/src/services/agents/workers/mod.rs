@@ -10,7 +10,8 @@ use fold_core::roles::{
 use fold_core::tasks::areas::{check_led_area, check_new_area};
 use fold_core::{
     Actor, AgentName, AreaName, FoldError, LabelName, MessageId, NewEvent, ProjectConfig,
-    ProposalId, ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkspaceId, codes,
+    ProposalId, ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkerState, WorkspaceId,
+    codes,
 };
 use fold_store::agents::{self, AreaRow, NewWorkerProcess, WorkerProcessRow, WorkerRow};
 use fold_store::{SqliteConnection, StoreError, WriteTx};
@@ -56,6 +57,14 @@ pub use queue::{
 };
 pub use resume_groups::{DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP};
 pub use streams::{StreamFacts, WorkerStreams};
+
+/// The failure reason of a worker whose session fold found gone when it resumed the worker.
+pub(crate) const SESSION_LOST: &str = "session_lost";
+
+/// Whether fold found the session of `worker` gone, so the worker takes no turn in that session until a start begins a new one.
+pub(crate) fn session_lost(worker: &WorkerProcessRow) -> bool {
+    worker.state == WorkerState::Failed && worker.failed_reason.as_deref() == Some(SESSION_LOST)
+}
 
 /// What `start_worker` asks for. `area` names the area of an area lead; a task worker takes its lead's area. `tasks` binds a task worker, and `proposals` or the open proposals of `plan` a reviewer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

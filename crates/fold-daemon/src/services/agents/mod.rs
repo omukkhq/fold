@@ -66,7 +66,9 @@ pub use workers::{
 };
 #[cfg(feature = "dev-launcher")]
 pub use workers::{DEV_STUB_COMMAND, DEV_STUB_DIR};
-pub(crate) use workers::{code_of, named_area, ordered_starts, starter_in, starter_of};
+pub(crate) use workers::{
+    code_of, named_area, ordered_starts, session_lost, starter_in, starter_of,
+};
 
 #[derive(Debug, Error)]
 pub enum AgentError {

@@ -374,6 +374,7 @@ async fn a_conflict_that_a_reviewer_fixes_waits_for_that_reviewer_and_owes_the_s
             "the reviewer that fold gave the conflict to"
         );
     }
+    assert_eq!(fixer(&h, "P-2").await, json!(SECOND_REVIEWER));
 
     std::fs::write(
         std::path::Path::new(h.root()).join(".fold/config.toml"),
@@ -429,4 +430,125 @@ async fn a_conflict_that_a_reviewer_fixes_waits_for_that_reviewer_and_owes_the_s
         ("review_turn", "P-2", TASK_WORKER, Value::Null),
         "once its resume ran, the task waits for the author"
     );
+}
+
+/// The `fixer` of the `conflicted_reason` of `proposal` as `get_proposal` shows it.
+async fn fixer(h: &Harness, proposal: &str) -> Value {
+    h.call(MAIN, "get_proposal", json!({"id": proposal})).await["conflicted_reason"]["fixer"]
+        .clone()
+}
+
+/// The approving reviewer of `P-2` holds the review claim, but fold cannot resume its session at the conflict, so the review lead gets the conflict. The task waits for the review lead, not for the lost reviewer, until a reviewer that the review lead starts takes the claim over.
+#[tokio::test]
+async fn a_conflict_whose_reviewer_lost_its_session_waits_for_the_review_lead() {
+    let fake = FakeClaude::new("result").lost_sessions();
+    let (mut h, _second) = two_conflicting_proposals(&fake).await;
+    approved_by_a_reviewer(&mut h, "P-1", REVIEWER).await;
+    approved_by_a_reviewer(&mut h, "P-2", SECOND_REVIEWER).await;
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    h.call(LEAD, "integrate_proposal", json!({"id": "P-1"}))
+        .await;
+    let refused = h
+        .refused(LEAD, "integrate_proposal", json!({"id": "P-2"}))
+        .await;
+    assert_eq!(refused["code"], "integration_conflicted", "{refused}");
+    let lost = eventually(WAIT, async || {
+        let row = until_state(&h, SECOND_REVIEWER, WorkerState::Failed).await;
+        if row.failed_reason.as_deref() == Some("session_lost") {
+            Ok(row)
+        } else {
+            Err(row.failed_reason)
+        }
+    })
+    .await;
+    assert_eq!(lost.agent.as_str(), SECOND_REVIEWER);
+
+    for wait in [
+        waits(&h, MAIN, "T-2").await,
+        waits_on_route(&h, "T-2").await,
+    ] {
+        assert_eq!(
+            shape(&wait),
+            ("review_turn", "P-2", LEAD, Value::Null),
+            "the review lead got the conflict"
+        );
+    }
+    assert_eq!(fixer(&h, "P-2").await, Value::Null);
+
+    h.project
+        .clock()
+        .advance(Duration::from_secs(2 * 60 * 60))
+        .unwrap();
+    let started = h
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "reviewer", "proposals": ["P-2"]}),
+        )
+        .await;
+    let new = started["worker"]["name"].clone();
+    assert_ne!(new, json!(SECOND_REVIEWER), "{started}");
+    let wait = eventually(WAIT, async || {
+        let wait = waits(&h, MAIN, "T-2").await;
+        if wait["next"] == new {
+            Ok(wait)
+        } else {
+            Err(wait)
+        }
+    })
+    .await;
+    assert_eq!(wait["kind"], "review_turn", "{wait}");
+    assert_eq!(
+        fixer(&h, "P-2").await,
+        new,
+        "the reviewer that took the claim"
+    );
+}
+
+/// A human approves and integrates `P-2` while a reviewer that never approved it holds its review claim: the conflict goes to the review lead, and the task waits for the review lead, not for the claim holder.
+#[tokio::test]
+async fn a_conflict_of_a_human_approval_waits_for_the_review_lead_while_a_reviewer_holds_the_claim()
+{
+    let fake = FakeClaude::new("result");
+    let (h, _second) = two_conflicting_proposals(&fake).await;
+    fold_daemon::services::projects::ensure_human(
+        h.project.registry(),
+        h.project.clock(),
+        &fold_core::HumanName::parse(HUMAN).unwrap(),
+    )
+    .await
+    .unwrap();
+    let started = h
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "reviewer", "proposals": ["P-2"]}),
+        )
+        .await;
+    let holder = started["worker"]["name"].as_str().unwrap().to_owned();
+    let claim = h.call(MAIN, "get_proposal", json!({"id": "P-2"})).await["claim"].clone();
+    assert!(claim.to_string().contains(&holder), "{claim}");
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    let integrate = |proposal: &str| path(&format!("/proposals/{proposal}/integrate"));
+    let body = json!({"expected_version": 1});
+    let (code, first) = h
+        .http(Method::POST, &integrate("P-1"), Some(&body), HUMAN)
+        .await;
+    assert_eq!(code, StatusCode::OK, "{first}");
+    let (code, second) = h
+        .http(Method::POST, &integrate("P-2"), Some(&body), HUMAN)
+        .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{second}");
+
+    for wait in [
+        waits(&h, MAIN, "T-2").await,
+        waits_on_route(&h, "T-2").await,
+    ] {
+        assert_eq!(
+            shape(&wait),
+            ("review_turn", "P-2", LEAD, Value::Null),
+            "the review lead got the conflict, not {holder}"
+        );
+    }
+    assert_eq!(fixer(&h, "P-2").await, Value::Null);
 }

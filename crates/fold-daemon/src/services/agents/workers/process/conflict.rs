@@ -1,19 +1,16 @@
 use std::sync::atomic::Ordering;
 
 use fold_core::events::types;
-use fold_core::{
-    AgentName, CheckRunId, Event, EventActor, NewEvent, ProposalId, Role, WorkerState, codes,
-};
+use fold_core::{AgentName, CheckRunId, Event, EventActor, NewEvent, ProposalId, Role, codes};
 use fold_store::reviews::{self, ProposalRow, ProposalState, checks};
 use fold_store::{Store, StoreError, agents, events};
 use serde_json::{Value, json};
 
-use super::message::SESSION_LOST;
 use super::own_work::OwnWork;
 use super::resume::SessionStart;
 use super::{Input, Supervisor, lock};
 use crate::services::agents::AgentError;
-use crate::services::agents::workers::is_paused_refusal;
+use crate::services::agents::workers::{SESSION_LOST, is_paused_refusal, session_lost};
 use crate::services::events::EventBuffer;
 use crate::services::reviews::{Handoff, NoReviewer, handoff_notice_in_tx, reviewer_turn};
 
@@ -299,9 +296,7 @@ impl Supervisor {
         };
         drop(conn);
         // A session that another resume lost, such as one for a message, cannot take the conflict either.
-        if worker.state == WorkerState::Failed
-            && worker.failed_reason.as_deref() == Some(SESSION_LOST)
-        {
+        if session_lost(&worker) {
             return Ok(Given::Refused { lost: None });
         }
         // A retry leaves a running reviewer alone: it was told, or it runs for other work and gets the conflict once it stops again.

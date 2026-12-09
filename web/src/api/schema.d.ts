@@ -3391,10 +3391,10 @@ export interface components {
             main: string;
             version: string;
         };
-        /** @description Why an open proposal is `conflicted` on its current version, as its newest handoff to a fixer stored it. */
+        /** @description Why an open proposal is `conflicted` on its current version, from its newest handoff, with the agent that acts on that handoff now. */
         ConflictedReason: {
             /**
-             * @description The reviewer agent that fixes it; null when the review lead got the conflict to start a reviewer for it.
+             * @description The agent that fixes it now: the review claim holder when it approved the version or took the claim after the handoff, and fold did not find its session gone; null when the review lead acts, to start a reviewer for it.
              * @example reviewer
              */
             fixer: string | null;
@@ -3402,7 +3402,7 @@ export interface components {
             kind: "merge_conflict";
         } | {
             /**
-             * @description The reviewer agent that redoes it; null when the review lead got the refresh to start a reviewer for it.
+             * @description The agent that redoes it now, chosen as for `merge_conflict`; null when the review lead acts, to start a reviewer for it.
              * @example reviewer
              */
             fixer: string | null;
@@ -3417,7 +3417,7 @@ export interface components {
             refresh: string;
         } | {
             /**
-             * @description The reviewer agent that fixes it; null when the review lead got the failure to start a reviewer for it.
+             * @description The agent that fixes it now, chosen as for `merge_conflict`; null when the review lead acts, to start a reviewer for it.
              * @example reviewer
              */
             fixer: string | null;

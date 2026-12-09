@@ -11,7 +11,9 @@ use fold_store::{SqliteConnection, StoreError, messages, reviews, tasks};
 use super::task_in_main_area;
 use super::views::{held_by_of, main_agents, readers_in};
 use crate::services::agents::ordered_starts;
-use crate::services::reviews::{QueueStanding, WaitReason, awaiting_human_review_in};
+use crate::services::reviews::{
+    QueueStanding, WaitReason, awaiting_human_review_in, conflicted_reason,
+};
 
 /// `next` when any human acts.
 pub const HUMANS: &str = "humans";
@@ -37,7 +39,7 @@ pub enum WaitKind {
     HumanMark,
     /// The open proposal of a task of the area Main waits for the main agent's approval.
     MainApproval,
-    /// The open proposal waits for a reviewer, or for its author after a request for changes. A conflict, lane refresh or lane check failure waits for the reviewer that holds the review claim, else the review lead, or for a task of the area Main the main agent; with requested changes it waits for the author.
+    /// The open proposal waits for a reviewer, or for its author after a request for changes. A conflict, lane refresh or lane check failure waits for the agent that acts on its handoff: the review claim holder when it approved the version or took the claim after the handoff, unless its session is lost, else the review lead; for a task of the area Main the main agent; with requested changes the author.
     ReviewTurn,
     /// The approved proposal waits for its integration: its place in the automatic integration queue, or the reason the queue skips it.
     Integration,
@@ -361,7 +363,10 @@ async fn proposal_waits(
                 main.as_ref()
                     .map_or_else(|| HUMANS.to_owned(), ToString::to_string)
             } else {
-                reviewer.clone()
+                conflicted_reason(conn, proposal, current)
+                    .await?
+                    .and_then(|reason| reason.fixer().map(ToString::to_string))
+                    .unwrap_or_else(|| lead.clone())
             };
             found.review_turn = Some(wait(WaitKind::ReviewTurn, proposal, version_at, next));
             false
