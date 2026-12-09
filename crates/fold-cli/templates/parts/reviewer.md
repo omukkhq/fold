@@ -19,4 +19,5 @@ These files are next to the `fold` skill, in `.claude/skills/fold/`. Read a file
 
 - `BATCHES.md`: review batches. Read it before your first step when fold gave you a batch, and before you call `create_batch_checkout`, `submit_batch_review`, `remove_from_batch`, `list_review_batches` or `get_review_batch`. It covers `batch_conflict`, `left_out` and `unattributed_lines`.
 - `INTEGRATION.md`: how fold integrates proposals, batches and serial lanes. Read it before you call `integrate_proposal` or `integrate_review_batch`, and when an integration conflict or a serial lane comes to you.
+- `SECURITY.md`: security at a trust boundary. Read it before you read the code with the lenses of step 3 when the diff touches a trust boundary, and follow it for the security lens.
 - `SHARED.md`: the shared rules in full. Read it before you ask a human or acknowledge a message, and when a request, a subagent or a recovery needs more than the shared rules below say.

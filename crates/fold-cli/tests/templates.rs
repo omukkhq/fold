@@ -1584,6 +1584,86 @@ fn each_rare_procedure_is_in_its_on_demand_file_and_read_once_by_its_roles() {
     }
 }
 
+/// The security method is for any project that fold builds, so its text names no fold term and only the one tool that sends a Not verified fact to its owner; the skills that build, review and plan work at a trust boundary carry its steps short and say when to read it.
+#[test]
+fn the_security_file_reads_on_its_own_and_its_roles_say_when_to_read_it() {
+    assert_eq!(ON_DEMAND_FILES[12], ".claude/skills/fold/SECURITY.md");
+    let security = skill_text(ON_DEMAND_FILES[12]);
+    for heading in [
+        "## When to read this file\n",
+        "## The gate for a concern\n",
+        "## Three outcomes\n",
+        "## Priority\n",
+        "## What to read for\n",
+        "## The smallest check that settles a claim\n",
+        "## The fix\n",
+        "## Writing one concern\n",
+    ] {
+        assert_eq!(security.matches(heading).count(), 1, "{heading}");
+    }
+    for rule in [
+        "- **Blocking**: ",
+        "- **Not verified**: ",
+        "- **Dropped**: ",
+        "- **Critical**: ",
+        "- **High**: ",
+        "- **Medium**: ",
+        "- **Low**: ",
+        "A crash is not code execution.",
+        "a prompt is not a boundary",
+        "Add a test that fails on the old code.",
+        "a hardening note never blocks.",
+        "then send a `create_request` to that owner or tell your lead.",
+    ] {
+        assert!(security.contains(rule), "{rule}");
+    }
+    let (_, method) = security
+        .split_once("\n## ")
+        .expect("the method follows the title");
+    assert_eq!(
+        backticked_identifiers(method),
+        BTreeSet::from(["create_request".to_owned()])
+    );
+    assert!(
+        method
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .all(|word| !word.eq_ignore_ascii_case("fold"))
+    );
+    for tool in FOLD_TOOLS
+        .into_iter()
+        .filter(|tool| *tool != "create_request")
+    {
+        assert!(!method.contains(tool), "{tool}");
+    }
+    for role in [Role::Main, Role::AreaLead, Role::TaskWorker, Role::Reviewer] {
+        let line = role_skill(role)
+            .lines()
+            .find(|line| line.starts_with("- `SECURITY.md`: "))
+            .unwrap_or_else(|| panic!("{role} does not list SECURITY.md"));
+        assert!(line.contains("Read it before"), "{role}: {line}");
+    }
+    let build = "Build with the abuse case in mind. When the code sits at a trust boundary";
+    for role in [Role::Main, Role::TaskWorker] {
+        assert_eq!(role_reading(role).matches(build).count(), 1, "{role}");
+    }
+    let lens = "7. Security, when the diff touches a trust boundary: read `.claude/skills/fold/SECURITY.md` and give each concern one of its three outcomes. Blocking: ";
+    for role in [Role::Main, Role::Reviewer] {
+        let reading = role_reading(role);
+        assert_eq!(reading.matches(lens).count(), 1, "{role}");
+        for outcome in [
+            "Not verified: one fact outside the source decides it",
+            "Dropped: the source shows a control",
+        ] {
+            assert!(reading.contains(outcome), "{role}: {outcome}");
+        }
+    }
+    let acceptance =
+        "has a line that names the abuse case and a test of it that fails on the old code.";
+    for role in [Role::Main, Role::AreaLead] {
+        assert!(role_skill(role).contains(acceptance), "{role}");
+    }
+}
+
 #[test]
 fn every_on_demand_file_is_named_by_a_role_skill_and_every_named_file_is_written() {
     for (path, text) in ON_DEMAND_FILES.into_iter().zip(ON_DEMAND_TEXTS) {

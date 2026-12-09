@@ -29,6 +29,7 @@ This skill is the index of fold's workflow and the skill of a session opened by 
 - `DIRECT_CHANGE.md`, next to this file: the steps of a direct change to main, for the main agent.
 - `DRAFT_PLANS.md`, next to this file: draft plans of more than 100 tasks, for the main agent and an area lead.
 - `MAIN_SESSION.md`, next to this file: the hand-off and the takeover of the main session, for the main agent.
+- `SECURITY.md`, next to this file: building, reviewing and planning work at a trust boundary.
 - `SHARED.md`, next to this file: the shared rules in full, for every agent.
 
 Each role skill names the files next to this one that its role reads, with when to read each.

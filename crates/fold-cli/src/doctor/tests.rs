@@ -1596,7 +1596,8 @@ fn the_claude_files_warn_for_each_missing_fold_entry() {
             ".claude/skills/fold/SHARED.md is missing",
             ".claude/skills/fold/DIRECT_CHANGE.md is missing",
             ".claude/skills/fold/DRAFT_PLANS.md is missing",
-            ".claude/skills/fold/MAIN_SESSION.md is missing"
+            ".claude/skills/fold/MAIN_SESSION.md is missing",
+            ".claude/skills/fold/SECURITY.md is missing"
         ]
     );
     assert_eq!(
