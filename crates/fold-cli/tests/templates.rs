@@ -459,7 +459,7 @@ const INVALID_REQUEST_REASONS: [&str; 25] = [
     "queued_start_ended",
 ];
 
-const NON_TOOL_NAMES: [&str; 133] = [
+const NON_TOOL_NAMES: [&str; 135] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -593,6 +593,8 @@ const NON_TOOL_NAMES: [&str; 133] = [
     "unchanged_count",
     "unlisted_count",
     "start_queued",
+    "conflicted_reason",
+    "lane_refresh_ended",
 ];
 
 /// The sections of the index before the shared ones.
@@ -1906,7 +1908,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 33] = [
+const REFERENCE_NAMES: [&str; 38] = [
     "one_at_a_time",
     "start_queued",
     "checked_at_integration",
@@ -1940,6 +1942,11 @@ const REFERENCE_NAMES: [&str; 33] = [
     "behind_queue",
     "main_checks_invalid",
     "estimated_start",
+    "lane_refresh",
+    "lane_gone",
+    "no_refresh",
+    "not_moved",
+    "main_revision",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
@@ -2479,6 +2486,69 @@ fn the_templates_give_the_main_agents_steps_for_a_conflict_of_a_task_of_main() {
         skill_text(ON_DEMAND_FILES[6]),
     ] {
         assert!(text.contains(steps), "{steps}");
+    }
+}
+
+/// fold owes the author no resume for a conflict, a lane's refresh or a lane's failed checks, so `queue_position` never shows for one and a conflicted proposal waits for the author only after requested changes.
+#[test]
+fn the_templates_owe_the_author_no_resume_for_a_conflict() {
+    for text in [
+        "fold owes its stopped or failed worker a resume (`position` null) for requested changes, failed integration checks, a send-back or failed proposal checks, never for a conflict, a lane's refresh or a lane's failed integration checks;",
+        "A conflicted proposal (a merge conflict, a lane's refresh or a lane's failed integration checks) waits for its author only when its latest verdict requests changes; else `next` is the main agent for a task of area `main`, else the review claim holder, else the review lead, else the main agent.",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
+    assert!(!REFERENCE.contains("after a request for changes or a conflict"));
+    let workers = skill_text(ON_DEMAND_FILES[0]);
+    for text in [
+        "a conflicted proposal whose latest verdict requests changes owes its author one resume.",
+        "so `list_workers` shows no `owed_resume` and `start_worker` gives no `owed_resume_waits` for an author whose proposal a reviewer fixes.",
+    ] {
+        assert!(workers.contains(text), "{text}");
+    }
+}
+
+/// fold ends a lane's refresh hold without a new version when main no longer asks for the refresh, so the reference gives the event with its reasons, and the reviewer and the review lead read that they do nothing for it.
+#[test]
+fn the_templates_describe_the_end_of_a_lane_refresh_hold() {
+    use fold_core::events::types;
+    use fold_core::reviews::lanes::RefreshEnd;
+
+    let event = types::PROPOSAL_LANE_REFRESH_ENDED.as_str();
+    assert!(REFERENCE.contains(&format!(
+        "fold stores `{event}` with actor `fold`, linked to the task, the proposal and main's head revision."
+    )));
+    let reasons = [
+        RefreshEnd::LaneGone,
+        RefreshEnd::NoRefresh,
+        RefreshEnd::NotMoved,
+    ]
+    .map(RefreshEnd::as_str);
+    assert!(REFERENCE.contains(&format!(
+        "and `reason` is `{}`, `{}` or `{}`.",
+        reasons[0], reasons[1], reasons[2]
+    )));
+    for reason in reasons {
+        assert!(REFERENCE.contains(&format!("(`{reason}`)")), "{reason}");
+    }
+    let dropped = REFERENCE.find("`proposal.review_fix_dropped` has").unwrap();
+    let ended = REFERENCE.find(&format!("fold stores `{event}`")).unwrap();
+    assert!(dropped < ended);
+    assert!(REFERENCE.contains(
+        "fold ends a refresh hold without a new version when main no longer asks for the refresh"
+    ));
+    assert!(REFERENCE.contains("The reviewer and the review lead do nothing for an ended hold;"));
+    assert!(REFERENCE.contains("in a project that does not integrate automatically, waits for `integrate_proposal`. The reviewer"));
+    let integration = skill_text(ON_DEMAND_FILES[6]);
+    for text in [
+        &format!(
+            "fold ends the hold without a new version and stores `{event}`: the reviewer and the review lead do nothing for it, and the proposal takes its place in the integration queue, or, in a project that does not integrate automatically, waits for `integrate_proposal`."
+        ),
+        &format!(
+            "when its `conflicted_reason` is null, fold ended the hold with `{event}`, so send no fix; the approved version integrates as it is, by itself or, in a project that does not integrate automatically, with `integrate_proposal`."
+        ),
+    ] {
+        assert!(integration.contains(text.as_str()), "{text}");
     }
 }
 
