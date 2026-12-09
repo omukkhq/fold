@@ -307,6 +307,10 @@ impl Supervisor {
             })
             .await?;
         self.inner.bus.publish(buffer);
+        if lost {
+            // A reviewer that held a conflict fold gave it no longer can take it: the review lead is told.
+            tokio::spawn(self.clone().give_owed_conflicts_to_ended());
+        }
         Ok(())
     }
 

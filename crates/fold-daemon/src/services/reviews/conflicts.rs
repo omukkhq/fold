@@ -271,11 +271,78 @@ async fn approving_holder(
     Ok(Err(fallback))
 }
 
-/// The agent that acts on the handoff of `version` that fold made at `handed_at`: the holder of the review claim of `proposal` when the handoff went to it, as the reviewer that approved the version, or when it took the claim at or after the handoff, such as a reviewer that the review lead started for it. A holder whose session fold found gone acts on nothing. `None` when the review lead acts. The handoff's own `fixer` is not read, because it is written once and the claim moves after it.
+/// What became of a handoff after fold recorded it, from the newest `worker.resumed` of reason `conflict` for its version that follows it. The notice and the names of the acting agent ([`acting_fixer`], [`conflicted_reason`]) read this one fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Handed {
+    /// The reviewer that approved the version took it: fold resumed it, or it ran for the handoff.
+    Reviewer,
+    /// The reviewer could not take it, and the notice went to the review lead (or the main agent) at this time.
+    ReviewLead(Timestamp),
+}
+
+/// Whether `event` is for `version` of its proposal.
+pub(crate) fn of_version(event: &Event, version: u32) -> bool {
+    event.data.get("version").and_then(Value::as_u64) == Some(u64::from(version))
+}
+
+/// What became of the handoff of `version` that precedes `after_handoff`, the events that follow it, newest first; `None` when fold has done nothing with it yet.
+pub(crate) fn handed<'a>(
+    after_handoff: impl IntoIterator<Item = &'a Event>,
+    version: u32,
+) -> Option<Handed> {
+    after_handoff.into_iter().find_map(|event| {
+        let conflict = event.event_type == types::WORKER_RESUMED
+            && of_version(event, version)
+            && event.data.get("reason").and_then(Value::as_str) == Some("conflict");
+        conflict.then(|| {
+            if event.data.get("resumed").and_then(Value::as_bool) == Some(false) {
+                Handed::ReviewLead(event.created_at)
+            } else {
+                Handed::Reviewer
+            }
+        })
+    })
+}
+
+/// [`handed`] over the stored events of `proposal` that follow the handoff event `handoff_seq`.
+async fn stored_handed(
+    conn: &mut SqliteConnection,
+    proposal: ProposalId,
+    version: u32,
+    handoff_seq: u64,
+) -> Result<Option<Handed>, StoreError> {
+    let mut before = None;
+    loop {
+        let page = events::newest_for_proposal(
+            &mut *conn,
+            proposal,
+            &[types::WORKER_RESUMED],
+            before,
+            events::MAX_PAGE,
+        )
+        .await?;
+        let after: Vec<&Event> = page
+            .iter()
+            .take_while(|event| event.seq > handoff_seq)
+            .collect();
+        if let Some(found) = handed(after.iter().copied(), version) {
+            return Ok(Some(found));
+        }
+        match page.last() {
+            Some(last) if after.len() == page.len() && page.len() == events::MAX_PAGE => {
+                before = Some(last.seq);
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// The agent that acts on the handoff of `version` that fold recorded as the event `handed_seq` at `handed_at`: the holder of the review claim of `proposal` when the handoff went to it, as the reviewer that approved the version, or when it took the claim at or after the handoff, such as a reviewer that the review lead started for it. A holder whose session fold found gone acts on nothing, and neither does the approving reviewer that fold could not give the handoff to: the notice went to the review lead then, and only a reviewer that took the claim at or after that notice acts. `None` when the review lead acts. The handoff's own `fixer` is not read, because it is written once and the claim moves after it.
 async fn acting_fixer(
     conn: &mut SqliteConnection,
     proposal: ProposalId,
     version: u32,
+    handed_seq: u64,
     handed_at: Timestamp,
 ) -> Result<Option<AgentName>, StoreError> {
     let Some(claim) = reviews::unreleased_review_claim(&mut *conn, proposal).await? else {
@@ -287,6 +354,11 @@ async fn acting_fixer(
         .is_some_and(|worker| session_lost(&worker));
     if lost {
         return Ok(None);
+    }
+    if let Some(Handed::ReviewLead(told_at)) =
+        stored_handed(conn, proposal, version, handed_seq).await?
+    {
+        return Ok((claim.acquired_at >= told_at).then_some(holder));
     }
     if claim.acquired_at >= handed_at {
         return Ok(Some(holder));
@@ -994,9 +1066,10 @@ pub(crate) async fn conflicted_reason(
                 .await?;
         let found = page
             .iter()
-            .find_map(|event| Some((event.created_at, handoff_reason(event, version)?)));
-        if let Some((handed_at, mut reason)) = found {
-            *reason.fixer_mut() = acting_fixer(conn, proposal, version, handed_at).await?;
+            .find_map(|event| Some((event, handoff_reason(event, version)?)));
+        if let Some((event, mut reason)) = found {
+            *reason.fixer_mut() =
+                acting_fixer(conn, proposal, version, event.seq, event.created_at).await?;
             return Ok(Some(reason));
         }
         match page.last() {

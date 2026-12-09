@@ -39,7 +39,7 @@ pub enum WaitKind {
     HumanMark,
     /// The open proposal of a task of the area Main waits for the main agent's approval.
     MainApproval,
-    /// The open proposal waits for a reviewer, or for its author after a request for changes. A conflict, lane refresh or lane check failure waits for the agent that acts on its handoff: the review claim holder when it approved the version or took the claim after the handoff, unless its session is lost, else the review lead; for a task of the area Main the main agent; with requested changes the author.
+    /// The open proposal waits for a reviewer, or for its author after a request for changes. A conflict, lane refresh or lane check failure waits for the agent that acts on its handoff: the review claim holder when it approved the version and fold gave it the handoff, or when it took the claim after the handoff, unless its session is lost or fold told the review lead because it could not take the handoff, else the review lead; for a task of the area Main the main agent; with requested changes the author.
     ReviewTurn,
     /// The approved proposal waits for its integration: its place in the automatic integration queue, or the reason the queue skips it.
     Integration,

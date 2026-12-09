@@ -9,7 +9,7 @@ use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
 use crate::acceptance_48_reviewer_fixes_a_conflict::{
-    LEAD, SECOND_REVIEWER, approved_by_a_reviewer, two_conflicting_proposals,
+    LEAD, SECOND_REVIEWER, approved_by_a_reviewer, told, two_conflicting_proposals,
 };
 use crate::auto_integrate::{approve, reviewer};
 use crate::common::acceptance::{HUMAN, Harness, SLUG, WAIT};
@@ -17,7 +17,7 @@ use crate::common::intents::Covering as _;
 use crate::proposal_tools_support::{Fixture, human, t};
 use crate::worker_park::parked_worker;
 use crate::worker_resume::{MAIN, REVIEWER, TASK_WORKER, task_worker_for, until_runs, until_state};
-use crate::workers_support::FakeClaude;
+use crate::workers_support::{FakeClaude, fixture};
 
 fn path(rest: &str) -> String {
     format!("/api/v1/projects/{SLUG}{rest}")
@@ -551,4 +551,134 @@ async fn a_conflict_of_a_human_approval_waits_for_the_review_lead_while_a_review
         );
     }
     assert_eq!(fixer(&h, "P-2").await, Value::Null);
+}
+
+/// How many notices about the conflict of `P-2` the review lead got, once they are `count`.
+async fn lead_conflict_notices(h: &Harness, count: usize) -> usize {
+    eventually(WAIT, async || {
+        let found = told(h, LEAD)
+            .await
+            .iter()
+            .filter(|message| message.to_string().contains("P-2 v1 for T-2 conflicts"))
+            .count();
+        if found == count {
+            Ok(found)
+        } else {
+            Err(found)
+        }
+    })
+    .await
+}
+
+/// The wait of `T-2` and the `fixer` of `P-2` name `agent`, once the task shows it.
+async fn names_for_the_conflict(h: &Harness, agent: &str) {
+    let wait = eventually(WAIT, async || {
+        let wait = waits(h, MAIN, "T-2").await;
+        if wait["next"] == agent {
+            Ok(wait)
+        } else {
+            Err(wait)
+        }
+    })
+    .await;
+    assert_eq!(wait["kind"], "review_turn", "{wait}");
+    assert_eq!(waits_on_route(h, "T-2").await["next"], agent);
+    let named = if agent == LEAD {
+        Value::Null
+    } else {
+        json!(agent)
+    };
+    assert_eq!(fixer(h, "P-2").await, named);
+}
+
+/// fold resumed the approving reviewer of `P-2` for the conflict, and a later start for a message finds its session gone. The review lead is told once, and the task and the proposal name the review lead.
+#[tokio::test]
+async fn a_conflict_whose_reviewer_loses_its_session_after_the_handoff_goes_to_the_review_lead() {
+    let fake = FakeClaude::new("result");
+    let (mut h, _second) = two_conflicting_proposals(&fake).await;
+    approved_by_a_reviewer(&mut h, "P-1", REVIEWER).await;
+    approved_by_a_reviewer(&mut h, "P-2", SECOND_REVIEWER).await;
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    h.call(LEAD, "integrate_proposal", json!({"id": "P-1"}))
+        .await;
+    let refused = h
+        .refused(LEAD, "integrate_proposal", json!({"id": "P-2"}))
+        .await;
+    assert_eq!(refused["code"], "integration_conflicted", "{refused}");
+    until_runs(&fake, SECOND_REVIEWER, 2).await;
+    eventually(WAIT, async || {
+        let resumed = h
+            .events()
+            .await
+            .into_iter()
+            .any(|event| event.kind == "worker.resumed" && event.data["reason"] == "conflict");
+        if resumed { Ok(()) } else { Err(()) }
+    })
+    .await;
+    names_for_the_conflict(&h, SECOND_REVIEWER).await;
+    assert_eq!(lead_conflict_notices(&h, 0).await, 0);
+
+    h.call(MAIN, "stop_worker", json!({"name": SECOND_REVIEWER}))
+        .await;
+    until_state(&h, SECOND_REVIEWER, WorkerState::Stopped).await;
+    h.disconnect(SECOND_REVIEWER).await;
+    names_for_the_conflict(&h, SECOND_REVIEWER).await;
+    let mut lost = fake.launcher.clone();
+    lost.env.push((
+        "FOLD_FAKE_CLAUDE_LOST".to_owned(),
+        fixture("error_result").to_string_lossy().into_owned(),
+    ));
+    h.handle.workers.set_launcher(lost);
+    h.call(
+        MAIN,
+        "send_message",
+        json!({"to": [SECOND_REVIEWER], "body": "Which file did you merge first?"}),
+    )
+    .await;
+    eventually(WAIT, async || {
+        let row = until_state(&h, SECOND_REVIEWER, WorkerState::Failed).await;
+        if row.failed_reason.as_deref() == Some("session_lost") {
+            Ok(())
+        } else {
+            Err(row.failed_reason)
+        }
+    })
+    .await;
+
+    assert_eq!(lead_conflict_notices(&h, 1).await, 1);
+    names_for_the_conflict(&h, LEAD).await;
+    h.call(MAIN, "stop_worker", json!({"name": LEAD})).await;
+    until_state(&h, LEAD, WorkerState::Stopped).await;
+    assert_eq!(lead_conflict_notices(&h, 1).await, 1, "told once");
+}
+
+/// The approving reviewer of `P-2` is parked by the review lead before the conflict, so fold does not resume it and tells the review lead. The task and the proposal name the review lead, and the parked reviewer never runs.
+#[tokio::test]
+async fn a_conflict_whose_approving_reviewer_is_parked_goes_to_the_review_lead() {
+    let fake = FakeClaude::new("result");
+    let (mut h, _second) = two_conflicting_proposals(&fake).await;
+    approved_by_a_reviewer(&mut h, "P-1", REVIEWER).await;
+    approved_by_a_reviewer(&mut h, "P-2", SECOND_REVIEWER).await;
+    let parked = h
+        .call(
+            LEAD,
+            "stop_worker",
+            json!({"name": SECOND_REVIEWER, "wait_for": "my go"}),
+        )
+        .await;
+    assert_eq!(parked["worker"]["parked"]["by"], LEAD, "{parked}");
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    h.call(LEAD, "integrate_proposal", json!({"id": "P-1"}))
+        .await;
+    let refused = h
+        .refused(LEAD, "integrate_proposal", json!({"id": "P-2"}))
+        .await;
+    assert_eq!(refused["code"], "integration_conflicted", "{refused}");
+
+    assert_eq!(lead_conflict_notices(&h, 1).await, 1);
+    names_for_the_conflict(&h, LEAD).await;
+    assert_eq!(fake.runs_of(SECOND_REVIEWER).len(), 1, "it never ran again");
+    h.call(MAIN, "stop_worker", json!({"name": LEAD})).await;
+    until_state(&h, LEAD, WorkerState::Stopped).await;
+    assert_eq!(lead_conflict_notices(&h, 1).await, 1, "told once");
 }

@@ -56,7 +56,8 @@ pub(crate) use claims::{Assignment, assign_reviews_in_tx};
 pub use comments::{CommentInput, CommentLocation, CommentView};
 pub use conflicts::ConflictedReason;
 pub(crate) use conflicts::{
-    Handoff, NoReviewer, conflicted_reason, handoff_notice_in_tx, reviewer_turn,
+    Handed, Handoff, NoReviewer, conflicted_reason, handed, handoff_notice_in_tx, of_version,
+    reviewer_turn,
 };
 pub use human_edits::HumanEdit;
 pub use human_review::{
