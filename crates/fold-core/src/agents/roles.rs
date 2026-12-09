@@ -1174,7 +1174,11 @@ mod tests {
                 "{role}"
             );
             assert!(
-                prompt.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where a rule names the main agent for an area without a lead."),
+                prompt.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where its role allows a message to the main agent."),
+                "{role}"
+            );
+            assert!(
+                !prompt.contains("names the main agent for an area"),
                 "{role}"
             );
         }
