@@ -507,6 +507,89 @@ async fn a_worker_process_keeps_its_role_area_and_session_and_binds_its_own_kind
 }
 
 #[tokio::test]
+async fn a_conflict_alone_does_not_keep_a_task_worker_bound_but_requested_changes_and_failed_checks_do()
+ {
+    let (_dir, store) = seeded().await;
+    exec(
+        &store,
+        "INSERT INTO areas (id, name, label_id, created_by, created_at) VALUES (11, 'web', 11, 'main', 0)",
+    )
+    .await
+    .unwrap();
+    let task_worker = process(&store, 2, Role::TaskWorker, Some(11), "s2").await;
+    let task = TaskId::from_number(1).unwrap();
+    store
+        .write(async |tx| agents::bind_task(tx, task_worker, task).await)
+        .await
+        .unwrap();
+    for statement in [
+        "INSERT INTO workspaces (id, number, task_id, worker_id, kind, path, base_revision_id, state, created_at) VALUES (1, 1, 1, 5, 'task', 'ws/t-1', 1, 'active', 0)",
+        "INSERT INTO changesets (id, number, workspace_id, task_id, base_revision_id, tree_hash, message, created_by, created_at) VALUES (1, 1, 1, 1, 1, 't2', 'm', 'author', 0)",
+        "INSERT INTO proposals (id, number, task_id, author_worker_id, title, created_at, updated_at) VALUES (2, 4, 1, 5, 'q', 0, 0)",
+        "INSERT INTO proposal_versions (id, proposal_id, version, base_revision_id, tree_hash, head_changeset_id, created_by, created_at) VALUES (1, 2, 1, 1, 't2', 1, 'author', 5)",
+    ] {
+        exec(&store, statement).await.unwrap();
+    }
+    exec(&store, "UPDATE tasks SET status = 'review' WHERE id = 1")
+        .await
+        .unwrap();
+    let awaiting = || async {
+        agents::tasks_awaiting_proposal(store.read(), &[task_worker])
+            .await
+            .unwrap()[&task_worker]
+    };
+    assert_eq!(
+        awaiting().await,
+        0,
+        "an open proposal without a conflict, failed checks or requested changes is sent"
+    );
+
+    exec(&store, "UPDATE proposals SET conflicted = 1 WHERE id = 2")
+        .await
+        .unwrap();
+    assert_eq!(
+        awaiting().await,
+        0,
+        "a conflict goes to the approving reviewer or the review lead, so the author is finished"
+    );
+
+    exec(
+        &store,
+        "INSERT INTO reviews (id, version_id, reviewer_human, verdict, body, created_at) VALUES (1, 1, 'ana', 'request_changes', 'b', 10)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        awaiting().await,
+        1,
+        "requested changes keep the author bound, also on a conflicted proposal"
+    );
+
+    exec(&store, "UPDATE proposals SET conflicted = 0 WHERE id = 2")
+        .await
+        .unwrap();
+    exec(
+        &store,
+        "INSERT INTO reviews (id, version_id, reviewer_human, verdict, body, created_at) VALUES (2, 1, 'ana', 'approve', 'b', 20)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(awaiting().await, 0, "a later approval ends the request");
+
+    exec(
+        &store,
+        "UPDATE proposals SET checks_failed = 1 WHERE id = 2",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        awaiting().await,
+        1,
+        "failed integration checks keep the author bound"
+    );
+}
+
+#[tokio::test]
 async fn the_row_follows_its_process_through_turns_stops_and_restarts() {
     let (_dir, store) = seeded().await;
     exec(

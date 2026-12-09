@@ -21,7 +21,7 @@ pub fn owed_resume_area(refusal: &FoldError) -> Option<&str> {
     details.get(OWED_RESUME_AREA)?.as_str()
 }
 
-/// A resume that fold owes a stopped or failed worker of a limited role, such as requested changes, a conflict, failed checks or a send-back for a task worker, or a new version for a reviewer that holds the review claim. fold serves it once the limits let the worker start again.
+/// A resume that fold owes a stopped or failed worker of a limited role, for a task worker requested changes, failed integration checks, a send-back or failed proposal checks, and for a reviewer a new version to review or the conflict of an open proposal that it approved and whose review claim it holds. A conflict is never owed to a task worker. fold serves it once the limits let the worker start again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwedResume {
     pub agent: AgentName,
