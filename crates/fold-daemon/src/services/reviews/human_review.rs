@@ -4,7 +4,6 @@ use fold_core::reviews::{
     HumanReviewMark, changes_requested, counted_approval, deciding_approval,
     human_approval_standing, human_review_reason, main_approval,
 };
-use fold_core::status::ProposalFact;
 use fold_core::{
     Actor, FoldError, HumanName, NewEvent, ProposalId, TaskId, TaskStatus, Timestamp, codes,
 };
@@ -23,7 +22,7 @@ use crate::services::tasks::{task_in_main_area, task_not_found};
 /// The most tasks one clear of the human review mark names, so the call stays one short transaction.
 const MAX_CLEAR_TASKS: usize = 100;
 
-/// An open proposal that is with the reviewer on a marked task whose current version an agent that decides reviews approved and no human the mark accepts approved.
+/// An open proposal on a marked task, without requested changes, a conflict or failed integration checks, whose current version an agent that decides reviews approved and no human the mark accepts approved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AwaitingHumanReview {
     pub task: TaskId,
@@ -175,7 +174,7 @@ impl ReviewService {
     }
 }
 
-/// The open proposals on marked tasks that are with the reviewer and whose current version waits for the human: an agent that decides reviews approved it, or the task is in Main, which no review agent reviews, and no standing approval by a human the mark accepts exists on the version, nor, once such an agent approved it, one kept from an earlier version on a conflict-only one. A human sees a marked proposal once such an agent has approved it; the automatic integration counts the human's approval whenever it was given. Read in one transaction of `read`'s read pool. It decides the `human_review` attention kind, so clients derive nothing.
+/// The open proposals on marked tasks, without requested changes, a conflict or failed integration checks, whose current version waits for the human: an agent that decides reviews approved it, or the task is in Main, which no review agent reviews, and no standing approval by a human the mark accepts exists on the version, nor, once such an agent approved it, one kept from an earlier version on a conflict-only one. A human sees a marked proposal once such an agent has approved it; the automatic integration counts the human's approval whenever it was given. Read in one transaction of `read`'s read pool. It decides the `human_review` attention kind, so clients derive nothing.
 pub async fn awaiting_human_review(read: &Store) -> Result<Vec<AwaitingHumanReview>, StoreError> {
     let mut tx = read.read().begin().await?;
     let waiting = awaiting_human_review_in(&mut tx).await?;
@@ -200,9 +199,7 @@ pub async fn awaiting_human_review_in(
     let mut waiting = Vec::new();
     for row in marked {
         let facts = reviews::review_facts(&mut *tx, row.proposal, row.version).await?;
-        let with_reviewer = ProposalFact::open(changes_requested(&facts), row.conflicted)
-            == ProposalFact::WithReviewer;
-        if !with_reviewer {
+        if changes_requested(&facts) || row.flagged {
             continue;
         }
         let author = reviews::get_proposal(&mut *tx, row.proposal)
@@ -235,7 +232,7 @@ pub async fn awaiting_human_review_in(
 /// How long the current version of an unmarked proposal of a task of Main waits without a counted approval before [`awaiting_main_approval`] lists it. The main agent approves its own proposal right after it opens when the user said so, and a shorter wait would send the humans a notice for almost every proposal of Main.
 pub const MAIN_APPROVAL_GRACE: Duration = Duration::from_secs(10 * 60);
 
-/// The open proposals of tasks of Main without the human review mark that are with the reviewer and that no approval the integration counts stands on, once their current version has waited [`MAIN_APPROVAL_GRACE`] at `now`: the main agent approves them, or a human does. Each has no named reviewer and waits since its current version. Read in one transaction of `read`'s read pool, in proposal number order.
+/// The open proposals of tasks of Main without the human review mark, requested changes, a conflict or failed integration checks, that no approval the integration counts stands on, once their current version has waited [`MAIN_APPROVAL_GRACE`] at `now`: the main agent approves them, or a human does. Each has no named reviewer and waits since its current version. Read in one transaction of `read`'s read pool, in proposal number order.
 pub async fn awaiting_main_approval(
     read: &Store,
     now: Timestamp,
@@ -261,7 +258,7 @@ pub async fn next_main_approval_due(
         .min())
 }
 
-/// Each open proposal of a task of Main without the human review mark that is with the reviewer and that no counted approval stands on, with the time its grace ends. A grace end past the last timestamp is left out, as it never comes.
+/// Each open proposal of a task of Main without the human review mark, requested changes, a conflict or failed integration checks, that no counted approval stands on, with the time its grace ends. A grace end past the last timestamp is left out, as it never comes.
 async fn unapproved_main_proposals(
     read: &Store,
 ) -> Result<Vec<(AwaitingHumanReview, Timestamp)>, StoreError> {
@@ -269,11 +266,10 @@ async fn unapproved_main_proposals(
     let open = reviews::list_proposals(&mut *tx, Some(reviews::ProposalState::Open), None).await?;
     let mut waiting = Vec::new();
     for row in open {
-        let with_reviewer =
-            ProposalFact::open(row.changes_requested, row.conflicted || row.checks_failed)
-                == ProposalFact::WithReviewer;
         if row.human_review.is_some()
-            || !with_reviewer
+            || row.changes_requested
+            || row.conflicted
+            || row.checks_failed
             || !task_in_main_area(&mut tx, row.task).await?
         {
             continue;

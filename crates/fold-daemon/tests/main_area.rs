@@ -535,6 +535,18 @@ async fn needs_you_shows_an_unmarked_proposal_of_main_only_after_ten_minutes_wit
         )]
     );
 
+    for flag in ["conflicted", "checks_failed"] {
+        fold_store::testing::execute(&h.handle.store, &format!("UPDATE proposals SET {flag} = 1"))
+            .await;
+        assert!(
+            waiting().await.is_empty(),
+            "a version with {flag} waits for its fix, not for main's approval"
+        );
+        fold_store::testing::execute(&h.handle.store, &format!("UPDATE proposals SET {flag} = 0"))
+            .await;
+        assert_eq!(waiting().await.len(), 1, "{flag} cleared");
+    }
+
     let version = h.version_of(MAIN, &proposal).await;
     h.call(
         MAIN,

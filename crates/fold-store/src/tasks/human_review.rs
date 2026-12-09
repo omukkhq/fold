@@ -63,8 +63,8 @@ pub struct MarkedProposal {
     pub task: TaskId,
     pub mark: HumanReviewMark,
     pub version: u32,
-    /// The proposal is with its author: its merge conflicted or its integration checks failed.
-    pub conflicted: bool,
+    /// The proposal's merge conflicted or its integration checks failed. A flagged proposal waits for its conflict fix (the approving reviewer, the review lead or main) or, after failed integration checks, for its author.
+    pub flagged: bool,
     /// When the current version was added.
     pub version_at: Timestamp,
     /// When the mark was last set or changed; `None` for a mark that no event records.
@@ -82,7 +82,7 @@ pub async fn marked_open_proposals(
                   t.human_reviewer,
                   t.human_review_reason,
                   t.human_review_set_by,
-                  (p.conflicted OR p.checks_failed) AS "conflicted: bool",
+                  (p.conflicted OR p.checks_failed) AS "flagged: bool",
                   v.version,
                   v.created_at AS version_at,
                   (
@@ -117,7 +117,7 @@ pub async fn marked_open_proposals(
                 .ok_or(StoreError::Corrupt("tasks.human_review"))?,
                 version: u32::try_from(row.version)
                     .map_err(|_| StoreError::Corrupt("proposal_versions.version"))?,
-                conflicted: row.conflicted,
+                flagged: row.flagged,
                 version_at: timestamp(row.version_at, "proposal_versions.created_at")?,
                 marked_at: row
                     .marked_at
