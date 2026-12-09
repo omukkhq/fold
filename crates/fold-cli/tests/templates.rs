@@ -1217,7 +1217,7 @@ fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
         .chain([index().to_owned()])
     {
         assert_eq!(text.matches(when_to_message_main).count(), 1);
-        assert!(text.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where a rule names the main agent for an area without a lead."));
+        assert!(text.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where its role allows a message to the main agent."));
         assert!(!text.contains("short line with the thread id"));
         assert!(!text.contains("short lines name"));
     }
