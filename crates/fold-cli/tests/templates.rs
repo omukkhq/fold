@@ -459,7 +459,7 @@ const INVALID_REQUEST_REASONS: [&str; 25] = [
     "queued_start_ended",
 ];
 
-const NON_TOOL_NAMES: [&str; 135] = [
+const NON_TOOL_NAMES: [&str; 136] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -595,6 +595,7 @@ const NON_TOOL_NAMES: [&str; 135] = [
     "start_queued",
     "conflicted_reason",
     "lane_refresh_ended",
+    "session_lost",
 ];
 
 /// The sections of the index before the shared ones.
@@ -2494,11 +2495,19 @@ fn the_templates_give_the_main_agents_steps_for_a_conflict_of_a_task_of_main() {
 fn the_templates_owe_the_author_no_resume_for_a_conflict() {
     for text in [
         "fold owes its stopped or failed worker a resume (`position` null) for requested changes, failed integration checks, a send-back or failed proposal checks, never for a conflict, a lane's refresh or a lane's failed integration checks;",
-        "A conflicted proposal (a merge conflict, a lane's refresh or a lane's failed integration checks) waits for its author only when its latest verdict requests changes; else `next` is the main agent for a task of area `main`, else the review claim holder, else the review lead, else the main agent.",
+        "A conflicted proposal (a merge conflict, a lane's refresh or a lane's failed integration checks) waits for its author only when its latest verdict requests changes; else `next` is the main agent for a task of area `main`, else `conflicted_reason.fixer` of `get_proposal`, else the review lead, else the main agent, else `humans`. `conflicted_reason.fixer` names the review claim holder only when it is a reviewer that approved the version or it took the claim at or after the handoff, and fold did not find its session lost (a worker failed with `session_lost`); else it is null and the review lead acts.",
     ] {
         assert!(REFERENCE.contains(text), "{text}");
     }
     assert!(!REFERENCE.contains("after a request for changes or a conflict"));
+    assert!(
+        !REFERENCE
+            .contains("else the review claim holder, else the review lead, else the main agent.")
+    );
+    let integration = skill_text(ON_DEMAND_FILES[6]);
+    assert!(integration.contains(
+        "`conflicted_reason.fixer` of `get_proposal` names the agent that acts now: the review claim holder only when it is a reviewer that approved the version or it took the claim at or after the handoff, and fold did not find its session lost (a worker failed with `session_lost`); else it is null and the review lead acts."
+    ));
     let workers = skill_text(ON_DEMAND_FILES[0]);
     for text in [
         "a conflicted proposal whose latest verdict requests changes owes its author one resume.",
