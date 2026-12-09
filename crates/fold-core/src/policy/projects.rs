@@ -195,6 +195,78 @@ pub fn can_share_paths(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// A shared file is an ignored file or folder that every workspace sees through a read-only link, so a change to it reaches the project folder itself and every task at once. Many are secrets such as `.env`, so only the main agent, which talks with the user, and a named human change one; every other agent and the daemon are refused.
+pub fn can_change_shared_file(starter: &Starter) -> Result<(), PolicyDenied> {
+    match starter {
+        Starter::MainAgent | Starter::Human => Ok(()),
+        Starter::Unsupervised
+        | Starter::AreaLead(_)
+        | Starter::ReviewLead
+        | Starter::ShortLived
+        | Starter::System => Err(PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: "only the main agent and a human change a shared file",
+            hint: "call send_message to ask the main agent to change the file",
+        }),
+    }
+}
+
+/// The names that no shared path holds: fold's and Git's own folders.
+const RESERVED_NAMES: [&str; 2] = [".fold", ".git"];
+
+/// The project-relative path of the shared file or folder `requested` names, for a change that `can_change_shared_file` admitted. `shared` are the names in `.fold/shared`. A path is a shared path when it equals a shared name or lies inside a shared folder, compared by whole segments, so `.env` never covers `.envrc`. The returned path is normalised: a `./` or an empty segment (`a//b`) and a trailing `/` are dropped. An empty path, an absolute path, a NUL byte, a `..` segment and a `.fold` or `.git` segment are `invalid_path`, also when a shared name would cover them; a path that no shared name covers is `path_not_shared`. The caller still checks the file kind and that no symbolic link lies on the path.
+pub fn shared_file_path(shared: &[String], requested: &str) -> Result<String, PolicyDenied> {
+    if requested.is_empty() || requested.contains('\0') {
+        return Err(invalid_shared_path("the path is empty or holds a NUL byte"));
+    }
+    if requested.starts_with('/') {
+        return Err(invalid_shared_path("the path is absolute"));
+    }
+    let segments = path_segments(requested);
+    if segments.contains(&"..") {
+        return Err(invalid_shared_path("the path holds a .. segment"));
+    }
+    if segments.is_empty() {
+        return Err(invalid_shared_path("the path names the project folder"));
+    }
+    if segments
+        .iter()
+        .any(|segment| RESERVED_NAMES.contains(segment))
+    {
+        return Err(invalid_shared_path("the path lies in .fold or .git"));
+    }
+    let covered = shared.iter().any(|name| {
+        let name = path_segments(name);
+        !name.is_empty()
+            && !name.contains(&"..")
+            && segments.len() >= name.len()
+            && segments[..name.len()] == name[..]
+    });
+    if !covered {
+        return Err(PolicyDenied {
+            code: codes::PATH_NOT_SHARED,
+            message: "the path is no shared path and lies in no shared folder",
+            hint: "share the path first: the main agent calls share_paths, a human runs `fld share`",
+        });
+    }
+    Ok(segments.join("/"))
+}
+
+/// The segments of a relative path without the empty and `.` ones that a `./`, a `//` or a trailing `/` leave.
+fn path_segments(path: &str) -> Vec<&str> {
+    path.split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect()
+}
+
+fn invalid_shared_path(message: &'static str) -> PolicyDenied {
+    PolicyDenied {
+        code: codes::INVALID_PATH,
+        message,
+        hint: "give a path relative to the project folder, such as design/notes.txt, without .. and outside .fold and .git",
+    }
+}
+
 /// A failed setup preflight usually needs something outside the tree, such as a `.env` file or a running service, which only a person knows is there; so only a named human runs the preflight again or lets task workers start despite the failure.
 pub fn can_act_on_setup_preflight(actor: &Actor) -> Result<(), PolicyDenied> {
     if actor.is_human() {
@@ -464,5 +536,144 @@ mod tests {
             let denied = can_share_paths(&starter).unwrap_err();
             assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
         }
+    }
+
+    #[test]
+    fn only_the_main_agent_and_a_human_change_a_shared_file() {
+        use crate::agents::AreaName;
+        assert!(can_change_shared_file(&Starter::MainAgent).is_ok());
+        assert!(can_change_shared_file(&Starter::Human).is_ok());
+        for starter in [
+            Starter::Unsupervised,
+            Starter::AreaLead(AreaName::parse("web").unwrap()),
+            Starter::ReviewLead,
+            Starter::ShortLived,
+            Starter::System,
+        ] {
+            let denied = can_change_shared_file(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert!(
+                denied.hint().contains("send_message") && denied.hint().contains("main agent"),
+                "{starter:?}"
+            );
+        }
+    }
+
+    fn shared(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_path_equal_to_or_inside_a_shared_name_is_accepted_and_normalised() {
+        let names = shared(&[".env", "config", "docs/spec.pdf", "données"]);
+        for (requested, expected) in [
+            (".env", ".env"),
+            ("config", "config"),
+            ("config/", "config"),
+            ("config/a.toml", "config/a.toml"),
+            ("config/sub/deep/a.toml", "config/sub/deep/a.toml"),
+            ("./config", "config"),
+            ("config//a.toml", "config/a.toml"),
+            ("./config/./a.toml/", "config/a.toml"),
+            ("docs/spec.pdf", "docs/spec.pdf"),
+            ("données/fichier é.txt", "données/fichier é.txt"),
+        ] {
+            assert_eq!(
+                shared_file_path(&names, requested).as_deref(),
+                Ok(expected),
+                "{requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_only_shares_a_prefix_is_not_covered() {
+        let names = shared(&[".env", "config", "docs/spec.pdf"]);
+        for requested in [
+            ".envrc",
+            ".env.local",
+            "configs",
+            "config.toml",
+            "docs",
+            "docs/spec.pdf.bak",
+            "docs/other.pdf",
+            "sub/config",
+            "e\u{301}",
+        ] {
+            let denied = shared_file_path(&names, requested).unwrap_err();
+            assert_eq!(denied.code(), codes::PATH_NOT_SHARED, "{requested}");
+            assert!(denied.hint().contains("share_paths"), "{requested}");
+            assert!(denied.hint().contains("fld share"), "{requested}");
+        }
+        let decomposed = shared(&["donne\u{301}es"]);
+        assert_eq!(
+            shared_file_path(&decomposed, "données").unwrap_err().code(),
+            codes::PATH_NOT_SHARED
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_not_relative_and_normal_is_invalid() {
+        let names = shared(&["config", ".git", ".fold", "a"]);
+        for requested in [
+            "",
+            "/",
+            "/config",
+            "//config",
+            "/etc/passwd",
+            ".",
+            "./",
+            "./.",
+            "..",
+            "../config",
+            "config/..",
+            "config/../config",
+            "config/../../x",
+            "a/b/../c",
+            ".fold",
+            ".fold/shared",
+            ".git",
+            ".git/config",
+            "config/.git/hooks",
+            "config/.fold",
+            "./.fold/",
+            "a\0b",
+        ] {
+            let denied = shared_file_path(&names, requested).unwrap_err();
+            assert_eq!(denied.code(), codes::INVALID_PATH, "{requested:?}");
+            assert!(denied.hint().contains("relative"), "{requested:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_without_a_usable_name_covers_nothing() {
+        for names in [
+            shared(&[]),
+            shared(&[""]),
+            shared(&["."]),
+            shared(&["/"]),
+            shared(&["../x"]),
+        ] {
+            for requested in ["config", "x", "../x"] {
+                assert!(shared_file_path(&names, requested).is_err(), "{names:?}");
+            }
+        }
+        assert_eq!(
+            shared_file_path(&shared(&[""]), "config")
+                .unwrap_err()
+                .code(),
+            codes::PATH_NOT_SHARED
+        );
+    }
+
+    #[test]
+    fn a_shared_name_written_with_a_dot_or_a_slash_still_covers_by_segment() {
+        let names = shared(&["./config/", "a//b"]);
+        assert_eq!(
+            shared_file_path(&names, "config/x").as_deref(),
+            Ok("config/x")
+        );
+        assert_eq!(shared_file_path(&names, "a/b").as_deref(), Ok("a/b"));
+        assert!(shared_file_path(&names, "a").is_err());
     }
 }

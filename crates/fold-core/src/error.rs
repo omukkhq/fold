@@ -239,6 +239,7 @@ define_codes! {
     LINKED_HUMAN_REFUSED = "linked_human_refused",
     USER_WORDS_REQUIRED = "user_words_required",
     TASK_NOT_DONE = "task_not_done",
+    PATH_NOT_SHARED = "path_not_shared",
 }
 
 /// The error every transport reports. The message and details name ids, never content.
