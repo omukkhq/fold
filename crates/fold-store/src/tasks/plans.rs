@@ -231,8 +231,8 @@ pub async fn add_draft_tasks(
         let id = sqlx::query_scalar!(
             "INSERT INTO task_plan_draft_tasks
                  (plan_id, key, position, title, description, kind, parent_key, parent_task_number,
-                  human_review, human_reviewer, human_review_reason, hold_reason, main_approves, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                  human_review, human_reviewer, human_review_reason, hold_reason, main_approves, feature, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              RETURNING id",
             plan,
             task.key,
@@ -247,6 +247,7 @@ pub async fn add_draft_tasks(
             reason,
             hold,
             task.main_approves,
+            task.feature,
             now_millis
         )
         .fetch_one(tx.conn())
@@ -387,7 +388,8 @@ pub async fn draft_tasks(
     let rows = sqlx::query!(
         r#"SELECT id, key, title, description, kind, parent_key, parent_task_number,
                   human_review AS "human_review: bool", human_reviewer, human_review_reason,
-                  hold_reason, main_approves AS "main_approves: bool"
+                  hold_reason, main_approves AS "main_approves: bool",
+                  feature AS "feature: bool"
            FROM task_plan_draft_tasks
            WHERE plan_id = ?
            ORDER BY position"#,
@@ -426,7 +428,7 @@ pub async fn draft_tasks(
                 hold: row.hold_reason,
                 checklist: checklist.remove(&row.id).unwrap_or_default(),
                 main_approves: row.main_approves,
-                feature: false,
+                feature: row.feature,
                 key: row.key,
             })
         })

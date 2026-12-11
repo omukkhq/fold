@@ -7,6 +7,10 @@ use fold_store::tasks::plans::{self, NewPlanAuthor, PlanAuthor, PlanState, Publi
 use fold_store::tasks::{self, NewTask};
 use fold_store::testing::{TestProject, assert_append_only};
 use fold_store::{Store, StoreError};
+use sqlx::Connection;
+use sqlx::migrate::Migrator;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use std::borrow::Cow;
 
 use crate::common::{count, exec};
 
@@ -59,6 +63,7 @@ fn full(key: &str, other: &str) -> PlannedTask {
                 checklist: Some("QA".to_owned()),
             },
         ],
+        feature: true,
         ..planned(key)
     }
 }
@@ -190,6 +195,70 @@ async fn a_draft_keeps_every_field_of_its_parts_in_order() {
             .is_none()
     );
     assert!(read_draft(store, plan + 1).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_keeps_the_feature_mark_of_the_task_that_has_it() {
+    let (project, agent) = setup().await;
+    let store = project.store();
+    let plan = draft(store, "marks", agent).await.unwrap();
+    let mut marked = planned("yes");
+    marked.feature = true;
+    add(store, plan, &[marked, planned("no")]).await.unwrap();
+    let read = read_draft(store, plan).await;
+    let marks: Vec<(&str, bool)> = read
+        .iter()
+        .map(|task| (task.key.as_str(), task.feature))
+        .collect();
+    assert_eq!(marks, [("yes", true), ("no", false)]);
+
+    // A row stored without the column reads as a plain task.
+    exec(
+        store,
+        &format!(
+            "INSERT INTO task_plan_draft_tasks (plan_id, key, position, title, description, kind, created_at) VALUES ({plan}, 'old', 3, 't', '', 'proposal', 0)"
+        ),
+    )
+    .await
+    .unwrap();
+    let read = read_draft(store, plan).await;
+    assert_eq!(read.len(), 3);
+    assert!(!read[2].feature);
+}
+
+#[tokio::test]
+async fn the_feature_migration_reads_draft_rows_stored_before_it_as_plain_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = SqliteConnectOptions::new()
+        .filename(dir.path().join("fold.db"))
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+    let mut before: Migrator = sqlx::migrate!("./migrations/project");
+    let added = before
+        .migrations
+        .iter()
+        .position(|migration| migration.description == "task plan draft feature")
+        .unwrap();
+    before.migrations = Cow::Owned(before.migrations[..added].to_vec());
+    before.run(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO task_plans (id, name, author_human, created_at, updated_at) VALUES (1, 'old', 'ana', 0, 0);
+         INSERT INTO task_plan_draft_tasks (plan_id, key, position, title, description, kind, main_approves, created_at) VALUES (1, 'a', 1, 't', '', 'proposal', 1, 0);",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    let after: Migrator = sqlx::migrate!("./migrations/project");
+    after.run(&mut conn).await.unwrap();
+
+    let read = plans::draft_tasks(&mut conn, 1).await.unwrap();
+    let marks: Vec<(&str, bool, bool)> = read
+        .iter()
+        .map(|task| (task.key.as_str(), task.main_approves, task.feature))
+        .collect();
+    assert_eq!(marks, [("a", true, false)]);
 }
 
 #[tokio::test]
@@ -424,6 +493,20 @@ async fn the_schema_refuses_plans_and_draft_tasks_that_break_its_rules() {
     for sql in refused {
         assert!(exec(store, &sql).await.is_err(), "{sql}");
     }
+    // A feature mark is 0 or 1.
+    let feature = |key: &str, position: u32, value: u32| {
+        format!(
+            "INSERT INTO task_plan_draft_tasks (plan_id, key, position, title, description, kind, feature, created_at) VALUES ({plan}, '{key}', {position}, 't', '', 'proposal', {value}, 0)"
+        )
+    };
+    let error = exec(store, &feature("two", 2, 2)).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("task_plan_draft_tasks_feature_flag"),
+        "{error}"
+    );
+    exec(store, &feature("one", 2, 1)).await.unwrap();
     let need = format!(
         "INSERT INTO task_plan_draft_tasks (id, plan_id, key, position, title, description, kind, created_at) VALUES (50, {plan}, 'k', 1, 't', '', 'proposal', 0)"
     );

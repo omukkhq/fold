@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_plan_draft_tasks\n                 (plan_id, key, position, title, description, kind, parent_key, parent_task_number,\n                  human_review, human_reviewer, human_review_reason, hold_reason, main_approves, feature, created_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)\n             RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "435c0621d0e4667b88704747e9e901909a73c6ab75bbe81619ab19799c700d63"
+}

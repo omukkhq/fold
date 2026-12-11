@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, key, title, description, kind, parent_key, parent_task_number,\n                  human_review AS \"human_review: bool\", human_reviewer, human_review_reason,\n                  hold_reason, main_approves AS \"main_approves: bool\"\n           FROM task_plan_draft_tasks\n           WHERE plan_id = ?\n           ORDER BY position",
+  "query": "SELECT id, key, title, description, kind, parent_key, parent_task_number,\n                  human_review AS \"human_review: bool\", human_reviewer, human_review_reason,\n                  hold_reason, main_approves AS \"main_approves: bool\",\n                  feature AS \"feature: bool\"\n           FROM task_plan_draft_tasks\n           WHERE plan_id = ?\n           ORDER BY position",
   "describe": {
     "columns": [
       {
@@ -134,6 +134,17 @@
             "name": "main_approves"
           }
         }
+      },
+      {
+        "name": "feature: bool",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "feature"
+          }
+        }
       }
     ],
     "parameters": {
@@ -151,8 +162,9 @@
       true,
       true,
       true,
+      false,
       false
     ]
   },
-  "hash": "4c862ccc20f3c07282fdaef3b0b4f2d42e1e9060232e602a269d4da23b7f858d"
+  "hash": "4efa82ae83221ed400d676188b1c5277301cbd4d77c360123320f23a5af3dbe5"
 }
