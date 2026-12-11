@@ -28,7 +28,7 @@ use crate::services::tasks::{
     LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchNotify, WatchView,
     item_content, model_change,
 };
-use crate::services::tasks::{PlanContent, PublishMode, Published, problem_json};
+use crate::services::tasks::{PlanContent, PublishMode, Published, ReopenFields, problem_json};
 
 pub mod requests;
 
@@ -101,6 +101,28 @@ pub struct UserCorrectionInput {
     /// The user's own instruction for this call, quoted as the user gave it, such as "T-12 is wrong, send it back to To-do": 1 to 2000 characters. The main agent needs it; fold stores it with the change.
     #[serde(default)]
     pub user_words: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ReopenTaskInput {
+    /// The task, such as T-12.
+    pub task: String,
+    /// The user's own instruction for this call, quoted as the user gave it, such as "T-12 has a defect, open it again": 1 to 2000 characters. The main agent needs it; fold stores it with the change.
+    #[serde(default)]
+    pub user_words: Option<String>,
+    /// Required for a Done code task, left out for a human task: the defect in the integrated work.
+    #[serde(default)]
+    pub defect: Option<String>,
+    /// Required for a Done code task, left out for a human task: how the defect was found.
+    #[serde(default)]
+    pub how_found: Option<String>,
+    /// Required for a Done code task, left out for a human task: the evidence of the defect, such as a failing test or a log line.
+    #[serde(default)]
+    pub evidence: Option<String>,
+    /// Required for a Done code task, left out for a human task: the whole corrected task description. Its Scope or Acceptance text carries the corrected rule, so the old value no longer shows, and its **Decisions** section gets a new dated entry with its source, such as `- 2026-12-11: <decision>. By: <who>. Source: #m-9. Replaces: <old value>.`
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -535,8 +557,8 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             REOPEN_TASK,
-            "Main agent only, and only when the user told you to: reopen a Done human task that a person marked Done by mistake. Its completion is reversed, so it leaves Done and its dependents wait for it again; mark it Done again with complete_task. Refusals: main_agent_required (any other agent), user_words_required, invalid_request (words over 2000 characters), task_not_found, task_kind_mismatch (not a human task), task_not_done (the task is open), task_closed (an archived task, or details.reason done_parent: the task is a linked checklist child of a Done task; create a new task for the missing work).",
-            schema_for_type::<UserCorrectionInput>(),
+            "Main agent only, and only when the user told you to: reopen a Done task. Its completion is reversed, so it leaves Done and its dependents wait for it again. A human task that a person marked Done by mistake reopens with the task and user_words alone; mark it Done again with complete_task. A Done code task (a proposal or no_proposal task) reopens in one step with its reason (defect, how_found, evidence) and its whole corrected description: the description changes text outside its Decisions section and adds a dated Decisions entry with its source. fold keeps the reason with the reopen, stores the description, and tells the lead of the task's area that the task is ready again; its next proposal is allowed, and its old completion, integration and proposal stay in history. Refusals: main_agent_required (any other agent), user_words_required, invalid_request (words over 2000 characters, or reason or description fields for a human task), task_not_found, task_not_done (the task is open), task_closed (an archived task, or details.reason done_parent: the task is a linked checklist child of a Done task, or details.reason completed_by_children: its children are all Done, so it would complete again at once; create a new task for the missing work), task_reopen_reason_missing (details.part names defect, how_found or evidence), task_reopen_description_unchanged, task_reopen_decision_missing.",
+            schema_for_type::<ReopenTaskInput>(),
         ),
         Tool::new(
             SET_HOLD,
@@ -1496,12 +1518,22 @@ async fn reopen_task(
     actor: &Actor,
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
-    let input: UserCorrectionInput = parse(arguments)?;
+    let input: ReopenTaskInput = parse(arguments)?;
     let task = id(&input.task)?;
-    let words = user_words(&input)?;
+    let words = input
+        .user_words
+        .as_deref()
+        .map(UserWords::parse)
+        .transpose()?;
+    let fields = ReopenFields {
+        defect: input.defect,
+        how_found: input.how_found,
+        evidence: input.evidence,
+        description: input.description,
+    };
     let view = server
         .tasks
-        .reopen_task(actor, task, words.as_ref())
+        .reopen_task(actor, task, words.as_ref(), &fields)
         .await
         .map_err(from_task)?;
     Ok(json!({"task": view.id, "status": view.status.as_str()}))

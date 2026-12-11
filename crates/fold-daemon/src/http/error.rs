@@ -1,7 +1,8 @@
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequest, FromRequestParts, Query, Request};
+use axum::extract::{FromRequest, FromRequestParts, OptionalFromRequest, Query, Request};
 use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use fold_core::{FoldError, codes};
@@ -149,9 +150,12 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::WORKER_LIMIT_REACHED
         | codes::WORKER_EXISTS
         | codes::PERMISSION_QUESTION_CLOSED => Some(StatusCode::CONFLICT),
-        codes::INVALID_TASK_KIND | codes::INVALID_HOLD_REASON | codes::INVALID_INTENT => {
-            Some(StatusCode::BAD_REQUEST)
-        }
+        codes::INVALID_TASK_KIND
+        | codes::INVALID_HOLD_REASON
+        | codes::INVALID_INTENT
+        | codes::TASK_REOPEN_REASON_MISSING
+        | codes::TASK_REOPEN_DESCRIPTION_UNCHANGED
+        | codes::TASK_REOPEN_DECISION_MISSING => Some(StatusCode::BAD_REQUEST),
         codes::TASK_KIND_DENIED
         | codes::TASK_CHECK_DENIED
         | codes::TASK_HOLD_DENIED
@@ -305,7 +309,7 @@ where
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
-        match Json::<T>::from_request(request, state).await {
+        match <Json<T> as FromRequest<S>>::from_request(request, state).await {
             Ok(Json(value)) => Ok(Self(value)),
             Err(JsonRejection::MissingJsonContentType(_)) => Err(ApiError::invalid_request(
                 "the request body must be application/json",
@@ -314,6 +318,24 @@ where
                 "the request body is not valid for this route",
             )),
         }
+    }
+}
+
+/// A body that may be left out: a request without a `Content-Type` header has none, and one with the header must carry a valid body, as for [`ApiJson`].
+impl<S, T> OptionalFromRequest<S> for ApiJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Option<Self>, ApiError> {
+        if !request.headers().contains_key(CONTENT_TYPE) {
+            return Ok(None);
+        }
+        <Self as FromRequest<S>>::from_request(request, state)
+            .await
+            .map(Some)
     }
 }
 
@@ -362,6 +384,12 @@ mod tests {
             (codes::CHECKS_RUNNING, StatusCode::CONFLICT),
             (codes::UPDATE_CHECKS_RUNNING, StatusCode::CONFLICT),
             (codes::INVALID_TASK_KIND, StatusCode::BAD_REQUEST),
+            (codes::TASK_REOPEN_REASON_MISSING, StatusCode::BAD_REQUEST),
+            (
+                codes::TASK_REOPEN_DESCRIPTION_UNCHANGED,
+                StatusCode::BAD_REQUEST,
+            ),
+            (codes::TASK_REOPEN_DECISION_MISSING, StatusCode::BAD_REQUEST),
             (codes::TASK_CHECK_DENIED, StatusCode::FORBIDDEN),
             (codes::TASK_KIND_DENIED, StatusCode::FORBIDDEN),
             (codes::TASK_KIND_MISMATCH, StatusCode::CONFLICT),

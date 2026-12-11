@@ -665,7 +665,7 @@ pub struct TaskView {
     pub can_mark_done: bool,
     /// Whether the human who made the request may send the task back to To-do: false without a named human, without an implementation claim, for a Done or archived task and while its report waits for a lead check.
     pub can_send_back: bool,
-    /// Whether the human who made the request may reopen the task: false without a named human, for any other kind than a human task, for an open or archived one and for a linked checklist child of a Done task.
+    /// Whether the human who made the request may reopen the task: false without a named human, for an open or archived task, for a linked checklist child of a Done task and for a parent whose children are all Done.
     pub can_reopen: bool,
 }
 
@@ -1129,6 +1129,23 @@ pub struct CreateTaskBody {
 pub struct SendBackBody {
     /// What to change: plain text, not empty.
     pub note: String,
+}
+
+/// The reason and the corrected description of a reopen. A Done code task needs all four, each as text that is not empty; a human task takes none.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct ReopenBody {
+    /// The defect in the integrated work.
+    #[serde(default)]
+    pub defect: Option<String>,
+    /// How the defect was found.
+    #[serde(default)]
+    pub how_found: Option<String>,
+    /// The evidence of the defect, such as a failing test or a log line.
+    #[serde(default)]
+    pub evidence: Option<String>,
+    /// The whole corrected task description: its Scope or Acceptance text carries the corrected rule, and its Decisions section gets a new dated entry with its source.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// Why the task waits for a person.
@@ -1707,7 +1724,7 @@ pub async fn back_to_todo(
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
-/// Reopens a Done human task that a person marked Done by mistake: its completion is reversed, so it leaves Done and its dependents wait for it again. A linked checklist child of a Done task is refused, and nothing changes.
+/// Reopens a Done task: its completion is reversed, so it leaves Done and its dependents wait for it again. A human task that a person marked Done by mistake takes no body. A Done code task takes its reason and its whole corrected description in the same call: the description updates, the reason is stored with the reopen, and the lead of its area is told the task is ready again. A linked checklist child of a Done task is refused, and nothing changes.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/tasks/{id}/reopen",
@@ -1716,12 +1733,13 @@ pub async fn back_to_todo(
         ("slug" = String, Path, description = "The project slug"),
         ("id" = String, Path, description = "The task id, such as T-12"),
     ),
+    request_body(content = Option<ReopenBody>, description = "Required for a Done code task, left out for a human task"),
     responses(
         (status = 200, description = "The reopened task", body = TaskView),
-        (status = 400, description = "`invalid_id` or `invalid_name`", body = ErrorEnvelope),
+        (status = 400, description = "`invalid_id`, `invalid_name`, `invalid_request` (a body for a human task, or one that is not valid) or the refusal of a reopen of a code task: `task_reopen_reason_missing` (`details.part`: defect, how_found or evidence), `task_reopen_description_unchanged` or `task_reopen_decision_missing`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`task_not_found` or `project_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`task_kind_mismatch` (not a human task), `task_not_done` (the task is open) or `task_closed` (archived, or `details.reason` `done_parent` with `details.parent`: a linked checklist child of a Done task)", body = ErrorEnvelope),
+        (status = 409, description = "`task_not_done` (the task is open) or `task_closed` (archived, or `details.reason` `done_parent` with `details.parent`: a linked checklist child of a Done task, or `details.reason` `completed_by_children`: a parent whose children are all Done)", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )
@@ -1730,12 +1748,20 @@ pub async fn reopen_task(
     human: Human,
     project: Project,
     Path((_slug, task)): Path<(String, String)>,
+    body: Option<ApiJson<ReopenBody>>,
 ) -> Result<Json<TaskView>, ApiError> {
     let task: TaskId = id(&task)?;
+    let body = body.map(|ApiJson(body)| body).unwrap_or_default();
+    let fields = service::ReopenFields {
+        defect: body.defect,
+        how_found: body.how_found,
+        evidence: body.evidence,
+        description: body.description,
+    };
     project
         .0
         .tasks
-        .reopen_task(&human.actor(), task, None)
+        .reopen_task(&human.actor(), task, None, &fields)
         .await?;
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }

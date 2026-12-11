@@ -66,6 +66,7 @@ pub use leases::sweep_leases;
 pub(crate) use leases::{Holders, claims_wait_on_others};
 pub use ready::ReadyTask;
 pub use recompute::{Recomputed, recompute};
+pub use reopen::ReopenFields;
 pub(crate) use requesters::{notify_ended_requester_in_tx, requester_facts};
 pub(crate) use requests::request_missing;
 pub use requests::{

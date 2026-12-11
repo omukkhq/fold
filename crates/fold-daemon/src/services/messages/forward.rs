@@ -153,6 +153,30 @@ pub(crate) async fn tell_lead_in_tx(
     Ok(Some(lead))
 }
 
+/// Tells the lead of the area that `task` belongs to, else the main agent, `text` from fold about `task`, such as that it is ready again. Returns the agent told; `None`, and nothing is sent, when neither exists. The caller publishes the buffer after the commit.
+pub(crate) async fn tell_task_area_lead_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    task: TaskId,
+    text: String,
+    now: Timestamp,
+) -> Result<Option<AgentName>, MessageError> {
+    let lead = match area_lead(tx, Some(task), None).await? {
+        Some(lead) => Some(lead),
+        None => main_agent(tx).await?,
+    };
+    let Some(lead) = lead else {
+        return Ok(None);
+    };
+    let body = MessageBody::parse(text)?;
+    let to = Recipient {
+        target: Target::Worker(WorkerName::main(&lead)),
+        addressed_as: AddressedAs::Agent,
+    };
+    super::send_from_fold_in_tx(tx, buffer, vec![to], (task, None), &body, now).await?;
+    Ok(Some(lead))
+}
+
 /// Tells the agent that decides who reviews `proposal` with `text` from fold, such as about its conflict that waits for a reviewer or a cleared human review mark: the main agent for a task of the area main (`main_task`), whose reviews only it or a human decides, else the review lead, else the main agent. Returns the agent told; `None`, and nothing is sent, when none exists. The caller publishes the buffer after the commit.
 pub(crate) async fn tell_review_decider_in_tx(
     tx: &mut WriteTx,
@@ -405,7 +429,7 @@ async fn lead_of(
     worker: &WorkerProcessRow,
 ) -> Result<Option<AgentName>, StoreError> {
     let lead = match worker.role {
-        Role::TaskWorker => area_lead(tx, task, worker).await?,
+        Role::TaskWorker => area_lead(tx, task, Some(worker)).await?,
         Role::Reviewer => agents::review_lead(tx.conn()).await?,
         Role::AreaLead | Role::ReviewLead | Role::Main => None,
     };
@@ -415,11 +439,11 @@ async fn lead_of(
     }
 }
 
-/// The lead of the area that `task` belongs to by its labels, else of the worker's own area; `None` for a task of the area Main and when no area names a lead.
+/// The lead of the area that `task` belongs to by its labels, else of the `worker`'s own area; `None` for a task of the area Main and when no area names a lead.
 async fn area_lead(
     tx: &mut WriteTx,
     task: Option<TaskId>,
-    worker: &WorkerProcessRow,
+    worker: Option<&WorkerProcessRow>,
 ) -> Result<Option<AgentName>, StoreError> {
     let labels = match task {
         Some(task) => tasks::labels_for_conn(tx.conn(), task).await?,
@@ -436,7 +460,10 @@ async fn area_lead(
     if of_task.is_some() {
         return Ok(of_task);
     }
-    match worker.area.as_ref().filter(|area| !area.is_main()) {
+    match worker
+        .and_then(|worker| worker.area.as_ref())
+        .filter(|area| !area.is_main())
+    {
         Some(area) => Ok(agents::find_area(tx.conn(), area)
             .await?
             .and_then(|row| row.lead)),

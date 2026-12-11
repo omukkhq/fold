@@ -713,8 +713,18 @@ async fn a_task_whose_report_waits_for_a_lead_check_is_not_sent_back() {
     assert_consistent(&harness.project).await;
 }
 
-/// A project with the main agent, area `web` over label `ui`, its lead, and the `no_proposal` task `T-1` that the lead completed after its report; with `parent`, the open task `T-2` links `T-1` in its checklist first, so the container rule completes it with `T-1`.
-async fn with_a_done_code_task(fake: &FakeClaude, parent: bool) -> Harness {
+/// The parent task `T-2` that `with_a_done_code_task` links to `T-1`.
+#[derive(Clone, Copy, PartialEq)]
+enum Parent {
+    None,
+    /// `T-2` has no other step, so the container rule completes it with `T-1`.
+    Done,
+    /// `T-2` has a plain step beside the link, so it stays open.
+    Open,
+}
+
+/// A project with the main agent, area `web` over label `ui`, its lead, and the `no_proposal` task `T-1` that the lead completed after its report; `parent` says whether the task `T-2` links `T-1` in its checklist first, and whether the container rule completes it.
+async fn with_a_done_code_task(fake: &FakeClaude, parent: Parent) -> Harness {
     let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
     fold_daemon::services::projects::ensure_human(
         harness.project.registry(),
@@ -734,10 +744,10 @@ async fn with_a_done_code_task(fake: &FakeClaude, parent: bool) -> Harness {
         .call(
             MAIN,
             "create_task",
-            json!({"title": "Update the screens in Pencil", "labels": ["ui"], "kind": "no_proposal"}),
+            json!({"title": "Update the screens in Pencil", "description": CODE_DESCRIPTION, "labels": ["ui"], "kind": "no_proposal"}),
         )
         .await;
-    if parent {
+    if parent != Parent::None {
         harness
             .call(
                 MAIN,
@@ -750,6 +760,15 @@ async fn with_a_done_code_task(fake: &FakeClaude, parent: bool) -> Harness {
                 MAIN,
                 "add_checklist_item",
                 json!({"task": "T-2", "linked_task": "T-1"}),
+            )
+            .await;
+    }
+    if parent == Parent::Open {
+        harness
+            .call(
+                MAIN,
+                "add_checklist_item",
+                json!({"task": "T-2", "text": "Write the launch post"}),
             )
             .await;
     }
@@ -784,44 +803,278 @@ async fn with_a_done_code_task(fake: &FakeClaude, parent: bool) -> Harness {
     harness
 }
 
+const CODE_DESCRIPTION: &str = "Update the screens in Pencil: the login screen has a Meta button.";
+
+/// The corrected description of the task that `with_a_done_code_task` makes: it changes the rule text and adds a dated entry with its source.
+const CODE_CORRECTED: &str = "Update the screens in Pencil: the login screen has a Meta button and a Google button.\n\n**Decisions**\n- 2026-12-11: the login screen has a Google button too. By: the user. Source: the main agent's conversation. Replaces: a Meta button alone.";
+
+const CODE_WORDS: &str = "T-1 has a defect, open it again";
+
+fn reopen_arguments(words: bool, fields: &[(&str, &str)]) -> Value {
+    let mut arguments = json!({"task": "T-1"});
+    if words {
+        arguments["user_words"] = json!(CODE_WORDS);
+    }
+    for (name, value) in fields {
+        arguments[name] = json!(value);
+    }
+    arguments
+}
+
+const FULL_FIELDS: [(&str, &str); 4] = [
+    ("defect", "the login screen has no Google button"),
+    ("how_found", "a user asked for it"),
+    ("evidence", "the screen of T-1 shows one button"),
+    ("description", CODE_CORRECTED),
+];
+
 #[tokio::test]
-async fn a_done_code_task_is_not_offered_a_reopen_and_its_refusal_names_a_step() {
+async fn a_done_code_task_is_offered_a_reopen_and_each_refusal_names_a_step() {
     let fake = FakeClaude::new("result");
-    let harness = with_a_done_code_task(&fake, false).await;
+    let harness = with_a_done_code_task(&fake, Parent::None).await;
+    let view = view_of(&harness, "T-1").await;
+    assert_eq!(view["can_reopen"], true, "{view}");
     let before = harness.events().await.len();
 
-    assert_not_offered(
-        &harness,
-        "T-1",
-        REOPEN,
-        (StatusCode::CONFLICT, codes::TASK_KIND_MISMATCH),
-        None,
-    )
-    .await;
-    let refused = harness
+    for (agent, step) in [(LEAD, "asks_human"), (TASK_WORKER, "asks_human")] {
+        let refused = harness
+            .refused(agent, "reopen_task", reopen_arguments(true, &FULL_FIELDS))
+            .await;
+        assert_eq!(refused["code"], codes::MAIN_AGENT_REQUIRED, "{refused}");
+        assert!(
+            refused["hint"].as_str().unwrap().contains(step),
+            "{refused}"
+        );
+    }
+    let no_words = harness
+        .refused(MAIN, "reopen_task", reopen_arguments(false, &FULL_FIELDS))
+        .await;
+    assert_eq!(no_words["code"], codes::USER_WORDS_REQUIRED, "{no_words}");
+
+    let without = |name: &str| -> Vec<(&'static str, &'static str)> {
+        FULL_FIELDS
+            .iter()
+            .filter(|(field, _)| *field != name)
+            .copied()
+            .collect()
+    };
+    for missing in ["defect", "how_found", "evidence"] {
+        let fields = without(missing);
+        let refused = harness
+            .refused(MAIN, "reopen_task", reopen_arguments(true, &fields))
+            .await;
+        assert_eq!(
+            refused["code"],
+            codes::TASK_REOPEN_REASON_MISSING,
+            "{refused}"
+        );
+        assert_eq!(refused["details"]["part"], missing, "{refused}");
+        assert!(refused["hint"].as_str().unwrap().contains("evidence"));
+    }
+    let no_description = without("description");
+    let unchanged = harness
+        .refused(MAIN, "reopen_task", reopen_arguments(true, &no_description))
+        .await;
+    assert_eq!(
+        unchanged["code"],
+        codes::TASK_REOPEN_DESCRIPTION_UNCHANGED,
+        "{unchanged}"
+    );
+    let no_entry = harness
         .refused(
             MAIN,
             "reopen_task",
-            json!({"task": "T-1", "user_words": "T-1 has a defect, open it again"}),
+            reopen_arguments(
+                true,
+                &[
+                    ("defect", "bug"),
+                    ("how_found", "found"),
+                    ("evidence", "proof"),
+                    ("description", "Update the screens in Pencil: two buttons."),
+                ],
+            ),
         )
         .await;
-    assert_eq!(refused["code"], codes::TASK_KIND_MISMATCH, "{refused}");
-    assert_eq!(refused["details"]["kind"], "no_proposal", "{refused}");
-    assert!(
-        refused["hint"].as_str().unwrap().contains("create_task"),
-        "{refused}"
+    assert_eq!(
+        no_entry["code"],
+        codes::TASK_REOPEN_DECISION_MISSING,
+        "{no_entry}"
     );
+    assert!(no_entry["hint"].as_str().unwrap().contains("Decisions"));
 
-    assert_eq!(task(&harness, "T-1").await["status"], "done");
+    let (status, refused) = http_post(&harness, "tasks/T-1/reopen").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"]["code"], codes::TASK_REOPEN_REASON_MISSING);
+    let (status, refused) = unnamed(&harness, Method::POST, "tasks/T-1/reopen").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
+
+    let done = task(&harness, "T-1").await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["description"], CODE_DESCRIPTION, "{done}");
     let written = harness.command_events_since(before).await;
     assert!(written.is_empty(), "{written:?}");
     assert_consistent(&harness.project).await;
 }
 
 #[tokio::test]
+async fn main_reopens_a_done_code_task_with_its_fields_and_the_lead_is_told() {
+    let fake = FakeClaude::new("result");
+    let harness = with_a_done_code_task(&fake, Parent::None).await;
+
+    let reopened = harness
+        .call(MAIN, "reopen_task", reopen_arguments(true, &FULL_FIELDS))
+        .await;
+    assert_eq!(reopened, json!({"task": "T-1", "status": "todo"}));
+    let view = task(&harness, "T-1").await;
+    assert_eq!(view["description"], CODE_CORRECTED, "{view}");
+    assert_eq!(view["status"], "todo", "{view}");
+
+    let rows: Vec<(String, String, String, Option<String>)> =
+        sqlx::query_as("SELECT defect, how_found, evidence, user_words FROM task_reopens")
+            .fetch_all(harness.handle.store.read())
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [(
+            FULL_FIELDS[0].1.to_owned(),
+            FULL_FIELDS[1].1.to_owned(),
+            FULL_FIELDS[2].1.to_owned(),
+            Some(CODE_WORDS.to_owned())
+        )]
+    );
+    let events = harness.events().await;
+    let reopens = of_kind(&events, "task.reopened");
+    assert_eq!(reopens.len(), 1);
+    assert_eq!(reopens[0].data, json!({"user_words": CODE_WORDS}));
+    let updated = of_kind(&events, "task.updated");
+    assert_eq!(
+        updated.last().unwrap().data["fields"],
+        json!(["description"])
+    );
+    let of_t1: Vec<StoredEvent> = events
+        .into_iter()
+        .filter(|event| event.task.as_deref() == Some("T-1"))
+        .collect();
+    assert_in_order(
+        &of_t1,
+        &[
+            "task.completed",
+            "task.updated",
+            "task.reopened",
+            "task.status_changed",
+        ],
+    );
+
+    // The lead's worker consumes its message at once, so the thread is read through the main agent.
+    let events = harness.events().await;
+    let to_lead: Vec<&StoredEvent> = of_kind(&events, "message.sent")
+        .into_iter()
+        .filter(|event| event.data["recipients"] == json!([LEAD]))
+        .collect();
+    assert_eq!(to_lead.len(), 1, "{to_lead:?}");
+    let thread = harness
+        .call(
+            MAIN,
+            "get_thread",
+            json!({"thread": to_lead[0].data["thread"]}),
+        )
+        .await;
+    let notice = &thread["messages"][0];
+    assert_eq!(notice["from"], "fold", "{notice}");
+    assert_eq!(notice["task"], "T-1", "{notice}");
+    let body = notice["body"].as_str().unwrap();
+    assert!(
+        body.contains("T-1") && body.contains("ready again"),
+        "{body}"
+    );
+    assert!(!body.contains(FULL_FIELDS[0].1), "{body}");
+
+    let again = harness
+        .refused(MAIN, "reopen_task", reopen_arguments(true, &FULL_FIELDS))
+        .await;
+    assert_eq!(again["code"], codes::TASK_NOT_DONE, "{again}");
+    assert_consistent(&harness.project).await;
+}
+
+#[tokio::test]
+async fn a_human_reopens_a_done_code_task_over_http_and_it_unticks_its_parent() {
+    let fake = FakeClaude::new("result");
+    let harness = with_a_done_code_task(&fake, Parent::Open).await;
+    let parent = task(&harness, "T-2").await;
+    assert_eq!(
+        parent["progress"],
+        json!({"done": 1, "total": 2}),
+        "{parent}"
+    );
+
+    let body = json!({
+        "defect": FULL_FIELDS[0].1,
+        "how_found": FULL_FIELDS[1].1,
+        "evidence": FULL_FIELDS[2].1,
+        "description": CODE_CORRECTED,
+    });
+    let (status, reopened) = harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/tasks/T-1/reopen"),
+            Some(&body),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    assert_eq!(reopened["status"], "todo", "{reopened}");
+    assert_eq!(reopened["description"], CODE_CORRECTED, "{reopened}");
+    assert_eq!(reopened["can_reopen"], false, "{reopened}");
+    let parent = task(&harness, "T-2").await;
+    assert_eq!(
+        parent["progress"],
+        json!({"done": 0, "total": 2}),
+        "{parent}"
+    );
+    let events = harness.events().await;
+    let reopens = of_kind(&events, "task.reopened");
+    assert_eq!(reopens[0].actor, format!("human:{HUMAN}"));
+    assert_eq!(reopens[0].data, json!({}));
+    assert_consistent(&harness.project).await;
+}
+
+#[tokio::test]
+async fn a_human_task_takes_no_reason_or_description() {
+    let fake = FakeClaude::new("result");
+    let harness = with_a_human_task(&fake).await;
+    let (status, _) = http_post(&harness, "tasks/T-1/complete").await;
+    assert_eq!(status, StatusCode::OK);
+    let before = harness.events().await.len();
+
+    let refused = harness
+        .refused(
+            MAIN,
+            "reopen_task",
+            json!({"task": "T-1", "user_words": WORDS, "defect": "a bug"}),
+        )
+        .await;
+    assert_eq!(refused["code"], codes::INVALID_REQUEST, "{refused}");
+    assert_eq!(refused["details"]["reason"], "fields_for_human_task");
+    let (status, by_human) = harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/tasks/T-1/reopen"),
+            Some(&json!({"description": "new text"})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{by_human}");
+    assert_eq!(by_human["error"]["code"], codes::INVALID_REQUEST);
+    assert_eq!(task(&harness, "T-1").await["status"], "done");
+    assert!(harness.command_events_since(before).await.is_empty());
+    assert_consistent(&harness.project).await;
+}
+
+#[tokio::test]
 async fn a_code_child_of_a_done_parent_does_not_reopen() {
     let fake = FakeClaude::new("result");
-    let harness = with_a_done_code_task(&fake, true).await;
+    let harness = with_a_done_code_task(&fake, Parent::Done).await;
     assert_eq!(task(&harness, "T-2").await["status"], "done");
 
     assert_not_offered(
@@ -842,5 +1095,114 @@ async fn a_code_child_of_a_done_parent_does_not_reopen() {
     assert_eq!(refused["code"], codes::TASK_CLOSED, "{refused}");
     assert_eq!(refused["details"]["parent"], "T-2", "{refused}");
     assert_eq!(task(&harness, "T-1").await["status"], "done");
+    assert_consistent(&harness.project).await;
+}
+
+/// The reopen of a parent whose children are all Done would complete it again in its own recompute, so it is refused and not offered, whatever fields it carries.
+#[tokio::test]
+async fn a_parent_that_its_children_completed_does_not_reopen_and_nothing_changes() {
+    let fake = FakeClaude::new("result");
+    let harness = with_a_done_code_task(&fake, Parent::Done).await;
+    let parent = task(&harness, "T-2").await;
+    assert_eq!(parent["status"], "done", "{parent}");
+    let before = harness.events().await.len();
+
+    assert_not_offered(
+        &harness,
+        "T-2",
+        REOPEN,
+        (StatusCode::CONFLICT, codes::TASK_CLOSED),
+        Some("completed_by_children"),
+    )
+    .await;
+    let mut arguments = reopen_arguments(true, &FULL_FIELDS);
+    arguments["task"] = json!("T-2");
+    arguments["description"] = json!(format!(
+        "{} It also has a new rule.\n\n**Decisions**\n- 2026-12-11: a new rule. By: the user. Source: the main agent's conversation.",
+        parent["description"].as_str().unwrap()
+    ));
+    let refused = harness.refused(MAIN, "reopen_task", arguments).await;
+    assert_eq!(refused["code"], codes::TASK_CLOSED, "{refused}");
+    assert_eq!(
+        refused["details"]["reason"], "completed_by_children",
+        "{refused}"
+    );
+    assert!(
+        refused["hint"].as_str().unwrap().contains("create_task"),
+        "{refused}"
+    );
+
+    let after = task(&harness, "T-2").await;
+    assert_eq!(after["status"], "done", "{after}");
+    assert_eq!(after["description"], parent["description"], "{after}");
+    let written = harness.command_events_since(before).await;
+    assert!(written.is_empty(), "{written:?}");
+    assert_consistent(&harness.project).await;
+}
+
+/// A reopen request with `body` and the `content_type` header when one is given, by the human [`HUMAN`].
+async fn reopen_with(
+    harness: &Harness,
+    content_type: Option<&str>,
+    body: &str,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .header(CLIENT_HEADER, "test")
+        .method(Method::POST)
+        .uri(format!("/api/v1/projects/{SLUG}/tasks/T-1/reopen"));
+    if let Some(content_type) = content_type {
+        request = request.header("content-type", content_type);
+    }
+    let request = request.body(Body::from(body.to_owned())).unwrap();
+    let response = crate::common::signed_in_router(&harness.state, HUMAN)
+        .await
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// The fields of a code task's reopen reach the service only as a JSON body: a body without a `Content-Type` counts as none, and a body that is not JSON is refused before the service runs.
+#[tokio::test]
+async fn a_reopen_body_counts_only_as_json() {
+    let fake = FakeClaude::new("result");
+    let harness = with_a_done_code_task(&fake, Parent::None).await;
+    let before = harness.events().await.len();
+    let fields: serde_json::Map<String, Value> = FULL_FIELDS
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), json!(value)))
+        .collect();
+    let fields = Value::Object(fields).to_string();
+
+    let (status, refused) = reopen_with(&harness, None, &fields).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["error"]["code"],
+        codes::TASK_REOPEN_REASON_MISSING,
+        "{refused}"
+    );
+    for (content_type, body) in [
+        (Some("text/plain"), fields.as_str()),
+        (Some("application/json"), ""),
+        (Some("application/json"), "{\"defect\": "),
+    ] {
+        let (status, refused) = reopen_with(&harness, content_type, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{content_type:?} {body}");
+        assert_eq!(
+            refused["error"]["code"],
+            codes::INVALID_REQUEST,
+            "{refused}"
+        );
+    }
+
+    assert_eq!(task(&harness, "T-1").await["status"], "done");
+    let written = harness.command_events_since(before).await;
+    assert!(written.is_empty(), "{written:?}");
+
+    let (status, reopened) = reopen_with(&harness, Some("application/json"), &fields).await;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    assert_eq!(reopened["status"], "todo", "{reopened}");
     assert_consistent(&harness.project).await;
 }

@@ -2090,7 +2090,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reopens a Done human task that a person marked Done by mistake: its completion is reversed, so it leaves Done and its dependents wait for it again. A linked checklist child of a Done task is refused, and nothing changes. */
+        /** Reopens a Done task: its completion is reversed, so it leaves Done and its dependents wait for it again. A human task that a person marked Done by mistake takes no body. A Done code task takes its reason and its whole corrected description in the same call: the description updates, the reason is stored with the reopen, and the lead of its area is told the task is ready again. A linked checklist child of a Done task is refused, and nothing changes. */
         post: operations["reopen_task"];
         delete?: never;
         options?: never;
@@ -6023,6 +6023,17 @@ export interface components {
              */
             to: string;
         };
+        /** @description The reason and the corrected description of a reopen. A Done code task needs all four, each as text that is not empty; a human task takes none. */
+        ReopenBody: {
+            /** @description The defect in the integrated work. */
+            defect?: string | null;
+            /** @description The whole corrected task description: its Scope or Acceptance text carries the corrected rule, and its Decisions section gets a new dated entry with its source. */
+            description?: string | null;
+            /** @description The evidence of the defect, such as a failing test or a log line. */
+            evidence?: string | null;
+            /** @description How the defect was found. */
+            how_found?: string | null;
+        };
         /** @description The ask a reopen made wait again. */
         ReopenedAsk: {
             /** @example m-31 */
@@ -7286,7 +7297,7 @@ export interface components {
             can_clear_hold: boolean;
             /** @description Whether the human who made the request may mark this human task Done: false without a named human, for any other kind and for a Done or archived task. The daemon refuses it while a prerequisite is not Done. */
             can_mark_done: boolean;
-            /** @description Whether the human who made the request may reopen the task: false without a named human, for any other kind than a human task, for an open or archived one and for a linked checklist child of a Done task. */
+            /** @description Whether the human who made the request may reopen the task: false without a named human, for an open or archived task, for a linked checklist child of a Done task and for a parent whose children are all Done. */
             can_reopen: boolean;
             /** @description Whether the human who made the request may send the task back to To-do: false without a named human, without an implementation claim, for a Done or archived task and while its report waits for a lead check. */
             can_send_back: boolean;
@@ -19689,7 +19700,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Required for a Done code task, left out for a human task */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReopenBody"] | null;
+            };
+        };
         responses: {
             /** @description The reopened task */
             200: {
@@ -19700,7 +19716,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskView"];
                 };
             };
-            /** @description `invalid_id` or `invalid_name` */
+            /** @description `invalid_id`, `invalid_name`, `invalid_request` (a body for a human task, or one that is not valid) or the refusal of a reopen of a code task: `task_reopen_reason_missing` (`details.part`: defect, how_found or evidence), `task_reopen_description_unchanged` or `task_reopen_decision_missing` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19736,7 +19752,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `task_kind_mismatch` (not a human task), `task_not_done` (the task is open) or `task_closed` (archived, or `details.reason` `done_parent` with `details.parent`: a linked checklist child of a Done task) */
+            /** @description `task_not_done` (the task is open) or `task_closed` (archived, or `details.reason` `done_parent` with `details.parent`: a linked checklist child of a Done task, or `details.reason` `completed_by_children`: a parent whose children are all Done) */
             409: {
                 headers: {
                     [name: string]: unknown;

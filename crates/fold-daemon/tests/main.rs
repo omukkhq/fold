@@ -102,6 +102,7 @@ mod acceptance_88_a_draft_of_a_stopped_requester_waits_for_main_or_a_human;
 mod acceptance_89_a_lane_refresh_hold_ends_when_main_drops_it;
 mod acceptance_8_restart_recovery;
 mod acceptance_90_main_hand_off_reaches_the_next_session;
+mod acceptance_92_a_done_code_task_reopens_with_its_reason_and_corrected_description;
 mod acceptance_9_offline;
 mod accounts;
 #[cfg(feature = "failpoints")]
