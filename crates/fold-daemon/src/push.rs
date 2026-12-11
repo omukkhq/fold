@@ -1208,7 +1208,8 @@ pub(crate) fn write_private_here(dir: &Path, name: &str, bytes: &[u8]) -> io::Re
     write_in_private(dir, name, bytes)
 }
 
-fn write_in_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+/// Writes `bytes` as `dir/name` through a temporary file of mode 0600 and a rename into an existing folder, whose own mode it leaves as it is.
+pub(crate) fn write_in_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     static TEMP: AtomicU64 = AtomicU64::new(0);
     let temp = dir.join(format!(
         ".{name}.{}.{}.tmp",

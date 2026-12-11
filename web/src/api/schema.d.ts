@@ -38,6 +38,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hooks/main-handoff-due": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Whether the main agent owes a new hand-off note. It reads the plan and decision changes of main or of a human after its newest note. The Stop hook asks it at the end of a turn. Socket only. A process under a worker names only that worker's own agent. */
+        post: operations["hook_main_handoff_due"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hooks/main-handoff-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Before a takeover: asks the live interactive main session to write its hand-off note, then waits up to 60 seconds by the daemon's clock for a new note or for that session to end, and answers. It posts the notice to the session's inbox, so a main session without an inbox socket is not asked. The takeover itself stays as it is: `fld claude` and `fld new` start it after this call. Socket only. A process under a worker names only that worker's own agent. */
+        post: operations["hook_main_handoff_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hooks/main-handoff-text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The newest hand-off note of the main agent, for the hook that shows it after a compaction. The text is the note's own: it goes into no log. Socket only. A process under a worker names only that worker's own agent. */
+        post: operations["hook_main_handoff_text"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hooks/main-role": {
         parameters: {
             query?: never;
@@ -4689,6 +4740,41 @@ export interface components {
             /** @example ws-9 */
             workspace: string;
         };
+        MainHandoffDue: {
+            /** @description The main agent owes a new hand-off note: after its newest note, or with no note, it or a human changed the plan or a decision. `false` for an agent that is not the main agent. */
+            due: boolean;
+            /**
+             * Format: int64
+             * @description UTC milliseconds when the newest note was stored; `null` without a note and for an agent that is not the main agent.
+             */
+            newest_note_at: number | null;
+        };
+        MainHandoffHook: {
+            /** @description `FOLD_AGENT` of the session. */
+            agent: string;
+            /** @description The session's canonical working directory. */
+            cwd: string;
+        };
+        MainHandoffRequested: {
+            /** @description How the request ended: `written` (a new note was stored), `session_ended` (the old session ended without one), `timed_out` (60 s passed without one), `no_live_session` (no interactive main session is live, nobody was asked) or `unreachable` (a main session is live but fold has no inbox socket to post to, nobody was asked). */
+            outcome: string;
+            /**
+             * Format: int64
+             * @description How long the call waited, in milliseconds by the daemon's clock.
+             */
+            waited_ms: number;
+        };
+        MainHandoffText: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds when the note was stored; `null` when `text` is `null`.
+             */
+            at: number | null;
+            /** @description The session that wrote the note; `null` when `text` is `null`. */
+            session: string | null;
+            /** @description The newest note with its time (UTC) and session before it, as the session-start context shows it. `null` for an agent that is not the main agent and for a main agent without a note. */
+            text: string | null;
+        };
         MainRole: {
             /** @description A newer main session took the main role over from the window with this inbox socket, and its process still holds the socket. `false` for a socket fold does not know. */
             lost: boolean;
@@ -6657,7 +6743,7 @@ export interface components {
         /** @description A token, or the secret of a sign-in link. */
         SessionRequest: components["schemas"]["TokenSignIn"] | components["schemas"]["LinkSignIn"];
         SessionStartContext: {
-            /** @description The text for the session's context, at most 1500 characters. */
+            /** @description The text for the session's context, at most 1500 characters. For the interactive main agent the full text of its newest hand-off note follows, with its time (UTC) and session, and the whole text has at most 10,000 characters. Every source of the session gets it. */
             context: string;
         };
         /** @description Not `Debug`: `token` must never reach a log line. */
@@ -8057,6 +8143,240 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditDecision"];
+                };
+            };
+            /** @description The body or the agent name is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or no registered project holds `cwd` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_handoff_due: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainHandoffHook"];
+            };
+        };
+        responses: {
+            /** @description Whether a new main hand-off note is due */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainHandoffDue"];
+                };
+            };
+            /** @description The body or the agent name is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or no registered project holds `cwd` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_handoff_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainHandoffHook"];
+            };
+        };
+        responses: {
+            /** @description How the request ended */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainHandoffRequested"];
+                };
+            };
+            /** @description The body or the agent name is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or no registered project holds `cwd` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_handoff_text: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainHandoffHook"];
+            };
+        };
+        responses: {
+            /** @description The newest main hand-off note */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainHandoffText"];
                 };
             };
             /** @description The body or the agent name is not valid */

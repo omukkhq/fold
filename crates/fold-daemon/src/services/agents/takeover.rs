@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use fold_core::policy::TagOrigin;
 use fold_core::{AgentName, FoldError, Tag, Timestamp, codes};
 use fold_store::agents;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, Notify, oneshot};
 
 use super::{AgentError, AgentService, SessionContext};
 use crate::push::{check_socket, read_private, write_private};
@@ -35,7 +36,7 @@ pub fn taken_over_notice(at: Timestamp) -> String {
 }
 
 /// `2026-12-03 09:21 UTC`.
-fn clock_time(at: Timestamp) -> String {
+pub(super) fn clock_time(at: Timestamp) -> String {
     let text = at.to_string();
     match (text.get(..10), text.get(11..16)) {
         (Some(day), Some(time)) => format!("{day} {time} UTC"),
@@ -89,6 +90,12 @@ struct LostWindow {
 #[derive(Debug, Default)]
 pub struct MainSessions {
     state: Mutex<State>,
+    /// Wakes a takeover that waits for a hand-off note or for a main session to end.
+    changed: Notify,
+    /// How many hand-off notes interactive main sessions have stored since the daemon opened the project.
+    notes: AtomicU64,
+    /// Held while the file copy of the newest note is read and written, so two notes stored at once end with the newer in the file.
+    file: AsyncMutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -123,6 +130,40 @@ impl MainSessions {
     /// Forgets the connection of `session` once it has ended.
     pub fn leave(&self, session: i64) {
         self.lock().live.remove(&session);
+        self.changed.notify_waiters();
+    }
+
+    /// The sessions of `agent` that are live.
+    pub(super) fn live_of(&self, agent: &AgentName) -> Vec<i64> {
+        self.lock()
+            .live
+            .iter()
+            .filter(|(_, live)| &live.agent == agent)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    pub(super) fn any_live(&self, sessions: &[i64]) -> bool {
+        let state = self.lock();
+        sessions.iter().any(|id| state.live.contains_key(id))
+    }
+
+    pub(super) fn notes_stored(&self) -> u64 {
+        self.notes.load(Ordering::SeqCst)
+    }
+
+    /// Counts a stored note and wakes the takeover that waits for it.
+    pub(super) fn note_stored(&self) {
+        self.notes.fetch_add(1, Ordering::SeqCst);
+        self.changed.notify_waiters();
+    }
+
+    pub(super) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.changed.notified()
+    }
+
+    pub(super) async fn lock_file(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.file.lock().await
     }
 
     /// How many connections of `agent` are live.

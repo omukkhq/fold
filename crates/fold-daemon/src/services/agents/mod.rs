@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fold_core::events::types;
@@ -28,6 +28,7 @@ mod cost;
 /// The environment of the workers: which variables of the login shell they take, and what the daemon found about it at its start.
 pub mod environment;
 mod folders;
+mod main_handoff;
 mod needs_you;
 mod overview;
 /// The kernel's view of a socket peer: whether a worker that fold started is the peer or one of its ancestors.
@@ -38,12 +39,16 @@ mod takeover;
 mod workers;
 
 pub use context::{
-    CONTEXT_READY_TASKS, ContextClaim, MAX_SESSION_CONTEXT, SessionFacts,
+    CONTEXT_READY_TASKS, ContextClaim, MAX_MAIN_SESSION_CONTEXT, MAX_SESSION_CONTEXT, SessionFacts,
     render as render_session_context,
 };
 pub use cost::{ProjectCost, cost_totals};
 pub use fold_core::worker_folders::{FolderDecision, FolderKeep};
 pub use folders::{WorkerFolder, collect_worker_folders};
+pub use main_handoff::{
+    HandoffAsk, HandoffAskOutcome, HandoffStored, MAIN_HANDOFF_WAIT, MAIN_NOTE_FILE,
+    MainHandoffDue, MainNote,
+};
 pub use needs_you::{
     MAIN_APPROVAL_REASON, NeedsYouAction, NeedsYouGroup, NeedsYouItem, NeedsYouKind, Screen,
     for_the_main_agent, needs_you, next_timed_item, with_folder_attention,
@@ -146,6 +151,8 @@ pub struct AgentService {
     bus: EventBus,
     clock: Arc<dyn Clock>,
     lease: Lease,
+    /// The project's `.fold/` folder, where the copy of the main hand-off note lives; set with the project's configuration.
+    fold_dir: Option<PathBuf>,
     seen: SeenPresence,
     push: PushTargets,
     live: Option<LiveState>,
@@ -176,6 +183,7 @@ impl AgentService {
             bus,
             clock,
             lease: Lease::Minutes(ProjectConfig::default().lease_minutes),
+            fold_dir: None,
             seen: SeenPresence::new(),
             push: PushTargets::new(),
             live: None,
@@ -228,9 +236,10 @@ impl AgentService {
         self
     }
 
-    /// Reads the lease from the project's `.fold/config.toml` on every overview; an invalid file fails the overview with its configuration error.
+    /// Reads the lease from the project's `.fold/config.toml` on every overview; an invalid file fails the overview with its configuration error. The project's `.fold/` folder also holds the copy of the main hand-off note.
     #[must_use]
     pub fn with_project_config(mut self, paths: ProjectPaths) -> Self {
+        self.fold_dir = Some(paths.fold_dir());
         self.lease = Lease::config(paths);
         self
     }

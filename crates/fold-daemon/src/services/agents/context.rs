@@ -9,12 +9,15 @@ use fold_store::agents::{self, ClaimKind};
 use fold_store::messages;
 use fold_store::tasks::requests;
 
+use super::main_handoff::MainNote;
 use super::overview::OverviewFilter;
 use super::{AgentError, AgentService, taken_over_notice};
 use crate::services::tasks::TaskService;
 
-/// The longest context the session-start hook hands to Claude Code, in characters.
+/// The longest context the session-start hook hands to Claude Code, in characters. For the main agent the lines count at most this much, and its hand-off note follows them.
 pub const MAX_SESSION_CONTEXT: usize = 1500;
+/// The longest context of the main agent, in characters: [`MAX_SESSION_CONTEXT`], the line that names the note, and a note of at most [`fold_core::roles::MAX_HANDOFF_CHARS`]. Claude Code keeps at most 10,000 characters of hook text.
+pub const MAX_MAIN_SESSION_CONTEXT: usize = 10_000;
 /// How many ready tasks the context names.
 pub const CONTEXT_READY_TASKS: usize = 5;
 /// How many claims the context lists before it only counts the rest.
@@ -46,6 +49,8 @@ pub struct SessionFacts {
     pub claims: Vec<ContextClaim>,
     /// The first [`CONTEXT_READY_TASKS`] ready tasks, in ready order.
     pub ready: Vec<(TaskId, String)>,
+    /// For the interactive main agent, its newest hand-off note; `None` for any other agent and for a main agent without a note.
+    pub note: Option<MainNote>,
 }
 
 impl AgentService {
@@ -71,16 +76,18 @@ impl AgentService {
             requests: None,
             claims: Vec::new(),
             ready,
+            note: None,
         };
         let Some(row) = agents::find_agent(self.store.read(), agent).await? else {
             return Ok(render(&facts));
         };
         facts.registered = true;
         facts.unread = messages::unread_count(self.store.read(), row.id).await?;
-        if agents::standing(self.store.read(), agent)
-            .await?
-            .claims_requests()
-        {
+        let standing = agents::standing(self.store.read(), agent).await?;
+        if standing.holds_main && standing.role.is_none() {
+            facts.note = self.newest_note(agent).await?;
+        }
+        if standing.claims_requests() {
             let own = Requester::Agent(agent.clone());
             facts.requests = Some(
                 requests::unfinished(self.store.read())
@@ -123,7 +130,7 @@ fn minutes_left(renewed_at: Timestamp, now: Timestamp, lease_minutes: u64) -> u6
     lease.saturating_sub(elapsed).as_secs() / 60
 }
 
-/// The context text, at most [`MAX_SESSION_CONTEXT`] characters.
+/// The context text: the lines at most [`MAX_SESSION_CONTEXT`] characters long, then the main agent's hand-off note with its time and session, at most [`MAX_MAIN_SESSION_CONTEXT`] characters in all.
 pub fn render(facts: &SessionFacts) -> String {
     let mut text = String::new();
     let agent = &facts.agent;
@@ -193,7 +200,12 @@ pub fn render(facts: &SessionFacts) -> String {
             let _ = writeln!(text, "- {task} {}", shorten(title, CONTEXT_TITLE));
         }
     }
-    shorten(text.trim_end(), MAX_SESSION_CONTEXT)
+    let mut context = shorten(text.trim_end(), MAX_SESSION_CONTEXT);
+    if let Some(note) = &facts.note {
+        context.push_str("\n\n");
+        context.push_str(&note.render());
+    }
+    context
 }
 
 impl AgentService {

@@ -614,6 +614,7 @@ fn the_context_is_capped_at_1500_characters_and_counts_the_claims_it_leaves_out(
         ready: (20..25)
             .map(|number| (t(number), "é".repeat(400)))
             .collect(),
+        note: None,
     };
     let text = render_session_context(&facts);
     assert_eq!(text.chars().count(), MAX_SESSION_CONTEXT);
@@ -645,6 +646,7 @@ fn the_context_is_capped_at_1500_characters_and_counts_the_claims_it_leaves_out(
         requests: Some(requests.into_iter().map(rq).collect()),
         claims: Vec::new(),
         ready: Vec::new(),
+        note: None,
     };
     assert_eq!(
         render_session_context(&orchestrator(Vec::new())),

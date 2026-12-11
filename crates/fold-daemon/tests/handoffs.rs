@@ -352,14 +352,16 @@ async fn a_lead_that_writes_no_note_starts_fresh_with_the_summary_alone() {
     assert_eq!(refreshed["old_session"], started.session_id.as_str());
 
     let main = harness
-        .refused(MAIN, "write_handoff", json!({"text": "my plan"}))
+        .call(MAIN, "write_handoff", json!({"text": "my plan"}))
         .await;
-    assert_eq!(main["code"], codes::WORKER_PROCESS_NOT_FOUND);
-    let hint = main["hint"].as_str().unwrap();
+    assert_eq!(main["stored"], true);
     assert!(
-        hint.contains("send_message") && hint.contains("/clear"),
-        "the interactive main keeps its note as a message to itself: {hint}"
+        main["next"].as_str().unwrap().contains("/clear"),
+        "the interactive main is not restarted: {main}"
     );
+    let main_name = AgentName::parse(MAIN).unwrap();
+    let notes = harness.handle.agents().latest_handoffs().await.unwrap();
+    assert_eq!(notes[&main_name].body, "my plan");
     let empty = harness
         .refused(LEAD, "write_handoff", json!({"text": "  "}))
         .await;

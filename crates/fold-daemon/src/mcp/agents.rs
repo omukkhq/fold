@@ -28,7 +28,9 @@ use crate::services::agents::{
     QueuedWorkerStart, RestartOutcome, StartOutcome, StartWorker, StartedWorker, WaitingFor,
     WorkerOverview, WorkspaceSummary,
 };
-use crate::services::agents::{AgentService, NeedsYouGroup, NeedsYouItem, SessionContext};
+use crate::services::agents::{
+    AgentService, HandoffStored, NeedsYouGroup, NeedsYouItem, SessionContext,
+};
 
 pub const GET_ACTIVITY: &str = "get_activity";
 pub const LIST_AGENTS: &str = "list_agents";
@@ -289,7 +291,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             WRITE_HANDOFF,
-            "As an area lead, the review lead or the supervised main, store your hand-off note when fold asks for it; fold then starts you again with a fresh context whose first turn holds the note and the current fold state.",
+            "Store your hand-off note when fold asks for it. As an area lead, the review lead or the supervised main, fold then starts you again with a fresh context whose first turn holds the note and the current fold state. As the main agent of the user's own session, fold restarts nothing: the next main session shows the note at its start, and fold keeps a copy in .fold/main-handoff.md.",
             schema_for_type::<WriteHandoffInput>(),
         ),
         Tool::new(
@@ -876,14 +878,18 @@ pub async fn write_handoff(
 ) -> Result<Value, FoldError> {
     let input: WriteHandoffInput = parse(arguments)?;
     let actor = server.actor().await?;
-    server
+    let session = server.session().await;
+    let stored = server
         .agents
-        .write_handoff(&actor, &input.text)
+        .write_handoff(&actor, &session, &input.text)
         .await
         .map_err(from_agent)?;
     Ok(json!({
         "stored": true,
-        "next": "end your turn; fold starts you again with a fresh context that reads this note",
+        "next": match stored {
+            HandoffStored::MainNote => "ask the user to run /clear; the next main session shows this note at its start, and fold does not restart this session",
+            HandoffStored::Refresh => "end your turn; fold starts you again with a fresh context that reads this note",
+        },
     }))
 }
 

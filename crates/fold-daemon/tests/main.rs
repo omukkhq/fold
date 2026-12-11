@@ -101,6 +101,7 @@ mod acceptance_87_list_check_runs;
 mod acceptance_88_a_draft_of_a_stopped_requester_waits_for_main_or_a_human;
 mod acceptance_89_a_lane_refresh_hold_ends_when_main_drops_it;
 mod acceptance_8_restart_recovery;
+mod acceptance_90_main_hand_off_reaches_the_next_session;
 mod acceptance_9_offline;
 mod accounts;
 #[cfg(feature = "failpoints")]
@@ -205,6 +206,7 @@ mod live_state;
 mod login_waits;
 mod main_area;
 mod main_change;
+mod main_handoffs;
 mod main_role;
 mod mcp_activity;
 mod mcp_area_filters;
