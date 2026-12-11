@@ -1598,6 +1598,7 @@ fn the_security_file_reads_on_its_own_and_its_roles_say_when_to_read_it() {
         "## The smallest check that settles a claim\n",
         "## The fix\n",
         "## Writing one concern\n",
+        "## Neutral titles\n",
     ] {
         assert_eq!(security.matches(heading).count(), 1, "{heading}");
     }
@@ -1614,6 +1615,7 @@ fn the_security_file_reads_on_its_own_and_its_roles_say_when_to_read_it() {
         "Add a test that fails on the old code.",
         "a hardening note never blocks.",
         "then send a `create_request` to that owner or tell your lead.",
+        "Write a neutral title, such as \"Security fix S-3 (backend)\"",
     ] {
         assert!(security.contains(rule), "{rule}");
     }
@@ -1662,6 +1664,71 @@ fn the_security_file_reads_on_its_own_and_its_roles_say_when_to_read_it() {
     for role in [Role::Main, Role::AreaLead] {
         assert!(role_skill(role).contains(acceptance), "{role}");
     }
+}
+
+/// The audit file holds the main agent's steps of a code review or an audit in their order, then only the security input, the neutral titles, the false-positive close, the gap pass and the audit parent task; only the main agent reads it, and the close flow names the rights that fold gives each actor.
+#[test]
+fn the_audit_file_keeps_the_review_steps_and_its_additions_and_only_main_reads_it() {
+    assert_eq!(ON_DEMAND_FILES[13], ".claude/skills/fold/AUDIT.md");
+    let audit = skill_text(ON_DEMAND_FILES[13]);
+    let headings: Vec<&str> = audit
+        .lines()
+        .filter(|line| line.starts_with("## ") || line.starts_with("### "))
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "## Code review or audit",
+            "### The review prompt",
+            "## Security input",
+            "## Neutral titles",
+            "## Closing a false positive",
+            "## Gap pass",
+            "## Audit parent task",
+        ]
+    );
+    let steps: Vec<usize> = (1..=8)
+        .map(|step| {
+            audit
+                .find(&format!("\n{step}. "))
+                .unwrap_or_else(|| panic!("step {step} is missing"))
+        })
+        .collect();
+    assert!(steps.is_sorted(), "{steps:?}");
+    for placeholder in [
+        "<path>",
+        "<revision>",
+        "<docs to read>",
+        "<exact paths>",
+        "<what to look for",
+    ] {
+        assert!(audit.contains(placeholder), "{placeholder}");
+    }
+    for rule in [
+        "`Security fix S-3 (backend)`",
+        "`Audit A-2 of 2026-12-09`",
+        "tells its lead with `send_message` on the task",
+        "with `update_task`, `- <date, UTC>: False positive: <reason>. By: <lead>. Source: #m-<id>.`",
+        "then calls `archive_task` on the task.",
+        "the lead tells the main agent with `send_message` and `no_reply`",
+        "refuses you with `not_claim_holder`",
+        "give each fix task the parent's key in `parent`",
+        "an audit is partial",
+        "never only the file name",
+    ] {
+        assert!(audit.contains(rule), "{rule}");
+    }
+    for role in Role::ALL {
+        let names = named_on_demand(role_skill(role))
+            .iter()
+            .any(|(path, _)| *path == ON_DEMAND_FILES[13]);
+        assert_eq!(names, role == Role::Main, "{role}");
+    }
+    let line = role_skill(Role::Main)
+        .lines()
+        .find(|line| line.starts_with("- `AUDIT.md`: "))
+        .expect("the main skill lists AUDIT.md");
+    assert!(line.contains("Read it before"), "{line}");
 }
 
 #[test]

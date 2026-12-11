@@ -73,3 +73,7 @@ Write each concern in one short block:
 - **Result**: what you saw, and the test or the code that shows it.
 - **Fix**: the invariant and the narrowest change.
 - **Outcome**: Blocking with its priority, Not verified with the fact that decides it, or Dropped with its reason.
+
+## Neutral titles
+
+A security weakness stays hidden until its fix is in the code. Titles and names leave the project in notices, such as chat messages and webhooks, that a wider group reads. So for a security finding, no title or label names the weakness, its class or its file until the fix is integrated. A worker keeps its proposal title and its change message neutral; a lead or a planner also keeps neutral each task title, parent task title, label and request title that it sets. Write a neutral title, such as "Security fix S-3 (backend)", where the number counts the security findings of that review or audit. Put the trace, the result and the fix only in the description, the intent and the review text, which notices do not carry. A finding that is not a security weakness keeps a normal title.

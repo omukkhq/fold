@@ -74,7 +74,7 @@ pub const REVIEWER_SKILL_FILE: &str = ".claude/skills/fold-reviewer/SKILL.md";
 /// Every error code with what to do, which an agent reads only when a refusal's hint does not settle its next step.
 pub const ERRORS_FILE: &str = ".claude/skills/fold/ERRORS.md";
 /// The on-demand files beside the `fold` skill: the rarer procedures that a role skill names with the moment to read each, so that every session loads a short skill and reads a procedure only when its work comes up. They sit in the `fold` skill's folder because several roles share each one, and a worker's start folder gets a copy of every file there.
-pub const ON_DEMAND_FILES: [&str; 13] = [
+pub const ON_DEMAND_FILES: [&str; 14] = [
     ".claude/skills/fold/WORKERS.md",
     ".claude/skills/fold/DRAFTING.md",
     ".claude/skills/fold/KINDS.md",
@@ -88,9 +88,10 @@ pub const ON_DEMAND_FILES: [&str; 13] = [
     ".claude/skills/fold/DRAFT_PLANS.md",
     ".claude/skills/fold/MAIN_SESSION.md",
     ".claude/skills/fold/SECURITY.md",
+    ".claude/skills/fold/AUDIT.md",
 ];
 /// The files of fold's skills, which fold owns whole.
-pub const SKILL_FILES: [&str; 21] = [
+pub const SKILL_FILES: [&str; 22] = [
     SKILL_FILE,
     REFERENCE_FILE,
     MAIN_SKILL_FILE,
@@ -112,6 +113,7 @@ pub const SKILL_FILES: [&str; 21] = [
     ON_DEMAND_FILES[10],
     ON_DEMAND_FILES[11],
     ON_DEMAND_FILES[12],
+    ON_DEMAND_FILES[13],
 ];
 
 /// Not named `AGENTS.md`, so an agent working in the fold repository never loads it as rules.
@@ -149,7 +151,7 @@ const TASK_WORKER_SKILL: &str = skill!("task_worker", "building");
 const REVIEWER_SKILL: &str = skill!("reviewer", "reviewing", "scope");
 
 /// The text fold writes into each of [`ON_DEMAND_FILES`], in the same order.
-pub const ON_DEMAND_TEXTS: [&str; 13] = [
+pub const ON_DEMAND_TEXTS: [&str; 14] = [
     on_demand!("worker agents", "workers", "stalls"),
     on_demand!("drafting requests", "drafting"),
     on_demand!("task kinds", "kinds"),
@@ -163,10 +165,11 @@ pub const ON_DEMAND_TEXTS: [&str; 13] = [
     on_demand!("draft plans", "draft_plans"),
     on_demand!("the main session", "main_session"),
     on_demand!("security at a trust boundary", "security"),
+    on_demand!("code reviews and audits", "audit"),
 ];
 
 /// The text fold writes into each of [`SKILL_FILES`], in the same order.
-pub const SKILL_TEXTS: [&str; 21] = [
+pub const SKILL_TEXTS: [&str; 22] = [
     SKILL,
     REFERENCE,
     MAIN_SKILL,
@@ -188,6 +191,7 @@ pub const SKILL_TEXTS: [&str; 21] = [
     ON_DEMAND_TEXTS[10],
     ON_DEMAND_TEXTS[11],
     ON_DEMAND_TEXTS[12],
+    ON_DEMAND_TEXTS[13],
 ];
 
 /// The skill file that holds the steps of `role`. The supervised main loads the interactive main agent's skill.

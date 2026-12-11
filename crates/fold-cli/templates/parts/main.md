@@ -45,4 +45,5 @@ These files are next to the `fold` skill, in `.claude/skills/fold/`. Read a file
 - `DRAFT_PLANS.md`: draft plans of more than 100 tasks. Read it before you plan more than 100 tasks, and before you call `get_task_plan`, `publish_task_plan` or `discard_task_plan`.
 - `MAIN_SESSION.md`: the hand-off of a long main session and the takeover of the main session. Read it when fold's note says that your context passed `handoff_at`, when a new `fld claude` or `fld new` takes over your session, and when the user asks about `--keep-others`.
 - `SECURITY.md`: security at a trust boundary. Read it before you plan a task whose work is at a trust boundary, so its Acceptance names the abuse case as the task template says, and before you build or review such a change yourself.
+- `AUDIT.md`: code reviews and audits. Read it before you plan a code review of the repository or of a part of it, or an audit, when the user asks for one.
 - `SHARED.md`: the shared rules in full. Read it before you ask a human, answer a worker's ask or acknowledge a message, and when a request, a subagent or a recovery needs more than the shared rules below say.
