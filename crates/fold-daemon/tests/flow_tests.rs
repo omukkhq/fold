@@ -406,15 +406,55 @@ async fn a_plan_publishes_a_feature_parent_with_its_flag_in_the_creation_and_no_
         false
     );
 
-    let refused = h
-        .refused(
+    let added = h
+        .call(
             MAIN,
             "create_task_plan",
             json!({"draft": "big", "tasks": [{"key": "f", "title": "F", "description": "Acceptance: x", "feature": true}]}),
         )
         .await;
-    assert_eq!(refused["code"], codes::INVALID_REQUEST, "{refused}");
-    assert!(refused["hint"].as_str().unwrap().contains("update_task"));
+    assert_eq!(added["added"], 1, "{added}");
+}
+
+#[tokio::test]
+async fn a_draft_keeps_the_feature_mark_of_one_task_shows_it_and_publishes_one_feature_parent() {
+    let h = project(&[]).await;
+    let added = h
+        .call(
+            MAIN,
+            "create_task_plan",
+            json!({"draft": "flow", "tasks": [
+                {"key": "yes", "title": "Feature", "description": "Acceptance: whole flow", "feature": true},
+                {"key": "no", "title": "Plain", "description": "Acceptance: a thing"},
+            ]}),
+        )
+        .await;
+    assert_eq!(added["added"], 2, "{added}");
+
+    let plan = h.call(MAIN, "get_task_plan", json!({"name": "flow"})).await;
+    let tasks = plan["tasks"].as_array().unwrap();
+    let planned = |key: &str| tasks.iter().find(|task| task["key"] == key).unwrap();
+    assert_eq!(planned("yes")["feature"], true, "{plan}");
+    assert!(planned("no").get("feature").is_none(), "{plan}");
+
+    let published = h
+        .call(
+            MAIN,
+            "publish_task_plan",
+            json!({"draft": "flow", "summary": "One feature and one plain task", "approval": "Yes, publish it"}),
+        )
+        .await;
+    let created = published["tasks"].as_array().unwrap();
+    let id_of = |key: &str| {
+        created.iter().find(|task| task["key"] == key).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = h.call(MAIN, "get_task", json!({"id": id_of("yes")})).await;
+    let second = h.call(MAIN, "get_task", json!({"id": id_of("no")})).await;
+    assert_eq!(first["feature"], true, "{first}");
+    assert!(second.get("feature").is_none(), "{second}");
 }
 
 #[tokio::test]

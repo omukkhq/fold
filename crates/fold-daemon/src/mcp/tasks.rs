@@ -291,7 +291,7 @@ pub struct PlannedTaskInput {
     /// For a task with the label main only: true when the user said with this plan that you approve the task's proposal yourself. fold then leaves the task's human review mark off, except while the project setting human_review_all is on: then the task gets that setting's mark and a human approves it. Without it a human approves every task of main. Never set it on your own judgement, and do not combine it with human_review.
     #[serde(default)]
     pub main_approves: bool,
-    /// True marks the task as a feature parent: its acceptance is a whole user flow, so after every child is Done it waits for a passed flow test (record_flow_test) before it is Done. Only the main agent, a human or the lead of the task's area may set it. Not in a draft: a plan with draft and a feature task is refused with invalid_request; publish the draft, then call update_task with feature.
+    /// True marks the task as a feature parent: its acceptance is a whole user flow, so after every child is Done it waits for a passed flow test (record_flow_test) before it is Done. Only the main agent, a human or the lead of the task's area may set it. A draft keeps the mark until publication, and publish_task_plan checks who may set it.
     #[serde(default)]
     pub feature: bool,
     /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model. Not in a draft: a plan with draft and a task with model is refused with invalid_request (details.reason model_in_draft); publish the draft, then call update_task with model.
@@ -485,7 +485,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_TASK_PLAN,
-            "Read a plan by name: a draft with its planned tasks, or a published plan with its summary, approval and the task each key created. Leave name out to list the plans you can see.",
+            "Read a plan by name: a draft with its planned tasks (feature true on a feature parent), or a published plan with its summary, approval and the task each key created. Leave name out to list the plans you can see.",
             schema_for_type::<GetTaskPlanInput>(),
         ),
         Tool::new(
@@ -1021,18 +1021,6 @@ async fn create_task_plan(
 ) -> Result<Value, FoldError> {
     let input: CreateTaskPlanInput = parse(arguments)?;
     let models = planned_models(&input.tasks, input.draft.is_some())?;
-    if input.draft.is_some()
-        && let Some(task) = input.tasks.iter().find(|task| task.feature)
-    {
-        return Err(FoldError::new(
-            codes::INVALID_REQUEST,
-            format!(
-                "task {} of a draft plan cannot be a feature parent",
-                task.key
-            ),
-        )
-        .with_hint("publish the draft, then call update_task with feature true"));
-    }
     let plan = planned_tasks(input.tasks)?;
     if let Some(draft) = input.draft {
         let part = server
@@ -1235,6 +1223,9 @@ fn draft_task_json(task: &PlannedTask) -> Value {
     }
     if task.kind != TaskKind::Proposal {
         value["kind"] = json!(task.kind.as_str());
+    }
+    if task.feature {
+        value["feature"] = json!(true);
     }
     value
 }
