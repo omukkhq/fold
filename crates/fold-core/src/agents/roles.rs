@@ -860,7 +860,7 @@ mod tests {
                 .replace(include_str!("roles/practices.md"), "")
                 .split_whitespace()
                 .count()
-                < 2723,
+                < 2737,
             "the prompt stays in context every turn"
         );
     }
@@ -1096,7 +1096,7 @@ mod tests {
             "give each feature a parent task with `feature` true whose acceptance is the whole user flow, with its work as children. Put the local preview stack, the `[preview]` section of `fold-checks.toml`, early in the plan.",
             "When fold says a feature is ready to test, give the test to a Claude Code subagent, not a fold worker: it starts the stack from `[preview]`, tests the whole user flow once in a browser, and reports. Record its result with `record_flow_test`.",
             "After a failed test, create fix tasks under the parent, or reopen the task at fault with the user's words",
-            "Reopen a Done code task only with the user's words: call `reopen_task` with `user_words`, the defect, how it was found, the evidence and `description`, the whole corrected text with a new dated Decisions entry with By and Source. A human task takes only `user_words`. A parent that its children completed does not reopen: reopen the child at fault.",
+            "Reopen a Done code task only with the user's words: call `reopen_task` with `user_words`, the defect, how it was found, the evidence and `description`, the whole corrected text with a new dated Decisions entry with By and Source. A human task takes only `user_words`. A Done parent and its linked children do not reopen: create a new task for the missing work. While the parent is open, reopen the child at fault.",
             "Never write text in `start_worker` instructions, an area profile or a task description that tells a lead or a worker not to ask the humans, or to ask you instead.",
             "\"run the app\" means a local `docker compose up` with seed data on the dev machine. Plan servers, backups, TLS and other production work only when the user asks for them.",
             "Start no lead until the docs, the plan and the checks are complete: the plan is published, and its docs and `fold-checks.toml` are on main.",
