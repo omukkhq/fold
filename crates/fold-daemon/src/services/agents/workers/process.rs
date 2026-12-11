@@ -279,7 +279,8 @@ struct Inner {
     /// The finished workers whose stop waits for their turn to end; a `wait_for_events` of one of them returns at once.
     finishing: tokio::sync::watch::Sender<BTreeSet<AgentName>>,
     /// The conflicts, by proposal and version, that fold gives their reviewer now, so a second event that gives the same one while the first waits for the reviewer's stop leaves it to the first.
-    giving_conflicts: Mutex<HashSet<(fold_core::ProposalId, u32)>>,
+    /// A pass that finds a key taken leaves `Some(ended_only)` there, so the holder gives again before it frees the key.
+    giving_conflicts: Mutex<HashMap<(fold_core::ProposalId, u32), Option<bool>>>,
     /// The leads that a daemon start left without a process because no work waited for them; their rows stay `idle`, and the first work that comes runs them.
     dormant: Mutex<HashSet<AgentName>>,
 }

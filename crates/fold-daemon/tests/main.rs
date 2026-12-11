@@ -126,6 +126,8 @@ mod checks_gate;
 mod checks_integration;
 mod claims_service;
 mod claude_probe;
+#[cfg(feature = "failpoints")]
+mod conflict_give_failpoints;
 mod conflicts;
 #[cfg(feature = "failpoints")]
 mod crash_checkpoint;
