@@ -146,6 +146,42 @@ async fn unread_messages_keep_the_turn_going_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_hand_off_questions_of_an_agent_with_a_main_record_reach_the_daemon() {
+    let host = Host::new().await;
+    let (daemon, socket, handle) = start(&host).await;
+    let record = fold_core::ProjectPaths::new(&host.root)
+        .main_session(&AgentName::parse("frontend").unwrap());
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "11111111-1111-4111-8111-111111111111\n").unwrap();
+    let input = stop_input(&host.root, false);
+
+    // frontend is not the main agent, so the daemon says no note is due and has none to give; an empty stderr shows that each route took the path and the body.
+    let output = hook(&host, Some(&socket), Some("frontend"), &input).await;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(text(&output.stdout), "");
+    let mut command = host.fold(
+        &["hook", "pre-compact", "--socket", socket.to_str().unwrap()],
+        &host.root,
+    );
+    command.env("FOLD_AGENT", "frontend");
+    let mut child = command.spawn().unwrap();
+    feed(&mut child, &input).await;
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(text(&output.stdout), "");
+
+    // The unread block of an agent with a record stays as it is.
+    send_to_frontend(&daemon, &handle).await;
+    let output = hook(&host, Some(&socket), Some("frontend"), &input).await;
+    assert_eq!(text(&output.stderr), "");
+    let answer: serde_json::Value = serde_json::from_str(text(&output.stdout)).unwrap();
+    assert_eq!(answer["decision"], "block");
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn malformed_input_and_unknown_agents_exit_0_with_one_line() {
     let host = Host::new().await;
     let (daemon, socket, _handle) = start(&host).await;

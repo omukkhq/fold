@@ -154,12 +154,16 @@ async fn the_inbox_socket_and_token_reach_the_daemon_only_when_both_are_set() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_session_start_moves_an_existing_record_to_its_session() {
+async fn a_session_start_moves_no_record_and_marks_only_a_continued_session() {
     let host = Host::new().await;
     let (daemon, socket, _handle) = start(&host).await;
     let agent = [("FOLD_AGENT", "frontend")];
-    let record = ProjectPaths::new(&host.root).main_session(&AgentName::parse("frontend").unwrap());
-    let read = || std::fs::read_to_string(&record).unwrap();
+    let frontend = AgentName::parse("frontend").unwrap();
+    let paths = ProjectPaths::new(&host.root);
+    let record = paths.main_session(&frontend);
+    let fingerprint = paths.main_session_fingerprint(&frontend);
+    let marker = fingerprint.with_extension("continues");
+    let read = |path: &Path| std::fs::read_to_string(path).ok();
     let started = |id: &str, source: &str| {
         json!({"session_id": id, "hook_event_name": "SessionStart", "source": source, "cwd": host.root})
             .to_string()
@@ -180,42 +184,39 @@ async fn every_session_start_moves_an_existing_record_to_its_session() {
     assert_eq!(output.status.code(), Some(0));
     assert!(!output.stdout.is_empty());
     assert!(!record.exists());
+    assert!(!marker.exists());
 
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::fs::write(&record, format!("{first}\n")).unwrap();
-    let fingerprint = ProjectPaths::new(&host.root)
-        .main_session_fingerprint(&AgentName::parse("frontend").unwrap());
     std::fs::write(&fingerprint, format!("{first} aaaa\n")).unwrap();
-    // A cleared session goes on in the same process and takes the fingerprint; one opened with /resume does not.
-    for (id, source, fingerprinted) in [
-        (cleared, "clear", cleared),
-        (other, "resume", cleared),
-        (other, "compact", cleared),
+    // A cleared or compacted session that goes on in the same process is marked; one opened with /resume, or a new start, is not.
+    for (id, source, marked) in [
+        (cleared, "clear", Some(cleared)),
+        (other, "resume", Some(cleared)),
+        (other, "compact", Some(other)),
+        ("s", "startup", Some(other)),
     ] {
         let output = hook(&host, &socket, &host.root, &agent, &started(id, source)).await;
         assert_eq!(output.status.code(), Some(0), "{source}");
         assert!(!output.stdout.is_empty(), "{source}");
-        assert_eq!(read(), format!("{id}\n"), "{source}");
+        assert_eq!(read(&record), Some(format!("{first}\n")), "{source}");
         assert_eq!(
-            std::fs::read_to_string(&fingerprint).unwrap(),
-            format!("{fingerprinted} aaaa\n"),
+            read(&fingerprint),
+            Some(format!("{first} aaaa\n")),
             "{source}"
         );
+        assert_eq!(read(&marker).as_deref(), marked, "{source}");
     }
-    let output = hook(&host, &socket, &host.root, &agent, &started("s", "startup")).await;
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        read(),
-        format!("{other}\n"),
-        "only a session id is recorded"
-    );
     daemon.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_record_follows_when_the_daemon_cannot_say_whether_the_window_lost_the_role() {
+async fn a_continued_session_is_marked_when_the_daemon_cannot_say_whether_the_window_lost_the_role()
+{
     let host = Host::new().await;
-    let record = ProjectPaths::new(&host.root).main_session(&AgentName::parse("frontend").unwrap());
+    let frontend = AgentName::parse("frontend").unwrap();
+    let paths = ProjectPaths::new(&host.root);
+    let record = paths.main_session(&frontend);
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::fs::write(&record, "11111111-1111-4111-8111-111111111111\n").unwrap();
     // A socket that accepts and never answers fails the question about the role and the session start.
@@ -235,9 +236,58 @@ async fn the_record_follows_when_the_daemon_cannot_say_whether_the_window_lost_t
         text(&output.stderr),
         "fld hook session-start: daemon_unreachable\n".repeat(2)
     );
+    assert!(output.stdout.is_empty(), "no stored note, no context");
     assert_eq!(
         std::fs::read_to_string(&record).unwrap(),
-        format!("{next}\n")
+        "11111111-1111-4111-8111-111111111111\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(
+            paths
+                .main_session_fingerprint(&frontend)
+                .with_extension("continues")
+        )
+        .unwrap(),
+        next
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_main_session_start_without_the_daemon_shows_the_stored_note() {
+    let host = Host::new().await;
+    let frontend = AgentName::parse("frontend").unwrap();
+    let paths = ProjectPaths::new(&host.root);
+    let record = paths.main_session(&frontend);
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "11111111-1111-4111-8111-111111111111\n").unwrap();
+    let note = "Main hand-off note, written 2026-12-11 09:30 UTC by session main-41-1797000000000:\nShip the login form.";
+    std::fs::write(
+        paths.fold_dir().join("main-handoff.md"),
+        format!("{note}\n"),
+    )
+    .unwrap();
+    let silent = host.dir.path().join("silent.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&silent).unwrap();
+    let agent = [("FOLD_AGENT", "frontend")];
+
+    let output = hook(&host, &silent, &host.root, &agent, &stdin_for(&host.root)).await;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stderr),
+        "fld hook session-start: daemon_unreachable\n"
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let context = answer["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        context.starts_with("fold: the fold daemon was not reachable"),
+        "{context}"
+    );
+    assert!(context.ends_with(&format!("\n\n{note}")), "{context}");
+    assert_eq!(
+        answer["hookSpecificOutput"]["hookEventName"],
+        "SessionStart"
     );
 }
 

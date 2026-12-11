@@ -42,7 +42,7 @@ Every error has a stable `code`, a message and a hint that names the next tool. 
 | `task_check_denied` | Only the lead of the task's area, the main agent or a human completes or sends back a `no_proposal` task. Ask that lead. |
 | `task_not_reported` | The task has no report to check. Wait until its task worker calls `report_task`. |
 | `task_already_reported` | Your report waits for a lead check. End your turn; fold resumes you if the task is sent back. |
-| `handoff_denied` | Only an area lead or the review lead calls `write_handoff`. As the main agent, send yourself the note and ask the user to run `/clear`. |
+| `handoff_denied` | Only an area lead, the review lead or the main agent calls `write_handoff`. As a task worker or a reviewer, keep working: fold stops you when your work is done, so put what the next worker needs in the task or a message. As a human or a session without a role, ask the main agent or a lead to write it with `write_handoff`. |
 | `project_paused` | The user paused the agents of the project. Start no work. Only when the user asks, the main agent calls `resume_project`. |
 | `worker_peer_refused` | A command in a worker's Bash, or in a check that fold runs for the worker, acts only as that worker's own agent and never as a human; a check that fold runs for no worker acts as no agent. Use the fold tools of your own session. |
 | `invalid_hold_reason` | Give the hold a reason of 1 to 500 characters. |

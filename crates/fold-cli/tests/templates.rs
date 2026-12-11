@@ -1363,13 +1363,19 @@ fn the_main_skill_states_the_rules_of_the_main_prompt() {
             "{name}"
         );
         assert!(!text.contains("until a human clears them."), "{name}");
+        assert!(
+            !text.contains("send yourself a hand-off note"),
+            "{name}: the main agent stores its note with write_handoff"
+        );
     }
     let reading = role_reading(Role::Main);
     for step in [
         "`- <date, UTC>: <decision>. By: <who gave it>.",
         "call `list_open_asks` and find every open ask this answers",
-        "send yourself a hand-off note with `send_message` and ask the user to run `/clear`",
-        "Ask the user to run `/clear`, then read `get_inbox`",
+        "call `write_handoff`, then ask the user to run `/clear`",
+        "Update your hand-off with write_handoff",
+        "posts the old session a notice to call `write_handoff` and waits up to 60 seconds",
+        "Before clearing context, call `write_handoff` with your hand-off note",
         "replies to the asker in that thread with the user's own words, quoted, then calls `mark_answered`",
     ] {
         assert!(reading.contains(step), "{step}");
@@ -3068,4 +3074,22 @@ fn the_reference_and_the_readme_describe_the_live_log_of_a_running_check() {
         assert!(text.contains("Following the end"));
         assert!(text.contains("Refresh"));
     }
+}
+
+#[test]
+fn the_handoff_denied_row_names_who_writes_a_note_and_a_step_for_each_refused_caller() {
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = errors
+        .lines()
+        .find(|line| line.starts_with("| `handoff_denied` |"))
+        .unwrap();
+    for text in [
+        "Only an area lead, the review lead or the main agent calls `write_handoff`",
+        "As a task worker or a reviewer, keep working",
+        "put what the next worker needs in the task or a message",
+        "As a human or a session without a role, ask the main agent or a lead to write it with `write_handoff`",
+    ] {
+        assert!(row.contains(text), "{text}");
+    }
+    assert!(!row.contains("send yourself"), "{row}");
 }
