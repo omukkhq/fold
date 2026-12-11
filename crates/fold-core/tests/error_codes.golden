@@ -224,3 +224,6 @@ task_not_done
 ask_reopen_denied
 ask_still_open
 path_not_shared
+task_reopen_reason_missing
+task_reopen_description_unchanged
+task_reopen_decision_missing

@@ -303,18 +303,22 @@ pub fn can_complete_human_task(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
-/// A person sometimes marks a human task Done by mistake. A reopen reverses that completion, so the task is open again and its dependents wait for it again. It undoes a person's word, so a human reopens the task, or the main agent when the call carries the user's own words for it.
-pub fn can_reopen_human_task(
-    starter: &Starter,
-    words: Option<&UserWords>,
-) -> Result<(), PolicyDenied> {
+/// A reopen reverses a completion that a person or an integration made: a human task a person marked Done by mistake, or a code task whose integrated work has a defect. It makes the task open again, so its dependents wait for it again. It undoes a settled result, so a human reopens the task, or the main agent when the call carries the user's own words for it. The hint of a refusal names the step of the refused actor: a lead or a worker asks a human, a session without a role asks the user, and the system has no step of its own.
+pub fn can_reopen_task(starter: &Starter, words: Option<&UserWords>) -> Result<(), PolicyDenied> {
+    let hint = match starter {
+        Starter::Unsupervised => "ask the user to reopen the task in the web interface",
+        Starter::System => {
+            "a person reopens the task in the web interface or through the main agent"
+        }
+        _ => "call send_message with asks_human to ask a human to reopen the task",
+    };
     human_or_main_with_words(
         starter,
         words,
         PolicyDenied {
             code: codes::MAIN_AGENT_REQUIRED,
-            message: "only a human, or the main agent with the user's words, reopens a Done human task",
-            hint: "call send_message to ask a human to reopen the task",
+            message: "only a human, or the main agent with the user's words, reopens a Done task",
+            hint,
         },
     )
 }
@@ -871,7 +875,7 @@ mod tests {
         type Gate = fn(&Starter, Option<&UserWords>) -> Result<(), PolicyDenied>;
         let words = UserWords::parse("T-7 is not done, open it again").unwrap();
         let gates: [(Gate, &str); 2] = [
-            (can_reopen_human_task, "reopens"),
+            (can_reopen_task, "reopens"),
             (can_return_task_to_todo, "back to To-do"),
         ];
         for (gate, action) in gates {
@@ -891,10 +895,32 @@ mod tests {
                     let denied = gate(&starter, words).unwrap_err();
                     assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
                     assert!(denied.to_string().contains(action), "{starter:?}");
-                    assert!(denied.hint().contains("send_message"));
+                    if action == "back to To-do" {
+                        assert!(denied.hint().contains("send_message"));
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_refused_reopen_names_the_step_of_each_kind_of_actor() {
+        let words = UserWords::parse("T-7 is not done, open it again").unwrap();
+        for (starter, step) in [
+            (Starter::Unsupervised, "web interface"),
+            (Starter::AreaLead(area("web")), "asks_human"),
+            (Starter::ReviewLead, "asks_human"),
+            (Starter::ShortLived, "asks_human"),
+            (Starter::System, "through the main agent"),
+        ] {
+            for words in [None, Some(&words)] {
+                let denied = can_reopen_task(&starter, words).unwrap_err();
+                assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+                assert!(denied.hint().contains(step), "{starter:?}");
+            }
+        }
+        let without = can_reopen_task(&Starter::MainAgent, None).unwrap_err();
+        assert!(without.hint().contains("user_words"));
     }
 
     #[test]

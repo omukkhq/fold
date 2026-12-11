@@ -27,19 +27,13 @@ const REPLACES: &str = ". Replaces: ";
 /// The items of the list under the last `**Decisions**` heading of a Markdown description, up to the next bold heading or the end. A line that continues an item belongs to it; any other line under the heading is a [`DecisionLine::Text`].
 pub fn parse_decisions(description: &str) -> Vec<DecisionLine> {
     let lines: Vec<&str> = description.lines().collect();
-    let Some(heading) = lines
-        .iter()
-        .rposition(|line| HEADINGS.contains(&line.trim()))
-    else {
+    let Some((heading, end)) = decisions_section(&lines) else {
         return Vec::new();
     };
     let mut items: Vec<String> = Vec::new();
     let mut continues = false;
-    for line in &lines[heading + 1..] {
+    for line in &lines[heading + 1..end] {
         let line = line.trim();
-        if line.starts_with("**") {
-            break;
-        }
         if line.is_empty() {
             continues = false;
         } else if let Some(item) = list_item(line) {
@@ -53,6 +47,31 @@ pub fn parse_decisions(description: &str) -> Vec<DecisionLine> {
         }
     }
     items.into_iter().map(|item| parse_item(&item)).collect()
+}
+
+/// The description without the `Decisions` section that [`parse_decisions`] reads, its heading included, trimmed: the text that states the task's rules.
+pub fn without_decisions(description: &str) -> String {
+    let lines: Vec<&str> = description.lines().collect();
+    let Some((heading, end)) = decisions_section(&lines) else {
+        return description.trim().to_owned();
+    };
+    [&lines[..heading], &lines[end..]]
+        .concat()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
+/// The line range of the `Decisions` section: from the last `**Decisions**` heading up to the next bold heading or the end.
+fn decisions_section(lines: &[&str]) -> Option<(usize, usize)> {
+    let heading = lines
+        .iter()
+        .rposition(|line| HEADINGS.contains(&line.trim()))?;
+    let end = lines[heading + 1..]
+        .iter()
+        .position(|line| line.trim().starts_with("**"))
+        .map_or(lines.len(), |at| heading + 1 + at);
+    Some((heading, end))
 }
 
 /// True for a real calendar date written as `YYYY-MM-DD`.
@@ -201,6 +220,23 @@ mod tests {
         assert_eq!(
             parse_decisions(text),
             vec![entry("2026-02-01", "new", "a", "b", None)]
+        );
+        assert_eq!(
+            without_decisions(text),
+            "**Decisions**\n- 2026-01-01: old. By: a. Source: b.\n\n**Notes**\n- 2026-03-01: after. By: a. Source: b."
+        );
+    }
+
+    #[test]
+    fn the_text_without_decisions_is_the_trimmed_rest() {
+        assert_eq!(without_decisions("  Scope: a.\n"), "Scope: a.");
+        assert_eq!(
+            without_decisions("Scope: a.\n\n**Decisions**\n- 2026-01-01: x. By: a. Source: b.\n"),
+            "Scope: a."
+        );
+        assert_eq!(
+            without_decisions("**Decisions**:\n- 2026-01-01: x. By: a. Source: b."),
+            ""
         );
     }
 

@@ -1,7 +1,6 @@
 use crate::actor::Actor;
 use crate::agents::{AgentName, Tag, WorkerName};
 use crate::error::codes;
-use crate::tasks::TaskKind;
 use crate::tasks::status::TaskStatus;
 
 use super::PolicyDenied;
@@ -71,15 +70,8 @@ pub fn can_change_checklist(
     })
 }
 
-/// Only a Done human task reopens: the work of every other kind is integrated, checked by a lead or done by its children, so a change of it is a new task.
-pub fn can_reopen_task_of(kind: TaskKind, status: TaskStatus) -> Result<(), PolicyDenied> {
-    if kind != TaskKind::Human {
-        return Err(PolicyDenied {
-            code: codes::TASK_KIND_MISMATCH,
-            message: "only a human task reopens",
-            hint: "create a new task for the change with create_task",
-        });
-    }
+/// A reopen reverses a completion, so only a Done task reopens, whatever its kind. A task that is not Done has nothing to reverse.
+pub fn can_reopen_task_of(status: TaskStatus) -> Result<(), PolicyDenied> {
     if status != TaskStatus::Done {
         return Err(PolicyDenied {
             code: codes::TASK_NOT_DONE,
@@ -134,19 +126,17 @@ mod tests {
     use crate::agents::HumanName;
 
     #[test]
-    fn only_a_done_human_task_reopens() {
-        assert!(can_reopen_task_of(TaskKind::Human, TaskStatus::Done).is_ok());
-        for status in [TaskStatus::Backlog, TaskStatus::Todo] {
-            let open = can_reopen_task_of(TaskKind::Human, status).unwrap_err();
+    fn only_a_done_task_reopens() {
+        assert!(can_reopen_task_of(TaskStatus::Done).is_ok());
+        for status in [
+            TaskStatus::Backlog,
+            TaskStatus::Todo,
+            TaskStatus::InProgress,
+            TaskStatus::Review,
+        ] {
+            let open = can_reopen_task_of(status).unwrap_err();
             assert_eq!(open.code(), codes::TASK_NOT_DONE, "{status:?}");
             assert!(open.hint().contains("get_task"));
-        }
-        for kind in [TaskKind::Proposal, TaskKind::NoProposal] {
-            for status in [TaskStatus::Done, TaskStatus::InProgress] {
-                let other = can_reopen_task_of(kind, status).unwrap_err();
-                assert_eq!(other.code(), codes::TASK_KIND_MISMATCH, "{kind:?}");
-                assert!(other.hint().contains("create_task"));
-            }
         }
     }
 

@@ -1,7 +1,7 @@
 use fold_core::events::types;
 use fold_core::policy::{self, UserWords};
 use fold_core::{
-    Actor, ChecklistItemId, FoldError, NewEvent, TaskId, TaskStatus, Timestamp, codes,
+    Actor, ChecklistItemId, FoldError, NewEvent, TaskId, TaskKind, TaskStatus, Timestamp, codes,
 };
 use fold_store::tasks::checklists;
 use fold_store::tasks::reopens::{self, Reopener};
@@ -13,7 +13,7 @@ use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
 
 impl TaskService {
-    /// Reopens a Done human task that a person marked Done by mistake: in one transaction it writes the `task_reopens` row that reverses the task's newest completion, appends `task.reopened`, unticks the linked checklist items that point at the task, and recomputes the task and its dependents, so the task leaves Done and its dependents wait for it again. A human reopens any such task; the main agent only with the user's `words` (`policy::can_reopen_human_task`), which the row and the event keep. A task of another kind is refused with `task_kind_mismatch`, an open task with `task_not_done`, and an archived task with `task_closed`. A linked child of a Done task is refused with `task_closed` and `details.reason` `done_parent`, and nothing changes: the container rule completed the parent with the child, and a Done task's checklists are locked.
+    /// Reopens a Done human task that a person marked Done by mistake: in one transaction it writes the `task_reopens` row that reverses the task's newest completion, appends `task.reopened`, unticks the linked checklist items that point at the task, and recomputes the task and its dependents, so the task leaves Done and its dependents wait for it again. A human reopens any such task; the main agent only with the user's `words` (`policy::can_reopen_task`), which the row and the event keep. A task that is not Done is refused with `task_not_done`, and an archived task with `task_closed`. A linked child of a Done task is refused with `task_closed` and `details.reason` `done_parent`, and nothing changes: the container rule completed the parent with the child, and a Done task's checklists are locked. A Done task of another kind is refused with `task_kind_mismatch`: this call carries no reason, and the store refuses a reopen of a code task without one.
     pub async fn reopen_task(
         &self,
         actor: &Actor,
@@ -39,7 +39,7 @@ async fn reopen_in_tx(
     now: Timestamp,
 ) -> Result<(), TaskError> {
     let starter = starter_of(tx, actor).await?;
-    policy::can_reopen_human_task(&starter, words).map_err(FoldError::from)?;
+    policy::can_reopen_task(&starter, words).map_err(FoldError::from)?;
     let open_items = items_a_reopen_unticks(tx.conn(), task).await?;
     let by = match actor {
         Actor::Human { name } => Reopener::Human(name),
@@ -55,7 +55,7 @@ async fn reopen_in_tx(
         }
         Actor::System => return Err(StoreError::Invalid("the system reopens no task").into()),
     };
-    reopens::insert(tx, task, by, now).await?;
+    reopens::insert(tx, task, by, None, now).await?;
     let mut data = json!({});
     if let Some(words) = words {
         data["user_words"] = json!(words.as_str());
@@ -81,7 +81,7 @@ async fn reopen_in_tx(
     Ok(())
 }
 
-/// The linked checklist items that point at `task`, each with its owner, which a reopen unticks, or the refusal of the reopen: `task_not_found`, `task_closed` for an archived task, `task_kind_mismatch` for a task of another kind, `task_not_done` for an open one, and `task_closed` with `details.reason` `done_parent` for a linked child of a Done task.
+/// The linked checklist items that point at `task`, each with its owner, which a reopen unticks, or the refusal of the reopen: `task_not_found`, `task_closed` for an archived task, `task_not_done` for an open one, `task_closed` with `details.reason` `done_parent` for a linked child of a Done task, and `task_kind_mismatch` for a Done task that is not a human task.
 pub(super) async fn items_a_reopen_unticks(
     conn: &mut SqliteConnection,
     task: TaskId,
@@ -95,7 +95,7 @@ pub(super) async fn items_a_reopen_unticks(
             .with_hint("an archived task does not reopen; create a new task for the work with create_task")
             .into());
     }
-    policy::can_reopen_task_of(row.kind, row.status).map_err(|denied| {
+    policy::can_reopen_task_of(row.status).map_err(|denied| {
         FoldError::from(denied).with_details([
             ("task", json!(task)),
             ("kind", json!(row.kind.as_str())),
@@ -121,6 +121,18 @@ pub(super) async fn items_a_reopen_unticks(
             .with_hint("the parent is Done with this task; create a new task for the missing work with create_task")
             .into());
         }
+    }
+    if row.kind != TaskKind::Human {
+        return Err(FoldError::new(
+            codes::TASK_KIND_MISMATCH,
+            format!(
+                "{task} is a {} task, and only a human task reopens through this call",
+                row.kind.as_str()
+            ),
+        )
+        .with_details([("task", json!(task)), ("kind", json!(row.kind.as_str()))])
+        .with_hint("create a new task for the change with create_task")
+        .into());
     }
     Ok(owners)
 }

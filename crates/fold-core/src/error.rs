@@ -240,6 +240,9 @@ define_codes! {
     USER_WORDS_REQUIRED = "user_words_required",
     TASK_NOT_DONE = "task_not_done",
     PATH_NOT_SHARED = "path_not_shared",
+    TASK_REOPEN_REASON_MISSING = "task_reopen_reason_missing",
+    TASK_REOPEN_DESCRIPTION_UNCHANGED = "task_reopen_description_unchanged",
+    TASK_REOPEN_DECISION_MISSING = "task_reopen_decision_missing",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

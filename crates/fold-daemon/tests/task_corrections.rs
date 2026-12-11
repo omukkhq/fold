@@ -297,7 +297,7 @@ async fn a_done_human_task_reopens_its_dependents_wait_again_and_it_completes_a_
         (
             MAIN,
             json!({"task": "T-2", "user_words": words}),
-            codes::TASK_KIND_MISMATCH,
+            codes::TASK_NOT_DONE,
         ),
     ] {
         let refused = harness.refused(agent, "reopen_task", arguments).await;
@@ -483,7 +483,7 @@ async fn a_task_view_offers_a_send_back_only_when_the_route_takes_it() {
         &harness,
         "T-1",
         REOPEN,
-        (StatusCode::CONFLICT, codes::TASK_KIND_MISMATCH),
+        (StatusCode::CONFLICT, codes::TASK_NOT_DONE),
         None,
     )
     .await;
@@ -537,7 +537,7 @@ async fn a_task_view_offers_a_reopen_only_when_the_route_takes_it() {
         &harness,
         "T-2",
         REOPEN,
-        (StatusCode::CONFLICT, codes::TASK_KIND_MISMATCH),
+        (StatusCode::CONFLICT, codes::TASK_NOT_DONE),
         None,
     )
     .await;
@@ -710,5 +710,137 @@ async fn a_task_whose_report_waits_for_a_lead_check_is_not_sent_back() {
     let view = task(&harness, "T-1").await;
     assert_eq!(view["status"], "review", "{view}");
     assert_eq!(view["claim"]["holder"], TASK_WORKER, "{view}");
+    assert_consistent(&harness.project).await;
+}
+
+/// A project with the main agent, area `web` over label `ui`, its lead, and the `no_proposal` task `T-1` that the lead completed after its report; with `parent`, the open task `T-2` links `T-1` in its checklist first, so the container rule completes it with `T-1`.
+async fn with_a_done_code_task(fake: &FakeClaude, parent: bool) -> Harness {
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    fold_daemon::services::projects::ensure_human(
+        harness.project.registry(),
+        harness.project.clock(),
+        &HumanName::parse(HUMAN).unwrap(),
+    )
+    .await
+    .unwrap();
+    harness.make_main(MAIN).await;
+    harness
+        .call(MAIN, "create_label", json!({"name": "ui", "color": "sage"}))
+        .await;
+    harness
+        .call(MAIN, "define_area", json!({"name": "web", "label": "ui"}))
+        .await;
+    harness
+        .call(
+            MAIN,
+            "create_task",
+            json!({"title": "Update the screens in Pencil", "labels": ["ui"], "kind": "no_proposal"}),
+        )
+        .await;
+    if parent {
+        harness
+            .call(
+                MAIN,
+                "create_task",
+                json!({"title": "Launch on Meta", "labels": ["ui"]}),
+            )
+            .await;
+        harness
+            .call(
+                MAIN,
+                "add_checklist_item",
+                json!({"task": "T-2", "linked_task": "T-1"}),
+            )
+            .await;
+    }
+    harness
+        .call(
+            MAIN,
+            "start_worker",
+            json!({"role": "area_lead", "area": "web"}),
+        )
+        .await;
+    harness.connect(LEAD).await;
+    harness
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"]}),
+        )
+        .await;
+    until_state(&harness, TASK_WORKER, WorkerState::Idle).await;
+    harness.connect(TASK_WORKER).await;
+    harness
+        .call(
+            TASK_WORKER,
+            "report_task",
+            json!({"id": "T-1", "note": "Done."}),
+        )
+        .await;
+    let done = harness
+        .call(LEAD, "complete_task", json!({"id": "T-1"}))
+        .await;
+    assert_eq!(done["status"], "done", "{done}");
+    harness
+}
+
+#[tokio::test]
+async fn a_done_code_task_is_not_offered_a_reopen_and_its_refusal_names_a_step() {
+    let fake = FakeClaude::new("result");
+    let harness = with_a_done_code_task(&fake, false).await;
+    let before = harness.events().await.len();
+
+    assert_not_offered(
+        &harness,
+        "T-1",
+        REOPEN,
+        (StatusCode::CONFLICT, codes::TASK_KIND_MISMATCH),
+        None,
+    )
+    .await;
+    let refused = harness
+        .refused(
+            MAIN,
+            "reopen_task",
+            json!({"task": "T-1", "user_words": "T-1 has a defect, open it again"}),
+        )
+        .await;
+    assert_eq!(refused["code"], codes::TASK_KIND_MISMATCH, "{refused}");
+    assert_eq!(refused["details"]["kind"], "no_proposal", "{refused}");
+    assert!(
+        refused["hint"].as_str().unwrap().contains("create_task"),
+        "{refused}"
+    );
+
+    assert_eq!(task(&harness, "T-1").await["status"], "done");
+    let written = harness.command_events_since(before).await;
+    assert!(written.is_empty(), "{written:?}");
+    assert_consistent(&harness.project).await;
+}
+
+#[tokio::test]
+async fn a_code_child_of_a_done_parent_does_not_reopen() {
+    let fake = FakeClaude::new("result");
+    let harness = with_a_done_code_task(&fake, true).await;
+    assert_eq!(task(&harness, "T-2").await["status"], "done");
+
+    assert_not_offered(
+        &harness,
+        "T-1",
+        REOPEN,
+        (StatusCode::CONFLICT, codes::TASK_CLOSED),
+        Some("done_parent"),
+    )
+    .await;
+    let refused = harness
+        .refused(
+            MAIN,
+            "reopen_task",
+            json!({"task": "T-1", "user_words": "T-1 has a defect, open it again"}),
+        )
+        .await;
+    assert_eq!(refused["code"], codes::TASK_CLOSED, "{refused}");
+    assert_eq!(refused["details"]["parent"], "T-2", "{refused}");
+    assert_eq!(task(&harness, "T-1").await["status"], "done");
     assert_consistent(&harness.project).await;
 }
