@@ -354,7 +354,12 @@ async fn a_lead_that_writes_no_note_starts_fresh_with_the_summary_alone() {
     let main = harness
         .refused(MAIN, "write_handoff", json!({"text": "my plan"}))
         .await;
-    assert_eq!(main["code"], codes::HANDOFF_DENIED);
+    assert_eq!(main["code"], codes::WORKER_PROCESS_NOT_FOUND);
+    let hint = main["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("send_message") && hint.contains("/clear"),
+        "the interactive main keeps its note as a message to itself: {hint}"
+    );
     let empty = harness
         .refused(LEAD, "write_handoff", json!({"text": "  "}))
         .await;

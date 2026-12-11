@@ -201,6 +201,24 @@ define_event_types! {
     PROPOSAL_LANE_REFRESH_ENDED = "proposal.lane_refresh_ended",
 }
 
+/// The event types by which main or a human changes the plan or a decision. A new hand-off note of the main agent is due once one of them follows its newest note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.
+pub const HANDOFF_CHANGE_TYPES: &[EventType] = &[
+    types::TASK_CREATED,
+    types::TASK_ARCHIVED,
+    types::TASK_UPDATED,
+    types::REQUEST_APPROVED,
+    types::INTEGRATION_SUCCEEDED,
+    types::HUMAN_CHANGE_RECORDED,
+    types::TASK_HOLD_CLEARED,
+    types::TASK_HUMAN_REVIEW_CLEARED,
+    types::AREA_DEFINED,
+    types::AREA_UPDATED,
+    types::TASK_REOPENED,
+];
+
+/// The `kind` in the data of an `integration.succeeded` event of a direct change from the main workspace.
+pub const INTEGRATION_KIND_DIRECT: &str = "direct";
+
 /// Types that record what the machinery does, not what the work needs: sessions, workers, claims, checkpoints, workspace upkeep and acknowledgements. They never concern an agent, even on one of its tasks.
 pub const LIFECYCLE: &[&str] = &[
     "session.started",

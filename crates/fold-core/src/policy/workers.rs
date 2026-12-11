@@ -404,20 +404,19 @@ fn not_the_main_agent(hint: &'static str) -> PolicyDenied {
     }
 }
 
-/// Only a long-lived worker gets a fresh context: a short-lived one stops when its work is done, and the interactive main agent is the user's own session, which clears its context itself. The supervised main, the worker of role `main` (`role`) that fold runs as the main agent, is long-lived and has no terminal to clear its context, so fold refreshes it from its note like a lead.
-pub fn can_write_handoff(starter: &Starter, role: Option<Role>) -> Result<(), PolicyDenied> {
+/// A lead, the supervised main and the interactive main agent store a hand-off note, which the next session of the same agent reads. A short-lived worker stops when its work is done, so it has no next session.
+pub fn can_write_handoff(starter: &Starter) -> Result<(), PolicyDenied> {
     match starter {
-        Starter::AreaLead(_) | Starter::ReviewLead => Ok(()),
-        Starter::MainAgent if role == Some(Role::Main) => Ok(()),
-        Starter::MainAgent => Err(PolicyDenied {
+        Starter::AreaLead(_) | Starter::ReviewLead | Starter::MainAgent => Ok(()),
+        Starter::ShortLived => Err(PolicyDenied {
             code: codes::HANDOFF_DENIED,
-            message: "fold does not refresh the main agent's session",
-            hint: "send yourself the note with send_message, then run /clear",
+            message: "a task worker or a reviewer writes no hand-off note",
+            hint: "keep working; fold stops a short-lived worker when its work is done, so put what the next worker needs in the task or a message",
         }),
-        _ => Err(PolicyDenied {
+        Starter::Human | Starter::Unsupervised | Starter::System => Err(PolicyDenied {
             code: codes::HANDOFF_DENIED,
-            message: "only an area lead or the review lead writes a hand-off note",
-            hint: "keep working; fold stops a short-lived worker when its work is done",
+            message: "only an area lead, the review lead or the main agent writes a hand-off note",
+            hint: "ask the main agent or a lead to write it with write_handoff",
         }),
     }
 }
@@ -700,7 +699,7 @@ mod tests {
         );
         assert!(can_stop_worker(&Starter::Unsupervised, Role::TaskWorker, None).is_err());
         assert_eq!(
-            can_write_handoff(&Starter::Unsupervised, None)
+            can_write_handoff(&Starter::Unsupervised)
                 .unwrap_err()
                 .code(),
             codes::HANDOFF_DENIED
@@ -969,22 +968,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_lead_or_the_supervised_main_writes_a_hand_off_note() {
-        assert!(can_write_handoff(&Starter::AreaLead(area("web")), Some(Role::AreaLead)).is_ok());
-        assert!(can_write_handoff(&Starter::ReviewLead, Some(Role::ReviewLead)).is_ok());
-        assert!(can_write_handoff(&Starter::MainAgent, Some(Role::Main)).is_ok());
-        let interactive = can_write_handoff(&Starter::MainAgent, None).unwrap_err();
-        assert_eq!(interactive.code(), codes::HANDOFF_DENIED);
-        assert!(interactive.hint().contains("/clear"));
-        for (starter, role) in [
-            (Starter::Human, None),
-            (Starter::ShortLived, Some(Role::TaskWorker)),
-            (Starter::System, None),
-        ] {
-            assert_eq!(
-                can_write_handoff(&starter, role).unwrap_err().code(),
-                codes::HANDOFF_DENIED
-            );
+    fn a_lead_and_the_main_agent_write_a_hand_off_note_and_a_short_lived_worker_does_not() {
+        assert!(can_write_handoff(&Starter::AreaLead(area("web"))).is_ok());
+        assert!(can_write_handoff(&Starter::ReviewLead).is_ok());
+        assert!(can_write_handoff(&Starter::MainAgent).is_ok());
+        let short = can_write_handoff(&Starter::ShortLived).unwrap_err();
+        assert_eq!(short.code(), codes::HANDOFF_DENIED);
+        assert!(short.hint().contains("fold stops a short-lived worker"));
+        for starter in [Starter::Human, Starter::Unsupervised, Starter::System] {
+            let denied = can_write_handoff(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::HANDOFF_DENIED, "{starter:?}");
+            assert!(denied.hint().contains("write_handoff"), "{starter:?}");
+            assert_ne!(denied.hint(), short.hint(), "{starter:?}");
         }
     }
 }
