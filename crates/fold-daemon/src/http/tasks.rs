@@ -752,9 +752,9 @@ impl From<fold_store::tasks::flow_tests::FlowTestRow> for TaskFlowTest {
 /// The result of a flow test and its evidence.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RecordFlowTestBody {
-    /// True when the whole user flow worked on the newest main, false when a step failed.
+    /// True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed.
     pub passed: bool,
-    /// What the human ran and saw: not empty, at most 20000 characters.
+    /// The revision of the copy of main that was tested, and what the human ran and saw: not empty, at most 20000 characters.
     pub evidence: String,
 }
 
@@ -1901,7 +1901,7 @@ pub async fn reopen_task(
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
-/// Records the result of a flow test of a feature parent: a run of the whole user flow on the newest main. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one.
+/// Records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision; other integrations continue during the test, and the `evidence` names that revision. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/tasks/{id}/flow-tests",

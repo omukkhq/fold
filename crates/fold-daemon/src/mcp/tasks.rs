@@ -374,9 +374,9 @@ pub struct UpdateTaskInput {
 pub struct RecordFlowTestInput {
     /// The feature parent that was tested, such as T-12.
     pub task: String,
-    /// True when the whole user flow worked on the newest main, false when a step failed.
+    /// True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed.
     pub passed: bool,
-    /// What you ran and what you saw: the steps of the flow and the result of each, not empty, at most 20000 characters. A failed test names the step that failed.
+    /// The revision of the copy of main that you tested, and what you ran and what you saw: the steps of the flow and the result of each, not empty, at most 20000 characters. A failed test names the step that failed.
     pub evidence: String,
 }
 
@@ -585,7 +585,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             RECORD_FLOW_TEST,
-            "Main agent only (or a human in the web interface): record the result of a flow test of a feature parent, that is, a run of the whole user flow on the preview stack of the newest main. A feature parent whose children are all Done waits for a passed flow test: a test that passed and was recorded strictly later than the newest completion of its children completes it, and a failed test keeps it open, so create a fix child under it, and test again when the fix is Done. The result names the task, the result (passed or failed) and done, true when the pass completed the parent. The evidence is the steps you ran and what you saw: not empty, at most 20000 characters; fold keeps it on the task and puts none of it in an event. Refusals: main_agent_required (any other agent; a lead or a worker sends the result to the main agent), task_not_found, task_closed (archived), task_not_feature_parent, feature_children_not_done (a child is not Done, or the parent has no child), invalid_request (empty or too long evidence).",
+            "Main agent only (or a human in the web interface): record the result of a flow test of a feature parent, that is, a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision (other integrations continue during the test). A feature parent whose children are all Done waits for a passed flow test: a test that passed and was recorded strictly later than the newest completion of its children completes it, and a failed test keeps it open, so create a fix child under it, and test again when the fix is Done. The result names the task, the result (passed or failed) and done, true when the pass completed the parent. The evidence is the revision of the copy of main that you tested and the steps you ran and what you saw: not empty, at most 20000 characters; fold keeps it on the task and puts none of it in an event. Refusals: main_agent_required (any other agent; a lead or a worker sends the result to the main agent), task_not_found, task_closed (archived), task_not_feature_parent, feature_children_not_done (a child is not Done, or the parent has no child), invalid_request (empty or too long evidence).",
             schema_for_type::<RecordFlowTestInput>(),
         ),
         Tool::new(

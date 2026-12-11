@@ -2002,7 +2002,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Records the result of a flow test of a feature parent: a run of the whole user flow on the newest main. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one. */
+        /** Records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision; other integrations continue during the test, and the `evidence` names that revision. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one. */
         post: operations["record_flow_test"];
         delete?: never;
         options?: never;
@@ -5994,9 +5994,9 @@ export interface components {
         };
         /** @description The result of a flow test and its evidence. */
         RecordFlowTestBody: {
-            /** @description What the human ran and saw: not empty, at most 20000 characters. */
+            /** @description The revision of the copy of main that was tested, and what the human ran and saw: not empty, at most 20000 characters. */
             evidence: string;
-            /** @description True when the whole user flow worked on the newest main, false when a step failed. */
+            /** @description True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed. */
             passed: boolean;
         };
         RecordResult: {
