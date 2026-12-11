@@ -32,6 +32,7 @@ const DOMAINS = new Set([
   "proposal",
   "review",
   "integration",
+  "flow_test",
   "main",
   "remote",
   "git",
@@ -491,6 +492,7 @@ function invalidationKeys(
     }
     case "dependency":
     case "checklist":
+    case "flow_test":
       return [board, ...taskKey];
     case "claim":
       // A review claim names its proposal, whose list row and page say whether a reviewer holds it. A stale claim that waits for a person is an item of Needs you.

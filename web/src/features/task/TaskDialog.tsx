@@ -21,6 +21,7 @@ import { ArchiveMenu } from "./ArchiveMenu";
 import { ChecklistSection } from "./ChecklistSection";
 import { DescriptionSection } from "./DescriptionSection";
 import { DialogFrame } from "./DialogFrame";
+import { FlowTestSection } from "./FlowTestSection";
 import { HumanWork } from "./HumanWork";
 import { needsProposal } from "./leadCheck";
 import { PhoneFacts } from "./PhoneFacts";
@@ -115,6 +116,7 @@ function Loaded({
         />
         {phone ? <PhoneFacts slug={slug} task={task} /> : null}
         <HumanWork slug={slug} task={task} />
+        <FlowTestSection slug={slug} task={task} now={now} />
         <DescriptionSection slug={slug} task={task} />
         <ReopenSection slug={slug} task={task} now={now} />
         <ChecklistSection slug={slug} task={task} />

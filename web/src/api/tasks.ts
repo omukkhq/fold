@@ -371,6 +371,20 @@ export function setHumanReview(
   );
 }
 
+/** Records the result of a flow test of a feature parent and answers with the parent. Refused with `task_not_feature_parent`, `feature_children_not_done`, `task_closed` or `invalid_request`. */
+export function recordFlowTest(
+  slug: string,
+  task: string,
+  result: { passed: boolean; evidence: string },
+): Promise<TaskDetail> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/tasks/{id}/flow-tests", {
+      params: { path: { slug, id: task } },
+      body: result,
+    }),
+  );
+}
+
 /** Answers with the task as it stands without the mark; clearing a task that has none changes nothing. */
 export function clearHumanReview(
   slug: string,

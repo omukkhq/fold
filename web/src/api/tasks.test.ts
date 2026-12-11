@@ -16,6 +16,7 @@ import {
   sendBackTask,
   backToTodo,
   reopenTask,
+  recordFlowTest,
   putOnHold,
   setHumanReview,
   createLabel,
@@ -227,6 +228,31 @@ describe("writes to a task", () => {
     );
     await expect(reopenTask("demo", "T-6")).rejects.toSatisfy(
       (e: unknown) => apiErrorCode(e) === "task_not_done",
+    );
+  });
+
+  it("records a flow test with its result and evidence, and answers the parent", async () => {
+    daemon.on(
+      `POST ${P}/tasks/T-4/flow-tests`,
+      ok(taskView("T-4", { feature: true })),
+    );
+    const view = await recordFlowTest("demo", "T-4", {
+      passed: true,
+      evidence: "All steps worked.",
+    });
+    expect(view.feature).toBe(true);
+    expect(bodyOf(`POST ${P}/tasks/T-4/flow-tests`)).toEqual({
+      passed: true,
+      evidence: "All steps worked.",
+    });
+    daemon.on(
+      `POST ${P}/tasks/T-5/flow-tests`,
+      refuse(409, "feature_children_not_done"),
+    );
+    await expect(
+      recordFlowTest("demo", "T-5", { passed: false, evidence: "x" }),
+    ).rejects.toSatisfy(
+      (e: unknown) => apiErrorCode(e) === "feature_children_not_done",
     );
   });
 

@@ -3,6 +3,7 @@ import {
   Activity,
   CirclePause,
   CircleStop,
+  ClipboardCheck,
   Clock,
   CloudOff,
   Gauge,
@@ -18,6 +19,7 @@ import { boardCard } from "@/test/payloads";
 import {
   SLOT_CHIP_TEXT,
   cardChip,
+  flowTestChip,
   heldChip,
   heldThroughText,
   integratedText,
@@ -581,5 +583,44 @@ describe("heldChip", () => {
     expect(cardChip(card)?.tone).toBe("warn");
     expect(cardChip(card)?.text).toBe("On hold");
     expect(heldChip(card)?.tone).toBe("neutral");
+  });
+});
+
+describe("flowTestChip", () => {
+  it("shows gold Ready to test only for a task that is not Done", () => {
+    expect(
+      flowTestChip(
+        boardCard("T-2", { status: "in_progress", flow_test_state: "ready" }),
+      ),
+    ).toEqual({ tone: "warn", icon: ClipboardCheck, text: "Ready to test" });
+    expect(
+      flowTestChip(
+        boardCard("T-2", { status: "done", flow_test_state: "ready" }),
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps failed and passed on a Done task, outside gold", () => {
+    expect(
+      flowTestChip(
+        boardCard("T-2", { status: "done", flow_test_state: "failed" }),
+      ),
+    ).toMatchObject({ tone: "bad", text: "Flow test failed" });
+    expect(
+      flowTestChip(
+        boardCard("T-2", { status: "done", flow_test_state: "passed" }),
+      ),
+    ).toMatchObject({ tone: "ok", text: "Flow test passed" });
+  });
+
+  it("shows nothing without the field, and apart from the card's own chip", () => {
+    expect(flowTestChip(boardCard("T-2", { status: "todo" }))).toBeNull();
+    const card = boardCard("T-2", {
+      status: "todo",
+      hold: HOLD,
+      flow_test_state: "ready",
+    });
+    expect(cardChip(card)?.text).toBe("On hold");
+    expect(flowTestChip(card)?.text).toBe("Ready to test");
   });
 });

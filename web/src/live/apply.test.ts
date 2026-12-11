@@ -133,6 +133,7 @@ function live(id: string, summary: string): LiveWorkspace {
 describe("domainOf", () => {
   it("returns the part before the dot for known domains only", () => {
     expect(domainOf("review.comment_added")).toBe("review");
+    expect(domainOf("flow_test.recorded")).toBe("flow_test");
     expect(domainOf("future.thing")).toBeNull();
     expect(domainOf("nodot")).toBeNull();
     expect(domainOf(".x")).toBeNull();
@@ -658,6 +659,23 @@ describe("patch rules", () => {
       guarded({ kind: "worker_queue_changed", count: 2 }),
     );
     expect(invalidated).toEqual([JSON.stringify(keys.workers(slug))]);
+  });
+
+  it("reads the board and the parent's task again for a recorded flow test, and no other task", () => {
+    applyEvent(
+      client,
+      slug,
+      ev("flow_test.recorded", {
+        task: "T-7",
+        actor: "human:tanim",
+        data: { result: "passed" },
+      }),
+    );
+    expect(hit(keys.board(slug))).toBe(true);
+    expect(hit(keys.task(slug, "T-7"))).toBe(true);
+    expect(hit(keys.activity(slug))).toBe(true);
+    expect(refreshes(keys.task(slug, "T-8"))).toBe(false);
+    expect(refreshes(keys.needsYou(slug))).toBe(false);
   });
 
   it("refetches only the project's Needs you for a needs_you_changed frame", () => {
