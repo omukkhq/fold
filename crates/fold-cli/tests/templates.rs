@@ -2980,7 +2980,7 @@ fn the_templates_describe_the_checks_file_flag_the_review_setting_and_a_blocked_
     assert!(readme.contains("whose integration checks fold could not run"));
 }
 
-/// The main agent changes a shared file with `change_shared_file`, never by hand in the project folder, and for a worker only when the path and the change fit that worker's task; the other agents ask it.
+/// The main agent changes a shared file with `change_shared_file`, never by hand in the project folder, and for a worker or a lead only when the path and the change fit the task; the other agents ask it, and a lead names the task.
 #[test]
 fn the_templates_teach_change_shared_file_and_send_the_main_agent_to_no_hand_edit() {
     let project_folder = skill_text(ON_DEMAND_FILES[7]);
@@ -2995,20 +2995,20 @@ fn the_templates_teach_change_shared_file_and_send_the_main_agent_to_no_hand_edi
         assert!(project_folder.contains(needle), "{needle}");
     }
     assert!(role_skill(Role::Main).contains("`share_paths` and `change_shared_file`"));
-    assert!(role_skill(Role::Main).contains("or the user or a worker asks to change a shared file, read `.claude/skills/fold/PROJECT_FOLDER.md` first."));
+    assert!(role_skill(Role::Main).contains("or the user, a worker or a lead asks to change a shared file, read `.claude/skills/fold/PROJECT_FOLDER.md` first."));
     for role in Role::ALL {
         assert!(
-            role_skill(role).contains("To change it, call `send_message` to the main agent with the path and the change; your role allows this message to the main agent. The main agent changes it with `change_shared_file` only when the path and the change fit your task, and refuses otherwise."),
+            role_skill(role).contains("To change it, call `send_message` to the main agent with the path and the change; your role allows this message to the main agent. An area lead also names an open task of its area that needs the change, and the review lead names the task of the proposal that needs it. The main agent changes it with `change_shared_file` only when the path and the change fit your task, or the task a lead names, and refuses otherwise."),
             "{role}"
         );
     }
-    let guard = "For a worker's ask, change the file only when the path and the change fit its task, and otherwise refuse. Tell the user each change you make; a request from the user needs no check.";
+    let guard = "For a worker's ask, change the file only when the path and the change fit its task; for a lead's ask, only when they fit the open task it names: of its area, or of a proposal for the review lead. Otherwise refuse. Tell the user each change you make; a request from the user needs no check.";
     assert!(project_folder.contains(guard));
-    assert!(REFERENCE.contains("For a worker's ask, the main agent changes the file only when the path and the change fit its task, and otherwise refuses; it tells the user each change, and a request from the user needs no check."));
-    assert!(REFERENCE.contains("the main agent changes it for a worker only when the path and the change fit that worker's task, and tells the user each change."));
+    assert!(REFERENCE.contains("For a worker's ask, the main agent changes the file only when the path and the change fit its task; for a lead's ask, only when they fit the open task it names: of its area, or of a proposal for the review lead. Otherwise it refuses; it tells the user each change, and a request from the user needs no check."));
+    assert!(REFERENCE.contains("the main agent changes it for a worker only when the path and the change fit that worker's task, for a lead only when they fit the open task it names, and tells the user each change."));
     assert!(
         skill_text(claude_files::ERRORS_FILE).contains(
-            "which changes it for a worker only when the path and the change fit its task."
+            "which changes it for a worker only when the path and the change fit its task, and for a lead only when they fit the open task it names."
         )
     );
     assert!(REFERENCE.contains("`change_shared_file(path, content?, edits?)` (the main agent, when it or the user wants the change or a worker or a lead asks for it"));
