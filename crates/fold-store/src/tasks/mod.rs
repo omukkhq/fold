@@ -15,6 +15,7 @@ pub mod checklists;
 pub mod claims;
 pub mod completions;
 mod dependencies;
+pub mod flow_tests;
 mod hold;
 mod human_review;
 pub mod plans;
@@ -335,6 +336,26 @@ pub async fn set_model(
         "UPDATE tasks SET model = ?2, updated_at = ?3 WHERE number = ?1",
         number,
         model,
+        now
+    )
+    .execute(tx.conn())
+    .await?;
+    expect_one(result.rows_affected())
+}
+
+/// Marks the task as a feature parent, or clears the mark, and stamps `updated_at`. The task must exist. The caller runs recompute in the same transaction, because the mark changes the container rule.
+pub async fn set_feature(
+    tx: &mut WriteTx,
+    task: TaskId,
+    feature: bool,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let number = task.to_db();
+    let now = now.as_millis();
+    let result = sqlx::query!(
+        "UPDATE tasks SET feature = ?2, updated_at = ?3 WHERE number = ?1",
+        number,
+        feature,
         now
     )
     .execute(tx.conn())

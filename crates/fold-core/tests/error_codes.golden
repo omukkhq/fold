@@ -227,3 +227,5 @@ path_not_shared
 task_reopen_reason_missing
 task_reopen_description_unchanged
 task_reopen_decision_missing
+task_not_feature_parent
+feature_children_not_done

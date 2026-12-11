@@ -243,6 +243,8 @@ define_codes! {
     TASK_REOPEN_REASON_MISSING = "task_reopen_reason_missing",
     TASK_REOPEN_DESCRIPTION_UNCHANGED = "task_reopen_description_unchanged",
     TASK_REOPEN_DECISION_MISSING = "task_reopen_decision_missing",
+    TASK_NOT_FEATURE_PARENT = "task_not_feature_parent",
+    FEATURE_CHILDREN_NOT_DONE = "feature_children_not_done",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

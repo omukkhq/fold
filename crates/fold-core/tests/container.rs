@@ -1,4 +1,10 @@
-use fold_core::container::{ContainerFacts, ItemFact, completes_by_children};
+use fold_core::Timestamp;
+use fold_core::codes;
+use fold_core::container::{
+    ContainerFacts, FlowTestFact, ItemFact, awaits_flow_test, completes_by_children,
+    ready_for_flow_test,
+};
+use proptest::prelude::*;
 
 const KINDS: [ItemFact; 4] = [
     ItemFact::Step { ticked: false },
@@ -66,9 +72,11 @@ fn every_combination_of_items_workspace_and_closure_matches_the_rule() {
                 completed: bits & 2 != 0,
                 archived: bits & 4 != 0,
                 human_task: bits & 8 != 0,
+                ..ContainerFacts::default()
             };
             let result = completes_by_children(&facts);
             assert_eq!(result, expected(&facts), "{facts:?}");
+            assert!(!awaits_flow_test(&facts), "{facts:?}");
             checked += 1;
             completing += usize::from(result);
         }
@@ -163,5 +171,183 @@ fn a_workspace_completion_archive_or_human_kind_turns_the_rule_off() {
         },
     ] {
         assert!(!completes_by_children(&facts), "{facts:?}");
+    }
+}
+
+#[cfg(test)]
+fn at(millis: i64) -> Timestamp {
+    Timestamp::from_millis(millis).unwrap()
+}
+
+/// A feature parent of two Done children, the newer completed at 100 ms, with `test` as its newest flow test.
+#[cfg(test)]
+fn feature(test: Option<FlowTestFact>) -> ContainerFacts {
+    ContainerFacts {
+        items: vec![
+            ItemFact::Linked { child_done: true },
+            ItemFact::Linked { child_done: true },
+        ],
+        feature: true,
+        newest_child_completion: Some(at(100)),
+        newest_flow_test: test,
+        ..ContainerFacts::default()
+    }
+}
+
+#[cfg(test)]
+fn test_at(passed: bool, millis: i64) -> Option<FlowTestFact> {
+    Some(FlowTestFact {
+        passed,
+        at: at(millis),
+    })
+}
+
+#[test]
+fn a_feature_parent_completes_only_after_a_pass_later_than_its_newest_child_completion() {
+    for (case, test, completes) in [
+        ("no test", None, false),
+        ("a failed test", test_at(false, 200), false),
+        (
+            "a pass before the last child completion",
+            test_at(true, 50),
+            false,
+        ),
+        (
+            "a pass at the same time as the last child completion",
+            test_at(true, 100),
+            false,
+        ),
+        ("a valid pass", test_at(true, 101), true),
+    ] {
+        let facts = feature(test);
+        assert_eq!(completes_by_children(&facts), completes, "{case}");
+        assert_eq!(awaits_flow_test(&facts), !completes, "{case}");
+        assert!(ready_for_flow_test(&facts).is_ok(), "{case}");
+    }
+}
+
+#[test]
+fn a_feature_parent_with_open_work_neither_completes_nor_awaits_a_flow_test() {
+    let pass = test_at(true, 200);
+    let open_child = ContainerFacts {
+        items: vec![
+            ItemFact::Linked { child_done: true },
+            ItemFact::Linked { child_done: false },
+        ],
+        ..feature(pass)
+    };
+    let open_step = ContainerFacts {
+        items: vec![
+            ItemFact::Linked { child_done: true },
+            ItemFact::Step { ticked: false },
+        ],
+        ..feature(pass)
+    };
+    let completed = ContainerFacts {
+        completed: true,
+        ..feature(None)
+    };
+    let archived = ContainerFacts {
+        archived: true,
+        ..feature(None)
+    };
+    for facts in [open_child, open_step, completed, archived] {
+        assert!(!completes_by_children(&facts), "{facts:?}");
+        assert!(!awaits_flow_test(&facts), "{facts:?}");
+    }
+}
+
+#[test]
+fn a_task_that_is_no_feature_parent_ignores_flow_tests() {
+    for test in [None, test_at(false, 200), test_at(true, 50)] {
+        let facts = ContainerFacts {
+            feature: false,
+            ..feature(test)
+        };
+        assert!(completes_by_children(&facts));
+        assert!(!awaits_flow_test(&facts));
+    }
+}
+
+#[test]
+fn a_flow_test_is_recorded_only_on_a_feature_parent_whose_children_are_all_done() {
+    let plain = ContainerFacts {
+        feature: false,
+        ..feature(None)
+    };
+    let refused = ready_for_flow_test(&plain).unwrap_err();
+    assert_eq!(refused.code(), codes::TASK_NOT_FEATURE_PARENT);
+    assert!(refused.hint().unwrap_or_default().contains("get_task"));
+    for items in [
+        vec![],
+        vec![ItemFact::Step { ticked: true }],
+        vec![
+            ItemFact::Linked { child_done: true },
+            ItemFact::Linked { child_done: false },
+        ],
+    ] {
+        let facts = ContainerFacts {
+            items,
+            ..feature(None)
+        };
+        let refused = ready_for_flow_test(&facts).unwrap_err();
+        assert_eq!(
+            refused.code(),
+            codes::FEATURE_CHILDREN_NOT_DONE,
+            "{facts:?}"
+        );
+        assert!(refused.hint().unwrap_or_default().contains("ready to test"));
+    }
+    let with_open_step = ContainerFacts {
+        items: vec![
+            ItemFact::Linked { child_done: true },
+            ItemFact::Step { ticked: false },
+        ],
+        ..feature(None)
+    };
+    assert!(ready_for_flow_test(&with_open_step).is_ok());
+}
+
+proptest! {
+    #[test]
+    fn the_newest_test_decides_by_its_result_and_its_time(
+        child in 0i64..1_000,
+        test in proptest::option::of((any::<bool>(), 0i64..1_000)),
+    ) {
+        let facts = ContainerFacts {
+            newest_child_completion: Some(at(child)),
+            ..feature(test.map(|(passed, millis)| FlowTestFact { passed, at: at(millis) }))
+        };
+        let valid = test.is_some_and(|(passed, millis)| passed && millis > child);
+        prop_assert_eq!(completes_by_children(&facts), valid);
+        prop_assert_eq!(awaits_flow_test(&facts), !valid);
+    }
+
+    #[test]
+    fn a_feature_parent_completes_only_where_a_plain_parent_does_and_otherwise_awaits_its_test(
+        index in 0usize..341,
+        bits in 0u8..16,
+        test in proptest::option::of((any::<bool>(), 0i64..200)),
+    ) {
+        let items = item_lists(4).swap_remove(index);
+        let feature_facts = ContainerFacts {
+            items,
+            ever_had_workspace: bits & 1 != 0,
+            completed: bits & 2 != 0,
+            archived: bits & 4 != 0,
+            human_task: bits & 8 != 0,
+            ..feature(test.map(|(passed, millis)| FlowTestFact { passed, at: at(millis) }))
+        };
+        let plain = ContainerFacts {
+            feature: false,
+            ..feature_facts.clone()
+        };
+        prop_assert_eq!(completes_by_children(&plain), expected(&plain));
+        prop_assert!(!awaits_flow_test(&plain));
+        let completes = completes_by_children(&feature_facts);
+        let awaits = awaits_flow_test(&feature_facts);
+        prop_assert!(!(completes && awaits));
+        prop_assert_eq!(completes || awaits, completes_by_children(&plain));
+        prop_assert_eq!(completes, expected(&plain) && test.is_some_and(|(passed, millis)| passed && millis > 100));
     }
 }

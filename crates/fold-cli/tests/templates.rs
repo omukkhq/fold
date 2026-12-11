@@ -2306,7 +2306,7 @@ fn the_reference_shows_every_config_key_in_its_example() {
 #[test]
 fn the_reference_names_every_checks_key_and_run_state() {
     let top = checks_keys("");
-    assert_eq!(top, ["setup", "check", "serial", "runs"]);
+    assert_eq!(top, ["setup", "check", "serial", "runs", "preview"]);
     assert!(REFERENCE.contains("`[setup]`") && REFERENCE.contains("`[[check]]`"));
     assert!(REFERENCE.contains("`[[serial]]`") && REFERENCE.contains("`paths`"));
     // The keys of [runs] hold an underscore, which the backticked-name check of the reference would need on its list, so the reference names them without backticks.

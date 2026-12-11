@@ -41,6 +41,8 @@ pub const MAX_LANE_GLOBS: usize = 64;
 const MAX_GLOB_CHARS: usize = 500;
 /// The longest `refresh` text of a lane, in characters.
 pub const MAX_REFRESH_CHARS: usize = 1000;
+/// The longest `[preview] url`, in characters.
+pub const MAX_PREVIEW_URL_CHARS: usize = 2000;
 
 define_names!(
     /// When a check runs: before fold makes a proposal version, or on the merged tree before an integration reaches main.
@@ -168,6 +170,21 @@ pub struct ChecksFile {
     pub max_parallel_runs: Option<NonZeroUsize>,
     /// `[runs] build_slot_wait`: how long one command may wait for a build gate slot; `None` is [`BUILD_SLOT_WAIT`].
     pub build_slot_wait: Option<Duration>,
+    /// `[preview]`: the local preview stack on which the main agent tests the whole flow of a feature.
+    pub preview: Option<Preview>,
+}
+
+/// The `[preview]` section: how the main agent starts, seeds and stops a local stack of the newest main, and where it opens it. fold stores the commands and shows them; it never runs them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    /// The command that starts the stack, such as `docker compose up -d`.
+    pub up: String,
+    /// The command that fills the started stack with seed data.
+    pub seed: Option<String>,
+    /// The command that stops the stack.
+    pub down: Option<String>,
+    /// Where the started stack answers, such as `http://localhost:8080`, kept as written.
+    pub url: String,
 }
 
 /// A check of one stage with whether it runs for the changed paths.
@@ -187,6 +204,16 @@ struct RawFile {
     #[serde(default)]
     serial: Vec<RawLane>,
     runs: Option<RawRuns>,
+    preview: Option<RawPreview>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPreview {
+    up: Option<String>,
+    seed: Option<String>,
+    down: Option<String>,
+    url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -323,12 +350,14 @@ impl ChecksFile {
                 })
             })
             .transpose()?;
+        let preview = raw.preview.map(parse_preview).transpose()?;
         Ok(ChecksFile {
             setup,
             checks,
             lanes,
             max_parallel_runs,
             build_slot_wait,
+            preview,
         })
     }
 
@@ -408,6 +437,38 @@ fn parse_stages(raw: Option<RawStage>, at: &str) -> Result<Vec<Stage>, FoldError
         stages.push(stage);
     }
     Ok(stages)
+}
+
+/// The `[preview]` section: `up` and `url` are required, `seed` and `down` are optional, and each command follows the rules of a check's `run`. The URL is one line of 1 to [`MAX_PREVIEW_URL_CHARS`] characters that starts with `http://` or `https://`.
+fn parse_preview(raw: RawPreview) -> Result<Preview, FoldError> {
+    let up = raw.up.ok_or_else(|| {
+        invalid("[preview] up is required: the command that starts the stack".to_owned())
+    })?;
+    let url = raw.url.ok_or_else(|| {
+        invalid("[preview] url is required: where the started stack answers".to_owned())
+    })?;
+    let count = url.chars().count();
+    if count == 0
+        || count > MAX_PREVIEW_URL_CHARS
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !(url.starts_with("http://") || url.starts_with("https://"))
+    {
+        return Err(invalid(format!(
+            "[preview] url is an http:// or https:// address of at most {MAX_PREVIEW_URL_CHARS} characters without spaces, such as \"http://localhost:8080\""
+        )));
+    }
+    Ok(Preview {
+        up: command(up, "[preview] up")?,
+        seed: raw
+            .seed
+            .map(|seed| command(seed, "[preview] seed"))
+            .transpose()?,
+        down: raw
+            .down
+            .map(|down| command(down, "[preview] down"))
+            .transpose()?,
+        url,
+    })
 }
 
 /// The longest `timeout` a check may have, in hours.
@@ -934,6 +995,92 @@ stage = "integration"
             );
         }
         assert!(BUILD_SLOT_WAIT > CHECK_TIMEOUT);
+    }
+
+    #[test]
+    fn a_preview_section_keeps_its_commands_and_url() {
+        let file = ChecksFile::parse(&format!(
+            "{EXAMPLE}\n[preview]\nup = \"docker compose up -d\"\nseed = \"make seed\"\ndown = \"docker compose down\"\nurl = \"http://localhost:8080/app\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            file.preview,
+            Some(Preview {
+                up: "docker compose up -d".to_owned(),
+                seed: Some("make seed".to_owned()),
+                down: Some("docker compose down".to_owned()),
+                url: "http://localhost:8080/app".to_owned(),
+            })
+        );
+        assert_eq!(file.checks.len(), 3);
+        let short = ChecksFile::parse("[preview]\nup = \"up\"\nurl = \"https://dev.local\"\n")
+            .unwrap()
+            .preview
+            .unwrap();
+        assert_eq!((short.seed, short.down), (None, None));
+        assert_eq!(ChecksFile::parse(EXAMPLE).unwrap().preview, None);
+    }
+
+    #[test]
+    fn a_preview_without_up_or_url_or_with_a_bad_value_is_refused() {
+        for (text, part) in [
+            ("[preview]\nup = \"up\"\n", "[preview] url is required"),
+            (
+                "[preview]\nurl = \"http://localhost\"\n",
+                "[preview] up is required",
+            ),
+            ("[preview]\n", "[preview] up is required"),
+            (
+                "[preview]\nup = \"up\"\nurl = \"http://localhost\"\nport = 8080\n",
+                "line 4: unknown field `port`",
+            ),
+            (
+                "[preview]\nup = \" \"\nurl = \"http://localhost\"\n",
+                "[preview] up must not be empty",
+            ),
+            (
+                "[preview]\nup = \"up\"\nseed = \"\"\nurl = \"http://localhost\"\n",
+                "[preview] seed must not be empty",
+            ),
+            (
+                "[preview]\nup = \"up\"\ndown = \"\"\nurl = \"http://localhost\"\n",
+                "[preview] down must not be empty",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"\"\n",
+                "[preview] url is an http://",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"localhost:8080\"\n",
+                "[preview] url is an http://",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"ftp://host\"\n",
+                "[preview] url is an http://",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"http://a b\"\n",
+                "[preview] url is an http://",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"http://a\\nb\"\n",
+                "[preview] url is an http://",
+            ),
+            ("[preview]\nup = 1\nurl = \"http://a\"\n", "line 2"),
+            ("[[preview]]\nup = \"up\"\nurl = \"http://a\"\n", "line 1"),
+        ] {
+            let message = refusal(text);
+            assert!(message.contains(part), "{text}: {message}");
+        }
+        let long = format!("http://{}", "a".repeat(MAX_PREVIEW_URL_CHARS));
+        assert!(
+            refusal(&format!("[preview]\nup = \"up\"\nurl = \"{long}\"\n"))
+                .contains("at most 2000")
+        );
+        let longest = format!("http://{}", "é".repeat(MAX_PREVIEW_URL_CHARS - 7));
+        let file =
+            ChecksFile::parse(&format!("[preview]\nup = \"up\"\nurl = \"{longest}\"\n")).unwrap();
+        assert_eq!(file.preview.unwrap().url, longest);
     }
 
     #[test]

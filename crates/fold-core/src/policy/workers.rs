@@ -303,6 +303,26 @@ pub fn can_complete_human_task(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// A flow test runs the whole user flow of a feature on the local preview stack, which the main agent manages for the user, so the main agent or a named human records its result. A lead that tested the flow sends the result to the main agent; a task worker or a reviewer sends it to its lead, because it never messages the main agent.
+pub fn can_record_flow_test(starter: &Starter) -> Result<(), PolicyDenied> {
+    match starter {
+        Starter::Human | Starter::MainAgent => Ok(()),
+        Starter::Unsupervised => Err(not_the_main_agent(
+            "ask the main agent to call record_flow_test",
+        )),
+        Starter::ShortLived => Err(PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: "only the main agent or a human records a flow test",
+            hint: "call send_message to give the test result to your area lead, or to the review lead if you are a reviewer",
+        }),
+        _ => Err(PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: "only the main agent or a human records a flow test",
+            hint: "call send_message to give the main agent the test result; the main agent calls record_flow_test",
+        }),
+    }
+}
+
 /// A reopen reverses a completion that a person or an integration made: a human task a person marked Done by mistake, or a code task whose integrated work has a defect. It makes the task open again, so its dependents wait for it again. It undoes a settled result, so a human reopens the task, or the main agent when the call carries the user's own words for it. The hint of a refusal names the step of the refused actor: a lead or a worker asks a human, a session without a role asks the user, and the system has no step of its own.
 pub fn can_reopen_task(starter: &Starter, words: Option<&UserWords>) -> Result<(), PolicyDenied> {
     let hint = match starter {
@@ -840,6 +860,31 @@ mod tests {
                 .code(),
             codes::ORCHESTRATOR_REQUIRED
         );
+    }
+
+    #[test]
+    fn only_a_human_or_the_main_agent_records_a_flow_test() {
+        for starter in [Starter::Human, Starter::MainAgent] {
+            assert!(can_record_flow_test(&starter).is_ok(), "{starter:?}");
+        }
+        for starter in [
+            Starter::AreaLead(area("web")),
+            Starter::ReviewLead,
+            Starter::ShortLived,
+            Starter::System,
+        ] {
+            let denied = can_record_flow_test(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert!(denied.hint().contains("send_message"), "{starter:?}");
+            assert!(denied.to_string().contains("flow test"), "{starter:?}");
+            let to_main = denied.hint().contains("main agent");
+            assert_eq!(to_main, starter != Starter::ShortLived, "{starter:?}");
+        }
+        let worker = can_record_flow_test(&Starter::ShortLived).unwrap_err();
+        assert!(worker.hint().contains("lead"));
+        let denied = can_record_flow_test(&Starter::Unsupervised).unwrap_err();
+        assert_eq!(denied.code(), codes::ORCHESTRATOR_REQUIRED);
+        assert!(denied.hint().contains("record_flow_test"));
     }
 
     #[test]
