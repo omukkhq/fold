@@ -29,6 +29,7 @@ fn planned(key: &str) -> PlannedTask {
         hold: None,
         checklist: Vec::new(),
         main_approves: false,
+        feature: false,
     }
 }
 

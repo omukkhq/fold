@@ -26,6 +26,7 @@ mod claims;
 mod decisions;
 mod dependencies;
 mod drafts;
+mod flow_tests;
 mod hold;
 mod lead_checks;
 mod leases;
@@ -56,6 +57,9 @@ pub use dependencies::{Edge, add_edge_in_tx};
 pub use drafts::{
     DraftPart, MAX_PLAN_NAME_CHARS, PlanContent, PlanDetail, PlanSummary, PublishMode, Published,
     problem_json,
+};
+pub use flow_tests::{
+    FlowTestRecorded, MAX_EVIDENCE_CHARS, RESULT_FAILED, RESULT_PASSED, follow_ready_features,
 };
 pub use fold_core::reviews::HumanReviewMark;
 pub(crate) use hold::agent_refusal;
@@ -145,6 +149,8 @@ pub struct TaskPatch {
     pub labels: Option<Vec<LabelName>>,
     /// `Some(None)` clears the task's model; build it with [`model_change`].
     pub model: Option<Option<String>>,
+    /// `Some(true)` marks the task as a feature parent and `Some(false)` takes the mark off.
+    pub feature: Option<bool>,
 }
 
 /// The model change of an `update_task` call from its `model` and `clear_model` inputs: `None` keeps the model, `Some(None)` clears it and `Some(Some(_))` sets a name that `check_model` accepts. Both inputs at once are refused with `invalid_request`.
@@ -306,20 +312,28 @@ impl TaskService {
         needs: &[TaskId],
         parent: Option<TaskId>,
     ) -> Result<TaskView, TaskError> {
-        self.create_task_of_kind(actor, input, TaskKind::Proposal, needs, parent, None)
-            .await
+        self.create_task_of_kind(
+            actor,
+            input,
+            CreatedAs::plain(TaskKind::Proposal),
+            needs,
+            parent,
+            None,
+        )
+        .await
     }
 
-    /// Creates a task of `kind` with a direct edge to each task in `needs` and, with a `parent`, a linked item on the parent's `Subtasks` checklist, so the parent needs the new task. Everything is one transaction: a refusal of any edge, such as a cycle, leaves nothing behind. A task named twice in `needs` gets one edge. A `no_proposal` or `human` task is created only by whoever plans the work (`policy::can_choose_no_proposal`), judged by the areas of its labels. A `model`, which `check_model` checks, is stored on the task for its task worker.
+    /// Creates a task as `created_as` (its kind, and whether it is a feature parent) with a direct edge to each task in `needs` and, with a `parent`, a linked item on the parent's `Subtasks` checklist, so the parent needs the new task. Everything is one transaction: a refusal of any edge, such as a cycle, leaves nothing behind. A task named twice in `needs` gets one edge. A `no_proposal` or `human` task is created only by whoever plans the work (`policy::can_choose_no_proposal`), judged by the areas of its labels. A `model`, which `check_model` checks, is stored on the task for its task worker.
     pub async fn create_task_of_kind(
         &self,
         actor: &Actor,
         input: CreateTask,
-        kind: TaskKind,
+        created_as: CreatedAs,
         needs: &[TaskId],
         parent: Option<TaskId>,
         model: Option<&str>,
     ) -> Result<TaskView, TaskError> {
+        let CreatedAs { kind, .. } = created_as;
         if let Some(model) = model {
             check_model(model)?;
         }
@@ -332,13 +346,16 @@ impl TaskService {
         let id = self
             .store
             .write(async |tx| {
+                if created_as.feature {
+                    require_feature_right(tx, actor, true, &input.labels).await?;
+                }
                 if kind != TaskKind::Proposal {
                     let starter = crate::services::agents::starter_of(tx, actor).await?;
                     let areas = areas_of(tx, &input.labels).await?;
                     policy::can_choose_no_proposal(&starter, &areas).map_err(FoldError::from)?;
                 }
-                let id =
-                    create_in_tx(tx, &mut buffer, actor, &input, kind, review_all, now).await?;
+                let id = create_in_tx(tx, &mut buffer, actor, &input, created_as, review_all, now)
+                    .await?;
                 if model.is_some() {
                     tasks::set_model(tx, id, model, now).await?;
                 }
@@ -583,14 +600,32 @@ pub(crate) async fn create_in_tx(
     buffer: &mut EventBuffer,
     actor: &Actor,
     input: &CreateTask,
-    kind: TaskKind,
+    created: CreatedAs,
     review_all: ReviewAll,
     now: Timestamp,
 ) -> Result<TaskId, TaskError> {
-    let id = insert_in_tx(tx, buffer, actor, input, kind, now).await?;
+    let id = insert_in_tx(tx, buffer, actor, input, created, now).await?;
+    let kind = created.kind;
     mark_new_task(tx, buffer, id, kind, review_all, now).await?;
     mark_main_task(tx, buffer, id, in_main_area(&input.labels), now).await?;
     Ok(id)
+}
+
+/// What a new task is: its kind, and whether it is a feature parent.
+#[derive(Debug, Clone, Copy)]
+pub struct CreatedAs {
+    pub kind: TaskKind,
+    pub feature: bool,
+}
+
+impl CreatedAs {
+    /// A task of `kind` that is no feature parent.
+    pub fn plain(kind: TaskKind) -> Self {
+        Self {
+            kind,
+            feature: false,
+        }
+    }
 }
 
 /// What the project setting `human_review_all` says for a task made now.
@@ -620,15 +655,16 @@ pub(crate) async fn human_review_all(paths: &ProjectPaths) -> ReviewAll {
     }
 }
 
-/// [`create_in_tx`] without the marks, for a plan, which sets its own marks first.
+/// [`create_in_tx`] without the marks, for a plan, which sets its own marks first. A feature parent gets its flag in this write, and `task.created` carries `"feature": true`; no `task.updated` follows for it.
 pub(crate) async fn insert_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     actor: &Actor,
     input: &CreateTask,
-    kind: TaskKind,
+    created: CreatedAs,
     now: Timestamp,
 ) -> Result<TaskId, TaskError> {
+    let CreatedAs { kind, feature } = created;
     require_labels(tx, &input.labels).await?;
     require_one_area(tx, &input.labels).await?;
     let number = counters::allocate(tx, IdKind::Task).await?;
@@ -650,6 +686,10 @@ pub(crate) async fn insert_in_tx(
     let mut data = json!({"labels": labels});
     if kind != TaskKind::Proposal {
         data["kind"] = json!(kind.as_str());
+    }
+    if feature {
+        tasks::set_feature(tx, id, true, now).await?;
+        data["feature"] = json!(true);
     }
     let event = NewEvent::new(types::TASK_CREATED, actor.event_actor())?
         .task(id)
@@ -708,6 +748,24 @@ async fn update_in_tx(
         None => None,
     };
     let model = patch.model.as_ref().filter(|model| **model != row.model);
+    let feature = match patch.feature {
+        Some(wanted) => {
+            let current = tasks::load_facts(tx.conn(), &[id])
+                .await?
+                .pop()
+                .is_some_and(|loaded| loaded.container.feature);
+            (wanted != current).then_some(wanted)
+        }
+        None => None,
+    };
+    if let Some(on) = feature {
+        let own: Vec<LabelName> = tasks::labels_for_conn(tx.conn(), id)
+            .await?
+            .into_iter()
+            .map(|label| label.name)
+            .collect();
+        require_feature_right(tx, actor, on, &own).await?;
+    }
     let mut fields = Vec::new();
     if title.is_some() {
         fields.push("title");
@@ -720,6 +778,9 @@ async fn update_in_tx(
     }
     if model.is_some() {
         fields.push("model");
+    }
+    if feature.is_some() {
+        fields.push("feature");
     }
     if fields.is_empty() {
         return Ok(());
@@ -736,7 +797,7 @@ async fn update_in_tx(
             now,
         )
         .await?;
-    } else if model.is_none() {
+    } else if model.is_none() && feature.is_none() {
         tasks::touch(tx, id, now).await?;
     }
     if let Some(model) = model {
@@ -745,6 +806,9 @@ async fn update_in_tx(
     if let Some(names) = new_labels {
         tasks::replace_labels(tx, id, names).await?;
     }
+    if let Some(wanted) = feature {
+        tasks::set_feature(tx, id, wanted, now).await?;
+    }
     let entering_main = labels_added.contains(&fold_core::MAIN_AREA);
     let event = NewEvent::new(types::TASK_UPDATED, actor.event_actor())?
         .task(id)
@@ -752,7 +816,23 @@ async fn update_in_tx(
     buffer.append(tx, &event, now).await?;
     mark_main_task(tx, buffer, id, entering_main, now).await?;
     unmark_main_task(tx, buffer, id, leaving_main, now).await?;
+    if feature.is_some() {
+        buffer.extend(recompute(tx, &[id], now).await?.events);
+    }
     crate::services::reviews::settle_plans(tx, buffer, now).await?;
+    Ok(())
+}
+
+/// Refuses an actor that may not put the feature mark on (`on`) or take it off a task that carries `labels` (`policy::can_change_feature_mark`).
+async fn require_feature_right(
+    tx: &mut WriteTx,
+    actor: &Actor,
+    on: bool,
+    labels: &[LabelName],
+) -> Result<(), TaskError> {
+    let starter = crate::services::agents::starter_of(tx, actor).await?;
+    let areas = areas_of(tx, labels).await?;
+    policy::can_change_feature_mark(&starter, on, &areas).map_err(FoldError::from)?;
     Ok(())
 }
 

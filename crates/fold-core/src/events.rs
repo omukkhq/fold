@@ -199,6 +199,7 @@ define_event_types! {
     PROPOSAL_REVIEW_FIX_DROPPED = "proposal.review_fix_dropped",
     MESSAGE_ASK_REOPENED = "message.ask_reopened",
     PROPOSAL_LANE_REFRESH_ENDED = "proposal.lane_refresh_ended",
+    FLOW_TEST_RECORDED = "flow_test.recorded",
 }
 
 /// The event types by which main or a human changes the plan or a decision. A new hand-off note of the main agent is due once one of them follows its newest note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.
@@ -214,6 +215,7 @@ pub const HANDOFF_CHANGE_TYPES: &[EventType] = &[
     types::AREA_DEFINED,
     types::AREA_UPDATED,
     types::TASK_REOPENED,
+    types::FLOW_TEST_RECORDED,
 ];
 
 /// The `kind` in the data of an `integration.succeeded` event of a direct change from the main workspace.

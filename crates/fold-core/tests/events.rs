@@ -170,6 +170,7 @@ fn all_equals_the_plans_event_types() {
         "proposal.review_fix_dropped",
         "message.ask_reopened",
         "proposal.lane_refresh_ended",
+        "flow_test.recorded",
     ]);
     assert_eq!(declared, expected);
 }
@@ -248,6 +249,8 @@ fn only_the_live_types_are_live() {
     );
     assert!(!types::TASK_REOPENED.is_live());
     assert!(NewEvent::new(types::TASK_REOPENED, EventActor::fold()).is_ok());
+    assert!(!types::FLOW_TEST_RECORDED.is_live());
+    assert!(NewEvent::new(types::FLOW_TEST_RECORDED, EventActor::fold()).is_ok());
     assert!(matches!(
         NewEvent::new(types::CHECKS_OUTPUT, EventActor::fold()),
         Err(EventError::LiveNotStored)

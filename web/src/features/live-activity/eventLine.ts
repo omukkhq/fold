@@ -483,6 +483,18 @@ const SPECS: Record<EventType, Spec> = {
     icon: Undo2,
     text: (e) => `sent ${taskOf(e)} back to its task worker`,
   },
+  "flow_test.recorded": {
+    icon: ClipboardCheck,
+    text: (e) => {
+      if (e.data.result === "passed") {
+        return `recorded a passed flow test of ${taskOf(e)}`;
+      }
+      if (e.data.result === "failed") {
+        return `recorded a failed flow test of ${taskOf(e)}`;
+      }
+      return `recorded a flow test of ${taskOf(e)}`;
+    },
+  },
   "task.blocked_changed": {
     icon: Hand,
     text: (e) =>

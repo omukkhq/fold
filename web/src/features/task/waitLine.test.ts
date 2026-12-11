@@ -50,6 +50,7 @@ describe("the wait line", () => {
     ["main_approval", "P-3", "Waits for the main agent's approval of P-3"],
     ["review_turn", "P-3", "Waits for the review of P-3"],
     ["integration", "P-3", "Waits for the integration of P-3"],
+    ["flow_test", "T-12", "Waits for the flow test of T-12"],
   ] as const)("words a %s", (kind, item, lead) => {
     expect(text({ kind, item })).toBe(
       `${lead} since 5 min ago; next: @web-lead`,

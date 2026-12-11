@@ -323,6 +323,52 @@ pub fn can_record_flow_test(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// The feature mark makes a parent wait for a flow test before it is Done, so taking it off skips that gate: only the main agent or a named human takes it off (`on` false). Putting it on is part of planning the work, so the main agent, a named human or the lead of an area whose label the task carries puts it on (`on` true). `task_areas` are the areas whose label the task carries. The hint names the step of the refused actor.
+pub fn can_change_feature_mark(
+    starter: &Starter,
+    on: bool,
+    task_areas: &[AreaName],
+) -> Result<(), PolicyDenied> {
+    match starter {
+        Starter::Human | Starter::MainAgent => return Ok(()),
+        Starter::AreaLead(own) if on && task_areas.contains(own) => return Ok(()),
+        _ => {}
+    }
+    let (message, hint) = match (starter, on) {
+        (Starter::Unsupervised, true) => {
+            return Err(not_the_main_agent(
+                "ask the main agent to mark the task as a feature parent",
+            ));
+        }
+        (Starter::Unsupervised, false) => {
+            return Err(not_the_main_agent(
+                "ask the main agent to take the feature mark off the task",
+            ));
+        }
+        (Starter::ShortLived, _) => (
+            "only the main agent, a human or the lead of the task's area changes the feature mark",
+            "call send_message to ask your area lead, or the review lead if you are a reviewer, to pass the request to the main agent",
+        ),
+        (Starter::AreaLead(_), true) => (
+            "only the main agent, a human or the lead of the task's area marks a task as a feature parent",
+            "give the task your area's label, or call send_message to ask the main agent",
+        ),
+        (_, true) => (
+            "only the main agent, a human or the lead of the task's area marks a task as a feature parent",
+            "call send_message to ask the main agent or the lead of the task's area",
+        ),
+        (_, false) => (
+            "only the main agent or a human takes the feature mark off a task",
+            "call send_message to ask the main agent to take the mark off",
+        ),
+    };
+    Err(PolicyDenied {
+        code: codes::MAIN_AGENT_REQUIRED,
+        message,
+        hint,
+    })
+}
+
 /// A reopen reverses a completion that a person or an integration made: a human task a person marked Done by mistake, or a code task whose integrated work has a defect. It makes the task open again, so its dependents wait for it again. It undoes a settled result, so a human reopens the task, or the main agent when the call carries the user's own words for it. The hint of a refusal names the step of the refused actor: a lead or a worker asks a human, a session without a role asks the user, and the system has no step of its own.
 pub fn can_reopen_task(starter: &Starter, words: Option<&UserWords>) -> Result<(), PolicyDenied> {
     let hint = match starter {
@@ -884,6 +930,56 @@ mod tests {
         let denied = can_record_flow_test(&Starter::Unsupervised).unwrap_err();
         assert_eq!(denied.code(), codes::ORCHESTRATOR_REQUIRED);
         assert!(denied.hint().contains("record_flow_test"));
+    }
+
+    #[test]
+    fn the_feature_mark_comes_off_only_by_the_main_agent_or_a_human() {
+        let web = [area("web")];
+        for starter in [Starter::Human, Starter::MainAgent] {
+            assert!(can_change_feature_mark(&starter, false, &web).is_ok());
+            assert!(can_change_feature_mark(&starter, true, &[]).is_ok());
+        }
+        for starter in [
+            Starter::AreaLead(area("web")),
+            Starter::ReviewLead,
+            Starter::ShortLived,
+            Starter::System,
+        ] {
+            let denied = can_change_feature_mark(&starter, false, &web).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert!(denied.hint().contains("send_message"), "{starter:?}");
+        }
+        let worker = can_change_feature_mark(&Starter::ShortLived, false, &web).unwrap_err();
+        assert!(worker.hint().contains("area lead") && worker.hint().contains("review lead"));
+        let lead =
+            can_change_feature_mark(&Starter::AreaLead(area("web")), false, &web).unwrap_err();
+        assert!(lead.hint().contains("main agent"));
+        let loner = can_change_feature_mark(&Starter::Unsupervised, false, &web).unwrap_err();
+        assert_eq!(loner.code(), codes::ORCHESTRATOR_REQUIRED);
+        assert!(loner.hint().contains("take the feature mark off"));
+    }
+
+    #[test]
+    fn the_feature_mark_goes_on_by_the_main_agent_a_human_or_the_lead_of_the_tasks_area() {
+        let web = [area("web")];
+        assert!(can_change_feature_mark(&Starter::AreaLead(area("web")), true, &web).is_ok());
+        let other =
+            can_change_feature_mark(&Starter::AreaLead(area("api")), true, &web).unwrap_err();
+        assert_eq!(other.code(), codes::MAIN_AGENT_REQUIRED);
+        assert!(other.hint().contains("your area's label"));
+        let nolabel =
+            can_change_feature_mark(&Starter::AreaLead(area("web")), true, &[]).unwrap_err();
+        assert!(nolabel.hint().contains("your area's label"));
+        for starter in [Starter::ReviewLead, Starter::ShortLived, Starter::System] {
+            let denied = can_change_feature_mark(&starter, true, &web).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert!(denied.hint().contains("send_message"), "{starter:?}");
+        }
+        let review = can_change_feature_mark(&Starter::ReviewLead, true, &web).unwrap_err();
+        assert!(review.hint().contains("lead of the task's area"));
+        let loner = can_change_feature_mark(&Starter::Unsupervised, true, &web).unwrap_err();
+        assert_eq!(loner.code(), codes::ORCHESTRATOR_REQUIRED);
+        assert!(loner.hint().contains("mark the task as a feature parent"));
     }
 
     #[test]

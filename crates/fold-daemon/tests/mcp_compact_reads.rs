@@ -634,6 +634,7 @@ async fn a_graph_task_leaves_out_its_empty_fields_unless_asked_for_the_full_form
     for field in ["labels", "needs", "holder", "held_by"] {
         assert_eq!(bare.get(field), None, "{field}: {bare}");
     }
+    assert_eq!(bare.get("feature"), None, "{bare}");
     assert_eq!(full["tasks"][0]["held_by"], json!([]));
     assert_eq!(full["tasks"][0]["labels"], json!([]));
     assert_eq!(full["tasks"][0]["needs"], json!([]));
@@ -645,6 +646,8 @@ async fn a_graph_task_leaves_out_its_empty_fields_unless_asked_for_the_full_form
     let mut held_full = full["tasks"][1].clone();
     assert_eq!(held_full["held_by"], json!([]));
     held_full.as_object_mut().unwrap().remove("held_by");
+    assert_eq!(held_full["feature"], false);
+    held_full.as_object_mut().unwrap().remove("feature");
     assert_eq!(held, &held_full, "a task with every other field keeps them");
     assert_eq!(short["done_count"], full["done_count"]);
 

@@ -365,6 +365,13 @@ describe("eventLine", () => {
       "reported T-12 finished for a lead check",
     );
     expect(line("task.sent_back")).toBe("sent T-12 back to its task worker");
+    expect(line("flow_test.recorded", { result: "passed" })).toBe(
+      "recorded a passed flow test of T-12",
+    );
+    expect(line("flow_test.recorded", { result: "failed" })).toBe(
+      "recorded a failed flow test of T-12",
+    );
+    expect(line("flow_test.recorded")).toBe("recorded a flow test of T-12");
     expect(line("task.hold_set")).toBe("put T-12 on hold");
     expect(line("task.hold_cleared")).toBe("took T-12 off hold");
     expect(

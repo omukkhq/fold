@@ -13,9 +13,9 @@ use fold_store::{Store, StoreError, WriteTx, projects, tasks};
 use serde_json::json;
 
 use super::{
-    CreateTask, ItemContent, NewChecklistItem, ReviewAll, TaskError, TaskService, TaskView,
-    add_edge_in_tx, areas_of, checklists, insert_in_tx, mark_main_task, mark_new_task, recompute,
-    task_not_found,
+    CreateTask, CreatedAs, ItemContent, NewChecklistItem, ReviewAll, TaskError, TaskService,
+    TaskView, add_edge_in_tx, areas_of, checklists, insert_in_tx, mark_main_task, mark_new_task,
+    recompute, task_not_found,
 };
 use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
@@ -145,7 +145,17 @@ pub(crate) async fn insert_plan_in_tx(
                 policy::can_choose_no_proposal(starter, &areas).map_err(FoldError::from)?;
             }
         }
-        let id = insert_in_tx(tx, buffer, actor, &input, task.kind, now).await?;
+        if task.feature
+            && let PlanGate::Publisher(starter) = gate
+        {
+            let areas = areas_of(tx, &task.labels).await?;
+            policy::can_change_feature_mark(starter, true, &areas).map_err(FoldError::from)?;
+        }
+        let planned_as = CreatedAs {
+            kind: task.kind,
+            feature: task.feature,
+        };
+        let id = insert_in_tx(tx, buffer, actor, &input, planned_as, now).await?;
         by_key.insert(task.key.as_str(), id);
         created.push((task.key.clone(), id));
         if let Some(review) = &task.human_review {

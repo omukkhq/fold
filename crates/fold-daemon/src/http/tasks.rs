@@ -44,6 +44,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(send_back_task))
         .routes(routes!(back_to_todo))
         .routes(routes!(reopen_task))
+        .routes(routes!(record_flow_test))
         .routes(routes!(set_hold, clear_hold))
         .routes(routes!(add_dependency))
         .routes(routes!(remove_dependency))
@@ -667,6 +668,61 @@ pub struct TaskView {
     pub can_send_back: bool,
     /// Whether the human who made the request may reopen the task: false without a named human, for an open or archived task, for a linked checklist child of a Done task and for a parent whose children are all Done.
     pub can_reopen: bool,
+    /// True for a feature parent: after every child is Done it waits for a flow test that passed. Left out for any other task.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub feature: bool,
+    /// The flow tests of a feature parent, newest first; left out when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub flow_tests: Vec<TaskFlowTest>,
+}
+
+/// The result of a flow test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowTestResult {
+    Passed,
+    Failed,
+}
+
+/// One flow test of a feature parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TaskFlowTest {
+    pub result: FlowTestResult,
+    /// What the tester ran and saw.
+    pub evidence: String,
+    /// A worker, or `human:<name>`.
+    pub by: String,
+    /// UTC milliseconds.
+    pub at: i64,
+}
+
+impl From<fold_store::tasks::flow_tests::FlowTestRow> for TaskFlowTest {
+    fn from(row: fold_store::tasks::flow_tests::FlowTestRow) -> Self {
+        Self {
+            result: if row.passed {
+                FlowTestResult::Passed
+            } else {
+                FlowTestResult::Failed
+            },
+            evidence: row.evidence,
+            by: row
+                .agent
+                .or_else(|| row.human.map(|human| format!("human:{human}")))
+                .unwrap_or_default(),
+            at: row.created_at.as_millis(),
+        }
+    }
+}
+
+/// The result of a flow test and its evidence.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RecordFlowTestBody {
+    /// True when the whole user flow worked on the newest main, false when a step failed.
+    pub passed: bool,
+    /// What the human ran and saw: not empty, at most 20000 characters.
+    pub evidence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -803,7 +859,7 @@ pub struct TaskEvent {
     pub created_at: i64,
 }
 
-/// What a task waits for. The first kind that applies wins, in this order: `hold`, `dependency`, `queue_position`, `permission_question`, `ask`, `worker_parked`, `human_mark`, `main_approval`, `review_turn`, `integration`.
+/// What a task waits for. The first kind that applies wins, in this order: `hold`, `dependency`, `queue_position`, `permission_question`, `ask`, `worker_parked`, `human_mark`, `main_approval`, `review_turn`, `integration`, `flow_test`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskWaitKind {
@@ -827,6 +883,8 @@ pub enum TaskWaitKind {
     ReviewTurn,
     /// The approved proposal waits in the automatic integration queue or for the reason the queue skips it.
     Integration,
+    /// A feature parent has every child Done and no flow test that passed after its newest child completion; `item` is the feature parent's task id and `next` the main agent.
+    FlowTest,
 }
 
 impl From<service::WaitKind> for TaskWaitKind {
@@ -842,6 +900,7 @@ impl From<service::WaitKind> for TaskWaitKind {
             service::WaitKind::MainApproval => Self::MainApproval,
             service::WaitKind::ReviewTurn => Self::ReviewTurn,
             service::WaitKind::Integration => Self::Integration,
+            service::WaitKind::FlowTest => Self::FlowTest,
         }
     }
 }
@@ -1045,6 +1104,12 @@ impl From<service::TaskDetail> for TaskView {
                 commit: integration.commit,
             }),
             reports: detail.reports.into_iter().map(TaskReport::from).collect(),
+            feature: detail.feature,
+            flow_tests: detail
+                .flow_tests
+                .into_iter()
+                .map(TaskFlowTest::from)
+                .collect(),
             history: detail
                 .history
                 .into_iter()
@@ -1350,7 +1415,7 @@ pub async fn create_task(
         .create_task_of_kind(
             &human.actor(),
             create,
-            kind,
+            service::CreatedAs::plain(kind),
             &needs,
             parent,
             body.model.as_deref(),
@@ -1486,6 +1551,7 @@ pub async fn update_task(
         description: body.description.map(TaskDescription::new),
         labels: body.labels.as_deref().map(label_names).transpose()?,
         model: fold(service::model_change(body.model, body.clear_model))?,
+        feature: None,
     };
     let tasks = &project.0.tasks;
     tasks.update_task(&human.actor(), task, patch).await?;
@@ -1762,6 +1828,41 @@ pub async fn reopen_task(
         .0
         .tasks
         .reopen_task(&human.actor(), task, None, &fields)
+        .await?;
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
+}
+
+/// Records the result of a flow test of a feature parent: a run of the whole user flow on the newest main. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/tasks/{id}/flow-tests",
+    operation_id = "record_flow_test",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The feature parent, such as T-12"),
+    ),
+    request_body = RecordFlowTestBody,
+    responses(
+        (status = 200, description = "The feature parent with its flow tests", body = TaskView),
+        (status = 400, description = "`invalid_request` (the evidence is empty, `details.reason` `evidence_empty`, or too long, `evidence_too_long`), `invalid_id` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`task_not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived)", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn record_flow_test(
+    human: Human,
+    project: Project,
+    Path((_slug, task)): Path<(String, String)>,
+    ApiJson(body): ApiJson<RecordFlowTestBody>,
+) -> Result<Json<TaskView>, ApiError> {
+    let task: TaskId = id(&task)?;
+    project
+        .0
+        .tasks
+        .record_flow_test(&human.actor(), task, body.passed, &body.evidence)
         .await?;
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }

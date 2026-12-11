@@ -18,6 +18,7 @@ use fold_store::reviews::checks::{self, CheckRunRow};
 use fold_store::reviews::{self, ProposalSummary, ReviewEntry};
 use fold_store::tasks::checklists::{self, ItemContent};
 use fold_store::tasks::claims;
+use fold_store::tasks::flow_tests::FlowTestRow;
 use fold_store::tasks::reports;
 use fold_store::tasks::{self, BoardSnapshot, EdgeRow, TaskRow};
 use fold_store::workspaces::{self, Checkpoint};
@@ -216,6 +217,10 @@ pub struct TaskDetail {
     pub send_back_allowed: bool,
     /// The checks of a reopen on the task's state pass now. Who may reopen it is decided by the command.
     pub reopen_allowed: bool,
+    /// The task is a feature parent: it is Done only after a flow test passed.
+    pub feature: bool,
+    /// The flow tests of a feature parent, newest first; empty for any other task.
+    pub flow_tests: Vec<FlowTestRow>,
 }
 
 /// The task graph as `graph` reads it.
@@ -242,6 +247,8 @@ pub struct GraphTask {
     pub hold: Option<HoldMark>,
     /// See [`TaskDetail::held_by`].
     pub held_by: Vec<TaskId>,
+    /// The task is a feature parent.
+    pub feature: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,11 +353,17 @@ impl TaskService {
         let items = checklists::items(&mut tx, id).await?;
         let edges = tasks::edges_of(&mut tx, id).await?;
         let claim = claims::unreleased_for_task(&mut *tx, id).await?;
-        let facts = tasks::load_facts(&mut tx, &[id])
+        let loaded = tasks::load_facts(&mut tx, &[id])
             .await?
             .pop()
-            .ok_or_else(|| task_not_found(id))?
-            .facts;
+            .ok_or_else(|| task_not_found(id))?;
+        let feature = loaded.container.feature;
+        let facts = loaded.facts;
+        let flow_tests = if feature {
+            tasks::flow_tests::list(&mut tx, id).await?
+        } else {
+            Vec::new()
+        };
         let live = workspaces::live_task_workspace(&mut *tx, id).await?;
         let workspace = live.as_ref().map(|row| row.id);
         let main = workspaces::main_head(&mut *tx).await?;
@@ -547,6 +560,8 @@ impl TaskService {
             hold_allowed,
             send_back_allowed,
             reopen_allowed,
+            feature,
+            flow_tests,
         })
     }
 
@@ -657,8 +672,26 @@ impl TaskService {
                 kind: row.kind,
                 hold: row.hold,
                 held_by: held_by.remove(&row.id).unwrap_or_default(),
+                feature: false,
             })
             .collect();
+        let mut tasks: Vec<GraphTask> = tasks;
+        let ids: Vec<TaskId> = tasks.iter().map(|task| task.id).collect();
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let features: BTreeSet<TaskId> = tasks::load_facts(&mut conn, &ids)
+            .await?
+            .into_iter()
+            .filter(|loaded| loaded.container.feature)
+            .map(|loaded| loaded.task)
+            .collect();
+        for task in &mut tasks {
+            task.feature = features.contains(&task.id);
+        }
         Ok(TaskGraph { tasks, done_count })
     }
 

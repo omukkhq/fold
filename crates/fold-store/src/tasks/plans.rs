@@ -426,6 +426,7 @@ pub async fn draft_tasks(
                 hold: row.hold_reason,
                 checklist: checklist.remove(&row.id).unwrap_or_default(),
                 main_approves: row.main_approves,
+                feature: false,
                 key: row.key,
             })
         })

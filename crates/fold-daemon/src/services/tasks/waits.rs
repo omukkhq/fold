@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use fold_core::container::awaits_flow_test;
 use fold_core::messages::Target;
 use fold_core::reviews::{ProposalStanding, Verdict, main_approval};
 use fold_core::{HumanName, ProposalId, Role, TaskId, TaskStatus, Timestamp};
@@ -43,6 +44,8 @@ pub enum WaitKind {
     ReviewTurn,
     /// The approved proposal waits for its integration: its place in the automatic integration queue, or the reason the queue skips it.
     Integration,
+    /// A feature parent has every child Done and no flow test that passed after its newest child completion: the main agent runs the flow test. `item` is the feature parent's task id.
+    FlowTest,
 }
 
 impl WaitKind {
@@ -58,6 +61,7 @@ impl WaitKind {
             WaitKind::MainApproval => "main_approval",
             WaitKind::ReviewTurn => "review_turn",
             WaitKind::Integration => "integration",
+            WaitKind::FlowTest => "flow_test",
         }
     }
 }
@@ -111,6 +115,7 @@ pub struct WaitCandidates {
     pub human_mark: Option<WaitsFor>,
     pub main_approval: Option<WaitsFor>,
     pub review_turn: Option<WaitsFor>,
+    pub flow_test: Option<WaitsFor>,
     pub approved: Option<ApprovedProposal>,
 }
 
@@ -127,6 +132,7 @@ impl WaitCandidates {
             &self.human_mark,
             &self.main_approval,
             &self.review_turn,
+            &self.flow_test,
         ]
         .into_iter()
         .find_map(Option::as_ref)
@@ -241,6 +247,21 @@ pub(crate) async fn read_candidates(
                     park.by,
                 ))
             });
+    }
+
+    if let Some(loaded) = tasks::load_facts(&mut *conn, &[id]).await?.pop()
+        && awaits_flow_test(&loaded.container)
+    {
+        let next = main_agents(conn)
+            .await?
+            .into_iter()
+            .next()
+            .map_or_else(|| HUMANS.to_owned(), |agent| agent.to_string());
+        let since = loaded
+            .container
+            .newest_child_completion
+            .unwrap_or(row.updated_at);
+        found.flow_test = Some(wait(WaitKind::FlowTest, id, since, next));
     }
 
     let open = proposal_waits(conn, id, &mut found).await?;
@@ -427,6 +448,7 @@ mod tests {
             human_mark: some(WaitKind::HumanMark),
             main_approval: some(WaitKind::MainApproval),
             review_turn: some(WaitKind::ReviewTurn),
+            flow_test: some(WaitKind::FlowTest),
             approved: None,
         };
         let order = [
@@ -439,6 +461,7 @@ mod tests {
             WaitKind::HumanMark,
             WaitKind::MainApproval,
             WaitKind::ReviewTurn,
+            WaitKind::FlowTest,
         ];
         for kind in order {
             assert_eq!(candidates.first().map(|wait| wait.kind), Some(kind));
@@ -452,6 +475,7 @@ mod tests {
                 WaitKind::HumanMark => &mut candidates.human_mark,
                 WaitKind::MainApproval => &mut candidates.main_approval,
                 WaitKind::ReviewTurn => &mut candidates.review_turn,
+                WaitKind::FlowTest => &mut candidates.flow_test,
                 WaitKind::Integration => unreachable!(),
             };
             *slot = None;
@@ -543,6 +567,7 @@ mod tests {
             WaitKind::MainApproval,
             WaitKind::ReviewTurn,
             WaitKind::Integration,
+            WaitKind::FlowTest,
         ]
         .into_iter()
         .map(WaitKind::as_str)
@@ -559,7 +584,8 @@ mod tests {
                 "human_mark",
                 "main_approval",
                 "review_turn",
-                "integration"
+                "integration",
+                "flow_test"
             ]
         );
     }

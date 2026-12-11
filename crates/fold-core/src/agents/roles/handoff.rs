@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn each_change_kind_of_main_or_a_human_makes_a_note_due() {
-        assert_eq!(HANDOFF_CHANGE_TYPES.len(), 11);
+        assert_eq!(HANDOFF_CHANGE_TYPES.len(), 12);
         for event_type in HANDOFF_CHANGE_TYPES {
             let kind = (*event_type == types::INTEGRATION_SUCCEEDED).then_some("direct");
             assert!(!event_type.is_live(), "{event_type}");
@@ -436,6 +436,22 @@ mod tests {
                     "{event_type} {actor}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_flow_test_of_main_or_a_human_makes_a_note_due_and_one_of_another_agent_does_not() {
+        for actor in ["main", "human:ana"] {
+            assert!(
+                due(Some(10), types::FLOW_TEST_RECORDED, actor, 11, None),
+                "{actor}"
+            );
+        }
+        for actor in ["backend", "daemon-lead", "fold"] {
+            assert!(
+                !due(Some(10), types::FLOW_TEST_RECORDED, actor, 11, None),
+                "{actor}"
+            );
         }
     }
 

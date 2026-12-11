@@ -24,11 +24,13 @@ use super::{FoldServer, FooterCounts, FooterPart, FooterSource, footer};
 use super::{full_detail, parse};
 use crate::services::agents::{AgentService, SessionContext};
 use crate::services::tasks::{
-    ChecklistItemPatch, ClaimView, Claimed, CreateTask, DecisionFilter, DetailEdge, ItemContent,
-    LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchNotify, WatchView,
-    item_content, model_change,
+    ChecklistItemPatch, ClaimView, Claimed, CreateTask, CreatedAs, DecisionFilter, DetailEdge,
+    ItemContent, LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchNotify,
+    WatchView, item_content, model_change,
 };
-use crate::services::tasks::{PlanContent, PublishMode, Published, ReopenFields, problem_json};
+use crate::services::tasks::{
+    PlanContent, PublishMode, Published, RESULT_FAILED, RESULT_PASSED, ReopenFields, problem_json,
+};
 
 pub mod requests;
 
@@ -59,6 +61,7 @@ pub const COMPLETE_TASK: &str = "complete_task";
 pub const SEND_BACK_TASK: &str = "send_back_task";
 pub const BACK_TO_TODO: &str = "back_to_todo";
 pub const REOPEN_TASK: &str = "reopen_task";
+pub const RECORD_FLOW_TEST: &str = "record_flow_test";
 pub const SET_HOLD: &str = "set_hold";
 pub const CLEAR_HOLD: &str = "clear_hold";
 pub const WATCH_TASKS: &str = "watch_tasks";
@@ -172,6 +175,9 @@ pub struct CreateTaskInput {
     /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model.
     #[serde(default)]
     pub model: Option<String>,
+    /// True marks the new task as a feature parent: its acceptance is a whole user flow, so after every child is Done it waits for a passed flow test (record_flow_test) before it is Done. Only the main agent, a human or the lead of the task's area (the task carries its label) may set it (main_agent_required). Leave it out for an ordinary task.
+    #[serde(default)]
+    pub feature: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -285,6 +291,9 @@ pub struct PlannedTaskInput {
     /// For a task with the label main only: true when the user said with this plan that you approve the task's proposal yourself. fold then leaves the task's human review mark off, except while the project setting human_review_all is on: then the task gets that setting's mark and a human approves it. Without it a human approves every task of main. Never set it on your own judgement, and do not combine it with human_review.
     #[serde(default)]
     pub main_approves: bool,
+    /// True marks the task as a feature parent: its acceptance is a whole user flow, so after every child is Done it waits for a passed flow test (record_flow_test) before it is Done. Only the main agent, a human or the lead of the task's area may set it. Not in a draft: a plan with draft and a feature task is refused with invalid_request; publish the draft, then call update_task with feature.
+    #[serde(default)]
+    pub feature: bool,
     /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model. Not in a draft: a plan with draft and a task with model is refused with invalid_request (details.reason model_in_draft); publish the draft, then call update_task with model.
     #[serde(default)]
     pub model: Option<String>,
@@ -355,6 +364,20 @@ pub struct UpdateTaskInput {
     /// True removes the task's model, so its task worker follows the area, role and default model again. Do not combine it with model.
     #[serde(default)]
     pub clear_model: bool,
+    /// True marks the task as a feature parent, false takes the mark off. A feature parent whose children are all Done waits for a passed flow test (record_flow_test) before it is Done. Only the main agent or a human takes the mark off (main_agent_required for any other agent); the main agent, a human or the lead of the task's area puts it on. Leave it out to keep the mark.
+    #[serde(default)]
+    pub feature: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct RecordFlowTestInput {
+    /// The feature parent that was tested, such as T-12.
+    pub task: String,
+    /// True when the whole user flow worked on the newest main, false when a step failed.
+    pub passed: bool,
+    /// What you ran and what you saw: the steps of the flow and the result of each, not empty, at most 20000 characters. A failed test names the step that failed.
+    pub evidence: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -427,7 +450,7 @@ pub fn tools() -> Vec<Tool> {
     vec![
         Tool::new(
             GET_TASK_GRAPH,
-            "Read the task graph: every task that is not archived and not Done, or with include_done the Done tasks too, with its status, blocked flag, kind, labels, the tasks it needs and its claim holder, the reason of its hold when it is on hold, and held_by, the held tasks it waits on directly or through other open tasks, and done_count, the number of Done tasks. A task without labels, needs, holder or held_by leaves that field out; pass detail full for every field on each task. No agent takes a human task or a task on hold.",
+            "Read the task graph: every task that is not archived and not Done, or with include_done the Done tasks too, with its status, blocked flag, kind, labels, the tasks it needs and its claim holder, the reason of its hold when it is on hold, and held_by, the held tasks it waits on directly or through other open tasks, feature (true for a feature parent), and done_count, the number of Done tasks. A task without labels, needs, holder or held_by leaves that field out; pass detail full for every field on each task. No agent takes a human task or a task on hold.",
             schema_for_type::<GetTaskGraphInput>(),
         ),
         Tool::new(
@@ -437,7 +460,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_TASK,
-            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), for a no_proposal task its reports and lead checks, and waits_for: what the task waits for (kind, item, since, next, position), or null. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
+            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), for a feature parent feature true and its flow_tests (result, by, at and evidence, newest first), for a no_proposal task its reports and lead checks, and waits_for: what the task waits for (kind, item, since, next, position), or null. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
             schema_for_type::<GetTaskInput>(),
         ),
         Tool::new(
@@ -559,6 +582,11 @@ pub fn tools() -> Vec<Tool> {
             REOPEN_TASK,
             "Main agent only, and only when the user told you to: reopen a Done task. Its completion is reversed, so it leaves Done and its dependents wait for it again. A human task that a person marked Done by mistake reopens with the task and user_words alone; mark it Done again with complete_task. A Done code task (a proposal or no_proposal task) reopens in one step with its reason (defect, how_found, evidence) and its whole corrected description: the description changes text outside its Decisions section and adds a dated Decisions entry with its source. fold keeps the reason with the reopen, stores the description, and tells the lead of the task's area that the task is ready again; its next proposal is allowed, and its old completion, integration and proposal stay in history. Refusals: main_agent_required (any other agent), user_words_required, invalid_request (words over 2000 characters, or reason or description fields for a human task), task_not_found, task_not_done (the task is open), task_closed (an archived task, or details.reason done_parent: the task is a linked checklist child of a Done task, or details.reason completed_by_children: its children are all Done, so it would complete again at once; create a new task for the missing work), task_reopen_reason_missing (details.part names defect, how_found or evidence), task_reopen_description_unchanged, task_reopen_decision_missing.",
             schema_for_type::<ReopenTaskInput>(),
+        ),
+        Tool::new(
+            RECORD_FLOW_TEST,
+            "Main agent only (or a human in the web interface): record the result of a flow test of a feature parent, that is, a run of the whole user flow on the preview stack of the newest main. A feature parent whose children are all Done waits for a passed flow test: a test that passed and was recorded strictly later than the newest completion of its children completes it, and a failed test keeps it open, so create a fix child under it, and test again when the fix is Done. The result names the task, the result (passed or failed) and done, true when the pass completed the parent. The evidence is the steps you ran and what you saw: not empty, at most 20000 characters; fold keeps it on the task and puts none of it in an event. Refusals: main_agent_required (any other agent; a lead or a worker sends the result to the main agent), task_not_found, task_closed (archived), task_not_feature_parent, feature_children_not_done (a child is not Done, or the parent has no child), invalid_request (empty or too long evidence).",
+            schema_for_type::<RecordFlowTestInput>(),
         ),
         Tool::new(
             SET_HOLD,
@@ -725,6 +753,19 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
     if task.areas_conflict {
         value["areas_conflict"] = json!(true);
     }
+    if detail.feature {
+        value["feature"] = json!(true);
+        value["flow_tests"] = json!(detail
+            .flow_tests
+            .iter()
+            .map(|test| json!({
+                "result": if test.passed { RESULT_PASSED } else { RESULT_FAILED },
+                "by": test.agent.clone().or_else(|| test.human.as_ref().map(|human| format!("human:{human}"))),
+                "at": test.created_at,
+                "evidence": test.evidence,
+            }))
+            .collect::<Vec<_>>());
+    }
     if let Some(model) = &task.model {
         value["model"] = json!(model);
     }
@@ -793,6 +834,7 @@ async fn run(
         SEND_BACK_TASK => send_back_task(server, actor, arguments).await?,
         BACK_TO_TODO => back_to_todo(server, actor, arguments).await?,
         REOPEN_TASK => reopen_task(server, actor, arguments).await?,
+        RECORD_FLOW_TEST => record_flow_test(server, actor, arguments).await?,
         SET_HOLD => set_hold(server, actor, arguments).await?,
         CLEAR_HOLD => clear_hold(server, actor, arguments).await?,
         WATCH_TASKS => watch_tasks(server, actor, arguments).await?,
@@ -829,6 +871,9 @@ async fn get_task_graph(server: &FoldServer, arguments: &JsonObject) -> Result<V
                 node["hold"] = json!({"reason": hold.reason.as_str()});
             }
             node["held_by"] = json!(task.held_by);
+            if task.feature || full {
+                node["feature"] = json!(task.feature);
+            }
             if !full && let Some(fields) = node.as_object_mut() {
                 fields.retain(|_, value| !is_empty(value));
             }
@@ -953,7 +998,17 @@ async fn create_task(
         None => TaskKind::Proposal,
     };
     let view = tasks
-        .create_task_of_kind(actor, create, kind, &needs, parent, input.model.as_deref())
+        .create_task_of_kind(
+            actor,
+            create,
+            CreatedAs {
+                kind,
+                feature: input.feature,
+            },
+            &needs,
+            parent,
+            input.model.as_deref(),
+        )
         .await
         .map_err(from_task)?;
     Ok(json!({"id": view.id, "status": view.status.as_str()}))
@@ -966,6 +1021,18 @@ async fn create_task_plan(
 ) -> Result<Value, FoldError> {
     let input: CreateTaskPlanInput = parse(arguments)?;
     let models = planned_models(&input.tasks, input.draft.is_some())?;
+    if input.draft.is_some()
+        && let Some(task) = input.tasks.iter().find(|task| task.feature)
+    {
+        return Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            format!(
+                "task {} of a draft plan cannot be a feature parent",
+                task.key
+            ),
+        )
+        .with_hint("publish the draft, then call update_task with feature true"));
+    }
     let plan = planned_tasks(input.tasks)?;
     if let Some(draft) = input.draft {
         let part = server
@@ -1065,6 +1132,7 @@ fn planned_tasks(tasks: Vec<PlannedTaskInput>) -> Result<Vec<PlannedTask>, FoldE
                     })
                     .collect(),
                 main_approves: task.main_approves,
+                feature: task.feature,
             })
         })
         .collect()
@@ -1211,6 +1279,7 @@ async fn update_task(
         description: input.description.map(TaskDescription::new),
         labels: input.labels.as_deref().map(label_names).transpose()?,
         model: model_change(input.model, input.clear_model)?,
+        feature: input.feature,
     };
     let view = tasks
         .update_task(actor, id(&input.id)?, patch)
@@ -1537,6 +1606,25 @@ async fn reopen_task(
         .await
         .map_err(from_task)?;
     Ok(json!({"task": view.id, "status": view.status.as_str()}))
+}
+
+async fn record_flow_test(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: RecordFlowTestInput = parse(arguments)?;
+    let recorded = server
+        .tasks
+        .record_flow_test(actor, id(&input.task)?, input.passed, &input.evidence)
+        .await
+        .map_err(from_task)?;
+    let result = if recorded.passed {
+        RESULT_PASSED
+    } else {
+        RESULT_FAILED
+    };
+    Ok(json!({"task": recorded.task, "result": result, "done": recorded.done}))
 }
 
 async fn set_hold(

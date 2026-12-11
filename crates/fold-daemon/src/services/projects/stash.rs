@@ -1103,7 +1103,7 @@ pub(super) async fn settle_markers_on_main(handle: &ProjectHandle) -> Result<(),
                 &mut buffer,
                 &Actor::System,
                 &input,
-                TaskKind::Proposal,
+                crate::services::tasks::CreatedAs::plain(TaskKind::Proposal),
                 review_all,
                 now,
             )

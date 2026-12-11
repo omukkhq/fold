@@ -193,6 +193,7 @@ async fn update_changes_fields_and_names_them_in_one_event() {
                 description: None,
                 labels: Some(vec![label("b")]),
                 model: None,
+                feature: None,
             },
         )
         .await
@@ -299,6 +300,7 @@ async fn an_update_that_changes_nothing_writes_nothing() {
                 description: Some(task.description.clone()),
                 labels: Some(vec![label("b"), label("a")]),
                 model: Some(None),
+                feature: None,
             },
         )
         .await

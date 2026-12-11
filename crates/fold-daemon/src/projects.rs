@@ -29,7 +29,7 @@ use crate::services::projects::{
 };
 use crate::services::reviews::checks::{CheckPermits, CheckRunner, recover_check_runs};
 use crate::services::reviews::{IntegrationLock, ReviewError, ReviewService};
-use crate::services::tasks::{TaskService, WaitsFor, follow_task_watches};
+use crate::services::tasks::{TaskService, WaitsFor, follow_ready_features, follow_task_watches};
 use crate::services::workspaces::{
     BatchMergeCache, CarryCache, WorkspaceLocks, WorkspaceService, follow_closed_workspaces,
     follow_stall_turns,
@@ -100,6 +100,8 @@ pub struct ProjectHandle {
     watch_owners: ProjectTask,
     /// Reports the watched tasks that become Done.
     task_watches: ProjectTask,
+    /// Tells the main agent that a feature parent is ready to test once its last child is Done.
+    ready_features: ProjectTask,
     /// Runs the queued worker starts when a place frees.
     queued_starts: ProjectTask,
     /// Tells each parker whose park's tasks are Done or whose ask is answered.
@@ -258,6 +260,12 @@ impl ProjectHandle {
             bus.clone(),
             bus.subscribe(),
         ));
+        let ready_features = ProjectTask::spawn(follow_ready_features(
+            tasks.clone(),
+            cleanup.clone(),
+            bus.clone(),
+            bus.subscribe(),
+        ));
         let presence = SeenPresence::new();
         let queue_retries = QueueRetries::default();
         let checks = CheckRunner::default()
@@ -322,6 +330,7 @@ impl ProjectHandle {
             stall_turns,
             watch_owners,
             task_watches,
+            ready_features,
             queued_starts,
             park_waits,
             database_file,
@@ -441,6 +450,7 @@ impl ProjectHandle {
             self.stall_turns.stopped(timeout),
             self.watch_owners.stopped(timeout),
             self.task_watches.stopped(timeout),
+            self.ready_features.stopped(timeout),
             self.queued_starts.stopped(timeout),
             self.park_waits.stopped(timeout),
         );

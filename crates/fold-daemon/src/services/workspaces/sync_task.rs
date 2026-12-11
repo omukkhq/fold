@@ -133,7 +133,7 @@ impl WorkspaceService {
                     &mut buffer,
                     actor,
                     &input,
-                    TaskKind::Proposal,
+                    crate::services::tasks::CreatedAs::plain(TaskKind::Proposal),
                     review_all,
                     now,
                 )

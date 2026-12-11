@@ -324,7 +324,7 @@ async fn every_task_tool_succeeds_and_ends_with_the_footer() {
     let full = ok(&client, "get_task_graph", json!({"detail": "full"})).await;
     assert_eq!(
         full["tasks"][0],
-        json!({"id": "T-1", "title": "Schema v2", "status": "todo", "blocked": false, "kind": "proposal", "labels": [], "needs": [], "holder": "frontend", "held_by": []})
+        json!({"id": "T-1", "title": "Schema v2", "status": "todo", "blocked": false, "kind": "proposal", "labels": [], "needs": [], "holder": "frontend", "held_by": [], "feature": false})
     );
     assert_eq!(graph["tasks"][1]["needs"], json!(["T-1", "T-3"]));
     let ready = ok(&client, "get_ready_tasks", json!({})).await;
@@ -546,7 +546,7 @@ async fn bad_input_is_refused_with_a_code() {
 #[test]
 fn every_task_tool_input_field_has_a_description() {
     let tools = fold_daemon::mcp::tasks::tools();
-    assert_eq!(tools.len(), 31);
+    assert_eq!(tools.len(), 32);
     for tool in &tools {
         assert!(tool.description.is_some(), "{}", tool.name);
         let properties = tool
@@ -903,6 +903,7 @@ async fn a_plan_links_existing_work_and_validates_named_human_review() {
         hold: None,
         checklist: Vec::new(),
         main_approves: false,
+        feature: false,
     };
     let base = fx
         .tasks
