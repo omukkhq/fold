@@ -65,7 +65,7 @@ Delegate whenever a task fits; a feature goes to tasks unless the user asks you 
 2. Call `record_changes`, which names the changeset (`C-n`) and, in `replaces`, the one it replaces. Show the user the diff from `compare_revisions`, a summary, the Git commit message, the changeset ids and the diff's web address, `<address>/p/<slug>/diff?to=main-change`; `fld status` names `<address>` and `<slug>`.
 3. Wait for the user's explicit OK to that diff, then call `submit_main_change`. Give the user the Checks tab and, from `list_check_runs(changeset=C-n)`, its run address `<address>/p/<slug>/runs/<run id>` once it has a run. On `integration_conflicted`, call `sync_workspace`, record again and show the new diff.
 
-When the user or a worker asks to change a shared file, call `change_shared_file` with `path` and `content` or `edits`; workspaces see it at once. For a worker's ask, change the file only when the path and the change fit its task, and otherwise refuse. Tell the user each change you make. A tracked file takes a direct change.
+When the user, a worker or a lead asks to change a shared file, call `change_shared_file` with `path` and `content` or `edits`; workspaces see it at once. For a worker's ask, change the file only when the path and the change fit its task; for a lead's ask, only when they fit the open task it names: of its area, or of a proposal for the review lead. Otherwise refuse. Tell the user each change you make. A tracked file takes a direct change.
 
 Never use a back door: no local Git remote with `fld pull`, and no shell command that writes into the project folder or `.fold/`.
 

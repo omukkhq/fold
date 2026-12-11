@@ -859,7 +859,7 @@ mod tests {
                 .replace(include_str!("roles/practices.md"), "")
                 .split_whitespace()
                 .count()
-                < 2414,
+                < 2433,
             "the prompt stays in context every turn"
         );
     }
@@ -915,10 +915,10 @@ mod tests {
     #[test]
     fn a_shared_file_is_changed_by_the_main_agent_and_asked_for_by_the_others() {
         assert!(main_prompt().contains(
-            "When the user or a worker asks to change a shared file, call `change_shared_file` with `path` and `content` or `edits`"
+            "When the user, a worker or a lead asks to change a shared file, call `change_shared_file` with `path` and `content` or `edits`"
         ));
         assert!(main_prompt().contains(
-            "For a worker's ask, change the file only when the path and the change fit its task, and otherwise refuse. Tell the user each change you make. A tracked file takes a direct change."
+            "For a worker's ask, change the file only when the path and the change fit its task; for a lead's ask, only when they fit the open task it names: of its area, or of a proposal for the review lead. Otherwise refuse. Tell the user each change you make. A tracked file takes a direct change."
         ));
         for role in [Role::TaskWorker, Role::Reviewer] {
             assert!(
@@ -928,8 +928,23 @@ mod tests {
                 "{role:?}"
             );
         }
-        for role in [Role::AreaLead, Role::ReviewLead] {
-            assert!(!role.prompt().contains("change_shared_file"), "{role:?}");
+        for (role, ask) in [
+            (
+                Role::AreaLead,
+                "When an open task of your area needs a change to it, call `send_message` to the main agent with the task, the path and the change; your role allows this message to the main agent.",
+            ),
+            (
+                Role::ReviewLead,
+                "When a proposal needs a change to it, call `send_message` to the main agent with the task of that proposal, the path and the change; your role allows this message to the main agent.",
+            ),
+        ] {
+            let prompt = role.prompt();
+            assert!(
+                prompt.contains("A path that `get_task` lists in `shared` is read only."),
+                "{role:?}"
+            );
+            assert!(prompt.contains(ask), "{role:?}");
+            assert!(!prompt.contains("change_shared_file"), "{role:?}");
         }
     }
 
