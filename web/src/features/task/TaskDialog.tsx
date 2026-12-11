@@ -24,6 +24,7 @@ import { DialogFrame } from "./DialogFrame";
 import { HumanWork } from "./HumanWork";
 import { needsProposal } from "./leadCheck";
 import { PhoneFacts } from "./PhoneFacts";
+import { ReopenSection } from "./ReopenSection";
 import { liveStrip } from "./liveStrip";
 import { MessagesSection } from "./MessagesSection";
 import { taskBody } from "./taskBody";
@@ -115,6 +116,7 @@ function Loaded({
         {phone ? <PhoneFacts slug={slug} task={task} /> : null}
         <HumanWork slug={slug} task={task} />
         <DescriptionSection slug={slug} task={task} />
+        <ReopenSection slug={slug} task={task} now={now} />
         <ChecklistSection slug={slug} task={task} />
         {needsProposal(task) ? (
           <WorkingChanges

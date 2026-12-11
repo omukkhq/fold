@@ -9,6 +9,7 @@ import {
   labelSchema,
   newTaskSchema,
   renameItemSchema,
+  reopenSchema,
   sendBackSchema,
   titleSchema,
 } from "./schemas";
@@ -226,5 +227,46 @@ describe("feedbackSchema", () => {
         feedbackSchema.safeParse({ to: "holder", body: "x".repeat(20_001) }),
       ),
     ).toBe("Keep the feedback to 20000 characters.");
+  });
+});
+
+describe("reopenSchema", () => {
+  const full = {
+    defect: "  The sort is wrong  ",
+    how_found: "In review",
+    evidence: "test sort fails",
+    description: "Text\n\n## Decisions\n- 2026-12-11: x. By: a. Source: b.",
+  };
+
+  it("trims the three reasons, keeps the description as written and takes four texts", () => {
+    expect(reopenSchema.parse(full)).toEqual({
+      ...full,
+      defect: "The sort is wrong",
+    });
+  });
+
+  it("names the first empty field", () => {
+    expect(firstMessage(reopenSchema.safeParse({ ...full, defect: " " }))).toBe(
+      "Say what was wrong with the integrated work.",
+    );
+    expect(
+      firstMessage(reopenSchema.safeParse({ ...full, how_found: "" })),
+    ).toBe("Say how the defect was found.");
+    expect(
+      firstMessage(reopenSchema.safeParse({ ...full, evidence: "" })),
+    ).toBe("Give the evidence, such as a failing test.");
+    expect(
+      firstMessage(reopenSchema.safeParse({ ...full, description: "  \n" })),
+    ).toBe("Write the corrected description.");
+  });
+
+  it("refuses a text over the daemon's limit", () => {
+    expect(
+      reopenSchema.safeParse({ ...full, description: "x".repeat(20_001) })
+        .success,
+    ).toBe(false);
+    expect(
+      reopenSchema.safeParse({ ...full, evidence: "x".repeat(20_001) }).success,
+    ).toBe(false);
   });
 });

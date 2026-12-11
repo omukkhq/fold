@@ -48,6 +48,14 @@ describe("the refusals of Back to To-do", () => {
 describe("the refusals of Reopen", () => {
   const text = (error: unknown) => REOPEN.refusal(error);
 
+  it("words the reasons of a closed task that a reopen meets", () => {
+    expect(
+      text(refusal("task_closed", { reason: "completed_by_children" })),
+    ).toBe(
+      "Every task linked to this task is Done, so fold keeps it Done. It cannot be reopened.",
+    );
+  });
+
   it("words each code of the route", () => {
     expect(text(refusal("task_kind_mismatch"))).toBe(
       "Only a task that a person does can be reopened.",

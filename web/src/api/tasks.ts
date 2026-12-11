@@ -33,6 +33,8 @@ export type TaskEvent = Schemas["TaskEvent"];
 export type TaskKind = Schemas["TaskKind"];
 export type TaskReport = Schemas["TaskReport"];
 export type Hold = Schemas["HoldMark"];
+export type ReopenBody = Schemas["ReopenBody"];
+export type TaskReopen = Schemas["TaskReopenView"];
 
 export type TaskDetail = Schemas["TaskView"];
 export type TaskSummary = Schemas["TaskSummary"];
@@ -149,11 +151,16 @@ export async function backToTodo(slug: string, task: string): Promise<void> {
   );
 }
 
-/** Reverses the completion of a Done human task. Refused with `task_kind_mismatch`, `task_not_done` or `task_closed`. */
-export async function reopenTask(slug: string, task: string): Promise<void> {
+/** Reverses the completion of a Done task. A human task takes no `body`; a Done code task needs all four of its fields. Refused with `task_not_done`, `task_closed`, `task_reopen_reason_missing`, `task_reopen_description_unchanged`, `task_reopen_decision_missing` or `invalid_request`. */
+export async function reopenTask(
+  slug: string,
+  task: string,
+  body?: ReopenBody,
+): Promise<void> {
   await unwrap(
     api.POST("/api/v1/projects/{slug}/tasks/{id}/reopen", {
       params: { path: { slug, id: task } },
+      ...(body === undefined ? {} : { body }),
     }),
   );
 }

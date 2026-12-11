@@ -137,3 +137,23 @@ export const feedbackSchema = z.object({
     .refine(...textLimit("feedback")),
 });
 export type FeedbackForm = z.infer<typeof feedbackSchema>;
+
+function reopenReason(message: string) {
+  return z
+    .string()
+    .trim()
+    .min(1, message)
+    .refine(...textLimit("text"));
+}
+
+/** The four texts of the reopen of a Done code task; the daemon checks the new Decisions line. */
+export const reopenSchema = z.object({
+  defect: reopenReason("Say what was wrong with the integrated work."),
+  how_found: reopenReason("Say how the defect was found."),
+  evidence: reopenReason("Give the evidence, such as a failing test."),
+  description: z
+    .string()
+    .refine((value) => value.trim() !== "", "Write the corrected description.")
+    .refine(...textLimit("description")),
+});
+export type ReopenForm = z.infer<typeof reopenSchema>;

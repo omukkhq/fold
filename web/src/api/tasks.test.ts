@@ -230,6 +230,18 @@ describe("writes to a task", () => {
     );
   });
 
+  it("reopens a Done code task with the reason and the corrected description as the body", async () => {
+    daemon.on(`POST ${P}/tasks/T-7/reopen`, ok(taskView("T-7")));
+    const body = {
+      defect: "d",
+      how_found: "h",
+      evidence: "e",
+      description: "text",
+    };
+    await reopenTask("demo", "T-7", body);
+    expect(bodyOf(`POST ${P}/tasks/T-7/reopen`)).toEqual(body);
+  });
+
   it("changes the title and the description with one patch each", async () => {
     daemon.on(`PATCH ${P}/tasks/T-2`, ok(taskView("T-2")));
     await setTitle("demo", "T-2", "New");
