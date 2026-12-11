@@ -1217,6 +1217,7 @@ fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
         .chain([index().to_owned()])
     {
         assert_eq!(text.matches(when_to_message_main).count(), 1);
+        assert!(text.contains("Send it no message for information only, thanks, status or a decision that the task already records, unless your role names that message."));
         assert!(text.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where its role allows a message to the main agent."));
         assert!(!text.contains("short line with the thread id"));
         assert!(!text.contains("short lines name"));
@@ -2979,7 +2980,7 @@ fn the_templates_describe_the_checks_file_flag_the_review_setting_and_a_blocked_
     assert!(readme.contains("whose integration checks fold could not run"));
 }
 
-/// The main agent changes a shared file with `change_shared_file`, never by hand in the project folder, whenever it, the user, a worker or a lead wants the change; the other agents ask it.
+/// The main agent changes a shared file with `change_shared_file`, never by hand in the project folder, and for a worker only when the path and the change fit that worker's task; the other agents ask it.
 #[test]
 fn the_templates_teach_change_shared_file_and_send_the_main_agent_to_no_hand_edit() {
     let project_folder = skill_text(ON_DEMAND_FILES[7]);
@@ -2994,12 +2995,22 @@ fn the_templates_teach_change_shared_file_and_send_the_main_agent_to_no_hand_edi
         assert!(project_folder.contains(needle), "{needle}");
     }
     assert!(role_skill(Role::Main).contains("`share_paths` and `change_shared_file`"));
+    assert!(role_skill(Role::Main).contains("or the user or a worker asks to change a shared file, read `.claude/skills/fold/PROJECT_FOLDER.md` first."));
     for role in Role::ALL {
         assert!(
-            role_skill(role).contains("To change it, ask the main agent with `send_message`; the main agent changes it with `change_shared_file`."),
+            role_skill(role).contains("To change it, call `send_message` to the main agent with the path and the change; your role allows this message to the main agent. The main agent changes it with `change_shared_file` only when the path and the change fit your task, and refuses otherwise."),
             "{role}"
         );
     }
+    let guard = "For a worker's ask, change the file only when the path and the change fit its task, and otherwise refuse. Tell the user each change you make; a request from the user needs no check.";
+    assert!(project_folder.contains(guard));
+    assert!(REFERENCE.contains("For a worker's ask, the main agent changes the file only when the path and the change fit its task, and otherwise refuses; it tells the user each change, and a request from the user needs no check."));
+    assert!(REFERENCE.contains("the main agent changes it for a worker only when the path and the change fit that worker's task, and tells the user each change."));
+    assert!(
+        skill_text(claude_files::ERRORS_FILE).contains(
+            "which changes it for a worker only when the path and the change fit its task."
+        )
+    );
     assert!(REFERENCE.contains("`change_shared_file(path, content?, edits?)` (the main agent, when it or the user wants the change or a worker or a lead asks for it"));
     let errors = skill_text(claude_files::ERRORS_FILE);
     for row in ["| `invalid_path` |", "| `path_not_shared` |"] {
