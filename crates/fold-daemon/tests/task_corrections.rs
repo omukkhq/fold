@@ -412,7 +412,8 @@ async fn a_human_child_of_a_done_parent_does_not_reopen_and_nothing_changes() {
 
     assert_eq!(task(&harness, "T-1").await["status"], "done");
     assert_eq!(task(&harness, "T-3").await, parent);
-    assert_eq!(harness.events().await.len(), before, "{item}");
+    let written = harness.command_events_since(before).await;
+    assert!(written.is_empty(), "{item}: {written:?}");
     assert_consistent(&harness.project).await;
 }
 

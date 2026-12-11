@@ -237,12 +237,17 @@ pub async fn caught_up(handle: &ProjectHandle) {
     .expect("the commit job records every revision's commit");
 }
 
-/// The stored events after `after`, without the `git.*` events. The project's commit job and folder sync write those on their own task from the moment the project opens, so they can land between two reads of a test; a test that checks what its own commands wrote reads this, never the head.
+/// Whether `kind` is a `git.*` event. The project's commit job and folder sync write those on their own task from the moment the project opens, so they can land between two reads of a test; a test that checks what its own commands wrote leaves them out.
+pub fn is_git_event(kind: &str) -> bool {
+    kind.starts_with("git.")
+}
+
+/// The stored events after `after`, without the `git.*` events ([`is_git_event`]); a test that checks what its own commands wrote reads this, never the head.
 pub async fn command_events_after(store: &Store, after: u64) -> Vec<Event> {
     events::read_after(store.read(), after, &EventFilter::default(), 1000)
         .await
         .unwrap()
         .into_iter()
-        .filter(|event| !event.event_type.as_str().starts_with("git."))
+        .filter(|event| !is_git_event(event.event_type.as_str()))
         .collect()
 }

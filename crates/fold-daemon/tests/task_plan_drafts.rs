@@ -408,7 +408,8 @@ async fn a_failure_inside_the_publication_creates_nothing_and_keeps_the_draft() 
     fail::remove("create_task_plan_in_transaction");
     assert_eq!(failed["code"], "failpoint");
     assert!(graph_ids(&h).await.is_empty());
-    assert_eq!(h.events().await.len(), before);
+    let written = h.command_events_since(before).await;
+    assert!(written.is_empty(), "{written:?}");
     let kept = h
         .call(MAIN, "get_task_plan", json!({"name": "crash"}))
         .await;

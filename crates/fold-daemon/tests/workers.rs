@@ -1617,7 +1617,8 @@ async fn a_start_gives_the_task_worker_its_claims_or_starts_nothing() {
             .all(|agent| agent["name"] != "web-worker-2"),
         "{agents}"
     );
-    assert_eq!(stored_events(&harness).await.len(), before);
+    let written = harness.command_events_since(before).await;
+    assert!(written.is_empty(), "{written:?}");
     assert_eq!(fake.runs_of("web-worker-2").len(), 0);
     let outside = harness
         .refused(&lead, "claim_task", json!({"id": "T-2"}))

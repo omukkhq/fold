@@ -438,7 +438,8 @@ async fn the_change_is_a_stored_event_with_the_path_and_the_actor_only() {
     assert_eq!(events[0].actor, MAIN);
     assert_eq!(events[0].data, json!({"path": "secret.env", "actor": MAIN}));
     assert!(!events[0].data.to_string().contains("secret-value"));
-    assert_eq!(harness.events().await.len(), refused_before);
+    let written = harness.command_events_since(refused_before).await;
+    assert!(written.is_empty(), "{written:?}");
 }
 
 /// The Needs you items of `kind`.

@@ -723,6 +723,16 @@ impl Harness {
             .collect()
     }
 
+    /// The stored events after the first `count` of [`Harness::events`], without the `git.*` events ([`crate::daemon_support::is_git_event`]); a test that checks what its own commands wrote reads this, never the total count.
+    pub async fn command_events_since(&self, count: usize) -> Vec<StoredEvent> {
+        self.events()
+            .await
+            .into_iter()
+            .skip(count)
+            .filter(|event| !crate::daemon_support::is_git_event(&event.kind))
+            .collect()
+    }
+
     /// The head of main, read from the project's read pool.
     pub async fn head(&self) -> RevisionRow {
         workspaces::head(self.handle.store.read())
