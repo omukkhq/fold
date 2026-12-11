@@ -212,10 +212,10 @@ const FOLD_TOOLS: [&str; 117] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 1] = ["record_flow_test"];
+const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 212] = [
+const FOLD_ERROR_CODES: [&str; 217] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -428,13 +428,18 @@ const FOLD_ERROR_CODES: [&str; 212] = [
     "shared_command_refused",
     "linked_human_refused",
     "path_not_shared",
+    "task_reopen_reason_missing",
+    "task_reopen_description_unchanged",
+    "task_reopen_decision_missing",
+    "task_not_feature_parent",
+    "feature_children_not_done",
 ];
 
 /// The codes of `FOLD_ERROR_CODES` that `fold_core::codes` does not define yet. A code leaves this list in the change that adds it.
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 31] = [
+const INVALID_REQUEST_REASONS: [&str; 34] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -466,9 +471,12 @@ const INVALID_REQUEST_REASONS: [&str; 31] = [
     "edit_not_found",
     "edit_ambiguous",
     "not_text",
+    "fields_for_human_task",
+    "evidence_empty",
+    "evidence_too_long",
 ];
 
-const NON_TOOL_NAMES: [&str; 144] = [
+const NON_TOOL_NAMES: [&str; 148] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -613,6 +621,10 @@ const NON_TOOL_NAMES: [&str; 144] = [
     "not_a_file",
     "not_a_folder",
     "missing_folder",
+    "flow_test",
+    "flow_tests",
+    "how_found",
+    "completed_by_children",
 ];
 
 /// The sections of the index before the shared ones.
@@ -696,6 +708,7 @@ fn role_steps(role: Role) -> &'static [&'static str] {
             "get_needs_you",
             "share_paths",
             "change_shared_file",
+            "record_flow_test",
         ],
         Role::AreaLead => &[
             "get_task_graph",
@@ -2085,7 +2098,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 38] = [
+const REFERENCE_NAMES: [&str; 39] = [
     "one_at_a_time",
     "start_queued",
     "checked_at_integration",
@@ -2124,6 +2137,7 @@ const REFERENCE_NAMES: [&str; 38] = [
     "no_refresh",
     "not_moved",
     "main_revision",
+    "can_reopen",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
@@ -3092,4 +3106,214 @@ fn the_handoff_denied_row_names_who_writes_a_note_and_a_step_for_each_refused_ca
         assert!(row.contains(text), "{text}");
     }
     assert!(!row.contains("send yourself"), "{row}");
+}
+
+/// The flow test of a feature parent is a rare procedure of the main agent: its file reads on its own, gives the subagent's prompt, and only the main skill names it, with when to read it.
+#[test]
+fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() {
+    assert_eq!(ON_DEMAND_FILES[14], ".claude/skills/fold/FLOW_TEST.md");
+    let flow = skill_text(ON_DEMAND_FILES[14]);
+    let heading = "## Flow test\n";
+    assert_eq!(flow.matches(heading).count(), 1);
+    for role in Role::ALL {
+        assert!(!role_skill(role).contains(heading), "{role}");
+        let names = named_on_demand(role_skill(role))
+            .iter()
+            .any(|(path, _)| *path == ON_DEMAND_FILES[14]);
+        assert_eq!(names, role == Role::Main, "{role}");
+    }
+    assert_eq!(role_reading(Role::Main).matches(heading).count(), 1);
+    let line = role_skill(Role::Main)
+        .lines()
+        .find(|line| line.starts_with("- `FLOW_TEST.md`: "))
+        .expect("the main skill lists FLOW_TEST.md");
+    assert!(
+        line.contains("Read it when fold says that a feature is ready to test"),
+        "{line}"
+    );
+    assert!(index().contains("- `FLOW_TEST.md`, next to this file: "));
+    for rule in [
+        "It waits for a flow test: `get_task` shows `waits_for` kind `flow_test`",
+        "\"#T-12 is ready to test. Every child is Done. Start the preview with `docker compose up -d`. Seed it with `make seed`. Open it at http://localhost:8080. Run the whole user flow, then call record_flow_test with the result and the evidence.\"",
+        "the notice says so in place of the commands",
+        "The notice comes again when a fix child is Done after a failed test.",
+        "Give the test to a Claude Code subagent, not to a fold worker: make no task for it and start no worker.",
+        "Read `down`, the command that stops the stack, from the `[preview]` section of main's `fold-checks.toml`; the notice does not give it.",
+        "Record the result with `record_flow_test(task, passed, evidence)`.",
+        "not empty and at most 20000 characters",
+        "A pass counts only when it is recorded later than the newest completion of a child",
+        "Create a fix task under the parent with `create_task_plan` and `parent`",
+        "reopen the Done child at fault with `reopen_task`",
+        "`invalid_request` with `details.reason` `evidence_empty` or `evidence_too_long`",
+        "### The subagent's prompt\n\n```text\n",
+        "Test one user flow of this app in a browser, once, and report the result. Change no file of the project.",
+        "Stop the stack with: <down>.",
+        "5. Report: passed or failed and the revision of the copy, then each step with what you did and what you saw.",
+        "The stack runs only in a separate copy of main at one fixed revision, never in the project folder or in the main workspace.",
+        "Other integrations continue during the test, so the copy stays at the revision it started with.",
+        "`evidence` names the revision of the copy that the subagent tested",
+        "1. Start the stack only in a separate copy of main at one fixed revision, never in the project folder or in the main workspace. Write down that revision, then start the stack with: <up>",
+    ] {
+        assert!(flow.contains(rule), "{rule}");
+    }
+}
+
+/// The main skill carries the planning, lead start and reopen rules of the main role text in skill form, with the reopen refusals as the code gives them.
+#[test]
+fn the_main_skill_plans_feature_parents_a_local_first_run_and_starts_leads_last() {
+    let skill = role_skill(Role::Main);
+    for rule in [
+        "Give each feature a parent task with `feature` true whose Acceptance is the whole user flow, with its work as children",
+        "Put the local preview stack, the `[preview]` section of `fold-checks.toml`, early in the plan.",
+        "\"Run the app\" means a local `docker compose up` with seed data on the dev machine: plan servers, backups, TLS and other production work only when the user asks for them.",
+        "A draft takes `feature` too, and `publish_task_plan` checks who may set it.",
+        "You and a human put the mark on and take it off; the lead of the task's area only puts it on.",
+        "Start no lead until the docs, the plan and the checks are complete: the plan is published, and its docs and `fold-checks.toml` are on main.",
+        "never write text in `start_worker` instructions, an area profile or a task description that tells a lead or a worker not to ask the humans, or to ask you instead.",
+        "When fold says a feature is ready to test, read `.claude/skills/fold/FLOW_TEST.md` first and follow it",
+        "Record its result with `record_flow_test`. After a failed test, create fix tasks under the parent, or reopen the child at fault with the user's words.",
+        "`reopen_task(task, user_words, defect?, how_found?, evidence?, description?)`",
+        "A human task that was marked Done by mistake takes only `task` and `user_words`.",
+        "A Done code task (kind `proposal` or `no_proposal`) also takes the `defect` in its integrated work, `how_found`, the `evidence` and `description`",
+        "gets a new dated entry with By and Source",
+        "A parent that its children completed does not reopen, and neither does a linked child of a Done parent: create a new task for the missing work.",
+        "While the parent is open, such as a feature parent after a failed flow test, reopen the child at fault.",
+    ] {
+        assert!(skill.contains(rule), "{rule}");
+    }
+    assert!(!skill.contains("on `done_parent`, create a new task"));
+    let lead = role_skill(Role::AreaLead);
+    for name in ["`feature`", "`reopen_task`", "`record_flow_test`"] {
+        assert!(!lead.contains(name), "the area lead skill names {name}");
+    }
+}
+
+/// The reference extends the `[preview]` paragraph with an example that fold parses, and describes the feature mark, the flow test, the `flow_test` wait and the reopen of a code task as the tools on main give them.
+#[test]
+fn the_reference_describes_the_feature_mark_the_flow_test_and_the_reopen_of_a_code_task() {
+    assert_eq!(REFERENCE.matches("- `[preview]`, optional:").count(), 1);
+    let (_, rest) = REFERENCE
+        .split_once("  ```toml\n  [preview]\n")
+        .expect("the preview example");
+    let (body, _) = rest.split_once("  ```\n").expect("the end of the example");
+    let example: String = format!("[preview]\n{body}")
+        .lines()
+        .map(|line| format!("{}\n", line.trim_start()))
+        .collect();
+    let preview = fold_core::reviews::checks::ChecksFile::parse(&example)
+        .unwrap()
+        .preview
+        .expect("the example has a preview");
+    assert_eq!(preview.up, "docker compose up -d");
+    assert_eq!(preview.seed.as_deref(), Some("make seed"));
+    assert_eq!(preview.down.as_deref(), Some("docker compose down"));
+    assert_eq!(preview.url, "http://localhost:8080");
+    assert_eq!(REFERENCE.matches("    - `flow_test`: ").count(), 1);
+    for text in [
+        "fold's ready-to-test notice to the main agent names `up`, `seed` and `url` of main's section, and the main agent reads `down` from the file",
+        "`feature`, a flag of `create_task`, `create_task_plan` and `update_task`",
+        "the lead of an area whose label the task carries only puts it on, because taking it off skips the flow test",
+        "`get_task` of a feature parent gives `flow_tests`, newest first, each `{result, evidence, by, at}`",
+        "`record_flow_test(task, passed, evidence)` (the main agent, or a human on the task in the web app)",
+        "on the preview stack, which runs only in a separate copy of main at one fixed revision while other integrations continue",
+        "`evidence` is the revision of the copy, then the steps that ran and what they showed",
+        "answers `task`, `result` (`passed` or `failed`) and `done`",
+        "`task_not_feature_parent`, `feature_children_not_done`",
+        "`since` the newest completion of its children",
+        "\"#T-12 is ready to test. Every child is Done. Start the preview with `<up>`. Seed it with `<seed>`. Open it at <url>. Run the whole user flow, then call record_flow_test with the result and the evidence.\"",
+        "`reopen_task(task, user_words?, defect?, how_found?, evidence?, description?)`",
+        "A Done code task (kind `proposal` or `no_proposal`) needs all four",
+        "\"T-12 was reopened because its integrated work has a defect, and its description is corrected. It is ready again: start a task worker for it, and read its new description and Decisions with get_task.\"",
+        "`details.reason` `fields_for_human_task`",
+        "`task_reopen_reason_missing` (`details.part` is `defect`, `how_found` or `evidence`)",
+        "`task_reopen_description_unchanged` (also for a left-out `description`)",
+        "`task_reopen_decision_missing`",
+        "or `completed_by_children`, the task's linked children are all Done",
+        "the reopen route takes an optional JSON body with `defect`, `how_found`, `evidence` and `description`",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
+    assert!(!REFERENCE.contains("`task_kind_mismatch` (not a human task)"));
+    assert!(!REFERENCE.contains("preview stack of the newest main"));
+    assert!(REFERENCE.contains("A draft plan takes `feature` on a planned task, `get_task_plan` with a name shows `feature` true on each marked task of a drafting plan"));
+    for (name, text) in skill_files()
+        .into_iter()
+        .chain([("REFERENCE.md", REFERENCE)])
+    {
+        assert!(
+            !text.contains("then call `update_task` with `feature` true"),
+            "{name}: a draft plan takes the feature mark"
+        );
+    }
+}
+
+/// Each new refusal of the flow test, the feature mark and the reopen has its row or reason with the step to take, and no row sends a reopen of a code task to a new task by its kind.
+#[test]
+fn the_errors_give_a_step_for_the_flow_test_the_feature_mark_and_the_reopen_refusals() {
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = |code: &str| {
+        errors
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{code}` |")))
+            .unwrap_or_else(|| panic!("no row for {code}"))
+    };
+    for (code, step) in [
+        (
+            "task_reopen_reason_missing",
+            "call `reopen_task` again with all three parts as text",
+        ),
+        (
+            "task_reopen_description_unchanged",
+            "call `get_task` to read the description, then give the whole corrected text",
+        ),
+        (
+            "task_reopen_decision_missing",
+            "add a line such as `- <date, UTC>: <decision>. By: <who>. Source: <source>. Replaces: <old value>.`",
+        ),
+        (
+            "task_not_feature_parent",
+            "Call `get_task` on the task's parent and record the flow test on the feature parent.",
+        ),
+        (
+            "feature_children_not_done",
+            "Wait until every child is Done: fold tells the main agent when the feature is ready to test.",
+        ),
+    ] {
+        assert!(row(code).contains(step), "{code}: {step}");
+    }
+    for (code, text) in [
+        (
+            "main_agent_required",
+            "records a flow test with `record_flow_test`",
+        ),
+        (
+            "main_agent_required",
+            "a lead or a worker asks a human with `send_message` and `asks_human`",
+        ),
+        (
+            "main_agent_required",
+            "Only the main agent or a human takes the `feature` mark off a task",
+        ),
+        (
+            "orchestrator_required",
+            "`record_flow_test` and for a change of the `feature` mark",
+        ),
+        (
+            "task_closed",
+            "With `completed_by_children` from `reopen_task`",
+        ),
+        (
+            "invalid_request",
+            "With `fields_for_human_task` from `reopen_task`",
+        ),
+        (
+            "invalid_request",
+            "With `evidence_empty` or `evidence_too_long` from `record_flow_test`",
+        ),
+        ("task_reopen_reason_missing", "`details.part`"),
+    ] {
+        assert!(row(code).contains(text), "{code}: {text}");
+    }
+    assert!(!row("task_kind_mismatch").contains("reopen_task"));
+    assert!(!row("main_agent_required").contains("reopens a human task with `reopen_task`. A lead or a short-lived worker asks the main agent."));
 }
