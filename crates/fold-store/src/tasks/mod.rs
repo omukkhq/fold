@@ -36,7 +36,7 @@ pub use human_review::{
     MarkedProposal, clear_human_review, marked_open_proposals, set_human_review,
 };
 pub use ready::{HeldTodoRow, ReadyRow, ReadySnapshot, held_todo, ready_snapshot};
-pub use recompute::{LoadedFacts, load_facts, write_cache};
+pub use recompute::{LoadedFacts, feature_facts, load_facts, write_cache};
 pub use removal::{
     TaskHistory, delete, delete_edges_touching, delete_linked_items, history, linked_item_owners,
     set_archived,

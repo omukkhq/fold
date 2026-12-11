@@ -2814,6 +2814,8 @@ export interface components {
             completed_at: number | null;
             /** @description Whether the files of the live workspace differ from the tree of the open proposal's newest version and, while a reviewer made that version in its review checkout, from the tree of the author's own newest version: false while every file is the same as one of them, so the holder sent its work and waits, true from the first file that differs. Null without an open proposal or before the live state compared them. */
             edits_after_version: boolean | null;
+            /** @description The flow test state of a feature parent whose children are all Done; left out for any other task. */
+            flow_test_state?: components["schemas"]["FlowTestState"];
             /** @description The held tasks this task waits on, directly or through other open tasks, as public task ids sorted by number. Calculated on each read; left out when none. */
             held_by?: string[];
             hold: components["schemas"]["HoldMark"] | null;
@@ -4041,6 +4043,11 @@ export interface components {
          * @enum {string}
          */
         FlowTestResult: "passed" | "failed";
+        /**
+         * @description Where a feature parent stands on its flow test: `ready` when every child is Done and no test was recorded after the newest child completion, `failed` or `passed` by the newest test recorded after it.
+         * @enum {string}
+         */
+        FlowTestState: "ready" | "failed" | "passed";
         /**
          * @description What keeps the project folder from following main, or the human's changes off main. `head_moved`: the Git branch or HEAD shows a change fold did not make. `commits_waiting`: the Git branch holds commits of the human's that fold has not recorded yet. `unstash_open`: an unstash stopped part-way and waits to be finished. `unstash_conflicted`: the conflict markers of `fld unstash` wait in the files. `human_change`: a change of the human's conflicts with main and waits for the main agent. `folder_held`: paths main changed hold changes of the human's that no revision records.
          * @enum {string}
@@ -7384,6 +7391,8 @@ export interface components {
             edits_after_version: boolean | null;
             /** @description True for a feature parent: after every child is Done it waits for a flow test that passed. Left out for any other task. */
             feature?: boolean;
+            /** @description The flow test state of a feature parent whose children are all Done; left out for any other task. */
+            flow_test_state?: components["schemas"]["FlowTestState"];
             /** @description The flow tests of a feature parent, newest first; left out when there are none. */
             flow_tests?: components["schemas"]["TaskFlowTest"][];
             /** @description The held tasks this task waits on, directly or through other open tasks, as public task ids sorted by number. Calculated on each read; left out when none. */

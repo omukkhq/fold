@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fold_core::claims::is_stale;
+use fold_core::container::{FlowTestState, flow_test_state};
 use fold_core::events::types;
 use fold_core::reviews::ProposalStanding;
 use fold_core::reviews::checks::{Purpose, Stage};
@@ -224,6 +225,8 @@ pub struct TaskDetail {
     pub feature: bool,
     /// The flow tests of a feature parent, newest first; empty for any other task.
     pub flow_tests: Vec<FlowTestRow>,
+    /// See [`BoardCard::flow_test_state`].
+    pub flow_test_state: Option<FlowTestState>,
 }
 
 /// The task graph as `graph` reads it.
@@ -290,6 +293,8 @@ pub struct BoardCard {
     pub edits_after_version: Option<bool>,
     /// The check run in progress for the task, as the store holds it; `None` while none goes.
     pub check_run: Option<CardCheckRun>,
+    /// The flow test state of a feature parent by [`flow_test_state`]; `None` for any other task and for a feature parent with a child that is not Done.
+    pub flow_test_state: Option<FlowTestState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,6 +366,7 @@ impl TaskService {
             .pop()
             .ok_or_else(|| task_not_found(id))?;
         let feature = loaded.container.feature;
+        let state = flow_test_state(&loaded.container);
         let facts = loaded.facts;
         let flow_tests = if feature {
             tasks::flow_tests::list(&mut tx, id).await?
@@ -567,6 +573,7 @@ impl TaskService {
             reopen_allowed,
             feature,
             flow_tests,
+            flow_test_state: state,
         })
     }
 
@@ -712,6 +719,11 @@ impl TaskService {
         let areas = area_labels(&mut conn).await?;
         let mut plans = proposal_plans(&mut conn).await?;
         let mut running = running_by_task(&checks::running_runs(&mut *conn).await?);
+        let mut flow_states: BTreeMap<TaskId, FlowTestState> = tasks::feature_facts(&mut conn)
+            .await?
+            .into_iter()
+            .filter_map(|loaded| Some((loaded.task, flow_test_state(&loaded.container)?)))
+            .collect();
         drop(conn);
         let ids: Vec<TaskId> = snapshot.tasks.iter().map(|row| row.id).collect();
         let stalled = stalled_tasks(self.live.as_ref());
@@ -782,6 +794,7 @@ impl TaskService {
                 proposal,
                 edits_after_version,
                 check_run: running.remove(&row.id),
+                flow_test_state: flow_states.remove(&row.id),
                 activity: {
                     let times = snapshot.activity.get(&row.id);
                     self.activity_of(

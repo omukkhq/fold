@@ -3,6 +3,7 @@ use std::str::FromStr;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use fold_core::container::FlowTestState;
 use fold_core::policy::Starter;
 use fold_core::{
     CheckRunId, ChecklistItemId, ChecklistName, FoldError, IdParseError, LabelColor, LabelName,
@@ -323,6 +324,10 @@ pub struct BoardCard {
     /// The check run in progress for the task: an integration run of its proposal on the merged tree, else a proposal-stage run in its workspace, whose worker waits for the result and is not stalled while it goes. Null while no run goes.
     #[schema(required = true)]
     pub check_run: Option<CardCheckRun>,
+    /// The flow test state of a feature parent whose children are all Done; left out for any other task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, nullable = false)]
+    pub flow_test_state: Option<FlowTestStateView>,
 }
 
 /// A check run in progress for a board card's task.
@@ -467,6 +472,7 @@ impl BoardCard {
             activity: card.activity.map(BoardActivity::from),
             edits_after_version: card.edits_after_version,
             check_run: card.check_run.map(CardCheckRun::from),
+            flow_test_state: card.flow_test_state.map(FlowTestStateView::from),
         }
     }
 }
@@ -679,6 +685,30 @@ pub struct TaskView {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
     pub flow_tests: Vec<TaskFlowTest>,
+    /// The flow test state of a feature parent whose children are all Done; left out for any other task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, nullable = false)]
+    pub flow_test_state: Option<FlowTestStateView>,
+}
+
+/// Where a feature parent stands on its flow test: `ready` when every child is Done and no test was recorded after the newest child completion, `failed` or `passed` by the newest test recorded after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = FlowTestState)]
+pub enum FlowTestStateView {
+    Ready,
+    Failed,
+    Passed,
+}
+
+impl From<FlowTestState> for FlowTestStateView {
+    fn from(state: FlowTestState) -> Self {
+        match state {
+            FlowTestState::Ready => Self::Ready,
+            FlowTestState::Failed => Self::Failed,
+            FlowTestState::Passed => Self::Passed,
+        }
+    }
 }
 
 /// The result of a flow test.
@@ -1143,6 +1173,7 @@ impl From<service::TaskDetail> for TaskView {
                 .map(TaskReopenView::from)
                 .collect(),
             feature: detail.feature,
+            flow_test_state: detail.flow_test_state.map(FlowTestStateView::from),
             flow_tests: detail
                 .flow_tests
                 .into_iter()

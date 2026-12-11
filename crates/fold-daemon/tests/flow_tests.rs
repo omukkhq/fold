@@ -587,3 +587,101 @@ async fn the_feature_mark_goes_on_by_the_main_agent_or_the_lead_of_the_tasks_are
         true
     );
 }
+
+fn card<'a>(board: &'a Value, task: &str) -> &'a Value {
+    board["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|column| column["cards"].as_array().unwrap())
+        .find(|card| card["task"] == task)
+        .unwrap_or_else(|| panic!("no card of {task}"))
+}
+
+/// The `flow_test_state` of `task` on its board card and in its task view, each `None` when the field is absent.
+async fn states(h: &Harness, task: &str) -> (Option<String>, Option<String>) {
+    let (status, board) = h
+        .http(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/board"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{board}");
+    let (status, view) = h
+        .http(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/tasks/{task}"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let state = |value: &Value| {
+        value
+            .get("flow_test_state")
+            .map(|state| state.as_str().expect("a string, never null").to_owned())
+    };
+    (state(card(&board, task)), state(&view))
+}
+
+async fn record(h: &Harness, task: &str, passed: bool) {
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    let (status, body) = h
+        .http(
+            Method::POST,
+            &path(task),
+            Some(&json!({"passed": passed, "evidence": "ran the flow"})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+}
+
+#[tokio::test]
+async fn the_board_card_and_the_task_view_show_the_flow_test_state_of_a_feature_parent() {
+    let h = project(&[]).await;
+    let plain = h
+        .call(MAIN, "create_task", json!({"title": "Plain task"}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let task = feature(&h, "Whole flow").await;
+    let part = human_child(&h, &task).await;
+    let empty = feature(&h, "No child").await;
+    for id in [&plain, &task, &empty] {
+        assert_eq!(states(&h, id).await, (None, None), "{id} has open work");
+    }
+
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    complete(&h, &part).await;
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    let ready = Some("ready".to_owned());
+    assert_eq!(states(&h, &task).await, (ready.clone(), ready.clone()));
+    assert_eq!(states(&h, &plain).await, (None, None));
+
+    record(&h, &task, false).await;
+    let failed = Some("failed".to_owned());
+    assert_eq!(states(&h, &task).await, (failed.clone(), failed));
+
+    let fix = human_child(&h, &task).await;
+    assert_eq!(
+        states(&h, &task).await,
+        (None, None),
+        "a fix child that is not Done"
+    );
+    complete(&h, &fix).await;
+    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    assert_eq!(
+        states(&h, &task).await,
+        (ready.clone(), ready),
+        "a fix child that is Done"
+    );
+
+    record(&h, &task, true).await;
+    let passed = Some("passed".to_owned());
+    assert_eq!(states(&h, &task).await, (passed.clone(), passed));
+}

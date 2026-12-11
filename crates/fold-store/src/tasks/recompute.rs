@@ -166,6 +166,23 @@ pub async fn load_facts(
         .collect()
 }
 
+/// The facts of every feature parent, in number order, for the board: one query for their numbers, then the queries of [`load_facts`], so the count of queries is fixed whatever the number of tasks.
+pub async fn feature_facts(conn: &mut SqliteConnection) -> Result<Vec<LoadedFacts>, StoreError> {
+    let numbers = sqlx::query_scalar!(
+        r#"SELECT number AS "number!: i64" FROM tasks WHERE feature = 1 ORDER BY number"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let ids = numbers
+        .into_iter()
+        .map(|number| TaskId::try_from_db(number).ok_or(StoreError::Corrupt("tasks.number")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    load_facts(conn, &ids).await
+}
+
 /// Stores a calculated status and blocked flag. Recompute is the only caller: the two columns are a cache of `fold_core::status::calculate`, and any other writer would let the board disagree with the facts.
 pub async fn write_cache(
     tx: &mut WriteTx,

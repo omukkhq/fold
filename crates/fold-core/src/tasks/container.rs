@@ -58,24 +58,47 @@ fn children_finished(facts: &ContainerFacts) -> bool {
         && children_done(&facts.items)
 }
 
-/// The newest flow test passed and was recorded strictly later than the newest child completion. A test in the same millisecond as that completion does not count, because the order of the two is unknown: it may have tested a main without the child's work.
-fn flow_test_passed(facts: &ContainerFacts) -> bool {
-    facts.newest_flow_test.is_some_and(|test| {
-        test.passed
-            && facts
-                .newest_child_completion
-                .is_none_or(|completed| test.at > completed)
+/// The state of a feature parent's flow test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowTestState {
+    /// Every child is Done and no flow test was recorded after the newest child completion: the parent waits for a test.
+    Ready,
+    /// The newest flow test, recorded strictly after the newest child completion, failed.
+    Failed,
+    /// The newest flow test, recorded strictly after the newest child completion, passed.
+    Passed,
+}
+
+/// The flow test state of a task. `None` for a task that is not a feature parent and for a feature parent with no linked child or a child that is not Done: a flow test of such a task is not allowed, and an earlier result no longer stands. A test counts only when it was recorded strictly after the newest child completion; a test in the same millisecond does not, because the order of the two is unknown and it may have tested a main without the child's work. So a failed test followed by a fix child that is Done gives `Ready` again.
+pub fn flow_test_state(facts: &ContainerFacts) -> Option<FlowTestState> {
+    if !facts.feature || !children_done(&facts.items) {
+        return None;
+    }
+    let newest = facts.newest_flow_test.filter(|test| {
+        facts
+            .newest_child_completion
+            .is_none_or(|completed| test.at > completed)
+    });
+    Some(match newest {
+        None => FlowTestState::Ready,
+        Some(test) if test.passed => FlowTestState::Passed,
+        Some(_) => FlowTestState::Failed,
     })
 }
 
-/// True when the task has at least one linked item, every linked child is Done, every plain step is ticked, it never had a workspace, it is no human task, and it is neither completed nor archived. A parent that keeps an unticked plain step for its own work therefore completes through its own proposal instead. A feature parent also needs its newest flow test to have passed strictly later than the newest child completion: a failed or missing test, or a pass from before a child's newest completion, keeps it open.
+/// True when the task has at least one linked item, every linked child is Done, every plain step is ticked, it never had a workspace, it is no human task, and it is neither completed nor archived. A parent that keeps an unticked plain step for its own work therefore completes through its own proposal instead. A feature parent also needs its flow test state to be `Passed`: a failed or missing test, or a pass from before a child's newest completion, keeps it open.
 pub fn completes_by_children(facts: &ContainerFacts) -> bool {
-    children_finished(facts) && (!facts.feature || flow_test_passed(facts))
+    children_finished(facts)
+        && (!facts.feature || flow_test_state(facts) == Some(FlowTestState::Passed))
 }
 
-/// True when a feature parent would complete by its children but has no valid pass: it waits for the main agent's flow test.
+/// True when a feature parent would complete by its children but has no valid pass: its flow test state is `Ready` or `Failed`, and it waits for the main agent's flow test.
 pub fn awaits_flow_test(facts: &ContainerFacts) -> bool {
-    children_finished(facts) && facts.feature && !flow_test_passed(facts)
+    children_finished(facts)
+        && matches!(
+            flow_test_state(facts),
+            Some(FlowTestState::Ready | FlowTestState::Failed)
+        )
 }
 
 /// Whether a flow test may be recorded on the task: it is a feature parent, and it has at least one linked child and every linked child is Done. A flow test checks the whole flow of a finished feature, so a test of a task with an open child would say nothing of the work still to come.

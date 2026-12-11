@@ -1,4 +1,6 @@
-use fold_core::container::{FlowTestFact, awaits_flow_test, completes_by_children};
+use fold_core::container::{
+    FlowTestFact, FlowTestState, awaits_flow_test, completes_by_children, flow_test_state,
+};
 use fold_core::{AgentName, HumanName, TaskDescription, TaskId, TaskKind, TaskTitle, Timestamp};
 use fold_store::agents;
 use fold_store::tasks::completions::{self, CompletionKind};
@@ -304,4 +306,89 @@ async fn the_feature_mark_is_set_and_cleared_on_an_existing_task_only() {
         .await
         .unwrap_err();
     assert!(matches!(unknown, StoreError::Invalid(_)), "{unknown}");
+}
+
+#[tokio::test]
+async fn the_batched_board_facts_give_the_state_of_load_facts_for_each_feature_parent() {
+    let (project, agent) = setup().await;
+    let store = project.store();
+    let now = project.now();
+    let title = TaskTitle::parse("task").unwrap();
+    let description = TaskDescription::new("body");
+    store
+        .write(async |tx| {
+            for number in [5, 6] {
+                tasks::insert(
+                    tx,
+                    &NewTask {
+                        number: id(number),
+                        title: &title,
+                        description: &description,
+                        created_by: "human:ana",
+                        kind: TaskKind::Proposal,
+                        now,
+                    },
+                )
+                .await?;
+            }
+            tasks::set_feature(tx, id(5), true, now).await
+        })
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO checklists (task_id, name, position, created_at) SELECT id, 'parts', 0, 0 FROM tasks WHERE number IN (5, 6)",
+        "INSERT INTO checklist_items (number, checklist_id, linked_task_id, position, created_at)
+         SELECT 3, c.id, (SELECT id FROM tasks WHERE number = 4), 0, 0 FROM checklists c JOIN tasks t ON t.id = c.task_id WHERE t.number = 5",
+        "INSERT INTO checklist_items (number, checklist_id, linked_task_id, position, created_at)
+         SELECT 4, c.id, (SELECT id FROM tasks WHERE number = 4), 0, 0 FROM checklists c JOIN tasks t ON t.id = c.task_id WHERE t.number = 6",
+        "UPDATE tasks SET status = 'done' WHERE number IN (2, 3, 4)",
+    ] {
+        exec(store, sql).await.unwrap();
+    }
+    complete(store, 2, 100).await;
+    complete(store, 3, 200).await;
+    complete(store, 4, 100).await;
+    record(
+        store,
+        1,
+        false,
+        "the export step fails",
+        Recorder::Agent(agent),
+        300,
+    )
+    .await
+    .unwrap();
+
+    let batch = {
+        let mut conn = store.read().acquire().await.unwrap();
+        tasks::feature_facts(&mut conn).await.unwrap()
+    };
+    let numbers: Vec<TaskId> = batch.iter().map(|loaded| loaded.task).collect();
+    assert_eq!(numbers, [id(1), id(5)], "the plain parent T-6 is left out");
+    for loaded in &batch {
+        let single = facts(store, loaded.task.number()).await;
+        assert_eq!(*loaded, single);
+    }
+    let states: Vec<_> = batch
+        .iter()
+        .map(|loaded| flow_test_state(&loaded.container))
+        .collect();
+    assert_eq!(
+        states,
+        [Some(FlowTestState::Failed), Some(FlowTestState::Ready)]
+    );
+    assert_eq!(flow_test_state(&facts(store, 6).await.container), None);
+}
+
+#[tokio::test]
+async fn the_batched_board_facts_are_empty_without_a_feature_parent() {
+    let (project, _) = setup().await;
+    let store = project.store();
+    let now = project.now();
+    store
+        .write(async |tx| tasks::set_feature(tx, id(1), false, now).await)
+        .await
+        .unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    assert!(tasks::feature_facts(&mut conn).await.unwrap().is_empty());
 }

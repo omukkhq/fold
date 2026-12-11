@@ -1,8 +1,8 @@
 use fold_core::Timestamp;
 use fold_core::codes;
 use fold_core::container::{
-    ContainerFacts, FlowTestFact, ItemFact, awaits_flow_test, completes_by_children,
-    ready_for_flow_test,
+    ContainerFacts, FlowTestFact, FlowTestState, ItemFact, awaits_flow_test, completes_by_children,
+    flow_test_state, ready_for_flow_test,
 };
 use proptest::prelude::*;
 
@@ -308,7 +308,113 @@ fn a_flow_test_is_recorded_only_on_a_feature_parent_whose_children_are_all_done(
     assert!(ready_for_flow_test(&with_open_step).is_ok());
 }
 
+#[test]
+fn the_flow_test_state_of_a_feature_parent_follows_its_newest_test() {
+    for (case, test, state) in [
+        ("no test", None, FlowTestState::Ready),
+        ("a failed test", test_at(false, 200), FlowTestState::Failed),
+        (
+            "a pass before the last child completion",
+            test_at(true, 50),
+            FlowTestState::Ready,
+        ),
+        (
+            "a failure before the last child completion",
+            test_at(false, 50),
+            FlowTestState::Ready,
+        ),
+        (
+            "a pass at the same time as the last child completion",
+            test_at(true, 100),
+            FlowTestState::Ready,
+        ),
+        ("a valid pass", test_at(true, 101), FlowTestState::Passed),
+    ] {
+        assert_eq!(flow_test_state(&feature(test)), Some(state), "{case}");
+    }
+}
+
+#[test]
+fn a_task_without_a_flow_test_state_is_no_feature_parent_or_has_open_work() {
+    let plain = ContainerFacts {
+        feature: false,
+        ..feature(test_at(true, 200))
+    };
+    assert_eq!(flow_test_state(&plain), None);
+    for items in [
+        vec![],
+        vec![ItemFact::Step { ticked: true }],
+        vec![
+            ItemFact::Linked { child_done: true },
+            ItemFact::Linked { child_done: false },
+        ],
+    ] {
+        let facts = ContainerFacts {
+            items,
+            ..feature(test_at(true, 200))
+        };
+        assert_eq!(flow_test_state(&facts), None, "{facts:?}");
+    }
+}
+
+#[test]
+fn a_feature_parent_without_a_child_completion_counts_any_test() {
+    let facts = ContainerFacts {
+        newest_child_completion: None,
+        ..feature(test_at(false, 0))
+    };
+    assert_eq!(flow_test_state(&facts), Some(FlowTestState::Failed));
+}
+
+#[test]
+fn a_done_feature_parent_shows_the_state_of_its_tests_but_awaits_none() {
+    for (case, test, state) in [
+        ("no test", None, FlowTestState::Ready),
+        ("a failed test", test_at(false, 200), FlowTestState::Failed),
+        ("a valid pass", test_at(true, 200), FlowTestState::Passed),
+    ] {
+        let facts = ContainerFacts {
+            completed: true,
+            ..feature(test)
+        };
+        assert_eq!(flow_test_state(&facts), Some(state), "{case}");
+        assert!(!awaits_flow_test(&facts), "{case}");
+    }
+}
+
 proptest! {
+    #[test]
+    fn the_flow_test_state_agrees_with_the_gate_and_the_test_permission(
+        index in 0usize..341,
+        bits in 0u8..16,
+        is_feature in any::<bool>(),
+        child in proptest::option::of(0i64..200),
+        test in proptest::option::of((any::<bool>(), 0i64..200)),
+    ) {
+        let facts = ContainerFacts {
+            items: item_lists(4).swap_remove(index),
+            ever_had_workspace: bits & 1 != 0,
+            completed: bits & 2 != 0,
+            archived: bits & 4 != 0,
+            human_task: bits & 8 != 0,
+            feature: is_feature,
+            newest_child_completion: child.map(at),
+            newest_flow_test: test.map(|(passed, millis)| FlowTestFact { passed, at: at(millis) }),
+        };
+        let state = flow_test_state(&facts);
+        prop_assert_eq!(state.is_some(), ready_for_flow_test(&facts).is_ok());
+        if is_feature && completes_by_children(&ContainerFacts { feature: false, ..facts.clone() }) {
+            prop_assert_eq!(awaits_flow_test(&facts), state != Some(FlowTestState::Passed));
+            prop_assert_eq!(completes_by_children(&facts), state == Some(FlowTestState::Passed));
+        } else if is_feature {
+            prop_assert!(!awaits_flow_test(&facts));
+            prop_assert!(!completes_by_children(&facts));
+        }
+        if !is_feature {
+            prop_assert_eq!(state, None);
+        }
+    }
+
     #[test]
     fn the_newest_test_decides_by_its_result_and_its_time(
         child in 0i64..1_000,
