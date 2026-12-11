@@ -133,6 +133,22 @@ async fn acceptance_92_a_done_code_task_reopens_with_its_reason_and_the_next_pro
             "the endpoint answered 200".to_owned()
         )]
     );
+    let (status, view) = harness
+        .http(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/tasks/{id}"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let listed = view["reopens"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{view}");
+    assert_eq!(listed[0]["by"], format!("human:{HUMAN}"), "{view}");
+    assert_eq!(listed[0]["defect"], "GET is not refused", "{view}");
+    assert_eq!(listed[0]["how_found"], "a user sent GET /login", "{view}");
+    assert_eq!(listed[0]["evidence"], "the endpoint answered 200", "{view}");
+    assert!(listed[0]["at"].is_i64(), "{view}");
     let inbox = harness.call("backend", "get_inbox", json!({})).await;
     let notice = inbox["messages"]
         .as_array()

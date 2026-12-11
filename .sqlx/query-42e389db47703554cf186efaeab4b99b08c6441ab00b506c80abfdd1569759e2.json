@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.completion_id, a.name AS agent, r.reopened_by_human AS human, r.created_at,\n                  r.defect, r.how_found, r.evidence\n           FROM task_reopens r\n           JOIN tasks t ON t.id = r.task_id\n           LEFT JOIN agents a ON a.id = r.reopened_by_agent_id\n           WHERE t.number = ?1\n           ORDER BY r.created_at DESC, r.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "completion_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_reopens",
+            "name": "completion_id"
+          }
+        }
+      },
+      {
+        "name": "agent",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "human",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_reopens",
+            "name": "reopened_by_human"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_reopens",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "defect",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_reopens",
+            "name": "defect"
+          }
+        }
+      },
+      {
+        "name": "how_found",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_reopens",
+            "name": "how_found"
+          }
+        }
+      },
+      {
+        "name": "evidence",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_reopens",
+            "name": "evidence"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "42e389db47703554cf186efaeab4b99b08c6441ab00b506c80abfdd1569759e2"
+}

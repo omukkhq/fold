@@ -361,6 +361,47 @@ async fn a_done_human_task_reopens_its_dependents_wait_again_and_it_completes_a_
 }
 
 #[tokio::test]
+async fn the_task_view_lists_each_reopen_newest_first_and_an_unreopened_task_lists_none() {
+    let fake = FakeClaude::new("result");
+    let harness = with_a_human_task(&fake).await;
+    assert_eq!(view_of(&harness, "T-1").await["reopens"], json!([]));
+
+    let (status, done) = http_post(&harness, "tasks/T-1/complete").await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let words = "I marked T-1 Done by mistake, open it again";
+    let reopened = harness
+        .call(
+            MAIN,
+            "reopen_task",
+            json!({"task": "T-1", "user_words": words}),
+        )
+        .await;
+    assert_eq!(reopened["status"], "todo");
+    harness
+        .call(MAIN, "complete_task", json!({"id": "T-1"}))
+        .await;
+    let (status, by_human) = http_post(&harness, "tasks/T-1/reopen").await;
+    assert_eq!(status, StatusCode::OK, "{by_human}");
+
+    let view = view_of(&harness, "T-1").await;
+    let reopens = view["reopens"].as_array().unwrap();
+    assert_eq!(reopens.len(), 2, "{view}");
+    assert_eq!(reopens[0]["by"], format!("human:{HUMAN}"), "{view}");
+    assert_eq!(reopens[1]["by"], MAIN, "{view}");
+    for reopen in reopens {
+        assert!(reopen["at"].is_i64(), "{view}");
+        for part in ["defect", "how_found", "evidence"] {
+            assert!(reopen[part].is_null(), "{view}");
+        }
+        assert_eq!(reopen.as_object().unwrap().len(), 5, "{view}");
+    }
+    assert!(reopens[0]["at"].as_i64() >= reopens[1]["at"].as_i64());
+    assert!(!view.to_string().contains(words), "{view}");
+    assert_eq!(view_of(&harness, "T-2").await["reopens"], json!([]));
+    assert_consistent(&harness.project).await;
+}
+
+#[tokio::test]
 async fn a_human_child_of_a_done_parent_does_not_reopen_and_nothing_changes() {
     let fake = FakeClaude::new("result");
     let harness = with_a_human_task(&fake).await;

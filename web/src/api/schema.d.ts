@@ -7271,6 +7271,22 @@ export interface components {
             /** @description The default reader first: the claim holder, else the area lead, else the main agent. Each worker once, under its first role. */
             readers: components["schemas"]["TaskReader"][];
         };
+        /** @description One reopen of a Done task, with the reason a reopen of a code task carries. */
+        TaskReopenView: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at: number;
+            /** @description The agent's name, or `human:<name>`. */
+            by: string;
+            /** @description What was wrong with the integrated work; null for the reopen of a human task. */
+            defect: string | null;
+            /** @description The evidence of the defect; null for the reopen of a human task. */
+            evidence: string | null;
+            /** @description How the defect was found; null for the reopen of a human task. */
+            how_found: string | null;
+        };
         /** @description A task worker's report that the work of a `no_proposal` task is finished, with the lead check that answered it. */
         TaskReport: {
             /**
@@ -7391,6 +7407,8 @@ export interface components {
             model?: string | null;
             progress: components["schemas"]["ChecklistCounts"];
             proposal: components["schemas"]["TaskProposal"] | null;
+            /** @description Every reopen of the task, newest first; empty for a task never reopened. */
+            reopens: components["schemas"]["TaskReopenView"][];
             /** @description The task worker's reports on a `no_proposal` task, newest first; the first one without a resolution waits for a lead check. */
             reports: components["schemas"]["TaskReport"][];
             status: components["schemas"]["TaskStatus"];

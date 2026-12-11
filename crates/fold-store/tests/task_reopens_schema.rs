@@ -528,3 +528,107 @@ async fn completions_made_before_reopens_survive_the_rebuild() {
     assert!(reopened.is_ok(), "{reopened:?}");
     assert!(!completed(&store, 1).await);
 }
+
+#[tokio::test]
+async fn the_reopens_of_a_task_list_newest_first_with_their_reasons() {
+    let (project, agent) = setup().await;
+    let store = project.store();
+    assert!(
+        reopens::list_for_task(store.read(), id(1))
+            .await
+            .unwrap()
+            .is_empty(),
+        "no reopen gives an empty list"
+    );
+    assert!(
+        reopens::list_for_task(store.read(), id(9))
+            .await
+            .unwrap()
+            .is_empty(),
+        "an unknown task gives an empty list"
+    );
+
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    reopen(&project, 1, Reopener::Human(&ana())).await.unwrap();
+    let first_time = project.now();
+    let [human] = &reopens::list_for_task(store.read(), id(1)).await.unwrap()[..] else {
+        panic!("one reopen expected");
+    };
+    assert_eq!(human.by, reopens::ReopenActor::Human(ana()));
+    assert_eq!(human.by.label(), "human:ana");
+    assert_eq!(human.created_at, first_time);
+    assert_eq!(
+        (&human.defect, &human.how_found, &human.evidence),
+        (&None, &None, &None)
+    );
+
+    project
+        .clock()
+        .advance(std::time::Duration::from_secs(60))
+        .unwrap();
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    let words = UserWords::parse("T-1 is not done yet, open it again").unwrap();
+    let by = Reopener::Agent {
+        id: agent,
+        words: &words,
+    };
+    reopen(&project, 1, by).await.unwrap();
+    let listed = reopens::list_for_task(store.read(), id(1)).await.unwrap();
+    assert_eq!(
+        listed.iter().map(|r| r.by.label()).collect::<Vec<_>>(),
+        ["main", "human:ana"]
+    );
+    assert!(listed[0].created_at > listed[1].created_at);
+    assert_ne!(listed[0].completion_id, listed[1].completion_id);
+}
+
+#[tokio::test]
+async fn a_reopen_of_a_code_task_lists_its_reason_and_other_tasks_stay_apart() {
+    let (project, _) = setup().await;
+    let store = project.store();
+    complete(&project, 2, CompletionKind::Children)
+        .await
+        .unwrap();
+    reopen_with(&project, 2, Reopener::Human(&ana()), Some(&reason()))
+        .await
+        .unwrap();
+    complete(&project, 3, CompletionKind::Human).await.unwrap();
+    reopen(&project, 3, Reopener::Human(&ana())).await.unwrap();
+
+    let listed = reopens::list_for_task(store.read(), id(2)).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    let reason = reason();
+    assert_eq!(listed[0].defect.as_deref(), Some(reason.defect.as_str()));
+    assert_eq!(
+        listed[0].how_found.as_deref(),
+        Some(reason.how_found.as_str())
+    );
+    assert_eq!(
+        listed[0].evidence.as_deref(),
+        Some(reason.evidence.as_str())
+    );
+    let other = reopens::list_for_task(store.read(), id(3)).await.unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].defect, None);
+}
+
+#[tokio::test]
+async fn reopens_made_at_the_same_time_list_the_later_row_first() {
+    let (project, agent) = setup().await;
+    let store = project.store();
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    reopen(&project, 1, Reopener::Human(&ana())).await.unwrap();
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    let words = UserWords::parse("T-1 is not done yet, open it again").unwrap();
+    let by = Reopener::Agent {
+        id: agent,
+        words: &words,
+    };
+    reopen(&project, 1, by).await.unwrap();
+    let listed = reopens::list_for_task(store.read(), id(1)).await.unwrap();
+    assert_eq!(listed[0].created_at, listed[1].created_at);
+    assert_eq!(
+        listed.iter().map(|r| r.by.label()).collect::<Vec<_>>(),
+        ["main", "human:ana"]
+    );
+}

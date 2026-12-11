@@ -8,6 +8,7 @@ use fold_core::{
     CheckRunId, ChecklistItemId, ChecklistName, FoldError, IdParseError, LabelColor, LabelName,
     ProposalId, StepText, TaskDescription, TaskId, TaskTitle, Timestamp,
 };
+use fold_store::tasks::reopens::TaskReopen;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
@@ -654,6 +655,8 @@ pub struct TaskView {
     pub integration: Option<TaskIntegration>,
     /// The task worker's reports on a `no_proposal` task, newest first; the first one without a resolution waits for a lead check.
     pub reports: Vec<TaskReport>,
+    /// Every reopen of the task, newest first; empty for a task never reopened.
+    pub reopens: Vec<TaskReopenView>,
     /// The task's newest stored events, newest first, at most 50.
     pub history: Vec<TaskEvent>,
     /// Whether the human who made the request may turn the human review mark on, change it or clear it. False without a named human.
@@ -826,6 +829,36 @@ pub struct TaskReport {
     /// What to change, for a report that was sent back; null otherwise.
     #[schema(required = true)]
     pub send_back_note: Option<String>,
+}
+
+/// One reopen of a Done task, with the reason a reopen of a code task carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TaskReopenView {
+    /// UTC milliseconds.
+    pub at: i64,
+    /// The agent's name, or `human:<name>`.
+    pub by: String,
+    /// What was wrong with the integrated work; null for the reopen of a human task.
+    #[schema(required = true)]
+    pub defect: Option<String>,
+    /// How the defect was found; null for the reopen of a human task.
+    #[schema(required = true)]
+    pub how_found: Option<String>,
+    /// The evidence of the defect; null for the reopen of a human task.
+    #[schema(required = true)]
+    pub evidence: Option<String>,
+}
+
+impl From<TaskReopen> for TaskReopenView {
+    fn from(reopen: TaskReopen) -> Self {
+        Self {
+            at: reopen.created_at.as_millis(),
+            by: reopen.by.label(),
+            defect: reopen.defect,
+            how_found: reopen.how_found,
+            evidence: reopen.evidence,
+        }
+    }
 }
 
 impl From<service::ReportView> for TaskReport {
@@ -1104,6 +1137,11 @@ impl From<service::TaskDetail> for TaskView {
                 commit: integration.commit,
             }),
             reports: detail.reports.into_iter().map(TaskReport::from).collect(),
+            reopens: detail
+                .reopens
+                .into_iter()
+                .map(TaskReopenView::from)
+                .collect(),
             feature: detail.feature,
             flow_tests: detail
                 .flow_tests

@@ -19,6 +19,7 @@ use fold_store::reviews::{self, ProposalSummary, ReviewEntry};
 use fold_store::tasks::checklists::{self, ItemContent};
 use fold_store::tasks::claims;
 use fold_store::tasks::flow_tests::FlowTestRow;
+use fold_store::tasks::reopens::{self, TaskReopen};
 use fold_store::tasks::reports;
 use fold_store::tasks::{self, BoardSnapshot, EdgeRow, TaskRow};
 use fold_store::workspaces::{self, Checkpoint};
@@ -209,6 +210,8 @@ pub struct TaskDetail {
     pub integration: Option<TaskIntegration>,
     /// The task worker's reports on a task without a proposal, newest first, at most [`REPORT_LIMIT`]; the first is the open one while the task waits for a lead check.
     pub reports: Vec<ReportView>,
+    /// Every reopen of the task, newest first.
+    pub reopens: Vec<TaskReopen>,
     /// The task's newest [`HISTORY_LIMIT`] events, newest first.
     pub history: Vec<Event>,
     /// The task can be put on hold or get a new hold reason now: it is not archived and no agent has started it (`policy::can_hold_task`). Who may set it is decided by the command.
@@ -440,6 +443,7 @@ impl TaskService {
             .into_iter()
             .map(ReportView::from)
             .collect();
+        let reopens = reopens::list_for_task(&mut *tx, id).await?;
         let history = events::newest_for_task(&mut *tx, id, HISTORY_LIMIT).await?;
         let human_review_set_at = match row.human_review {
             Some(_) => {
@@ -556,6 +560,7 @@ impl TaskService {
             proposal,
             integration,
             reports,
+            reopens,
             history,
             hold_allowed,
             send_back_allowed,
