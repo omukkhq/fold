@@ -53,6 +53,8 @@ These are fold's default practices for the code you write, review or plan. The p
 - **Secrets use the language's secret type, never a plain string.** Keep the settings and the example environment file in sync, and give a secret only to the service that needs it.
 - **Read role and account status from the database on every request,** never from the session.
 - **Treat every upload and every model input as hostile.** Never let a storage URL reach a client.
+- **Never check a path, then open it again.** Open it once without following links, and use the handle.
+- **Check the same right on every path to one effect** (batch, retry, import, export), and take the actor from the session, never the request body.
 
 ### Background jobs
 - **Pass jobs ids, never content.**

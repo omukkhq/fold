@@ -859,9 +859,57 @@ mod tests {
                 .replace(include_str!("roles/practices.md"), "")
                 .split_whitespace()
                 .count()
-                < 2310,
+                < 2414,
             "the prompt stays in context every turn"
         );
+    }
+
+    #[test]
+    fn agents_build_and_review_with_the_abuse_case_and_keep_weaknesses_out_of_titles() {
+        let practices = include_str!("roles/practices.md");
+        for wanted in [
+            "**Never check a path, then open it again.** Open it once without following links, and use the handle.",
+            "**Check the same right on every path to one effect** (batch, retry, import, export), and take the actor from the session, never the request body.",
+        ] {
+            assert!(practices.contains(wanted), "{wanted}");
+        }
+        let worker = Role::TaskWorker.prompt();
+        for wanted in [
+            "For code at a trust boundary, read `.claude/skills/fold/SECURITY.md` first. Name who could misuse the code and how, and write that abuse case as a test before the code.",
+            "When a task reports a finding, first show it with a test that fails on the old code. Skip an item that does not hold, and name it with the reason in the evidence.",
+            "When no item of the task holds, change no file: tell your lead with `send_message` what you tried and why the finding does not hold, and wait for its answer.",
+            "When your lead agrees, write `False positive: <reason>. By: <lead>. Source: #m-<id>` in the task's `Decisions` with `update_task`, then call `archive_task`.",
+            "When the task title is neutral, such as `Security fix S-3 (backend)`, keep the proposal title and the changeset message neutral until the fix is integrated. Put the detail in the intent and the evidence.",
+        ] {
+            assert!(worker.contains(wanted), "{wanted}");
+        }
+        let lead = Role::AreaLead.prompt();
+        for wanted in [
+            "When you split or plan a task at a trust boundary, its Acceptance names the abuse case and a test that fails on the old code. A fix task from an audit keeps its `Verify first` section and its neutral title.",
+            "When a task worker reports that no item of its task holds, read its report. When you agree, tell the worker to close the task; otherwise, tell it what it missed.",
+            "After the worker archives the task, send the main agent one `no_reply` message with the task id and the reason; your role allows this message to the main agent.",
+        ] {
+            assert!(lead.contains(wanted), "{wanted}");
+        }
+        assert!(shared_prompt().contains(
+            "Send it no message for information only, thanks, status or a decision that the task already records, unless your role names that message."
+        ));
+        let reviewer = Role::Reviewer.prompt();
+        for wanted in [
+            "6. Docs and comments: each one matches the code. 7. Security, when the diff touches rights, paths, sessions, secrets, process execution or text that agents read: read `.claude/skills/fold/SECURITY.md`, apply its gate, and give each concern one of its outcomes: Blocking, Not verified or Dropped.",
+            "Send a Not verified concern, which one outside fact decides, to `create_request` or the review lead, not to the humans.",
+            "Write a concern about an unfixed weakness in the review text, never in a title.",
+        ] {
+            assert!(reviewer.contains(wanted), "{wanted}");
+        }
+        let main = main_prompt();
+        for wanted in [
+            "When the user asks for a code review or an audit, read `.claude/skills/fold/AUDIT.md` first.",
+            "When a lead tells you that a task closed as a false positive, tell the user in your next report.",
+            "Name a task, a proposal or a request about an unfixed security weakness without the weakness, its class or its file, such as `Security fix S-3 (backend)`: notices to Slack, Discord and webhooks carry titles.",
+        ] {
+            assert!(main.contains(wanted), "{wanted}");
+        }
     }
 
     #[test]
@@ -869,7 +917,9 @@ mod tests {
         assert!(main_prompt().contains(
             "When the user or a worker asks to change a shared file, call `change_shared_file` with `path` and `content` or `edits`"
         ));
-        assert!(main_prompt().contains("A tracked file takes a direct change."));
+        assert!(main_prompt().contains(
+            "For a worker's ask, change the file only when the path and the change fit its task, and otherwise refuse. Tell the user each change you make. A tracked file takes a direct change."
+        ));
         for role in [Role::TaskWorker, Role::Reviewer] {
             assert!(
                 role.prompt().contains(
