@@ -214,7 +214,7 @@ const FOLD_TOOLS: [&str; 119] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 2] = ["create_main_copy", "remove_main_copy"];
+const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 217] = [
@@ -3149,14 +3149,33 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "`invalid_request` with `details.reason` `evidence_empty` or `evidence_too_long`",
         "### The subagent's prompt\n\n```text\n",
         "Test one user flow of this app in a browser, once, and report the result. Change no file of the project.",
-        "Stop the stack with: <down>.",
-        "5. Report: passed or failed and the revision of the copy, then each step with what you did and what you saw.",
-        "The stack runs only in a separate copy of main at one fixed revision, never in the project folder or in the main workspace.",
-        "Other integrations continue during the test, so the copy stays at the revision it started with.",
-        "`evidence` names the revision of the copy that the subagent tested",
-        "1. Start the stack only in a separate copy of main at one fixed revision, never in the project folder or in the main workspace. Write down that revision, then start the stack with: <up>",
+        "5. Report: passed or failed and the revision <revision>, then each step with what you did and what you saw.",
+        "2. Make the copy of main with `create_main_copy` before you start the subagent. The stack runs only in a separate copy of main at one fixed revision (other integrations continue during the test), never in the project folder or in the main workspace.",
+        "The result gives `copy`, the name of the copy such as `r812-1`, `path`, its absolute folder, `revision`, the revision of main that it holds, and `holds`",
+        "no other ignored file, such as installed dependencies, so the `up` command must install the dependencies.",
+        "The copy is below the daemon's data folder, outside the project folder, and fold removes copies older than 24 hours by itself.",
+        "Write the prompt below with the copy's `path` and `revision`",
+        "The subagent runs each command in the copy as `cd '<path>' && <one command>`. The copy is outside the folder of your session, so Claude Code can ask for permission the first time",
+        "`evidence` is the revision of the copy of main that you tested and the steps you ran and what you saw",
+        "6. Remove the copy with `remove_main_copy(copy)` and the `copy` name, also after a failed test. The result gives `copy` and `removed` true.",
+        "When the remove fails with `workspace_io` and `details.path`, the path that fold could not remove, such as files that a container owns, run the `down` command in the copy first, then call `remove_main_copy` again.",
+        "A later integration never changes the copy.",
+        "test again from step 1, with a new copy.",
+        "`create_main_copy` and `remove_main_copy` refuse every caller other than the main agent; `ERRORS.md` gives the step for each of their errors.",
+        "The stack runs only in a separate copy of main at revision <revision>, in the folder <path>, never in the project folder or in the main workspace. Run each command there as cd '<path>' && <one command>. Claude Code can ask for permission the first time",
+        "1. Start the stack with: cd '<path>' && <up>",
+        "2. Seed it with: cd '<path>' && <seed>.",
+        "4. Stop the stack with: cd '<path>' && <down>. Run this step also when an earlier step failed.",
+        "When `[preview]` has a `down` command, remove the copy only after it ran there: when the report does not show that the subagent ran it, run it in the copy yourself first.",
     ] {
-        assert!(flow.contains(rule), "{rule}");
+        assert_eq!(flow.matches(rule).count(), 1, "{rule}");
+    }
+    for old in [
+        "Write down that revision",
+        "`evidence` names the revision of the copy that the subagent tested",
+        "so the copy stays at the revision it started with",
+    ] {
+        assert!(!flow.contains(old), "{old}");
     }
 }
 
@@ -3173,7 +3192,8 @@ fn the_main_skill_plans_feature_parents_a_local_first_run_and_starts_leads_last(
         "Start no lead until the docs, the plan and the checks are complete: the plan is published, and its docs and `fold-checks.toml` are on main.",
         "never write text in `start_worker` instructions, an area profile or a task description that tells a lead or a worker not to ask the humans, or to ask you instead.",
         "When fold says a feature is ready to test, read `.claude/skills/fold/FLOW_TEST.md` first and follow it",
-        "Record its result with `record_flow_test`. After a failed test, create fix tasks under the parent, or reopen the child at fault with the user's words.",
+        "make a copy of main with `create_main_copy`, then give the test to a Claude Code subagent, not a fold worker; it starts the stack from `[preview]` in that copy",
+        "Record its result with `record_flow_test`, then remove the copy with `remove_main_copy`, also after a failed test. After a failed test, create fix tasks under the parent, or reopen the child at fault with the user's words.",
         "`reopen_task(task, user_words, defect?, how_found?, evidence?, description?)`",
         "A human task that was marked Done by mistake takes only `task` and `user_words`.",
         "A Done code task (kind `proposal` or `no_proposal`) also takes the `defect` in its integrated work, `how_found`, the `evidence` and `description`",
@@ -3217,8 +3237,8 @@ fn the_reference_describes_the_feature_mark_the_flow_test_and_the_reopen_of_a_co
         "the lead of an area whose label the task carries only puts it on, because taking it off skips the flow test",
         "`get_task` of a feature parent gives `flow_tests`, newest first, each `{result, evidence, by, at}`",
         "`record_flow_test(task, passed, evidence)` (the main agent, or a human on the task in the web app)",
-        "on the preview stack, which runs only in a separate copy of main at one fixed revision while other integrations continue",
-        "`evidence` is the revision of the copy, then the steps that ran and what they showed",
+        "records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision (other integrations continue during the test).",
+        "`evidence` is the revision of the copy of main that you tested and the steps you ran and what you saw",
         "answers `task`, `result` (`passed` or `failed`) and `done`",
         "`task_not_feature_parent`, `feature_children_not_done`",
         "`since` the newest completion of its children",
@@ -3237,6 +3257,7 @@ fn the_reference_describes_the_feature_mark_the_flow_test_and_the_reopen_of_a_co
     }
     assert!(!REFERENCE.contains("`task_kind_mismatch` (not a human task)"));
     assert!(!REFERENCE.contains("preview stack of the newest main"));
+    assert!(!REFERENCE.contains("then the steps that ran and what they showed"));
     assert!(REFERENCE.contains("A draft plan takes `feature` on a planned task, `get_task_plan` with a name shows `feature` true on each marked task of a drafting plan"));
     for (name, text) in skill_files()
         .into_iter()
@@ -3318,4 +3339,97 @@ fn the_errors_give_a_step_for_the_flow_test_the_feature_mark_and_the_reopen_refu
     }
     assert!(!row("task_kind_mismatch").contains("reopen_task"));
     assert!(!row("main_agent_required").contains("reopens a human task with `reopen_task`. A lead or a short-lived worker asks the main agent."));
+}
+
+/// The reference describes the two tools of the copy of main as the daemon gives them: who calls them, the result, the content, the place, the cleanup and every refusal, and each refusal has its step in the one row of its code.
+#[test]
+fn the_reference_and_the_errors_describe_the_copy_of_main() {
+    let index = REFERENCE
+        .lines()
+        .find(|line| line.starts_with("- Repository and workspaces: "))
+        .expect("the workspaces line of the tools index");
+    assert!(
+        index.contains("`create_main_copy`, `remove_main_copy` (the copy of main for a flow test: see `record_flow_test` under Tasks)"),
+        "{index}"
+    );
+    for text in [
+        "  - `create_main_copy()` (the main agent only) makes the copy of main for a flow test: the tracked files of main's head at that moment, and a real copy of each shared path (see `share_paths`) as the project folder holds it then.",
+        "A shared path is left out when it is missing, is a symbolic link or lies below one, when its place in the copy lies below a link or a file, or when a tracked file is at its place. A link inside a copied folder stays a link.",
+        "It answers `copy`, the name `<revision>-<n>` such as `r812-1`, where `n` is one more than the highest number of a copy of that revision, `path`, the absolute folder of the copy, `revision`, and `holds`",
+        "\"no shared path of the project, and no other ignored file of the project, such as installed dependencies\"",
+        "\"a copy of the shared paths .env, design; no other ignored file of the project, such as installed dependencies\"",
+        "The folder is `<daemon data folder>/main-copies/<project slug>/<copy>`, mode 0700, outside the project folder",
+        "The copy holds no `.fold` folder and no other ignored file, such as installed dependencies, so the `[preview]` `up` command installs them.",
+        "no workspace, table or event records it, so a later integration, sync, restore or gc never changes it.",
+        "fold's hook does not confine the main agent's shell, so fold refuses no command in the copy; Claude Code can ask for permission for a command outside the session's folder, depending on its permission mode.",
+        "  - `remove_main_copy(copy)` (the main agent only) removes the copy that `copy` names, a name and never a path, and answers `copy` and `removed` true. Run the `[preview]` `down` command in the copy first, so that no container holds its files.",
+        "at each `create_main_copy` and when the daemon opens the project, it removes the copies older than 24 hours, the copies whose time file is missing or cannot be read, and what a stopped create left, and a failed cleanup never fails the create.",
+        "  - Refusals of both: `orchestrator_required` (a session without a role: ask the main agent), `main_agent_required` (a human, a lead, the review lead or fold itself: ask the main agent; a task worker or a reviewer calls `send_message` to ask its area lead, or the review lead, to pass the request to the main agent)",
+        "`workspace_io`: with `details.path`, a relative shared path that fold could not read, and no copy is left; without it, another file error, and the result gives no copy.",
+        "`workspace_io`: with `details.path`, the absolute path that fold could not remove, in the copy or beside it, so run the `down` command in the copy, then call `remove_main_copy` again; without it, fold removed the copy but could not flush its folder.",
+        "When the project leaves fold, the daemon removes its folder of copies; `fld doctor` without a running daemon takes a project whose `.fold` folder is gone out of fold but leaves its copies of main.",
+        "`internal_error` (the daemon keeps no copies for the project: restart it with `fld serve`)",
+        "`create_main_copy` also gives `revision_not_found` (main has no revision: run `fld init`)",
+        "`remove_main_copy` also gives `invalid_id` with `details.field` `copy`",
+        "`workspace_not_found` with `details.copy` (no such copy: call `create_main_copy` for a new one)",
+    ] {
+        assert_eq!(REFERENCE.matches(text).count(), 1, "{text}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = |code: &str| {
+        let rows: Vec<&str> = errors
+            .lines()
+            .filter(|line| line.starts_with(&format!("| `{code}` |")))
+            .collect();
+        assert_eq!(rows.len(), 1, "{code} has one row");
+        rows[0]
+    };
+    for (code, step) in [
+        (
+            "orchestrator_required",
+            "It also gets it from `create_main_copy` and `remove_main_copy`: ask the main agent, which makes and removes the copies of main.",
+        ),
+        (
+            "main_agent_required",
+            "Only the main agent makes and removes a copy of main with `create_main_copy` and `remove_main_copy`, and a human gets this refusal too",
+        ),
+        (
+            "main_agent_required",
+            "a task worker or a reviewer calls `send_message` to ask its area lead, or the review lead, to pass the request to the main agent; a human, a lead or the review lead asks the main agent.",
+        ),
+        (
+            "invalid_id",
+            "From `remove_main_copy` with `details.field` `copy`, pass the copy name that `create_main_copy` gave, such as `r812-1`, never a path.",
+        ),
+        (
+            "workspace_not_found",
+            "From `remove_main_copy` with `details.copy`, there is no such copy, such as after the cleanup of the copies older than 24 hours: call `create_main_copy` for a new copy.",
+        ),
+        (
+            "workspace_io",
+            "From `create_main_copy` with a relative `details.path`, fold could not read that shared path of the project folder and no copy is left: make it readable for the daemon's user, or ask the user to stop sharing it, then call `create_main_copy` again.",
+        ),
+        (
+            "workspace_io",
+            "From `create_main_copy` without `details.path`, another file error stopped the create and the result gives no copy: call `create_main_copy` again; the cleanup removes what the create left.",
+        ),
+        (
+            "workspace_io",
+            "From `remove_main_copy` with `details.path`, the absolute path that fold could not remove, in the copy or beside it, such as files that a container owns: run the `[preview]` `down` command of `fold-checks.toml` in the copy, then call `remove_main_copy` again.",
+        ),
+        (
+            "workspace_io",
+            "From `remove_main_copy` without `details.path`, fold removed the copy but could not flush its folder: a second call gives `workspace_not_found`.",
+        ),
+        (
+            "revision_not_found",
+            "From `create_main_copy`, main has no revision: a human runs `fld init` to make the first revision.",
+        ),
+        (
+            "internal_error",
+            "From `create_main_copy` or `remove_main_copy`, the daemon keeps no copies of main for the project: the hint says to restart the daemon with `fld serve`, then call `create_main_copy` again.",
+        ),
+    ] {
+        assert!(row(code).contains(step), "{code}: {step}");
+    }
 }
