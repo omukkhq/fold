@@ -104,6 +104,7 @@ mod acceptance_8_restart_recovery;
 mod acceptance_90_main_hand_off_reaches_the_next_session;
 mod acceptance_91_a_feature_parent_is_done_after_a_passed_flow_test;
 mod acceptance_92_a_done_code_task_reopens_with_its_reason_and_corrected_description;
+mod acceptance_93_a_copy_of_main_keeps_its_revision;
 mod acceptance_9_offline;
 mod accounts;
 #[cfg(feature = "failpoints")]
@@ -209,6 +210,7 @@ mod live_state;
 mod login_waits;
 mod main_area;
 mod main_change;
+mod main_copies;
 mod main_handoffs;
 mod main_role;
 mod mcp_activity;

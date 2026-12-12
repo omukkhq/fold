@@ -259,6 +259,7 @@ impl Daemon {
                 .with_start(start)
                 .with_registry(registry.clone())
                 .with_push_files(config.push_dir())
+                .with_main_copies(config.main_copies_dir())
                 .with_notify_dir(config.notify_dir())
                 .with_closing_dir(config.closing_dir())
                 .with_folder_files(folder_files)

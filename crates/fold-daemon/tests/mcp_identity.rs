@@ -318,6 +318,8 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "settle_agent_changes",
             "share_paths",
             "change_shared_file",
+            "create_main_copy",
+            "remove_main_copy",
             "get_task_graph",
             "get_ready_tasks",
             "get_task",

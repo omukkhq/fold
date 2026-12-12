@@ -36,6 +36,7 @@ mod human_change;
 mod human_edit;
 mod integration;
 mod lifecycle;
+mod main_copies;
 mod reconcile;
 mod repository;
 mod review_fix;
@@ -71,6 +72,8 @@ pub use lifecycle::{
     Abandoned, ArchiveReason, CreatedWorkspace, WorkspaceDetails, WorkspaceRef, WorkspaceView,
     abandon_live_in_tx, archive_in_tx,
 };
+pub(crate) use main_copies::remove_project_copies;
+pub use main_copies::{MAIN_COPIES_DIR, MAIN_COPY_LIFETIME_MS, MainCopies, MainCopy, MainCopyName};
 pub use reconcile::{Reconciled, Reconciliation};
 pub(crate) use repository::file_path;
 pub use repository::{
@@ -145,6 +148,8 @@ pub struct WorkspaceService {
     batch_merges: Arc<BatchMergeCache>,
     /// The project's tool windows (`ProjectHandle::tool_windows`), whose list of written files [`WorkspaceService::change_shared_file`] keeps out of the detection of a worker's changes.
     tool_windows: Arc<ToolWindows>,
+    /// The project's copies of main (`ProjectHandle::main_copies`) with the lock that every make, removal and cleanup of them takes.
+    main_copies: Arc<MainCopies>,
 }
 
 impl std::fmt::Debug for WorkspaceService {
@@ -177,6 +182,7 @@ impl WorkspaceService {
             carries: Arc::new(CarryCache::default()),
             batch_merges: Arc::new(BatchMergeCache::default()),
             tool_windows: Arc::default(),
+            main_copies: Arc::default(),
         }
     }
 
@@ -196,6 +202,7 @@ impl WorkspaceService {
         .with_carries(handle.carries.clone())
         .with_batch_merges(handle.batch_merges.clone())
         .with_tool_windows(handle.tool_windows.clone())
+        .with_main_copies(handle.main_copies.clone())
     }
 
     /// Reads the claim lease from the service's project `config.toml` on every command that takes a claim; an invalid file fails that command with `invalid_config`.
@@ -240,6 +247,13 @@ impl WorkspaceService {
     #[must_use]
     pub fn with_tool_windows(mut self, tool_windows: Arc<ToolWindows>) -> Self {
         self.tool_windows = tool_windows;
+        self
+    }
+
+    /// Shares the project's copies of main, so every session's makes, removals and cleanups take one lock.
+    #[must_use]
+    pub fn with_main_copies(mut self, main_copies: Arc<MainCopies>) -> Self {
+        self.main_copies = main_copies;
         self
     }
 

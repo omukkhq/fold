@@ -347,7 +347,7 @@ pub fn can_change_feature_mark(
         }
         (Starter::ShortLived, _) => (
             "only the main agent, a human or the lead of the task's area changes the feature mark",
-            "call send_message to ask your area lead, or the review lead if you are a reviewer, to pass the request to the main agent",
+            THROUGH_YOUR_LEAD,
         ),
         (Starter::AreaLead(_), true) => (
             "only the main agent, a human or the lead of the task's area marks a task as a feature parent",
@@ -425,6 +425,27 @@ pub fn can_change_main_directly(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// A copy of main is a throwaway folder outside the project in which the main agent's flow-test subagent runs the `[preview]` commands, so the main agent, which runs the flow test for the user, alone makes and removes one. Every other actor asks the main agent; a task worker or a reviewer asks through its lead, because it never messages the main agent.
+pub fn can_make_main_copy(starter: &Starter) -> Result<(), PolicyDenied> {
+    const MESSAGE: &str = "only the main agent makes or removes a copy of main";
+    match starter {
+        Starter::MainAgent => Ok(()),
+        Starter::Unsupervised => Err(not_the_main_agent(ASK_FOR_MAIN_COPIES)),
+        Starter::ShortLived => Err(PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: MESSAGE,
+            hint: THROUGH_YOUR_LEAD,
+        }),
+        Starter::Human | Starter::AreaLead(_) | Starter::ReviewLead | Starter::System => {
+            Err(PolicyDenied {
+                code: codes::MAIN_AGENT_REQUIRED,
+                message: MESSAGE,
+                hint: ASK_FOR_MAIN_COPIES,
+            })
+        }
+    }
+}
+
 /// fold's check directory holds the ignored files that the integration checks of every proposal share, such as installed dependencies, so only a named human or the main agent, which asks the human, removes them. A worker that removed them could change the result of another proposal's integration.
 pub fn can_clean_check_dir(starter: &Starter) -> Result<(), PolicyDenied> {
     match starter {
@@ -440,6 +461,11 @@ pub fn can_clean_check_dir(starter: &Starter) -> Result<(), PolicyDenied> {
         }),
     }
 }
+
+/// The step of a task worker or a reviewer for a call only the main agent makes: it never messages the main agent, so its lead passes the request on.
+const THROUGH_YOUR_LEAD: &str = "call send_message to ask your area lead, or the review lead if you are a reviewer, to pass the request to the main agent";
+
+const ASK_FOR_MAIN_COPIES: &str = "ask the main agent, which makes and removes the copies of main";
 
 /// An agent that fold does not supervise leaves the plan of the whole project to the main agent, which `fld claude` starts, whether or not it runs now. `hint` names the call the main agent makes instead.
 fn not_the_main_agent(hint: &'static str) -> PolicyDenied {
@@ -930,6 +956,36 @@ mod tests {
         let denied = can_record_flow_test(&Starter::Unsupervised).unwrap_err();
         assert_eq!(denied.code(), codes::ORCHESTRATOR_REQUIRED);
         assert!(denied.hint().contains("record_flow_test"));
+    }
+
+    #[test]
+    fn only_the_main_agent_makes_a_copy_of_main() {
+        assert!(can_make_main_copy(&Starter::MainAgent).is_ok());
+        let unsupervised = can_make_main_copy(&Starter::Unsupervised).unwrap_err();
+        assert_eq!(unsupervised.code(), codes::ORCHESTRATOR_REQUIRED);
+        assert_eq!(
+            unsupervised.hint(),
+            "ask the main agent, which makes and removes the copies of main"
+        );
+        let worker = can_make_main_copy(&Starter::ShortLived).unwrap_err();
+        assert_eq!(worker.code(), codes::MAIN_AGENT_REQUIRED);
+        assert!(worker.hint().contains("your area lead"));
+        assert!(worker.hint().contains("review lead"));
+        for starter in [
+            Starter::Human,
+            Starter::AreaLead(area("web")),
+            Starter::ReviewLead,
+            Starter::System,
+        ] {
+            let denied = can_make_main_copy(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert_eq!(
+                denied.hint(),
+                "ask the main agent, which makes and removes the copies of main",
+                "{starter:?}"
+            );
+            assert!(denied.to_string().contains("copy of main"), "{starter:?}");
+        }
     }
 
     #[test]

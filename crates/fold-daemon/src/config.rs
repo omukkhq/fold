@@ -28,6 +28,12 @@ impl DaemonConfig {
         self.data_dir.join("push")
     }
 
+    /// The throwaway copies of main of every project, one folder per project slug, outside every project folder.
+    pub fn main_copies_dir(&self) -> PathBuf {
+        self.data_dir
+            .join(crate::services::workspaces::MAIN_COPIES_DIR)
+    }
+
     /// The notice settings of the host and of every project, with their secrets, outside every project folder.
     pub fn notify_dir(&self) -> PathBuf {
         self.data_dir.join("notices")
