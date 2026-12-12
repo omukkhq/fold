@@ -34,7 +34,10 @@ pub struct WorkerProcessRow {
     pub role: Role,
     pub area_id: Option<i64>,
     pub area: Option<AreaName>,
+    /// The model the row shows, for display, cost and the context window: the model Claude Code reported at the newest turn start, or before the first turn the start's model. It is never a request.
     pub model: Option<String>,
+    /// The model that the latest `start_worker` call asked for, written only by [`set_requested_model`]. `None` follows the task, area, role and default model.
+    pub requested_model: Option<String>,
     pub session_id: String,
     pub pid: Option<i64>,
     pub state: WorkerState,
@@ -111,6 +114,7 @@ pub struct NewWorkerProcess<'a> {
     pub agent_id: i64,
     pub role: Role,
     pub area_id: Option<i64>,
+    /// The model the row shows until a turn start reports one. The insert leaves `requested_model` empty; the start sets a request with [`set_requested_model`].
     pub model: Option<&'a str>,
     pub session_id: &'a str,
     pub started_by: &'a str,
@@ -161,6 +165,7 @@ struct RawArea {
     lead: Option<String>,
     instructions: Option<String>,
     model: Option<String>,
+    advisor: Option<String>,
     mcp: String,
     deny_commands: String,
     created_by: String,
@@ -184,6 +189,7 @@ fn area_row(raw: RawArea) -> Result<AreaRow, StoreError> {
         profile: AreaProfile {
             instructions: raw.instructions,
             model: raw.model,
+            advisor: raw.advisor,
             mcp: (!mcp.is_empty()).then_some(mcp),
             deny_commands: (!deny.is_empty()).then_some(deny),
         },
@@ -236,7 +242,7 @@ pub async fn find_area(
     let row = sqlx::query_as!(
         RawArea,
         r#"SELECT a.id AS "id!: i64", a.name, a.label_id, l.name AS label, g.name AS "lead?: String",
-                  a.instructions, a.model,
+                  a.instructions, a.model, a.advisor,
                   (SELECT json_group_array(m.name ORDER BY m.position) FROM area_mcp_servers m
                    WHERE m.area_id = a.id) AS "mcp!: String",
                   (SELECT json_group_array(d.rule ORDER BY d.position) FROM area_deny_commands d
@@ -256,7 +262,7 @@ pub async fn list_areas(executor: impl SqliteExecutor<'_>) -> Result<Vec<AreaRow
     let rows = sqlx::query_as!(
         RawArea,
         r#"SELECT a.id AS "id!: i64", a.name, a.label_id, l.name AS label, g.name AS "lead?: String",
-                  a.instructions, a.model,
+                  a.instructions, a.model, a.advisor,
                   (SELECT json_group_array(m.name ORDER BY m.position) FROM area_mcp_servers m
                    WHERE m.area_id = a.id) AS "mcp!: String",
                   (SELECT json_group_array(d.rule ORDER BY d.position) FROM area_deny_commands d
@@ -270,16 +276,17 @@ pub async fn list_areas(executor: impl SqliteExecutor<'_>) -> Result<Vec<AreaRow
     rows.into_iter().map(area_row).collect()
 }
 
-/// Replaces the area's profile: its instructions, its model, and its MCP servers and denied commands in their order.
+/// Replaces the area's profile: its instructions, its model, its advisor, and its MCP servers and denied commands in their order.
 pub async fn set_area_profile(
     tx: &mut WriteTx,
     area_id: i64,
     profile: &AreaProfile,
 ) -> Result<(), StoreError> {
     sqlx::query!(
-        "UPDATE areas SET instructions = ?, model = ? WHERE id = ?",
+        "UPDATE areas SET instructions = ?, model = ?, advisor = ? WHERE id = ?",
         profile.instructions,
         profile.model,
+        profile.advisor,
         area_id
     )
     .execute(tx.conn())
@@ -429,6 +436,7 @@ struct RawProcess {
     area_id: Option<i64>,
     area: Option<String>,
     model: Option<String>,
+    requested_model: Option<String>,
     session_id: String,
     pid: Option<i64>,
     state: String,
@@ -510,6 +518,7 @@ impl RawProcess {
                 .map(|area| AreaName::parse(&area).map_err(|_| StoreError::Corrupt("areas.name")))
                 .transpose()?,
             model: self.model,
+            requested_model: self.requested_model,
             session_id: self.session_id,
             pid: self.pid,
             state: WorkerState::parse(&self.state)
@@ -555,7 +564,7 @@ macro_rules! select_processes {
         sqlx::query_as!(
             RawProcess,
             r#"SELECT w.id AS "id!: i64", w.agent_id, g.name AS agent, w.role, w.area_id, a.name AS "area?: String",
-                      w.model, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
+                      w.model, w.requested_model, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
                       w.idle_since, w.turns, w.cost_micro_usd, w.cache_read_tokens, w.cache_write_tokens,
                       w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,
                       w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,
@@ -1144,7 +1153,7 @@ pub async fn clear_worker_pid(tx: &mut WriteTx, id: i64, pid: u32) -> Result<(),
     Ok(())
 }
 
-/// The model Claude Code reports, which can resolve an alias, and the context size of its newest request.
+/// The model Claude Code reports, which can resolve an alias, and the context size of its newest request. It never changes `requested_model`.
 pub async fn set_worker_context(
     tx: &mut WriteTx,
     id: i64,
@@ -1158,6 +1167,22 @@ pub async fn set_worker_context(
         id,
         model,
         context
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Sets the model that the latest `start_worker` call asked for, or clears it with `None`, so the worker follows the task, area, role and default model.
+pub async fn set_requested_model(
+    tx: &mut WriteTx,
+    id: i64,
+    requested_model: Option<&str>,
+) -> Result<(), StoreError> {
+    sqlx::query!(
+        "UPDATE worker_processes SET requested_model = ?2 WHERE id = ?1",
+        id,
+        requested_model
     )
     .execute(tx.conn())
     .await?;
@@ -1543,7 +1568,7 @@ pub async fn reviewers_of_proposal(
         .collect()
 }
 
-/// How many bound tasks of each worker in `worker_process_ids` still wait for its work; every id has an entry. A Backlog task waits for its prerequisites, not for the worker, so it is left out, read from the stored status cache: a worker whose other bound task waits for the one it proposed gives up its place. A task is finished when it is Done, when it is archived, when it has an integrated proposal (a proposal can integrate before fold looks), when it is a task without a proposal whose report waits for a lead check, or when it has an open proposal that is not conflicted, whose integration checks did not fail and whose latest verdict on its newest version is not `request_changes`, read with the rule `reviews::get_proposal` uses. A requested change, a conflict or failed integration checks therefore keep the task worker bound until it sends the next version.
+/// How many bound tasks of each worker in `worker_process_ids` still wait for its work; every id has an entry. A Backlog task waits for its prerequisites, not for the worker, so it is left out, read from the stored status cache: a worker whose other bound task waits for the one it proposed gives up its place. A task is finished when it is Done, when it is archived, when it has an integrated proposal (a proposal can integrate before fold looks), when it is a task without a proposal whose report waits for a lead check, or when it has an open proposal whose integration checks did not fail and whose latest verdict on its newest version is not `request_changes`, read with the rule `reviews::get_proposal` uses. A requested change or failed integration checks therefore keep the task worker bound until it sends the next version; a conflict alone does not, because the approving reviewer, the review lead or the main agent fixes it, never the author, as for [`owed_starts`].
 pub async fn tasks_awaiting_proposal(
     executor: impl SqliteExecutor<'_>,
     worker_process_ids: &[i64],
@@ -1557,7 +1582,7 @@ pub async fn tasks_awaiting_proposal(
              AND NOT EXISTS (SELECT 1 FROM task_reports r WHERE r.task_id = b.task_id AND r.resolution IS NULL)
              AND NOT EXISTS (
                  SELECT 1 FROM proposals p
-                 WHERE p.task_id = b.task_id AND p.state = 'open' AND NOT p.conflicted AND NOT p.checks_failed
+                 WHERE p.task_id = b.task_id AND p.state = 'open' AND NOT p.checks_failed
                    AND COALESCE((
                        SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id
                    ), '') <> 'request_changes'
@@ -1606,13 +1631,11 @@ pub struct PendingResume {
     pub version: u32,
     /// The latest verdict on the version requests changes, given after the task worker last started.
     pub changes: bool,
-    /// The proposal is conflicted, by an integration of the version after the task worker last started.
-    pub conflict: bool,
     /// The integration checks of the version failed after the task worker last started.
     pub checks: bool,
 }
 
-/// The requested changes, conflicts and failed integration checks that no start of their author has served, for task workers in one of `states`: each start moves the row's `started_at`, so a change recorded later than `started_at` is still owed. A resume that the worker limits refused leaves the row as it was, so it stays here until a start succeeds. For a running task worker it is the change its current process has been running beside.
+/// The requested changes and failed integration checks that no start of their author has served, for task workers in one of `states`: each start moves the row's `started_at`, so a change recorded later than `started_at` is still owed. A resume that the worker limits refused leaves the row as it was, so it stays here until a start succeeds. For a running task worker it is the change its current process has been running beside.
 pub async fn pending_resumes(
     executor: impl SqliteExecutor<'_>,
     states: &[WorkerState],
@@ -1634,10 +1657,6 @@ pub async fn pending_resumes(
                           SELECT 1 FROM reviews r
                           WHERE r.version_id = v.id AND r.verdict = 'request_changes' AND r.created_at > w.started_at
                       ) AS changes,
-                      p.conflicted AND EXISTS (
-                          SELECT 1 FROM integrations i
-                          WHERE i.version_id = v.id AND i.result = 'conflicted' AND i.created_at > w.started_at
-                      ) AS conflict,
                       p.checks_failed AND EXISTS (
                           SELECT 1 FROM check_runs r
                           WHERE r.version_id = v.id AND r.stage = 'integration' AND r.state = 'failed'
@@ -1653,8 +1672,8 @@ pub async fn pending_resumes(
                  AND v.version = (SELECT MAX(x.version) FROM proposal_versions x WHERE x.proposal_id = p.id)
            )
            SELECT agent AS "agent!: String", proposal AS "proposal!: i64", version AS "version!: i64",
-                  changes AS "changes!: bool", conflict AS "conflict!: bool", checks AS "checks!: bool"
-           FROM owed WHERE changes OR conflict OR checks
+                  changes AS "changes!: bool", checks AS "checks!: bool"
+           FROM owed WHERE changes OR checks
            ORDER BY worker, proposal"#,
         states
     )
@@ -1669,7 +1688,6 @@ pub async fn pending_resumes(
                     .ok_or(StoreError::Corrupt("proposals.number"))?,
                 version: count(row.version, "proposal_versions.version")?,
                 changes: row.changes,
-                conflict: row.conflict,
                 checks: row.checks,
             })
         })
@@ -1741,7 +1759,7 @@ pub struct OwedStart {
     pub resume: fold_core::roles::OwedResume,
 }
 
-/// Every resume that fold owes a stopped or failed task worker or reviewer, one per worker, oldest first: the requested changes, conflicts and failed integration checks of [`pending_resumes`], the send-backs of `reports::owed_send_backs`, the failed proposal checks of `checks::owed_gate_runs`, the reviews of [`reviews_owed_to_reviewers`] for stopped and failed reviewers and the conflicts, or lane failures of integration checks, of an open proposal whose newest version the reviewer approved and whose review claim it holds, while the latest verdict does not request changes and the reviewer's session is not gone, each dated by the time its work came after the worker last started. A worker owed several is dated by its oldest. Each comes with the running workers of its role in its area, so the limits can say whether it can take a place.
+/// Every resume that fold owes a stopped or failed task worker or reviewer, one per worker, oldest first: for the author the requested changes and failed integration checks of [`pending_resumes`], never a conflict, which the approving reviewer, the review lead or the main agent fixes; the send-backs of `reports::owed_send_backs`, the failed proposal checks of `checks::owed_gate_runs`, the reviews of [`reviews_owed_to_reviewers`] for stopped and failed reviewers and the conflicts, or lane failures of integration checks, of an open proposal whose newest version the reviewer approved and whose review claim it holds, while the latest verdict does not request changes and the reviewer's session is not gone, each dated by the time its work came after the worker last started. A worker owed several is dated by its oldest. Each comes with the running workers of its role in its area, so the limits can say whether it can take a place.
 pub async fn owed_starts(executor: impl SqliteExecutor<'_>) -> Result<Vec<OwedStart>, StoreError> {
     let rows = sqlx::query!(
         r#"WITH latest AS (
@@ -1752,7 +1770,7 @@ pub async fn owed_starts(executor: impl SqliteExecutor<'_>) -> Result<Vec<OwedSt
            ),
            authored AS (
                SELECT w.id AS worker, w.started_at AS started_at, p.id AS proposal_id, p.number AS proposal,
-                      t.number AS task, l.version_id AS version_id, p.conflicted AS conflicted,
+                      t.number AS task, l.version_id AS version_id,
                       p.checks_failed AS checks_failed,
                       COALESCE((SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id), '') AS verdict
                FROM worker_processes w
@@ -1769,12 +1787,6 @@ pub async fn owed_starts(executor: impl SqliteExecutor<'_>) -> Result<Vec<OwedSt
                        WHERE r.version_id = a.version_id AND r.verdict = 'request_changes' AND r.created_at > a.started_at),
                       a.task, a.proposal
                FROM authored a WHERE a.verdict = 'request_changes'
-               UNION ALL
-               SELECT a.worker,
-                      (SELECT MIN(i.created_at) FROM integrations i
-                       WHERE i.version_id = a.version_id AND i.result = 'conflicted' AND i.created_at > a.started_at),
-                      a.task, a.proposal
-               FROM authored a WHERE a.conflicted
                UNION ALL
                SELECT a.worker,
                       (SELECT MIN(r.finished_at) FROM check_runs r

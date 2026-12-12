@@ -602,6 +602,31 @@ async fn awaiting_human_review_lists_and_clears_after_a_human_approval() {
 }
 
 #[tokio::test]
+async fn a_flagged_version_stays_out_of_the_human_review_list() {
+    let fx = Fixture::new().await;
+    fx.mark(&planner(), t(1), None).await;
+    fx.review(&agent("review", &[]), Verdict::Approve).await;
+    assert_eq!(fx.awaiting().await.len(), 1, "an unflagged version waits");
+    for flag in ["conflicted", "checks_failed"] {
+        fold_store::testing::execute(
+            fx.project.store(),
+            &format!("UPDATE proposals SET {flag} = 1 WHERE number = 1"),
+        )
+        .await;
+        assert!(
+            fx.awaiting().await.is_empty(),
+            "a version with {flag} waits for its fix, not for a human"
+        );
+        fold_store::testing::execute(
+            fx.project.store(),
+            &format!("UPDATE proposals SET {flag} = 0 WHERE number = 1"),
+        )
+        .await;
+        assert_eq!(fx.awaiting().await.len(), 1, "{flag} cleared");
+    }
+}
+
+#[tokio::test]
 async fn board_attention_carries_human_review_for_a_waiting_proposal() {
     let fx = Fixture::new().await;
     assert!(fx.card_attention(t(1)).await.is_empty());

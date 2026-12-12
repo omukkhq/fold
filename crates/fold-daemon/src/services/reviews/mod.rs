@@ -55,7 +55,10 @@ pub use claims::ReviewClaimView;
 pub(crate) use claims::{Assignment, assign_reviews_in_tx};
 pub use comments::{CommentInput, CommentLocation, CommentView};
 pub use conflicts::ConflictedReason;
-pub(crate) use conflicts::{Handoff, NoReviewer, handoff_notice_in_tx, reviewer_turn};
+pub(crate) use conflicts::{
+    Handed, Handoff, NoReviewer, conflicted_reason, handed, handoff_notice_in_tx, of_version,
+    reviewer_turn,
+};
 pub use human_edits::HumanEdit;
 pub use human_review::{
     AwaitingHumanReview, awaiting_human_review, awaiting_human_review_in, awaiting_main_approval,
@@ -80,8 +83,8 @@ pub use proposals::{
     ProposalListing, ProposalSummary, Proposed, Retirement, Turn, VersionView, retire_proposal,
 };
 pub use queue::{
-    ESTIMATE_RUNS, IntegrationQueue, QueueItem, QueuePlace, QueueStanding, QueuedBoard, WaitReason,
-    estimate_starts, places,
+    BlockedIntegration, BlockedReason, BlockedRun, ESTIMATE_RUNS, IntegrationQueue, QueueItem,
+    QueuePlace, QueueStanding, QueuedBoard, WaitReason, estimate_starts, places,
 };
 pub use review_fixes::{FixOutcome, FixedVersion, MAX_CHECKS_CHARS, MAX_FIXES, ReviewFix};
 pub use scopes::{SuggestedScope, scope_suggestion};

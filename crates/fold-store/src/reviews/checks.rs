@@ -1,14 +1,17 @@
 use std::collections::HashMap;
 
+use fold_core::AgentName;
 use fold_core::claims::HolderRuns;
 use fold_core::object::ObjectHash;
 use fold_core::reviews::ProposalIntent;
-use fold_core::reviews::checks::{Outcome, Purpose, RunReason, RunState, Stage};
+use fold_core::reviews::checks::{
+    CancelCause, Outcome, Purpose, RunReason, RunState, RunTitleParts, Stage, run_title,
+};
 use fold_core::{
     ChangesetId, CheckRunId, ProposalId, ReviewBatchId, RevisionId, TaskId, Timestamp, WorkerName,
     WorkspaceId,
 };
-use sqlx::SqliteExecutor;
+use sqlx::{Row, SqliteExecutor, SqlitePool};
 
 use crate::columns::{count, optional_time, time};
 use crate::error::StoreError;
@@ -67,6 +70,10 @@ pub struct CheckRunRow {
     pub batch: Option<ReviewBatchId>,
     /// The changeset of the main workspace that a direct change's run checked.
     pub changeset: Option<ChangesetId>,
+    /// The public name of the actor that cancelled the run; `None` unless the run ended as `cancelled`.
+    pub cancelled_by: Option<String>,
+    /// Why fold cancelled the run when `cancelled_by` did not cancel the run itself; `None` for a plain cancel.
+    pub cancel_cause: Option<CancelCause>,
 }
 
 impl CheckRunRow {
@@ -253,6 +260,37 @@ pub async fn finish_run(
     reason: Option<RunReason>,
     now: Timestamp,
 ) -> Result<bool, StoreError> {
+    finish(tx, run, state, reason, None, now).await
+}
+
+/// Ends a running run as failed with reason `cancelled` and stores in the same update who cancelled it: `by`, and `cause` when fold cancelled the run for the stop of a worker or the pause of the project, `None` for a plain cancel. False, with nothing changed, when the run is not running.
+pub async fn finish_cancelled_run(
+    tx: &mut WriteTx,
+    run: CheckRunId,
+    by: &str,
+    cause: Option<&CancelCause>,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
+    finish(
+        tx,
+        run,
+        RunState::Failed,
+        Some(RunReason::Cancelled),
+        Some((by, cause)),
+        now,
+    )
+    .await
+}
+
+/// The update behind [`finish_run`] and [`finish_cancelled_run`]: a run can change only while it runs, so the cancel columns are written with its end.
+async fn finish(
+    tx: &mut WriteTx,
+    run: CheckRunId,
+    state: RunState,
+    reason: Option<RunReason>,
+    cancel: Option<(&str, Option<&CancelCause>)>,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
     if state == RunState::Running {
         return Err(StoreError::Invalid(
             "a run ends in passed, failed or stopped",
@@ -260,13 +298,23 @@ pub async fn finish_run(
     }
     let (number, state, now) = (run.to_db(), state.as_str(), now.as_millis());
     let reason = reason.map(RunReason::as_str);
+    let by = cancel.map(|(by, _)| by);
+    let cause = cancel.and_then(|(_, cause)| cause);
+    let cause_text = cause.map(CancelCause::as_str);
+    let worker = cause
+        .and_then(CancelCause::stopped_worker)
+        .map(AgentName::as_str);
     let updated = sqlx::query!(
-        "UPDATE check_runs SET state = ?2, reason = ?3, finished_at = ?4
+        "UPDATE check_runs SET state = ?2, reason = ?3, finished_at = ?4,
+                cancelled_by = ?5, cancel_cause = ?6, cancel_stopped_worker = ?7
          WHERE number = ?1 AND state = 'running'",
         number,
         state,
         reason,
-        now
+        now,
+        by,
+        cause_text,
+        worker
     )
     .execute(tx.conn())
     .await?
@@ -296,6 +344,9 @@ struct RawRun {
     finished_at: Option<i64>,
     batch: Option<i64>,
     changeset: Option<i64>,
+    cancelled_by: Option<String>,
+    cancel_cause: Option<String>,
+    cancel_stopped_worker: Option<String>,
 }
 
 impl RawRun {
@@ -367,6 +418,14 @@ impl RawRun {
                     ChangesetId::try_from_db(number).ok_or(StoreError::Corrupt("changesets.number"))
                 })
                 .transpose()?,
+            cancelled_by: row.cancelled_by,
+            cancel_cause: row
+                .cancel_cause
+                .map(|cause| {
+                    CancelCause::parse(&cause, row.cancel_stopped_worker.as_deref())
+                        .ok_or(StoreError::Corrupt("check_runs.cancel_cause"))
+                })
+                .transpose()?,
         })
     }
 }
@@ -385,7 +444,8 @@ macro_rules! select_runs {
                       r.number AS "base!: i64",
                       c.tree_hash, c.actor, c.title, c.evidence, c.intent, c.state, c.reason,
                       c.created_at, c.finished_at, b.number AS "batch?: i64",
-                      s.number AS "changeset?: i64"
+                      s.number AS "changeset?: i64",
+                      c.cancelled_by, c.cancel_cause, c.cancel_stopped_worker
                FROM check_runs c
                LEFT JOIN tasks t ON t.id = c.task_id
                JOIN revisions r ON r.id = c.base_revision_id
@@ -519,6 +579,407 @@ pub async fn newest_batch_run(
         .fetch_all(executor)
         .await?;
     Ok(rows(raw)?.pop())
+}
+
+/// The filters of [`list_runs`]; each present one narrows the page and they combine with AND.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunFilter<'a> {
+    pub state: Option<RunState>,
+    pub stage: Option<Stage>,
+    pub purpose: Option<Purpose>,
+    pub task: Option<TaskId>,
+    pub proposal: Option<ProposalId>,
+    pub changeset: Option<ChangesetId>,
+    pub batch: Option<ReviewBatchId>,
+    /// The run's actor, as stored in `check_runs.actor`: the public name of an agent or `human:<name>`.
+    pub actor: Option<&'a str>,
+    /// The revision the run checked against; a waiting integration has none yet.
+    pub base: Option<RevisionId>,
+}
+
+/// The page size of [`list_runs`] when the caller names none.
+pub const RUN_PAGE_DEFAULT: u32 = 50;
+/// The most runs one page of [`list_runs`] holds.
+pub const RUN_PAGE_MAX: u32 = 200;
+
+/// The page size for a requested `limit`: the default when absent, otherwise between 1 and [`RUN_PAGE_MAX`].
+pub fn run_page_limit(limit: Option<u32>) -> u32 {
+    limit.unwrap_or(RUN_PAGE_DEFAULT).clamp(1, RUN_PAGE_MAX)
+}
+
+/// One run of a [`RunPage`] with what a list shows besides the run itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedRun {
+    pub run: CheckRunRow,
+    /// The title of the run's task; `None` for a direct change.
+    pub task_title: Option<String>,
+    /// What the run is called in a list, from [`run_title`]: the member titles of a review batch, the first line of a direct change's message, the proposal title, or the task title; `None` when none exists.
+    pub title: Option<String>,
+    /// The names of the results that failed or timed out, in run order; the setup command is named `setup`.
+    pub failed_checks: Vec<String>,
+}
+
+/// Why a queued integration has no run yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedWait {
+    /// The integration checks of main's `fold-checks.toml` are invalid, so no integration starts.
+    MainChecksInvalid,
+    /// The integration run shown waits to end before this request takes its turn.
+    BehindRun(CheckRunId),
+    /// Earlier requests take their turns first.
+    BehindQueue,
+    /// First in line: fold takes it on its next pass.
+    Next,
+}
+
+/// What a queued integration will integrate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueuedSubject {
+    /// The version of a proposal, with its task.
+    Proposal {
+        proposal: ProposalId,
+        version: u32,
+        task: TaskId,
+        task_title: String,
+    },
+    /// The members of a submitted review batch together.
+    Batch(ReviewBatchId),
+}
+
+/// An integration that waits in the queue and has no run yet: a stored request for a proposal version or for a review batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedIntegration {
+    pub subject: QueuedSubject,
+    /// The event actor label of the caller that asked for the integration.
+    pub actor: String,
+    /// When the request was stored.
+    pub requested_at: Timestamp,
+    /// What the integration will integrate, from [`run_title`]: the title of the proposal, or the titles of the batch's members; `None` for a batch whose members have no title.
+    pub title: Option<String>,
+    /// The place among the waiting requests of both kinds, from 1: they are ordered by `requested_at`, and a tie puts a proposal request before a batch request, then the older row first, which is the order a daemon start queues them again. The daemon keeps its turn order in memory, so after a restart or two requests in the same millisecond this is the order fold would give them, not a stored fact.
+    pub position: u32,
+    pub wait: QueuedWait,
+}
+
+/// One page of [`list_runs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunPage {
+    /// Newest first by run number.
+    pub runs: Vec<ListedRun>,
+    /// Whether runs older than the last one of `runs` match the filter.
+    pub has_more: bool,
+    /// The waiting integrations that match the filter, in queue order; empty on every page but the first.
+    pub queued: Vec<QueuedIntegration>,
+}
+
+/// One bound value of the page query.
+enum Bind {
+    Int(i64),
+    Text(&'static str),
+    Owned(String),
+}
+
+/// The SQL and binds that select one page of run numbers: only the present filters are written, so each of them can use its index. `limit` is the page size plus the one row that tells `has_more`.
+fn page_query(
+    filter: &RunFilter<'_>,
+    before: Option<CheckRunId>,
+    limit: u32,
+) -> (String, Vec<Bind>) {
+    let mut sql = String::from("SELECT c.number FROM check_runs c WHERE 1 = 1");
+    let mut binds = Vec::new();
+    if let Some(state) = filter.state {
+        sql.push_str(" AND c.state = ?");
+        binds.push(Bind::Text(state.as_str()));
+    }
+    if let Some(stage) = filter.stage {
+        sql.push_str(" AND c.stage = ?");
+        binds.push(Bind::Text(stage.as_str()));
+    }
+    if let Some(purpose) = filter.purpose {
+        sql.push_str(" AND c.purpose = ?");
+        binds.push(Bind::Text(purpose.as_str()));
+    }
+    if let Some(task) = filter.task {
+        sql.push_str(" AND c.task_id = (SELECT x.id FROM tasks x WHERE x.number = ?)");
+        binds.push(Bind::Int(task.to_db()));
+    }
+    if let Some(proposal) = filter.proposal {
+        sql.push_str(" AND c.proposal_id = (SELECT x.id FROM proposals x WHERE x.number = ?)");
+        binds.push(Bind::Int(proposal.to_db()));
+    }
+    if let Some(changeset) = filter.changeset {
+        sql.push_str(" AND c.changeset_id = (SELECT x.id FROM changesets x WHERE x.number = ?)");
+        binds.push(Bind::Int(changeset.to_db()));
+    }
+    if let Some(batch) = filter.batch {
+        sql.push_str(
+            " AND c.review_batch_id = (SELECT x.id FROM review_batches x WHERE x.number = ?)",
+        );
+        binds.push(Bind::Int(batch.to_db()));
+    }
+    if let Some(actor) = filter.actor {
+        sql.push_str(" AND c.actor = ?");
+        binds.push(Bind::Owned(actor.to_owned()));
+    }
+    if let Some(base) = filter.base {
+        sql.push_str(" AND c.base_revision_id = (SELECT x.id FROM revisions x WHERE x.number = ?)");
+        binds.push(Bind::Int(base.to_db()));
+    }
+    if let Some(before) = before {
+        sql.push_str(" AND c.number < ?");
+        binds.push(Bind::Int(before.to_db()));
+    }
+    sql.push_str(" ORDER BY c.number DESC LIMIT ?");
+    binds.push(Bind::Int(i64::from(limit)));
+    (sql, binds)
+}
+
+/// A page of the project's runs, newest first by number, narrowed by `filter`. `before` pages: it returns the runs numbered below it. `limit` is read with [`run_page_limit`]. The first page (`before` is `None`) also lists the waiting integrations that the filter admits: a request has no state and no changeset, so a state or changeset filter admits none, and neither does a stage other than `integration` or a purpose other than `integrate`; a task or proposal filter admits the proposal requests of that task or proposal; a batch filter admits the request of that batch; an actor filter admits the requests that the actor made, and a base filter admits none, as a request has no base revision yet. All reads see one snapshot.
+pub async fn list_runs(
+    pool: &SqlitePool,
+    filter: &RunFilter<'_>,
+    before: Option<CheckRunId>,
+    limit: Option<u32>,
+) -> Result<RunPage, StoreError> {
+    let limit = run_page_limit(limit);
+    let mut read = pool.begin().await?;
+    let (sql, binds) = page_query(filter, before, limit + 1);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for bind in binds {
+        query = match bind {
+            Bind::Int(value) => query.bind(value),
+            Bind::Text(value) => query.bind(value),
+            Bind::Owned(value) => query.bind(value),
+        };
+    }
+    let mut numbers: Vec<i64> = query
+        .fetch_all(&mut *read)
+        .await?
+        .iter()
+        .map(|row| row.get::<i64, _>(0))
+        .collect();
+    let has_more = numbers.len() > limit as usize;
+    numbers.truncate(limit as usize);
+    let list = serde_json::Value::from(numbers).to_string();
+    let raw = select_runs!(
+        "WHERE c.number IN (SELECT value FROM json_each(?1)) ORDER BY c.number DESC",
+        list
+    )
+    .fetch_all(&mut *read)
+    .await?;
+    let extras = sqlx::query!(
+        r#"SELECT c.number AS "number!: i64", t.title AS "task_title?: String",
+                  (SELECT json_group_array(s.name ORDER BY s.position) FROM check_results s
+                   WHERE s.run_id = c.id AND s.outcome IN ('failed', 'timed_out')) AS "failed!: String",
+                  COALESCE(c.title, p.title) AS "proposal_title?: String",
+                  m.message AS "changeset_message?: String",
+                  (SELECT json_group_array(pr.title ORDER BY bm.position)
+                   FROM check_run_members rm
+                   JOIN proposal_versions mv ON mv.id = rm.version_id
+                   JOIN proposals pr ON pr.id = mv.proposal_id
+                   JOIN review_batch_members bm
+                     ON bm.batch_id = c.review_batch_id AND bm.proposal_id = pr.id
+                   WHERE rm.run_id = c.id) AS "batch_titles!: String"
+           FROM check_runs c
+           LEFT JOIN tasks t ON t.id = c.task_id
+           LEFT JOIN proposals p ON p.id = c.proposal_id
+           LEFT JOIN changesets m ON m.id = c.changeset_id
+           WHERE c.number IN (SELECT value FROM json_each(?1))"#,
+        list
+    )
+    .fetch_all(&mut *read)
+    .await?;
+    let mut extras: HashMap<i64, _> = extras.into_iter().map(|row| (row.number, row)).collect();
+    let runs = rows(raw)?
+        .into_iter()
+        .map(|run| {
+            let extra = extras
+                .remove(&run.id.to_db())
+                .ok_or(StoreError::Corrupt("check_runs.number"))?;
+            let failed_checks: Vec<String> = serde_json::from_str(&extra.failed)
+                .map_err(|_| StoreError::Corrupt("check_results.name"))?;
+            let batch_titles: Vec<String> = serde_json::from_str(&extra.batch_titles)
+                .map_err(|_| StoreError::Corrupt("proposals.title"))?;
+            let title = run_title(&RunTitleParts {
+                batch_titles: &batch_titles,
+                changeset_message: extra.changeset_message.as_deref(),
+                proposal_title: extra.proposal_title.as_deref(),
+                task_title: extra.task_title.as_deref(),
+            });
+            Ok(ListedRun {
+                run,
+                task_title: extra.task_title,
+                title,
+                failed_checks,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    let queued = if before.is_none() {
+        queued_integrations(&mut read, filter).await?
+    } else {
+        Vec::new()
+    };
+    read.commit().await?;
+    Ok(RunPage {
+        runs,
+        has_more,
+        queued,
+    })
+}
+
+/// The requests of [`waiting_integration_requests`] and `waiting_batch_requests` that have no running integration run, with their wait reason, that `filter` admits. A request has no state, no changeset and no run purpose other than `integrate`. A task or proposal filter admits only the proposal requests of that task or proposal, and a batch filter only the request of that batch.
+async fn queued_integrations(
+    read: &mut sqlx::SqliteConnection,
+    filter: &RunFilter<'_>,
+) -> Result<Vec<QueuedIntegration>, StoreError> {
+    let admits = filter.state.is_none()
+        && filter.changeset.is_none()
+        && filter.base.is_none()
+        && filter.stage.is_none_or(|stage| stage == Stage::Integration)
+        && filter
+            .purpose
+            .is_none_or(|purpose| purpose == Purpose::Integrate);
+    if !admits {
+        return Ok(Vec::new());
+    }
+    let proposals = waiting_integration_requests(&mut *read).await?;
+    let batches = super::batches::waiting_batch_requests(&mut *read).await?;
+    if proposals.is_empty() && batches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let running = running_runs(&mut *read)
+        .await?
+        .into_iter()
+        .find(|run| run.stage == Stage::Integration);
+    let held = held_by_main(&mut *read).await?.is_some();
+    let numbers: Vec<i64> = proposals
+        .iter()
+        .map(|request| request.proposal.to_db())
+        .collect();
+    let numbers = serde_json::Value::from(numbers).to_string();
+    let tasks = sqlx::query!(
+        r#"SELECT p.number AS "proposal!: i64", t.number AS "task!: i64", t.title AS "title!: String",
+                  p.title AS "proposal_title!: String"
+           FROM proposals p JOIN tasks t ON t.id = p.task_id
+           WHERE p.number IN (SELECT value FROM json_each(?1))"#,
+        numbers
+    )
+    .fetch_all(&mut *read)
+    .await?;
+    let tasks: HashMap<i64, _> = tasks.into_iter().map(|row| (row.proposal, row)).collect();
+    let numbers: Vec<i64> = batches
+        .iter()
+        .map(|request| request.batch.to_db())
+        .collect();
+    let numbers = serde_json::Value::from(numbers).to_string();
+    let members = sqlx::query!(
+        r#"SELECT b.number AS "batch!: i64",
+                  json_group_array(pr.title ORDER BY bm.position) AS "titles!: String"
+           FROM review_batches b
+           JOIN review_batch_members bm ON bm.batch_id = b.id AND bm.release_reason = 'submitted'
+           JOIN proposals pr ON pr.id = bm.proposal_id
+           WHERE b.number IN (SELECT value FROM json_each(?1))
+           GROUP BY b.id"#,
+        numbers
+    )
+    .fetch_all(&mut *read)
+    .await?;
+    let members: HashMap<i64, String> = members
+        .into_iter()
+        .map(|row| (row.batch, row.titles))
+        .collect();
+    struct Waiting {
+        order: (Timestamp, u8, i64),
+        subject: QueuedSubject,
+        title: Option<String>,
+        actor: String,
+        admitted: bool,
+    }
+    let mut waiting: Vec<Waiting> = Vec::new();
+    for request in proposals {
+        let own_run = running.as_ref().is_some_and(|run| {
+            run.proposal == Some(request.proposal) && run.version == Some(request.version)
+        });
+        if own_run {
+            continue;
+        }
+        let row = tasks
+            .get(&request.proposal.to_db())
+            .ok_or(StoreError::Corrupt("proposals.task_id"))?;
+        let task = TaskId::try_from_db(row.task).ok_or(StoreError::Corrupt("tasks.number"))?;
+        let title = run_title(&RunTitleParts {
+            proposal_title: Some(&row.proposal_title),
+            task_title: Some(&row.title),
+            ..RunTitleParts::default()
+        });
+        waiting.push(Waiting {
+            order: (request.created_at, 0, request.id),
+            admitted: filter.batch.is_none()
+                && filter.task.is_none_or(|wanted| wanted == task)
+                && filter
+                    .proposal
+                    .is_none_or(|wanted| wanted == request.proposal)
+                && filter.actor.is_none_or(|wanted| wanted == request.actor),
+            subject: QueuedSubject::Proposal {
+                proposal: request.proposal,
+                version: request.version,
+                task,
+                task_title: row.title.clone(),
+            },
+            title,
+            actor: request.actor,
+        });
+    }
+    for request in batches {
+        if running
+            .as_ref()
+            .is_some_and(|run| run.batch == Some(request.batch))
+        {
+            continue;
+        }
+        let batch_titles: Vec<String> = members
+            .get(&request.batch.to_db())
+            .map(|titles| serde_json::from_str(titles))
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("proposals.title"))?
+            .unwrap_or_default();
+        waiting.push(Waiting {
+            order: (request.created_at, 1, request.id),
+            admitted: filter.task.is_none()
+                && filter.proposal.is_none()
+                && filter.batch.is_none_or(|wanted| wanted == request.batch)
+                && filter.actor.is_none_or(|wanted| wanted == request.actor),
+            subject: QueuedSubject::Batch(request.batch),
+            title: run_title(&RunTitleParts {
+                batch_titles: &batch_titles,
+                ..RunTitleParts::default()
+            }),
+            actor: request.actor,
+        });
+    }
+    waiting.sort_by_key(|entry| entry.order);
+    let mut queued = Vec::new();
+    for (index, entry) in waiting.into_iter().enumerate() {
+        if !entry.admitted {
+            continue;
+        }
+        let position = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
+        let wait = match (&running, held, position) {
+            (_, true, _) => QueuedWait::MainChecksInvalid,
+            (Some(run), false, _) => QueuedWait::BehindRun(run.id),
+            (None, false, 1) => QueuedWait::Next,
+            (None, false, _) => QueuedWait::BehindQueue,
+        };
+        queued.push(QueuedIntegration {
+            subject: entry.subject,
+            actor: entry.actor,
+            requested_at: entry.order.0,
+            title: entry.title,
+            position,
+            wait,
+        });
+    }
+    Ok(queued)
 }
 
 /// How long each of the newest `limit` passed integration runs took, in milliseconds, newest first. A clock that went back gives 0.
@@ -814,6 +1275,7 @@ pub struct IntegrationRequestRow {
     pub expected_version: Option<u32>,
     /// The event actor label of the caller.
     pub actor: String,
+    pub created_at: Timestamp,
 }
 
 /// Writes a queued integration of `version`, the proposal's current version, in the caller's write and returns its row id. The unique index refuses a second waiting request for the same version.
@@ -884,7 +1346,7 @@ pub async fn waiting_integration_requests(
     executor: impl SqliteExecutor<'_>,
 ) -> Result<Vec<IntegrationRequestRow>, StoreError> {
     let rows = sqlx::query!(
-        r#"SELECT q.id AS "id!: i64", p.number AS "proposal!: i64", q.version, q.expected_version, q.actor
+        r#"SELECT q.id AS "id!: i64", p.number AS "proposal!: i64", q.version, q.expected_version, q.actor, q.created_at
            FROM integration_requests q JOIN proposals p ON p.id = q.proposal_id
            WHERE q.ended_at IS NULL
            ORDER BY q.id"#
@@ -903,6 +1365,7 @@ pub async fn waiting_integration_requests(
                     .map(|version| count(version, "integration_requests.expected_version"))
                     .transpose()?,
                 actor: row.actor,
+                created_at: time(row.created_at, "integration_requests.created_at")?,
             })
         })
         .collect()
@@ -978,4 +1441,129 @@ pub async fn held_by_main(
         ))
     })
     .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use fold_core::ProjectPaths;
+
+    use super::*;
+    use crate::Store;
+
+    async fn plan(store: &Store, filter: &RunFilter<'_>, before: Option<CheckRunId>) -> String {
+        let (sql, binds) = page_query(filter, before, 51);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
+        for bind in binds {
+            query = match bind {
+                Bind::Int(value) => query.bind(value),
+                Bind::Text(value) => query.bind(value),
+                Bind::Owned(value) => query.bind(value),
+            };
+        }
+        query
+            .fetch_all(store.read())
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("detail"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    #[tokio::test]
+    async fn the_page_query_reads_an_index_for_every_filter() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Store::open_project(&ProjectPaths::new(dir.path().join("project")))
+            .await
+            .unwrap();
+        let none = RunFilter::default();
+        let cases = [
+            (
+                none,
+                None,
+                "SCAN c USING COVERING INDEX sqlite_autoindex_check_runs_1",
+            ),
+            (
+                none,
+                CheckRunId::from_number(40),
+                "SEARCH c USING COVERING INDEX sqlite_autoindex_check_runs_1 (number<?)",
+            ),
+            (
+                RunFilter {
+                    state: Some(RunState::Failed),
+                    ..none
+                },
+                None,
+                "SEARCH c USING COVERING INDEX check_runs_state_number (state=?)",
+            ),
+            (
+                RunFilter {
+                    stage: Some(Stage::Integration),
+                    ..none
+                },
+                None,
+                "SEARCH c USING COVERING INDEX check_runs_stage_number (stage=?)",
+            ),
+            (
+                RunFilter {
+                    purpose: Some(Purpose::ReviewFix),
+                    ..none
+                },
+                None,
+                "SEARCH c USING COVERING INDEX check_runs_purpose_number (purpose=?)",
+            ),
+            (
+                RunFilter {
+                    task: TaskId::from_number(1),
+                    ..none
+                },
+                None,
+                "SEARCH c USING INDEX check_runs_task (task_id=?)",
+            ),
+            (
+                RunFilter {
+                    proposal: ProposalId::from_number(1),
+                    ..none
+                },
+                None,
+                "SEARCH c USING COVERING INDEX check_runs_proposal_number (proposal_id=?)",
+            ),
+            (
+                RunFilter {
+                    changeset: ChangesetId::from_number(1),
+                    ..none
+                },
+                None,
+                "SEARCH c USING INDEX check_runs_changeset (changeset_id=?)",
+            ),
+            (
+                RunFilter {
+                    batch: ReviewBatchId::from_number(1),
+                    ..none
+                },
+                None,
+                "SEARCH c USING COVERING INDEX check_runs_batch_number (review_batch_id=?)",
+            ),
+            (
+                RunFilter {
+                    actor: Some("backend"),
+                    ..none
+                },
+                None,
+                "SEARCH c USING COVERING INDEX check_runs_actor_number (actor=?)",
+            ),
+            (
+                RunFilter {
+                    base: RevisionId::from_number(1),
+                    ..none
+                },
+                None,
+                "SEARCH c USING COVERING INDEX check_runs_base_number (base_revision_id=?)",
+            ),
+        ];
+        for (filter, before, expected) in cases {
+            let plan = plan(&store, &filter, before).await;
+            assert!(plan.starts_with(expected), "{filter:?}: {plan}");
+        }
+    }
 }

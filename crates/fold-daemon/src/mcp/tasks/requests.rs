@@ -240,27 +240,27 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             SUBMIT_REQUEST_DRAFT,
-            "As the drafter, send the next draft version: the cards in the task template, each with its kind and the existing tasks it needs, and the dependency edges between them. The requester then approves it, asks for changes or edits it.",
+            "As the drafter, send the next draft version: the cards in the task template, each with its kind and the existing tasks it needs, and the dependency edges between them. The requester then approves it, asks for changes or edits it. When the requester is an agent whose worker has stopped, fold tells its starter and the main agent once for the version, and Needs you lists the draft.",
             schema_for_type::<SubmitRequestDraftInput>(),
         ),
         Tool::new(
             REQUEST_DRAFT_CHANGES,
-            "As the requester, send the latest draft version back to the drafter with a comment.",
+            "As the requester, send the latest draft version back to the drafter with a comment. Who decides: the requester, the starter of a short-lived requester, and once the requester's worker has stopped also the main agent or a human; anyone else gets requester_required.",
             schema_for_type::<RequestDraftChangesInput>(),
         ),
         Tool::new(
             EDIT_REQUEST_DRAFT,
-            "As the requester, write the next draft version yourself instead of asking for changes.",
+            "As the requester, write the next draft version yourself instead of asking for changes. Who decides: the requester, the starter of a short-lived requester, and once the requester's worker has stopped also the main agent or a human; anyone else gets requester_required.",
             schema_for_type::<EditRequestDraftInput>(),
         ),
         Tool::new(
             APPROVE_REQUEST_DRAFT,
-            "As the requester, approve the latest draft version: each card becomes a task of its kind, and each edge and each needed existing task a dependency, in one step.",
+            "As the requester, approve the latest draft version: each card becomes a task of its kind, and each edge and each needed existing task a dependency, in one step. Who decides: the requester, the starter of a short-lived requester, and once the requester's worker has stopped also the main agent or a human; anyone else gets requester_required.",
             schema_for_type::<ApproveRequestDraftInput>(),
         ),
         Tool::new(
             CLOSE_REQUEST,
-            "As the requester, close a request with a reason; it then only reads.",
+            "As the requester, close a request with a reason; it then only reads. Who decides: the requester, the starter of a short-lived requester, and once the requester's worker has stopped also the main agent or a human; anyone else gets requester_required.",
             schema_for_type::<CloseRequestInput>(),
         ),
     ]

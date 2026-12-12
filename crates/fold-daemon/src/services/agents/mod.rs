@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fold_core::events::types;
@@ -17,7 +17,7 @@ use crate::push::PushTargets;
 use crate::services::events::{EventBuffer, EventBus};
 use crate::services::projects::{Lease, ProjectError};
 use crate::services::reviews::{ReviewError, ReviewService};
-use crate::services::tasks::{TaskError, renew_leases};
+use crate::services::tasks::{TaskError, notify_ended_requester_in_tx, renew_leases};
 use crate::services::workspaces::WorkspaceLocks;
 
 /// Claude Code's headless stream-json protocol as fold reads and writes it, the oldest Claude Code fold drives, and the sign-in answer of `claude auth status`. It is public because `fld doctor` checks the installed Claude Code with the same version and sign-in types.
@@ -28,6 +28,7 @@ mod cost;
 /// The environment of the workers: which variables of the login shell they take, and what the daemon found about it at its start.
 pub mod environment;
 mod folders;
+mod main_handoff;
 mod needs_you;
 mod overview;
 /// The kernel's view of a socket peer: whether a worker that fold started is the peer or one of its ancestors.
@@ -38,12 +39,16 @@ mod takeover;
 mod workers;
 
 pub use context::{
-    CONTEXT_READY_TASKS, ContextClaim, MAX_SESSION_CONTEXT, SessionFacts,
+    CONTEXT_READY_TASKS, ContextClaim, MAX_MAIN_SESSION_CONTEXT, MAX_SESSION_CONTEXT, SessionFacts,
     render as render_session_context,
 };
 pub use cost::{ProjectCost, cost_totals};
 pub use fold_core::worker_folders::{FolderDecision, FolderKeep};
 pub use folders::{WorkerFolder, collect_worker_folders};
+pub use main_handoff::{
+    HandoffAsk, HandoffAskOutcome, HandoffStored, MAIN_HANDOFF_WAIT, MAIN_NOTE_FILE,
+    MainHandoffDue, MainNote,
+};
 pub use needs_you::{
     MAIN_APPROVAL_REASON, NeedsYouAction, NeedsYouGroup, NeedsYouItem, NeedsYouKind, Screen,
     for_the_main_agent, needs_you, next_timed_item, with_folder_attention,
@@ -58,14 +63,17 @@ pub use takeover::{
 };
 pub use workers::{
     DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, Launcher, MAX_PARK_TASKS, MCP_RETRY_TURN,
-    OWN_WORK_AGAIN, PAUSE_TURN, PauseState, ProjectAccount, QueueEntry, QueuedWorkerStart,
-    RESTART_TURN, RestartOutcome, ResumeGroups, SentBackToTodo, StartOutcome, StartWorker,
-    StartedWorker, StopTimeouts, StoppedWorker, StreamFacts, Supervisor, WorkerLimitsChanged,
-    WorkerStreams, follow_park_waits, follow_queued_starts, new_session_id,
+    OWN_WORK_AGAIN, PAUSE_TURN, PauseState, ProjectAccount, QUEUE_PASS_EVERY, QueueEntry,
+    QueuePass, QueueRetries, QueuedWorkerStart, RESTART_TURN, RestartOutcome, ResumeGroups,
+    SentBackToTodo, StartOutcome, StartWorker, StartedWorker, StopTimeouts, StoppedWorker,
+    StreamFacts, Supervisor, WaitingFor, WorkerLimitsChanged, WorkerStreams, follow_park_waits,
+    follow_queued_starts, new_session_id,
 };
 #[cfg(feature = "dev-launcher")]
 pub use workers::{DEV_STUB_COMMAND, DEV_STUB_DIR};
-pub(crate) use workers::{code_of, named_area, ordered_starts, starter_in, starter_of};
+pub(crate) use workers::{
+    code_of, named_area, ordered_starts, session_lost, starter_in, starter_of,
+};
 
 #[derive(Debug, Error)]
 pub enum AgentError {
@@ -143,6 +151,8 @@ pub struct AgentService {
     bus: EventBus,
     clock: Arc<dyn Clock>,
     lease: Lease,
+    /// The project's `.fold/` folder, where the copy of the main hand-off note lives; set with the project's configuration.
+    fold_dir: Option<PathBuf>,
     seen: SeenPresence,
     push: PushTargets,
     live: Option<LiveState>,
@@ -155,6 +165,8 @@ pub struct AgentService {
     reviews: Option<ReviewService>,
     /// The lock of the project's setup preflight, which a task worker start without `reviews` reads to wait while it is held.
     preflight: Option<Arc<tokio::sync::Mutex<()>>>,
+    /// The waiting starts whose last try failed for a cause that passes (`ProjectHandle::queue_retries`), which the queue view shows as such.
+    retries: QueueRetries,
 }
 
 impl std::fmt::Debug for AgentService {
@@ -171,6 +183,7 @@ impl AgentService {
             bus,
             clock,
             lease: Lease::Minutes(ProjectConfig::default().lease_minutes),
+            fold_dir: None,
             seen: SeenPresence::new(),
             push: PushTargets::new(),
             live: None,
@@ -179,6 +192,7 @@ impl AgentService {
             main_sessions: Arc::default(),
             reviews: None,
             preflight: None,
+            retries: QueueRetries::default(),
         }
     }
 
@@ -186,6 +200,13 @@ impl AgentService {
     #[must_use]
     pub fn with_preflight_lock(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
         self.preflight = Some(lock);
+        self
+    }
+
+    /// Shares the project's record of the waiting starts whose last try failed for a cause that passes, so the queue view of every transport shows what the queue's own pass found.
+    #[must_use]
+    pub fn with_queue_retries(mut self, retries: QueueRetries) -> Self {
+        self.retries = retries;
         self
     }
 
@@ -215,9 +236,10 @@ impl AgentService {
         self
     }
 
-    /// Reads the lease from the project's `.fold/config.toml` on every overview; an invalid file fails the overview with its configuration error.
+    /// Reads the lease from the project's `.fold/config.toml` on every overview; an invalid file fails the overview with its configuration error. The project's `.fold/` folder also holds the copy of the main hand-off note.
     #[must_use]
     pub fn with_project_config(mut self, paths: ProjectPaths) -> Self {
+        self.fold_dir = Some(paths.fold_dir());
         self.lease = Lease::config(paths);
         self
     }
@@ -520,6 +542,9 @@ impl AgentService {
                     .data(json!({"agent": name.as_str()}))?;
                 buffer.append(tx, &event, now).await?;
                 let open = agents::open_session_calls(tx.conn(), agent_id).await?;
+                if open.is_empty() {
+                    notify_ended_requester_in_tx(tx, &mut buffer, &name, now).await?;
+                }
                 Ok(open.is_empty().then_some((name, session.started_at)))
             })
             .await?;

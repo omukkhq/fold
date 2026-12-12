@@ -28,6 +28,7 @@ const LEADS: Record<Exclude<TaskWaitKind, "queue_position">, string> = {
   main_approval: "Waits for the main agent's approval of ",
   review_turn: "Waits for the review of ",
   integration: "Waits for the integration of ",
+  flow_test: "Waits for the flow test of ",
 };
 
 /** `queue_position` names the task itself: a task worker start for it waits in the worker start queue, or, without a place, fold owes the task's worker a resume. */

@@ -12,6 +12,7 @@ import {
   refusalText,
   removeCard,
   removeEdge,
+  renameCard,
   updateCard,
   type DraftForm,
   validKey,
@@ -82,6 +83,74 @@ describe("editing a draft", () => {
     expect(removeEdge(both, 0).edges).toEqual([
       { dependent: "c2", prerequisite: "c1" },
     ]);
+  });
+});
+
+describe("renameCard", () => {
+  const stored = (): DraftForm => ({
+    cards: [
+      {
+        key: "T-5",
+        title: "Title",
+        description: "**Scope** work",
+        kind: "no_proposal",
+        label: "web",
+        needs: ["T-12"],
+      },
+      card("c2"),
+      card("c3"),
+    ],
+    edges: [
+      { dependent: "c2", prerequisite: "T-5" },
+      { dependent: "T-5", prerequisite: "c3" },
+      { dependent: "c3", prerequisite: "c2" },
+    ],
+  });
+
+  it("renames T-5 to c1, moves every edge that names it and keeps the rest of the card", () => {
+    const before = stored();
+    const result = renameCard(before, 0, "c1");
+    expect(result.error).toBeNull();
+    expect(result.form?.cards[0]).toEqual({
+      key: "c1",
+      title: "Title",
+      description: "**Scope** work",
+      kind: "no_proposal",
+      label: "web",
+      needs: ["T-12"],
+    });
+    expect(result.form?.cards.map((c) => c.key)).toEqual(["c1", "c2", "c3"]);
+    expect(result.form?.edges).toEqual([
+      { dependent: "c2", prerequisite: "c1" },
+      { dependent: "c1", prerequisite: "c3" },
+      { dependent: "c3", prerequisite: "c2" },
+    ]);
+    expect(before).toEqual(stored());
+  });
+
+  it("refuses a key another card has", () => {
+    const result = renameCard(stored(), 0, "c2");
+    expect(result).toEqual({
+      form: null,
+      error: "Two cards use the key c2.",
+    });
+  });
+
+  it.each(["T-9", "", "c 1"])(
+    "refuses %j with the text of the key rule",
+    (key) => {
+      const result = renameCard(stored(), 0, key);
+      expect(result.form).toBeNull();
+      expect(result.error).toBe(
+        "Card 1 has a key fold does not accept. Use 1 to 32 letters, digits, - or _, and not the form of a task id such as T-5.",
+      );
+    },
+  );
+
+  it("changes nothing for the same key or a missing card", () => {
+    const f = stored();
+    expect(renameCard(f, 0, "T-5")).toEqual({ form: f, error: null });
+    expect(renameCard(f, 7, "c9")).toEqual({ form: f, error: null });
   });
 });
 

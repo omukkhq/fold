@@ -111,6 +111,9 @@ const label = (e: EventEnvelope) => {
   if (e.kind === "direct_change_queue_changed") {
     return `queued ${e.changeset}`;
   }
+  if (e.kind === "worker_queue_changed") {
+    return `start queue ${String(e.count)}`;
+  }
   if (e.kind === "needs_you_changed") {
     return `needs you ${e.project}`;
   }

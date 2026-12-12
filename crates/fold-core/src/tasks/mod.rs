@@ -17,6 +17,7 @@ pub mod holds;
 mod plan;
 mod plan_keys;
 pub mod readiness;
+pub mod reopen;
 pub mod requests;
 pub mod similar;
 pub mod status;

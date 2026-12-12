@@ -373,10 +373,12 @@ async fn the_schema_holds_the_queue_rules() {
         "INSERT INTO worker_start_queue (role, queued_by, queued_at, ended_at, outcome) VALUES ('reviewer', 'x', 0, 1, 'dropped')",
         "INSERT INTO worker_start_queue (role, queued_by, queued_at, ended_at, outcome) VALUES ('reviewer', 'x', 0, 1, 'started')",
         "INSERT INTO worker_start_queue (role, queued_by, queued_at, ended_at, outcome, drop_reason) VALUES ('reviewer', 'x', 0, 1, 'dropped', 'bored')",
-        // The fixed columns never change, and nothing is deleted.
-        "UPDATE worker_start_queue SET instructions = 'other'",
+        // The starter, place and work never change, and nothing is deleted.
         "UPDATE worker_start_queue SET queued_at = 99",
-        "UPDATE worker_start_queue SET priority = 1",
+        "UPDATE worker_start_queue SET queued_by = 'other'",
+        "UPDATE worker_start_queue SET name = 'other'",
+        "UPDATE worker_start_queue SET area_id = 12",
+        "UPDATE worker_start_queue SET instructions = ''",
         // Priority is 0 or 1.
         "INSERT INTO worker_start_queue (role, priority, queued_by, queued_at) VALUES ('reviewer', 2, 'x', 0)",
         "DELETE FROM worker_start_queue",
@@ -405,13 +407,105 @@ async fn the_schema_holds_the_queue_rules() {
             "accepted: {statement}"
         );
     }
+    exec(
+        &store,
+        "INSERT INTO worker_start_queue (role, queued_by, queued_at) VALUES ('reviewer', 'x', 0)",
+    )
+    .await
+    .unwrap();
+    assert!(
+        exec(
+            &store,
+            "UPDATE worker_start_queue SET review_plan_id = 1 WHERE role = 'reviewer'"
+        )
+        .await
+        .is_err()
+    );
+    // A waiting start's priority only rises; its model and instructions may change.
+    for statement in [
+        "UPDATE worker_start_queue SET priority = 1, model = 'opus', instructions = 'other'",
+        "UPDATE worker_start_queue SET model = NULL",
+    ] {
+        exec(&store, statement).await.unwrap();
+    }
+    assert!(
+        exec(&store, "UPDATE worker_start_queue SET priority = 0")
+            .await
+            .is_err()
+    );
     store
         .write(async |tx| agents::drop_queued_start(tx, id, DropReason::Cancelled, at(20)).await)
         .await
         .unwrap();
-    assert!(
-        exec(&store, "UPDATE worker_start_queue SET ended_at = 30")
-            .await
-            .is_err()
-    );
+    for statement in [
+        "UPDATE worker_start_queue SET ended_at = 30",
+        "UPDATE worker_start_queue SET instructions = 'later'",
+    ] {
+        assert!(
+            exec(&store, statement).await.is_err(),
+            "accepted on an ended start: {statement}"
+        );
+    }
+}
+
+async fn merge(
+    store: &Store,
+    id: i64,
+    priority: bool,
+    model: Option<&str>,
+    instructions: Option<&str>,
+) -> bool {
+    store
+        .write(async |tx| {
+            agents::merge_into_queued_start(tx, id, priority, model, instructions).await
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_merge_raises_the_priority_and_takes_the_given_model_and_instructions() {
+    let (_dir, store) = seeded().await;
+    let one = [task(1)];
+    let id = queue(
+        &store,
+        NewQueuedStart {
+            model: Some("sonnet"),
+            instructions: Some("first"),
+            ..task_start(11, &one, 10)
+        },
+    )
+    .await
+    .unwrap();
+    assert!(merge(&store, id, true, None, Some("second")).await);
+    let row = &waiting(&store).await[0];
+    assert!(row.priority);
+    assert_eq!(row.model.as_deref(), Some("sonnet"));
+    assert_eq!(row.instructions.as_deref(), Some("second"));
+    assert_eq!(row.queued_at, at(10));
+    assert_eq!(row.tasks, one);
+
+    // A later start without priority keeps the higher one.
+    assert!(merge(&store, id, false, Some("opus"), None).await);
+    let row = &waiting(&store).await[0];
+    assert!(row.priority);
+    assert_eq!(row.model.as_deref(), Some("opus"));
+    assert_eq!(row.instructions.as_deref(), Some("second"));
+}
+
+#[tokio::test]
+async fn a_merge_into_an_ended_or_unknown_start_changes_nothing() {
+    let (_dir, store) = seeded().await;
+    let one = [task(1)];
+    let id = queue(&store, task_start(11, &one, 10)).await.unwrap();
+    store
+        .write(async |tx| agents::drop_queued_start(tx, id, DropReason::Cancelled, at(20)).await)
+        .await
+        .unwrap();
+    assert!(!merge(&store, id, true, None, Some("late")).await);
+    assert!(!merge(&store, 999, true, None, None).await);
+    let mut conn = store.read().acquire().await.unwrap();
+    let row = agents::queued_start(&mut conn, id).await.unwrap().unwrap();
+    assert!(!row.priority);
+    assert_eq!(row.instructions, None);
 }

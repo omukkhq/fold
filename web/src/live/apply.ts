@@ -32,6 +32,7 @@ const DOMAINS = new Set([
   "proposal",
   "review",
   "integration",
+  "flow_test",
   "main",
   "remote",
   "git",
@@ -388,10 +389,15 @@ const QUEUE_MOVES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * An approved proposal's place in the integration queue and the reason it waits depend on every other proposal and on the review batches, so an event that moves one of them changes the queue text of every proposal page, every list row and every board card, which shows the queue of its proposal.
+ * An approved proposal's place in the integration queue and the reason it waits depend on every other proposal and on the review batches, so an event that moves one of them changes the queue text of every proposal page, every list row and every board card, which shows the queue of its proposal, and the queued rows of the check run list.
  */
 function queueKeys(slug: string): QueryKey[] {
-  return [keys.proposals(slug), keys.proposalPages(slug), keys.board(slug)];
+  return [
+    keys.proposals(slug),
+    keys.proposalPages(slug),
+    keys.board(slug),
+    keys.checkRunLists(slug),
+  ];
 }
 
 /** The domains whose events can change the read of a task they do not name: what it waits for, since when and its place in a queue, and `held_by` of every task that waits on a held one. Every task read is refreshed for them. */
@@ -406,6 +412,17 @@ const WAIT_DOMAINS: ReadonlySet<string> = new Set([
   "worker",
   "workers",
 ]);
+
+/** The events that end an agent requester's worker or session. Once it has ended, the main agent and any human decide its request, so `can_decide` of each request and the `request_draft` items of Needs you change without an event that names the request. */
+const REQUESTER_ENDS: ReadonlySet<string> = new Set([
+  "worker.stopped",
+  "worker.failed",
+  "session.ended",
+]);
+
+function requesterEndKeys(slug: string): QueryKey[] {
+  return [keys.requestAll(slug), keys.requests(slug), keys.needsYou(slug)];
+}
 
 function invalidationKeys(
   slug: string,
@@ -426,13 +443,17 @@ function invalidationKeys(
   switch (domain) {
     case "agent":
     case "session":
-      return [keys.agents(slug)];
+      return [
+        keys.agents(slug),
+        ...(REQUESTER_ENDS.has(type) ? requesterEndKeys(slug) : []),
+      ];
     case "worker":
       return [
         keys.agents(slug),
         keys.workers(slug),
         keys.workerQuestions(slug),
         keys.needsYou(slug),
+        ...(REQUESTER_ENDS.has(type) ? requesterEndKeys(slug) : []),
       ];
     case "area":
       return [keys.workers(slug)];
@@ -471,6 +492,7 @@ function invalidationKeys(
     }
     case "dependency":
     case "checklist":
+    case "flow_test":
       return [board, ...taskKey];
     case "claim":
       // A review claim names its proposal, whose list row and page say whether a reviewer holds it. A stale claim that waits for a person is an item of Needs you.
@@ -546,7 +568,11 @@ function invalidationKeys(
         board,
         keys.agents(slug),
         keys.workers(slug),
+        // A blocked integration run opens an `integration_blocked` item, and a clean of the check folder or a new run ends it.
+        keys.needsYou(slug),
         ...(run === null ? [] : [keys.checkRun(slug, run)]),
+        // A run that starts takes the place of its queued row in the run list.
+        keys.checkRunLists(slug),
         ...(nextVersion ? [keys.reviewBatches(slug)] : []),
         // The "Not in main yet" group shows main's direct change as integrating or as failed from the runs of this purpose.
         ...(event.data.purpose === "integrate_direct"
@@ -570,6 +596,8 @@ function invalidationKeys(
           : []),
         // Needs you lists main's invalid checks file from the first integration it holds.
         ...(event.type === "integration.held" ? [keys.needsYou(slug)] : []),
+        // The run list's queued rows include main's direct change, whose integration names no proposal and no batch.
+        keys.checkRunLists(slug),
       ];
     case "main":
       // Needs you lists main's invalid checks file only while main stays on the revision that holds the integrations. A batch's merged change is built on main's head, and a direct change that main now holds no longer waits.
@@ -579,6 +607,8 @@ function invalidationKeys(
         keys.needsYou(slug),
         keys.reviewBatches(slug),
         keys.waitingChanges(slug),
+        // A queued integration waits for a valid checks file on main's head.
+        keys.checkRunLists(slug),
       ];
     case "remote":
       return [repository, keys.git(slug)];
@@ -826,14 +856,22 @@ export function applyEvent(
     return;
   }
   if (event.kind === "checks_output") {
-    void refreshCheckRun(queryClient, slug, event);
+    refreshCheckRun(queryClient, slug, event);
     return;
   }
-  // A submit that enters or leaves the queue changes the state of main's direct change, which the "Not in main yet" group shows.
+  // A submit that enters or leaves the queue changes the state of main's direct change, which the "Not in main yet" group and the queued rows of the run list show.
   if (event.kind === "direct_change_queue_changed") {
     void queryClient.invalidateQueries({
       queryKey: keys.waitingChanges(slug),
     });
+    void queryClient.invalidateQueries({
+      queryKey: keys.checkRunLists(slug),
+    });
+    return;
+  }
+  // The worker list carries the start queue and the reason each start waits.
+  if (event.kind === "worker_queue_changed") {
+    void queryClient.invalidateQueries({ queryKey: keys.workers(slug) });
     return;
   }
   // An item that appears only because time passed has no stored event to refresh Needs you.

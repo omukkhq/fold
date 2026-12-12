@@ -52,6 +52,8 @@ pub struct WorkerEnvironmentView {
     pub git: Option<String>,
     /// The version that `claude --version` printed, such as `2.1.301`; null when it printed none fold can read.
     pub version: Option<String>,
+    /// The version of the `claude` that the daemon read when it started, in the form of `version`; workers start with the advisor only when it is new enough. Null when the daemon read none. It differs from `version` after `claude` was updated and the daemon was not restarted.
+    pub launch_version: Option<String>,
     /// Whether `claude auth status` says Claude Code is signed in; null when it gave no answer fold can read.
     pub signed_in: Option<bool>,
     /// The sorted names of the variables of the workers' environment that decide how Claude Code signs in, such as `HOME`, `CLAUDE_CONFIG_DIR` and `ANTHROPIC_API_KEY`.
@@ -96,6 +98,11 @@ pub async fn worker_environment(
         claude: path(&environment.claude),
         git: path(&environment.git),
         version: answers.version.map(|version| version.to_string()),
+        launch_version: state
+            .projects
+            .launcher()
+            .claude_version
+            .map(|version| version.to_string()),
         signed_in: answers.signed_in,
         sign_in_variables: environment.sign_in.clone(),
     }))

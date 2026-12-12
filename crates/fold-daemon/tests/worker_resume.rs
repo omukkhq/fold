@@ -723,6 +723,9 @@ async fn an_owed_resume_goes_before_a_leads_new_start() {
         )
         .await;
     assert_eq!(queued["queued"], true, "{queued}");
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    assert_eq!(listed["queue"][0]["waiting_for"], "owed_resume", "{listed}");
+    assert_eq!(listed["queue"][0]["owed_agent"], TASK_WORKER, "{listed}");
 
     harness
         .call("web-lead", "stop_worker", json!({"name": other}))
@@ -730,6 +733,12 @@ async fn an_owed_resume_goes_before_a_leads_new_start() {
     let runs = until_runs(&fake, TASK_WORKER, 2).await;
     assert!(runs[1].has("--resume"));
     assert!(runs[1].stdin[1].contains("Split the page."));
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    assert_eq!(
+        listed["queue"][0]["waiting_for"], "role_limit",
+        "the resumed worker holds the place: {listed}"
+    );
+    assert_eq!(listed["queue"][0]["owed_agent"], Value::Null);
     let full = harness
         .refused(
             "web-lead",

@@ -104,6 +104,7 @@ export function taskView(
     proposal: null,
     integration: null,
     reports: [],
+    reopens: [],
     history: [],
     can_change_human_review: false,
     hold: null,

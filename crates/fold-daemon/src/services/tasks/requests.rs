@@ -3,10 +3,11 @@ use std::time::Duration;
 use fold_core::events::types;
 use fold_core::messages::{line_excerpt, text_lines};
 use fold_core::object::{ObjectHash, ObjectKind};
+use fold_core::policy::PolicyDenied;
 use fold_core::requests::{
     AttachmentFacts, CodeAnchor, CodeRef, CodeSelection, DraftCard, DraftEdge, RequestKind,
-    RequestState, RequestStep, Requester, check_attachments, deputy, drafter_lapsed, excerpt,
-    request_text, request_title, validate_draft,
+    RequestState, RequestStep, Requester, check_attachments, drafter_lapsed, excerpt, request_text,
+    request_title, validate_draft,
 };
 use fold_core::reviews::Side;
 use fold_core::tasks::similar::{Candidate, CandidateId, names_token, similar};
@@ -20,13 +21,15 @@ use fold_store::reviews::checks::{FlakyCheck, flaky_checks};
 use fold_store::tasks::requests::{self, NewAttachment, NewRequest, RequestRow};
 pub use fold_store::tasks::requests::{AttachmentRow as RequestAttachment, RequestFilter};
 use fold_store::workspaces as revisions;
-use fold_store::{StoreError, WriteTx, counters};
+use fold_store::{SqliteConnection, StoreError, WriteTx, counters};
 use fold_store::{agents, messages, reviews};
 use fold_vcs::browse;
 use fold_vcs::objects::ObjectStore;
 use serde_json::json;
 
 use super::plans::{PlanGate, insert_plan_in_tx};
+use super::requesters::{RequesterFacts, notify_ended_requester_draft_in_tx, requester_facts};
+use super::watches::from_message;
 use super::{TaskError, TaskService, areas_of, require_labels, task_not_found, worker_row};
 use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
@@ -155,6 +158,8 @@ pub struct RequestDetail {
     /// `None` before anyone wrote about the request.
     pub thread: Option<RequestThread>,
     pub tasks: Vec<TaskId>,
+    /// Whether the viewer may take the requester's steps (approve, ask for changes, edit, close) as the request's state allows them: the request is not approved or closed and [`policy::can_decide_on_request`] admits the viewer. `false` when the read names no viewer.
+    pub can_decide: bool,
 }
 
 /// A draft as a drafter or the requester sends it.
@@ -638,7 +643,7 @@ impl TaskService {
         self.request_view(request).await
     }
 
-    /// Adds the next draft version written by the drafter's agent, which may re-sort and rename the request. The request becomes `draft_ready`. A card label that does not exist is `label_not_found`.
+    /// Adds the next draft version written by the drafter's agent, which may re-sort and rename the request. The request becomes `draft_ready`. When its requester is an agent whose worker has ended, the same write tells the requester's deputy and the main agent once for the version. A card label that does not exist is `label_not_found`.
     pub async fn submit_request_draft(
         &self,
         actor: &Actor,
@@ -728,6 +733,15 @@ impl TaskService {
                     "edges": checked.edges().len(),
                 }))?;
                 buffer.append(tx, &event, now).await?;
+                // A draft the requester's side writes is that side's own decision; only the drafter's draft waits for someone.
+                if let Role::Drafter = role {
+                    let row = requests::fetch(tx.conn(), request)
+                        .await?
+                        .ok_or_else(|| request_not_found(request))?;
+                    notify_ended_requester_draft_in_tx(tx, &mut buffer, &row, now)
+                        .await
+                        .map_err(from_message)?;
+                }
                 Ok::<_, TaskError>(())
             })
             .await?;
@@ -773,6 +787,7 @@ impl TaskService {
         request: RequestId,
         expected_version: u32,
     ) -> Result<ApprovedRequest, TaskError> {
+        let review_all = self.human_review_all().await;
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         let tasks = self
@@ -788,12 +803,19 @@ impl TaskService {
                     .find(|draft| draft.version == expected_version)
                     .ok_or(StoreError::Corrupt("request_drafts.version"))?;
                 let plan = draft_plan(&draft.cards, &draft.edges)?;
-                let created: Vec<TaskId> =
-                    insert_plan_in_tx(tx, &mut buffer, actor, PlanGate::ApprovedDraft, &plan, now)
-                        .await?
-                        .into_iter()
-                        .map(|(_, task)| task)
-                        .collect();
+                let created: Vec<TaskId> = insert_plan_in_tx(
+                    tx,
+                    &mut buffer,
+                    actor,
+                    PlanGate::ApprovedDraft,
+                    &plan,
+                    review_all,
+                    now,
+                )
+                .await?
+                .into_iter()
+                .map(|(_, task)| task)
+                .collect();
                 for task in &created {
                     requests::set_task_request(tx, *task, request).await?;
                 }
@@ -915,7 +937,32 @@ impl TaskService {
             comments,
             thread,
             tasks,
+            can_decide: false,
         })
+    }
+
+    /// [`Self::get_request`] with `can_decide` set for `viewer`, by the policy and the requester's standing that the draft commands read. A read that names no viewer gets `false`.
+    pub async fn get_request_for(
+        &self,
+        viewer: Option<&Actor>,
+        request: RequestId,
+    ) -> Result<RequestDetail, TaskError> {
+        let mut detail = self.get_request(request).await?;
+        let Some(viewer) = viewer else {
+            return Ok(detail);
+        };
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let row = requests::fetch(&mut conn, request)
+            .await?
+            .ok_or_else(|| request_not_found(request))?;
+        detail.can_decide =
+            !row.state.is_final() && decider_verdict(&mut conn, viewer, &row).await?.is_ok();
+        Ok(detail)
     }
 
     /// [`Self::get_request`] for an `actor` that the read gate admits. The HTTP routes read without one, because the session or the socket admits them.
@@ -1057,28 +1104,32 @@ async fn next_request_id(tx: &mut WriteTx) -> Result<RequestId, TaskError> {
     Ok(RequestId::from_number(number).ok_or(StoreError::Corrupt("counters.next"))?)
 }
 
-/// Refuses `actor` unless it is the request's requester, or the deputy that acts for an agent requester that fold supervises.
+/// Refuses `actor` unless [`policy::can_decide_on_request`] lets it decide on the request's drafts, with the actor's standing and the requester's deputy and standing as the stored worker processes and sessions show them now.
 async fn require_requester(
     tx: &mut WriteTx,
     actor: &Actor,
     row: &RequestRow,
 ) -> Result<(), TaskError> {
-    let deputy = requester_deputy(tx, &row.requester).await?;
-    policy::is_requester(actor, &row.requester, deputy.as_ref()).map_err(FoldError::from)?;
+    decider_verdict(tx.conn(), actor, row)
+        .await?
+        .map_err(FoldError::from)?;
     Ok(())
 }
 
-/// The deputy of an agent requester that fold supervises, from its worker process.
-async fn requester_deputy(
-    tx: &mut WriteTx,
-    requester: &Requester,
-) -> Result<Option<Requester>, StoreError> {
-    let Requester::Agent(agent) = requester else {
-        return Ok(None);
-    };
-    Ok(agents::find_worker_process(tx.conn(), agent)
-        .await?
-        .and_then(|process| deputy(process.role, &process.started_by)))
+async fn decider_verdict(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+    row: &RequestRow,
+) -> Result<Result<(), PolicyDenied>, StoreError> {
+    let actor_standing = agents::standing_of(&mut *conn, actor).await?;
+    let RequesterFacts { deputy, standing } = requester_facts(conn, &row.requester).await?;
+    Ok(policy::can_decide_on_request(
+        actor,
+        actor_standing,
+        &row.requester,
+        deputy.as_ref(),
+        standing,
+    ))
 }
 
 /// The request read in the command's transaction, refused when it does not exist or only reads.
@@ -1222,6 +1273,7 @@ fn draft_plan(cards: &[DraftCard], edges: &[DraftEdge]) -> Result<Vec<PlannedTas
                 hold: None,
                 checklist: Vec::new(),
                 main_approves: false,
+                feature: false,
             })
         })
         .collect()

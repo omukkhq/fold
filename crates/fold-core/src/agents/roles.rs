@@ -8,6 +8,7 @@ use crate::tasks::{LabelName, define_names};
 mod answers;
 mod handoff;
 mod message_start;
+mod model;
 mod owed;
 mod profile;
 mod update;
@@ -18,13 +19,19 @@ pub use answers::{
 };
 pub use handoff::{
     DEFAULT_HANDOFF_LARGE_PERCENT, DEFAULT_HANDOFF_LARGE_WINDOW, DEFAULT_HANDOFF_SMALL_PERCENT,
-    HANDOFF_REQUEST, HANDOFF_TURNS, HandoffAt, MAIN_HANDOFF_NOTE, MAX_HANDOFF_CHARS, RefreshFacts,
-    SUMMARY_ITEMS, SummaryProposal, SummaryTask, UPGRADE_HANDOFF_REQUEST, check_handoff,
-    default_handoff_percent, handoff_due, handoff_overdue, handoff_reask_due, refresh_turn,
+    HANDOFF_REQUEST, HANDOFF_TURNS, HandoffAt, HandoffChange, MAIN_HANDOFF_NOTE, MAX_HANDOFF_CHARS,
+    RefreshFacts, SUMMARY_ITEMS, SummaryProposal, SummaryTask, UPGRADE_HANDOFF_REQUEST,
+    check_handoff, default_handoff_percent, handoff_due, handoff_overdue, handoff_reask_due,
+    main_handoff_due, refresh_turn,
 };
 pub use message_start::{BoundTask, MessageStart, MessageStartFacts, message_start};
+pub use model::{
+    DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL, default_advisor, default_model,
+    model_of_tasks, resolve_advisor, resolve_model, task_models_differ,
+};
 pub use owed::{
-    OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead, owed_resume_hint, waits_for_place,
+    OWED_RESUME_AREA, OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead,
+    owed_resume_area, owed_resume_hint, waits_for_place,
 };
 pub use profile::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, FieldChange, MAX_AREA_INSTRUCTIONS_CHARS,
@@ -833,7 +840,8 @@ mod tests {
         assert!(prompt.contains("`<address>/p/<slug>/diff?to=main-change`"));
         assert!(!prompt.contains("from=<base>"));
         assert!(prompt.contains("in `replaces`, the one it replaces"));
-        assert!(prompt.contains("`fld web` signs the user in to; `fld status` names it"));
+        assert!(prompt.contains("`fld status` names `<address>` and `<slug>`"));
+        assert!(prompt.contains("Give the user the Checks tab and, from `list_check_runs(changeset=C-n)`, its run address `<address>/p/<slug>/runs/<run id>` once it has a run"));
         assert!(prompt.contains("Delegate whenever a task fits"));
         assert!(prompt.contains("Never use a back door"));
         assert!(prompt.contains("map the code first"));
@@ -852,9 +860,93 @@ mod tests {
                 .replace(include_str!("roles/practices.md"), "")
                 .split_whitespace()
                 .count()
-                < 2310,
+                < 2737,
             "the prompt stays in context every turn"
         );
+    }
+
+    #[test]
+    fn agents_build_and_review_with_the_abuse_case_and_keep_weaknesses_out_of_titles() {
+        let practices = include_str!("roles/practices.md");
+        for wanted in [
+            "**Never check a path, then open it again.** Open it once without following links, and use the handle.",
+            "**Check the same right on every path to one effect** (batch, retry, import, export), and take the actor from the session, never the request body.",
+        ] {
+            assert!(practices.contains(wanted), "{wanted}");
+        }
+        let worker = Role::TaskWorker.prompt();
+        for wanted in [
+            "For code at a trust boundary, read `.claude/skills/fold/SECURITY.md` first. Name who could misuse the code and how, and write that abuse case as a test before the code.",
+            "When a task reports a finding, first show it with a test that fails on the old code. Skip an item that does not hold, and name it with the reason in the evidence.",
+            "When no item of the task holds, change no file: tell your lead with `send_message` what you tried and why the finding does not hold, and wait for its answer.",
+            "When your lead agrees, write `False positive: <reason>. By: <lead>. Source: #m-<id>` in the task's `Decisions` with `update_task`, then call `archive_task`.",
+            "When the task title is neutral, such as `Security fix S-3 (backend)`, keep the proposal title and the changeset message neutral until the fix is integrated. Put the detail in the intent and the evidence.",
+        ] {
+            assert!(worker.contains(wanted), "{wanted}");
+        }
+        let lead = Role::AreaLead.prompt();
+        for wanted in [
+            "When you split or plan a task at a trust boundary, its Acceptance names the abuse case and a test that fails on the old code. A fix task from an audit keeps its `Verify first` section and its neutral title.",
+            "When a task worker reports that no item of its task holds, read its report. When you agree, tell the worker to close the task; otherwise, tell it what it missed.",
+            "After the worker archives the task, send the main agent one `no_reply` message with the task id and the reason; your role allows this message to the main agent.",
+        ] {
+            assert!(lead.contains(wanted), "{wanted}");
+        }
+        assert!(shared_prompt().contains(
+            "Send it no message for information only, thanks, status or a decision that the task already records, unless your role names that message."
+        ));
+        let reviewer = Role::Reviewer.prompt();
+        for wanted in [
+            "6. Docs and comments: each one matches the code. 7. Security, when the diff touches rights, paths, sessions, secrets, process execution or text that agents read: read `.claude/skills/fold/SECURITY.md`, apply its gate, and give each concern one of its outcomes: Blocking, Not verified or Dropped.",
+            "Send a Not verified concern, which one outside fact decides, to `create_request` or the review lead, not to the humans.",
+            "Write a concern about an unfixed weakness in the review text, never in a title.",
+        ] {
+            assert!(reviewer.contains(wanted), "{wanted}");
+        }
+        let main = main_prompt();
+        for wanted in [
+            "When the user asks for a code review or an audit, read `.claude/skills/fold/AUDIT.md` first.",
+            "When a lead tells you that a task closed as a false positive, tell the user in your next report.",
+            "Name a task, a proposal or a request about an unfixed security weakness without the weakness, its class or its file, such as `Security fix S-3 (backend)`: notices to Slack, Discord and webhooks carry titles.",
+        ] {
+            assert!(main.contains(wanted), "{wanted}");
+        }
+    }
+
+    #[test]
+    fn a_shared_file_is_changed_by_the_main_agent_and_asked_for_by_the_others() {
+        assert!(main_prompt().contains(
+            "When the user, a worker or a lead asks to change a shared file, call `change_shared_file` with `path` and `content` or `edits`"
+        ));
+        assert!(main_prompt().contains(
+            "For a worker's ask, change the file only when the path and the change fit its task; for a lead's ask, only when they fit the open task it names: of its area, or of a proposal for the review lead. Otherwise refuse. Tell the user each change you make. A tracked file takes a direct change."
+        ));
+        for role in [Role::TaskWorker, Role::Reviewer] {
+            assert!(
+                role.prompt().contains(
+                    "A path that `get_task` lists in `shared` is read only, and fold refuses an edit through its link. To change it, call `send_message` to the main agent with the path and the change"
+                ),
+                "{role:?}"
+            );
+        }
+        for (role, ask) in [
+            (
+                Role::AreaLead,
+                "When an open task of your area needs a change to it, call `send_message` to the main agent with the task, the path and the change; your role allows this message to the main agent.",
+            ),
+            (
+                Role::ReviewLead,
+                "When a proposal needs a change to it, call `send_message` to the main agent with the task of that proposal, the path and the change; your role allows this message to the main agent.",
+            ),
+        ] {
+            let prompt = role.prompt();
+            assert!(
+                prompt.contains("A path that `get_task` lists in `shared` is read only."),
+                "{role:?}"
+            );
+            assert!(prompt.contains(ask), "{role:?}");
+            assert!(!prompt.contains("change_shared_file"), "{role:?}");
+        }
     }
 
     #[test]
@@ -997,6 +1089,45 @@ mod tests {
     }
 
     #[test]
+    fn the_main_prompt_plans_features_tests_their_flow_reopens_and_hands_off() {
+        let main = main_prompt();
+        for wanted in [
+            "When fold asks for a hand-off note, call `write_handoff` with the open decisions, the plan state and what waits, in at most 8,000 characters, then follow the `next` step it returns. Never send yourself a message as a hand-off.",
+            "give each feature a parent task with `feature` true whose acceptance is the whole user flow, with its work as children. Put the local preview stack, the `[preview]` section of `fold-checks.toml`, early in the plan.",
+            "When fold says a feature is ready to test, give the test to a Claude Code subagent, not a fold worker: it starts the stack from `[preview]`, tests the whole user flow once in a browser, and reports. Record its result with `record_flow_test`.",
+            "After a failed test, create fix tasks under the parent, or reopen the task at fault with the user's words",
+            "Reopen a Done code task only with the user's words: call `reopen_task` with `user_words`, the defect, how it was found, the evidence and `description`, the whole corrected text with a new dated Decisions entry with By and Source. A human task takes only `user_words`. A Done parent and its linked children do not reopen: create a new task for the missing work. While the parent is open, reopen the child at fault.",
+            "Never write text in `start_worker` instructions, an area profile or a task description that tells a lead or a worker not to ask the humans, or to ask you instead.",
+            "\"run the app\" means a local `docker compose up` with seed data on the dev machine. Plan servers, backups, TLS and other production work only when the user asks for them.",
+            "Start no lead until the docs, the plan and the checks are complete: the plan is published, and its docs and `fold-checks.toml` are on main.",
+        ] {
+            assert!(main.contains(wanted), "{wanted}");
+        }
+    }
+
+    #[test]
+    fn main_and_area_leads_give_a_task_a_model_only_when_its_complexity_needs_one() {
+        let model =
+            "Give a task a `model` only when its complexity needs one other than the area's";
+        assert!(main_prompt().contains(model));
+        let lead = Role::AreaLead.prompt();
+        assert!(lead.contains(model));
+        assert!(lead.contains("and a worker only tasks of one model"));
+        assert!(lead.contains("A `start_worker` model lasts until the next call with a model."));
+    }
+
+    #[test]
+    fn every_bullet_of_a_role_text_starts_its_own_line() {
+        for prompt in Role::ALL
+            .into_iter()
+            .map(Role::prompt)
+            .chain([main_prompt()])
+        {
+            assert!(!prompt.contains(".- "), "a bullet runs on after a sentence");
+        }
+    }
+
+    #[test]
     fn main_and_area_leads_read_waits_for_when_a_task_does_not_move() {
         let waits = "read its `get_task` `waits_for` first and act when `next` names you.";
         assert!(main_prompt().contains(waits));
@@ -1126,7 +1257,11 @@ mod tests {
                 "{role}"
             );
             assert!(
-                prompt.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where a rule names the main agent for an area without a lead."),
+                prompt.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where its role allows a message to the main agent."),
+                "{role}"
+            );
+            assert!(
+                !prompt.contains("names the main agent for an area"),
                 "{role}"
             );
         }
@@ -1360,6 +1495,17 @@ mod tests {
         }
         let review = Role::ReviewLead.prompt();
         assert!(review.contains("A start with `scopes` does not queue and takes no `priority`"));
+    }
+
+    #[test]
+    fn leads_and_reviewers_find_a_run_with_list_check_runs_before_they_ask_for_its_id() {
+        for role in [Role::AreaLead, Role::ReviewLead, Role::Reviewer] {
+            let prompt = role.prompt();
+            assert!(
+                prompt.contains("`list_check_runs` before you ask for a run id"),
+                "{role:?}"
+            );
+        }
     }
 
     #[test]

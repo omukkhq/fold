@@ -141,3 +141,104 @@ async fn the_reviews_owed_to_reviewers_follow_the_states_the_caller_chooses() {
         "the ended states leave the working reviewer out"
     );
 }
+
+/// The rows of [`ROWS`] with the author as a stopped task worker that started at 10 and is bound to every task.
+#[cfg(test)]
+async fn with_a_stopped_author() -> (tempfile::TempDir, fold_store::Store) {
+    let (dir, _paths, store) = open().await;
+    for statement in ROWS.lines().filter(|line| !line.is_empty()) {
+        exec(&store, statement).await.unwrap();
+    }
+    for statement in [
+        "INSERT INTO labels (id, name, color, created_at) VALUES (91, 'ui', 'sage', 0)",
+        "INSERT INTO areas (id, name, label_id, created_by, created_at) VALUES (91, 'web', 91, 'main', 0)",
+    ] {
+        exec(&store, statement).await.unwrap();
+    }
+    exec(
+        &store,
+        "INSERT INTO worker_processes (id, agent_id, role, area_id, session_id, state, started_by, started_at, stopped_at) VALUES (1, 1, 'task_worker', 91, 's1', 'stopped', 'web-lead', 10, 16)",
+    )
+    .await
+    .unwrap();
+    exec(
+        &store,
+        "INSERT INTO worker_tasks (worker_process_id, task_id) VALUES (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6)",
+    )
+    .await
+    .unwrap();
+    (dir, store)
+}
+
+/// The pending resumes of stopped and failed task workers as agent, proposal, changes and checks.
+#[cfg(test)]
+async fn pending(store: &fold_store::Store) -> Vec<(String, String, bool, bool)> {
+    use fold_core::WorkerState;
+    agents::pending_resumes(store.read(), &[WorkerState::Stopped, WorkerState::Failed])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|owed| {
+            (
+                owed.agent.as_str().to_owned(),
+                owed.proposal.to_string(),
+                owed.changes,
+                owed.checks,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_conflict_owes_its_stopped_author_nothing_and_requested_changes_owe_it_once() {
+    let (_dir, store) = with_a_stopped_author().await;
+    assert_eq!(
+        owed(&store).await,
+        [
+            ("rv-conflict".to_owned(), Some("P-1".to_owned()), 20),
+            ("rv-review".to_owned(), Some("P-5".to_owned()), 30),
+        ],
+        "the conflicts of P-1 and P-6 go to the approving reviewer or the review lead, not to the author; the approving reviewer stays owed"
+    );
+    assert!(pending(&store).await.is_empty());
+
+    exec(
+        &store,
+        "INSERT INTO reviews (id, version_id, reviewer_worker_id, verdict, body, created_at) VALUES (5, 1, 2, 'request_changes', 'b', 28)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        owed(&store).await,
+        [
+            ("author".to_owned(), Some("P-1".to_owned()), 28),
+            ("rv-review".to_owned(), Some("P-5".to_owned()), 30),
+        ],
+        "requested changes on the conflicted P-1 owe the author one resume, dated by the request"
+    );
+    assert_eq!(
+        pending(&store).await,
+        [("author".to_owned(), "P-1".to_owned(), true, false)]
+    );
+
+    exec(
+        &store,
+        "UPDATE proposals SET checks_failed = 1 WHERE id = 2",
+    )
+    .await
+    .unwrap();
+    exec(
+        &store,
+        "INSERT INTO check_runs (id, number, stage, purpose, task_id, proposal_id, version_id, base_revision_id, tree_hash, actor, state, created_at, finished_at) VALUES (1, 1, 'integration', 'integrate', 2, 2, 2, 1, 't2', 'fold', 'failed', 35, 40)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pending(&store).await,
+        [
+            ("author".to_owned(), "P-1".to_owned(), true, false),
+            ("author".to_owned(), "P-2".to_owned(), false, true),
+        ],
+        "failed integration checks still owe the author"
+    );
+}

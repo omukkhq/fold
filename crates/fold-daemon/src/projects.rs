@@ -16,8 +16,8 @@ use crate::live::{LiveConfig, LiveState, WatchStart, follow_watch_owners};
 use crate::push::{self, PushTargets, PushTask};
 use crate::services::agents::environment::WorkerEnvironment;
 use crate::services::agents::{
-    AgentService, Launcher, ResumeGroups, SeenPresence, Supervisor, code_of, follow_park_waits,
-    follow_queued_starts,
+    AgentService, Launcher, QueueRetries, ResumeGroups, SeenPresence, Supervisor, code_of,
+    follow_park_waits, follow_queued_starts,
 };
 use crate::services::events::EventBus;
 use crate::services::messages::MessageService;
@@ -29,7 +29,7 @@ use crate::services::projects::{
 };
 use crate::services::reviews::checks::{CheckPermits, CheckRunner, recover_check_runs};
 use crate::services::reviews::{IntegrationLock, ReviewError, ReviewService};
-use crate::services::tasks::{TaskService, WaitsFor, follow_task_watches};
+use crate::services::tasks::{TaskService, WaitsFor, follow_ready_features, follow_task_watches};
 use crate::services::workspaces::{
     BatchMergeCache, CarryCache, WorkspaceLocks, WorkspaceService, follow_closed_workspaces,
     follow_stall_turns,
@@ -49,6 +49,8 @@ pub struct ProjectHandle {
     pub bus: EventBus,
     /// What the calls and the presence job last saw of each agent's presence.
     pub presence: SeenPresence,
+    /// The waiting worker starts whose last try failed for a cause that passes: the queue pump notes them, and every queue view reads them.
+    pub queue_retries: QueueRetries,
     /// Reads the claim lease from the project's configuration on each use, so every transport applies the same lease; the footer's near-stale count reads it again only when the file changed.
     pub tasks: TaskService,
     /// Held for the whole integration procedure, so a proposal integration and a pull integration never run at the same time; a direct change takes first place in its queue. Every review service of the project shares it.
@@ -77,6 +79,8 @@ pub struct ProjectHandle {
     pub carries: Arc<CarryCache>,
     /// The batches that reads merged in memory, shared by every review read of the project.
     pub batch_merges: Arc<BatchMergeCache>,
+    /// The project's throwaway copies of main below the daemon's data folder, with the lock of their makes, removals and cleanups.
+    pub main_copies: Arc<crate::services::workspaces::MainCopies>,
     /// The Claude Code inbox sockets of the project's agents. They live in memory only, so a restarted daemon has none until the session-start hooks run again.
     pub push: PushTargets,
     /// The live adapter connections of the interactive main sessions, which a new main handshake takes over.
@@ -98,6 +102,8 @@ pub struct ProjectHandle {
     watch_owners: ProjectTask,
     /// Reports the watched tasks that become Done.
     task_watches: ProjectTask,
+    /// Tells the main agent that a feature parent is ready to test once its last child is Done.
+    ready_features: ProjectTask,
     /// Runs the queued worker starts when a place frees.
     queued_starts: ProjectTask,
     /// Tells each parker whose park's tasks are Done or whose ask is answered.
@@ -256,7 +262,14 @@ impl ProjectHandle {
             bus.clone(),
             bus.subscribe(),
         ));
+        let ready_features = ProjectTask::spawn(follow_ready_features(
+            tasks.clone(),
+            cleanup.clone(),
+            bus.clone(),
+            bus.subscribe(),
+        ));
         let presence = SeenPresence::new();
+        let queue_retries = QueueRetries::default();
         let checks = CheckRunner::default()
             .with_project(&row.slug)
             .with_output(paths.root(), bus.clone());
@@ -264,6 +277,7 @@ impl ProjectHandle {
             .with_preflight_lock(checks.preflight())
             .with_project_config(paths.clone())
             .with_seen_presence(presence.clone())
+            .with_queue_retries(queue_retries.clone())
             .with_push_targets(push.clone())
             .with_live(live.clone())
             .with_workers(workers.clone())
@@ -292,6 +306,7 @@ impl ProjectHandle {
             clock,
             bus,
             presence,
+            queue_retries,
             tasks,
             integration: Arc::new(IntegrationLock::default()),
             gc: tokio::sync::Mutex::new(()),
@@ -306,6 +321,7 @@ impl ProjectHandle {
             live,
             carries: Arc::new(CarryCache::default()),
             batch_merges: Arc::new(BatchMergeCache::default()),
+            main_copies: Arc::default(),
             push,
             main_sessions: Arc::default(),
             push_task,
@@ -317,6 +333,7 @@ impl ProjectHandle {
             stall_turns,
             watch_owners,
             task_watches,
+            ready_features,
             queued_starts,
             park_waits,
             database_file,
@@ -436,6 +453,7 @@ impl ProjectHandle {
             self.stall_turns.stopped(timeout),
             self.watch_owners.stopped(timeout),
             self.task_watches.stopped(timeout),
+            self.ready_features.stopped(timeout),
             self.queued_starts.stopped(timeout),
             self.park_waits.stopped(timeout),
         );
@@ -446,11 +464,13 @@ impl ProjectHandle {
         self.cleanup_due.notify_one();
     }
 
-    /// The agent service of this project: its store, bus, clock, configured lease, seen presence, push targets and the review service of its check cancels.
+    /// The agent service of this project: its store, bus, clock, configured lease, seen presence, the waiting starts whose last try failed for a passing cause, push targets, the lock of its setup preflight, which the queue view reads as the queue does, and the review service of its check cancels.
     pub fn agents(&self) -> AgentService {
         AgentService::new(self.store.clone(), self.bus.clone(), self.clock.clone())
+            .with_preflight_lock(self.checks.preflight())
             .with_project_config(self.paths.clone())
             .with_seen_presence(self.presence.clone())
+            .with_queue_retries(self.queue_retries.clone())
             .with_push_targets(self.push.clone())
             .with_live(self.live.clone())
             .with_workers(self.workers.clone())
@@ -476,13 +496,22 @@ impl ProjectHandle {
         self.cancel_reviews().waits_for(task).await
     }
 
-    /// Every item that waits for a human, oldest first: the stored items with the stalls, the project folder's items and, with `notify`, the notice targets fold turned off. The web app's Needs you, the notices and the main agent's `get_needs_you` read this one list, so they name the same items.
+    /// Every item that waits for a human, oldest first: the stored items with the stalls, the integrations fold's own step blocks, the project folder's items and, with `notify`, the notice targets fold turned off. The web app's Needs you, the notices and the main agent's `get_needs_you` read this one list, so they name the same items.
     pub async fn needs_you(
         &self,
         notify: Option<&crate::services::projects::notify::NotifySettings>,
     ) -> Result<Vec<crate::services::agents::NeedsYouItem>, FoldError> {
+        let mut items = self.agents().needs_you().await.map_err(FoldError::from)?;
+        items.extend(
+            self.cancel_reviews()
+                .blocked_integrations()
+                .await
+                .map_err(FoldError::from)?
+                .into_iter()
+                .map(crate::services::agents::NeedsYouItem::integration_blocked),
+        );
         let items = crate::services::agents::with_folder_attention(
-            self.agents().needs_you().await.map_err(FoldError::from)?,
+            items,
             self.git_attention.head_moved(),
             self.git_attention.folder_held(),
         );
@@ -750,6 +779,8 @@ pub struct Projects {
     away: RwLock<HashSet<String>>,
     /// The daemon's folder of kept push targets, one subfolder per project slug; `None` keeps them in memory only.
     push_files: Option<PathBuf>,
+    /// The daemon's folder of the copies of main, one subfolder per project slug; `None` makes no copy.
+    main_copies: Option<PathBuf>,
     /// The notice settings of the host and its projects; `None` sends no notices.
     notify: Option<crate::services::projects::notify::NotifySettings>,
     folder_files: FolderFiles,
@@ -875,6 +906,21 @@ impl Projects {
     pub fn with_push_files(mut self, dir: PathBuf) -> Self {
         self.push_files = Some(dir);
         self
+    }
+
+    /// Keeps each project's copies of main below `dir`, in the folder named by the project's slug.
+    #[must_use]
+    pub fn with_main_copies(mut self, dir: PathBuf) -> Self {
+        self.main_copies = Some(dir);
+        self
+    }
+
+    /// Removes the copies of main of the project `slug`, which leaves fold.
+    async fn forget_main_copies(&self, slug: &str) {
+        if let Some(dir) = &self.main_copies {
+            crate::services::workspaces::remove_project_copies(slug.to_owned(), dir.join(slug))
+                .await;
+        }
     }
 
     pub fn slot(&self, slug: &str) -> Option<Slot> {
@@ -1007,6 +1053,10 @@ impl Projects {
             if let Some(dir) = &self.push_files {
                 handle.push.keep_files_in(dir.join(&row.slug));
             }
+            if let Some(dir) = &self.main_copies {
+                handle.main_copies.keep_in(dir.join(&row.slug));
+                tokio::spawn(Arc::clone(&handle.main_copies).sweep(handle.clock.now()));
+            }
             if let Err(error) = handle.agents().restore_push_targets().await {
                 tracing::error!(project = %row.slug, code = code_of(&error), "could not restore the kept inbox sockets");
             }
@@ -1055,7 +1105,7 @@ impl Projects {
         unpoisoned(self.away.read()).contains(slug)
     }
 
-    /// Removes the project `slug` at `root` from fold when the folder is there without `.fold/`, as after its fold data was deleted: the registry row goes in one registry write, and an open handle closes with its workers, live state, jobs and store and leaves the slot, under the lock of the folder that an init waits for. While an init holds that lock, nothing is removed. A missing folder or a `.fold/` without its database removes nothing. A daemon state without a registry removes nothing. The caller holds `opening`. True when the project was removed.
+    /// Removes the project `slug` at `root` from fold when the folder is there without `.fold/`, as after its fold data was deleted: the registry row goes in one registry write, and an open handle closes with its workers, live state, jobs and store and leaves the slot, under the lock of the folder that an init waits for. Its copies of main are removed too. While an init holds that lock, nothing is removed. A missing folder or a `.fold/` without its database removes nothing. A daemon state without a registry removes nothing. The caller holds `opening`. True when the project was removed.
     async fn remove_locked(&self, slug: &str, root: &Path) -> bool {
         let Some(registry) = &self.registry else {
             return false;
@@ -1090,6 +1140,7 @@ impl Projects {
         if let Some(notify) = &self.notify {
             notify.forget_project(slug).await;
         }
+        self.forget_main_copies(slug).await;
         self.mark_away(slug, false);
         let slot = {
             let mut slots = unpoisoned(self.slots.write());
@@ -1116,7 +1167,7 @@ impl Projects {
         )
     }
 
-    /// Takes the project `slug` off fold for a person, under the open lock: in one write to `registry` its row gets the removed mark, and an open handle closes with its workers, live state, jobs and store and leaves the slot, as the daemon's stop closes a project. Nothing in the folder is written or deleted besides what that close keeps in `.fold/`. While a worker process of the project runs, nothing changes and the refusal names the workers. False when the registry holds no project `slug` in fold.
+    /// Takes the project `slug` off fold for a person, under the open lock: in one write to `registry` its row gets the removed mark, and an open handle closes with its workers, live state, jobs and store and leaves the slot, as the daemon's stop closes a project. Nothing in the folder is written or deleted besides what that close keeps in `.fold/`. The project's copies of main, outside the folder, are removed. While a worker process of the project runs, nothing changes and the refusal names the workers. False when the registry holds no project `slug` in fold.
     pub async fn remove_for_person(
         &self,
         registry: &Store,
@@ -1154,6 +1205,7 @@ impl Projects {
         if let Some(notify) = &self.notify {
             notify.forget_project(slug).await;
         }
+        self.forget_main_copies(slug).await;
         tracing::info!(project = %slug, "a person removed the project from fold");
         Ok(true)
     }

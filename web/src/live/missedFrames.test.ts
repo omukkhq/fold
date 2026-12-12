@@ -23,6 +23,7 @@ function afterSnapshot(
 describe("a snapshot after a reconnect", () => {
   it.each([
     ["needs_you_changed", (s: string) => [keys.needsYou(s)]],
+    ["worker_queue_changed", (s: string) => [keys.workers(s)]],
     ["direct_change_queue_changed", (s: string) => [keys.waitingChanges(s)]],
     [
       "workspace_changed, for a stall",

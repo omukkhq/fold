@@ -1,5 +1,14 @@
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  type InfiniteData,
+} from "@tanstack/react-query";
 import { getCheckLog, nextFrom, type LogRead } from "./checkLog";
+import {
+  listCheckRuns,
+  type CheckRunFilters,
+  type CheckRunList,
+} from "./checkRuns";
 import { getComparison, getFileDiff } from "./diff";
 import { RECENT_EVENTS, listAgents } from "./agents";
 import { getProjectGit } from "./git";
@@ -159,6 +168,22 @@ export const checkRunQuery = (slug: string, run: string) =>
   queryOptions({
     queryKey: keys.checkRun(slug, run),
     queryFn: () => getCheckRun(slug, run),
+    staleTime: Infinity,
+  });
+
+/** The project's check runs under `filters`, page after page: each page holds the runs older than the last one before it, and only the first carries the queued integrations. */
+export const checkRunListQuery = (slug: string, filters: CheckRunFilters) =>
+  infiniteQueryOptions<
+    CheckRunList,
+    Error,
+    InfiniteData<CheckRunList>,
+    ReturnType<typeof keys.checkRunList>,
+    string | null
+  >({
+    queryKey: keys.checkRunList(slug, filters),
+    queryFn: ({ pageParam }) => listCheckRuns(slug, filters, pageParam),
+    initialPageParam: null,
+    getNextPageParam: (page) => page.next_before,
     staleTime: Infinity,
   });
 

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use fold_core::policy::UserWords;
+use fold_core::tasks::reopen::ReopenReason;
 use fold_core::{AgentName, HumanName, ProjectPaths, TaskDescription, TaskId, TaskKind, TaskTitle};
 use fold_store::agents;
 use fold_store::tasks::completions::{self, CompletionKind};
@@ -71,11 +72,30 @@ async fn complete(
 
 #[cfg(test)]
 async fn reopen(project: &TestProject, task: u32, by: Reopener<'_>) -> Result<(), StoreError> {
+    reopen_with(project, task, by, None).await
+}
+
+#[cfg(test)]
+async fn reopen_with(
+    project: &TestProject,
+    task: u32,
+    by: Reopener<'_>,
+    reason: Option<&ReopenReason>,
+) -> Result<(), StoreError> {
     let now = project.now();
     project
         .store()
-        .write(async |tx| reopens::insert(tx, id(task), by, now).await)
+        .write(async |tx| reopens::insert(tx, id(task), by, reason, now).await)
         .await
+}
+
+#[cfg(test)]
+fn reason() -> ReopenReason {
+    ReopenReason {
+        defect: "the page drops a row".to_owned(),
+        how_found: "a user report".to_owned(),
+        evidence: "test rows::keeps_all fails".to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -199,7 +219,7 @@ async fn the_triggers_refuse_a_reopen_out_of_order() {
         .await
         .unwrap_err();
     assert!(
-        proposal.to_string().contains("task_reopens_human_kind"),
+        proposal.to_string().contains("task_reopens_code_reason"),
         "{proposal}"
     );
 
@@ -282,12 +302,135 @@ async fn the_triggers_refuse_a_reopen_out_of_order() {
 }
 
 #[tokio::test]
+async fn a_reopen_of_a_code_task_stores_its_reason() {
+    let (project, agent) = setup().await;
+    let store = project.store();
+    complete(&project, 2, CompletionKind::Children)
+        .await
+        .unwrap();
+    reopen_with(&project, 2, Reopener::Human(&ana()), Some(&reason()))
+        .await
+        .unwrap();
+    assert!(!completed(store, 2).await);
+
+    complete(&project, 2, CompletionKind::Children)
+        .await
+        .unwrap();
+    let words = UserWords::parse("T-2 still drops rows, open it again").unwrap();
+    let by = Reopener::Agent {
+        id: agent,
+        words: &words,
+    };
+    reopen_with(&project, 2, by, Some(&reason())).await.unwrap();
+
+    let rows: Vec<[Option<String>; 4]> = sqlx::query(
+        "SELECT reopened_by_human, defect, how_found, evidence FROM task_reopens WHERE task_id = 2 ORDER BY id",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| [row.get(0), row.get(1), row.get(2), row.get(3)])
+    .collect();
+    let stored = |human: Option<&str>| {
+        [
+            human.map(str::to_owned),
+            Some("the page drops a row".to_owned()),
+            Some("a user report".to_owned()),
+            Some("test rows::keeps_all fails".to_owned()),
+        ]
+    };
+    assert_eq!(rows, [stored(Some("ana")), stored(None)]);
+
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    reopen_with(&project, 1, Reopener::Human(&ana()), Some(&reason()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_reopen_of_a_code_task_without_its_whole_reason_is_refused() {
+    let (project, _) = setup().await;
+    let store = project.store();
+    complete(&project, 2, CompletionKind::Children)
+        .await
+        .unwrap();
+    let missing = reopen(&project, 2, Reopener::Human(&ana()))
+        .await
+        .unwrap_err();
+    assert!(
+        missing.to_string().contains("task_reopens_code_reason"),
+        "{missing}"
+    );
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    let newest = "(SELECT MAX(id) FROM completions WHERE task_id = 1)";
+    for (columns, values, refusal) in [
+        ("defect", "'a'", "task_reopens_reason_whole"),
+        ("defect, how_found", "'a', 'b'", "task_reopens_reason_whole"),
+        (
+            "how_found, evidence",
+            "'b', 'c'",
+            "task_reopens_reason_whole",
+        ),
+        ("evidence", "'c'", "task_reopens_reason_whole"),
+    ] {
+        let error = exec(
+            store,
+            &format!(
+                "INSERT INTO task_reopens (task_id, completion_id, reopened_by_human, {columns}, created_at)
+                 VALUES (1, {newest}, 'ana', {values}, 1)"
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains(refusal), "{columns}: {error}");
+    }
+    for (columns, constraint) in [
+        ("'  ', 'b', 'c'", "task_reopens_defect_present"),
+        ("'a', '', 'c'", "task_reopens_how_found_present"),
+        ("'a', 'b', '   '", "task_reopens_evidence_present"),
+    ] {
+        let error = exec(
+            store,
+            &format!(
+                "INSERT INTO task_reopens (task_id, completion_id, reopened_by_human, defect, how_found, evidence, created_at)
+                 VALUES (1, {newest}, 'ana', {columns}, 1)"
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.constraint().as_deref(), Some(constraint), "{error}");
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_reopens")
+        .fetch_one(store.read())
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    assert!(completed(store, 2).await);
+}
+
+#[tokio::test]
 async fn update_and_delete_on_task_reopens_and_completions_fail() {
     let (project, _) = setup().await;
     complete(&project, 1, CompletionKind::Human).await.unwrap();
     reopen(&project, 1, Reopener::Human(&ana())).await.unwrap();
+    complete(&project, 2, CompletionKind::Children)
+        .await
+        .unwrap();
+    reopen_with(&project, 2, Reopener::Human(&ana()), Some(&reason()))
+        .await
+        .unwrap();
     assert_append_only(project.store(), "task_reopens").await;
     assert_append_only(project.store(), "completions").await;
+    for column in ["defect", "how_found", "evidence"] {
+        let update = exec(
+            project.store(),
+            &format!("UPDATE task_reopens SET {column} = 'changed' WHERE task_id = 2"),
+        )
+        .await
+        .unwrap_err();
+        assert!(update.to_string().contains("append-only"), "{update}");
+    }
 }
 
 /// The version of the migration that adds `task_reopens`, read from its file name.
@@ -384,4 +527,108 @@ async fn completions_made_before_reopens_survive_the_rebuild() {
     .await;
     assert!(reopened.is_ok(), "{reopened:?}");
     assert!(!completed(&store, 1).await);
+}
+
+#[tokio::test]
+async fn the_reopens_of_a_task_list_newest_first_with_their_reasons() {
+    let (project, agent) = setup().await;
+    let store = project.store();
+    assert!(
+        reopens::list_for_task(store.read(), id(1))
+            .await
+            .unwrap()
+            .is_empty(),
+        "no reopen gives an empty list"
+    );
+    assert!(
+        reopens::list_for_task(store.read(), id(9))
+            .await
+            .unwrap()
+            .is_empty(),
+        "an unknown task gives an empty list"
+    );
+
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    reopen(&project, 1, Reopener::Human(&ana())).await.unwrap();
+    let first_time = project.now();
+    let [human] = &reopens::list_for_task(store.read(), id(1)).await.unwrap()[..] else {
+        panic!("one reopen expected");
+    };
+    assert_eq!(human.by, reopens::ReopenActor::Human(ana()));
+    assert_eq!(human.by.label(), "human:ana");
+    assert_eq!(human.created_at, first_time);
+    assert_eq!(
+        (&human.defect, &human.how_found, &human.evidence),
+        (&None, &None, &None)
+    );
+
+    project
+        .clock()
+        .advance(std::time::Duration::from_secs(60))
+        .unwrap();
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    let words = UserWords::parse("T-1 is not done yet, open it again").unwrap();
+    let by = Reopener::Agent {
+        id: agent,
+        words: &words,
+    };
+    reopen(&project, 1, by).await.unwrap();
+    let listed = reopens::list_for_task(store.read(), id(1)).await.unwrap();
+    assert_eq!(
+        listed.iter().map(|r| r.by.label()).collect::<Vec<_>>(),
+        ["main", "human:ana"]
+    );
+    assert!(listed[0].created_at > listed[1].created_at);
+    assert_ne!(listed[0].completion_id, listed[1].completion_id);
+}
+
+#[tokio::test]
+async fn a_reopen_of_a_code_task_lists_its_reason_and_other_tasks_stay_apart() {
+    let (project, _) = setup().await;
+    let store = project.store();
+    complete(&project, 2, CompletionKind::Children)
+        .await
+        .unwrap();
+    reopen_with(&project, 2, Reopener::Human(&ana()), Some(&reason()))
+        .await
+        .unwrap();
+    complete(&project, 3, CompletionKind::Human).await.unwrap();
+    reopen(&project, 3, Reopener::Human(&ana())).await.unwrap();
+
+    let listed = reopens::list_for_task(store.read(), id(2)).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    let reason = reason();
+    assert_eq!(listed[0].defect.as_deref(), Some(reason.defect.as_str()));
+    assert_eq!(
+        listed[0].how_found.as_deref(),
+        Some(reason.how_found.as_str())
+    );
+    assert_eq!(
+        listed[0].evidence.as_deref(),
+        Some(reason.evidence.as_str())
+    );
+    let other = reopens::list_for_task(store.read(), id(3)).await.unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].defect, None);
+}
+
+#[tokio::test]
+async fn reopens_made_at_the_same_time_list_the_later_row_first() {
+    let (project, agent) = setup().await;
+    let store = project.store();
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    reopen(&project, 1, Reopener::Human(&ana())).await.unwrap();
+    complete(&project, 1, CompletionKind::Human).await.unwrap();
+    let words = UserWords::parse("T-1 is not done yet, open it again").unwrap();
+    let by = Reopener::Agent {
+        id: agent,
+        words: &words,
+    };
+    reopen(&project, 1, by).await.unwrap();
+    let listed = reopens::list_for_task(store.read(), id(1)).await.unwrap();
+    assert_eq!(listed[0].created_at, listed[1].created_at);
+    assert_eq!(
+        listed.iter().map(|r| r.by.label()).collect::<Vec<_>>(),
+        ["main", "human:ana"]
+    );
 }

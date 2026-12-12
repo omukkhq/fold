@@ -262,11 +262,11 @@ impl DirHandle {
         Ok(meta.is_file().then_some((file, meta)))
     }
 
-    /// Creates `name` as a new regular file; anything already there, a symlink included, is an error.
-    pub(crate) fn create_file(&self, name: &[u8]) -> io::Result<File> {
+    /// Creates `name` as a new regular file with the permission bits `mode` less the umask; anything already there, a symlink included, is an error. The mode applies from the moment the file exists, so content written to it is never open to more readers than `mode` allows.
+    pub(crate) fn create_file(&self, name: &[u8], mode: u32) -> io::Result<File> {
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let fd = rustix::fs::openat(&self.0, name, flags, Mode::from_raw_mode(0o666))?;
+        let fd = rustix::fs::openat(&self.0, name, flags, Mode::from_raw_mode(mode))?;
         Ok(File::from(fd))
     }
 
@@ -594,9 +594,14 @@ mod tests {
         assert!(created);
         let (made, created) = handle.child_or_create(b"made").unwrap().unwrap();
         assert!(!created);
-        made.create_file(b"x").unwrap();
+        let created = made.create_file(b"x", 0o600).unwrap();
+        assert_eq!(
+            created.metadata().unwrap().permissions().mode() & 0o7777,
+            0o600,
+            "the file is made with the given mode"
+        );
         assert!(
-            made.create_file(b"x").is_err(),
+            made.create_file(b"x", 0o666).is_err(),
             "an existing name is refused"
         );
         fs::create_dir_all(root.join("empty/inner")).unwrap();

@@ -1,0 +1,291 @@
+use super::Role;
+use super::profile::AreaProfile;
+use crate::config::RoleSettings;
+use crate::ids::TaskId;
+
+/// The model a task worker gets when no level above the default sets one.
+pub const DEFAULT_TASK_WORKER_MODEL: &str = "claude-sonnet-5-5";
+
+/// The model a reviewer, an area lead or the review lead gets when no level above the default sets one.
+pub const DEFAULT_LEAD_MODEL: &str = "claude-opus-5-5";
+
+/// The advisor of every supervised role when no level above the default sets one.
+pub const DEFAULT_ADVISOR: &str = "claude-fable-5-2";
+
+/// The built-in model of `role`. The supervised main has none: it runs with Claude Code's own choice.
+pub fn default_model(role: Role) -> Option<&'static str> {
+    match role {
+        Role::TaskWorker => Some(DEFAULT_TASK_WORKER_MODEL),
+        Role::Reviewer | Role::AreaLead | Role::ReviewLead => Some(DEFAULT_LEAD_MODEL),
+        Role::Main => None,
+    }
+}
+
+/// The built-in advisor of `role`; none for the supervised main.
+pub fn default_advisor(role: Role) -> Option<&'static str> {
+    match role {
+        Role::TaskWorker | Role::Reviewer | Role::AreaLead | Role::ReviewLead => {
+            Some(DEFAULT_ADVISOR)
+        }
+        Role::Main => None,
+    }
+}
+
+/// The first value that is set: the one place that decides which level of a model or advisor wins, from the highest level to the lowest.
+pub(super) fn first_set<'a>(levels: impl IntoIterator<Item = Option<&'a str>>) -> Option<&'a str> {
+    levels.into_iter().flatten().next()
+}
+
+/// The model to pass as `--model`: the model of the `start_worker` call, the model of the task, the model of the area's profile, `[roles.<role>].model`, then the built-in default of the role. A level that is `None` falls to the next one.
+pub fn resolve_model<'a>(
+    role: Role,
+    request: Option<&'a str>,
+    task: Option<&'a str>,
+    area: Option<&'a AreaProfile>,
+    role_config: &'a RoleSettings,
+) -> Option<&'a str> {
+    first_set([
+        request,
+        task,
+        area.and_then(|profile| profile.model.as_deref()),
+        role_config.model.as_deref(),
+        default_model(role),
+    ])
+}
+
+/// The advisor to pass to Claude Code: the advisor of the area's profile, `[roles.<role>].advisor`, then the built-in default of the role. A task has no advisor.
+pub fn resolve_advisor<'a>(
+    role: Role,
+    area: Option<&'a AreaProfile>,
+    role_config: &'a RoleSettings,
+) -> Option<&'a str> {
+    first_set([
+        area.and_then(|profile| profile.advisor.as_deref()),
+        role_config.advisor.as_deref(),
+        default_advisor(role),
+    ])
+}
+
+/// The model of the lowest task number that sets one, for a task worker that holds several tasks.
+pub fn model_of_tasks<'a>(
+    tasks: impl IntoIterator<Item = (TaskId, Option<&'a str>)>,
+) -> Option<&'a str> {
+    tasks
+        .into_iter()
+        .filter_map(|(id, model)| model.map(|model| (id.number(), model)))
+        .min_by_key(|(number, _)| *number)
+        .map(|(_, model)| model)
+}
+
+/// Whether two of the tasks set different models. A task that sets none never differs, so the daemon refuses a start only when the tasks name different models.
+pub fn task_models_differ<'a>(models: impl IntoIterator<Item = Option<&'a str>>) -> bool {
+    let mut set = models.into_iter().flatten();
+    set.next()
+        .is_some_and(|first| set.any(|model| model != first))
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::config::ProjectConfig;
+
+    fn settings(role: Role, toml: &str) -> RoleSettings {
+        ProjectConfig::from_toml(toml).unwrap().role(role)
+    }
+
+    fn profile(model: Option<&str>, advisor: Option<&str>) -> AreaProfile {
+        AreaProfile {
+            model: model.map(str::to_owned),
+            advisor: advisor.map(str::to_owned),
+            ..AreaProfile::default()
+        }
+    }
+
+    fn task(number: u32) -> TaskId {
+        TaskId::try_from_db(i64::from(number)).unwrap()
+    }
+
+    #[test]
+    fn each_level_wins_over_the_ones_below_it() {
+        let role = settings(Role::TaskWorker, "[roles.task_worker]\nmodel = \"role\"\n");
+        let area = profile(Some("area"), None);
+        let table = [
+            (Some("request"), Some("task"), Some("request")),
+            (None, Some("task"), Some("task")),
+            (None, None, Some("area")),
+        ];
+        for (request, task, expected) in table {
+            assert_eq!(
+                resolve_model(Role::TaskWorker, request, task, Some(&area), &role),
+                expected
+            );
+        }
+        assert_eq!(
+            resolve_model(Role::TaskWorker, None, None, None, &role),
+            Some("role")
+        );
+        let bare = settings(Role::TaskWorker, "");
+        assert_eq!(
+            resolve_model(Role::TaskWorker, None, None, None, &bare),
+            Some(DEFAULT_TASK_WORKER_MODEL)
+        );
+    }
+
+    #[test]
+    fn each_role_has_its_default_and_main_has_none() {
+        for (role, expected) in [
+            (Role::TaskWorker, Some("claude-sonnet-5-5")),
+            (Role::Reviewer, Some("claude-opus-5-5")),
+            (Role::AreaLead, Some("claude-opus-5-5")),
+            (Role::ReviewLead, Some("claude-opus-5-5")),
+            (Role::Main, None),
+        ] {
+            let role_config = settings(role, "");
+            assert_eq!(
+                resolve_model(role, None, None, None, &role_config),
+                expected
+            );
+            assert_eq!(default_model(role), expected);
+        }
+    }
+
+    #[test]
+    fn a_project_model_beats_the_default_of_every_role() {
+        for role in [
+            Role::TaskWorker,
+            Role::Reviewer,
+            Role::AreaLead,
+            Role::ReviewLead,
+            Role::Main,
+        ] {
+            let toml = format!("[roles.{}]\nmodel = \"mine\"\n", role.as_str());
+            let role_config = settings(role, &toml);
+            assert_eq!(
+                resolve_model(role, None, None, None, &role_config),
+                Some("mine")
+            );
+        }
+    }
+
+    #[test]
+    fn the_advisor_comes_from_the_area_then_the_role_then_the_default() {
+        let role_config = settings(Role::Reviewer, "[roles.reviewer]\nadvisor = \"role\"\n");
+        let bare = settings(Role::Reviewer, "");
+        let area = profile(None, Some("area"));
+        let no_advisor = profile(Some("opus"), None);
+        assert_eq!(
+            resolve_advisor(Role::Reviewer, Some(&area), &role_config),
+            Some("area")
+        );
+        assert_eq!(
+            resolve_advisor(Role::Reviewer, Some(&no_advisor), &role_config),
+            Some("role")
+        );
+        assert_eq!(
+            resolve_advisor(Role::Reviewer, None, &role_config),
+            Some("role")
+        );
+        assert_eq!(
+            resolve_advisor(Role::Reviewer, None, &bare),
+            Some(DEFAULT_ADVISOR)
+        );
+    }
+
+    #[test]
+    fn the_supervised_roles_default_to_one_advisor_and_main_has_none() {
+        for role in [
+            Role::TaskWorker,
+            Role::Reviewer,
+            Role::AreaLead,
+            Role::ReviewLead,
+        ] {
+            let role_config = settings(role, "");
+            assert_eq!(
+                resolve_advisor(role, None, &role_config),
+                Some("claude-fable-5-2")
+            );
+        }
+        let main = settings(Role::Main, "");
+        assert_eq!(resolve_advisor(Role::Main, None, &main), None);
+        let set = settings(Role::Main, "[roles.main]\nadvisor = \"opus\"\n");
+        assert_eq!(resolve_advisor(Role::Main, None, &set), Some("opus"));
+    }
+
+    #[test]
+    fn the_lowest_task_number_that_sets_a_model_decides() {
+        let tasks = [
+            (task(9), Some("nine")),
+            (task(3), None),
+            (task(5), Some("five")),
+        ];
+        assert_eq!(model_of_tasks(tasks), Some("five"));
+        assert_eq!(model_of_tasks([(task(1), None), (task(2), None)]), None);
+        assert_eq!(model_of_tasks(std::iter::empty()), None);
+        assert_eq!(model_of_tasks([(task(4), Some("four"))]), Some("four"));
+    }
+
+    #[test]
+    fn models_differ_only_when_two_tasks_set_different_ones() {
+        assert!(!task_models_differ([]));
+        assert!(!task_models_differ([Some("a")]));
+        assert!(!task_models_differ([None, None]));
+        assert!(!task_models_differ([Some("a"), None, Some("a")]));
+        assert!(task_models_differ([Some("a"), None, Some("b")]));
+        assert!(task_models_differ([Some("a"), Some("a"), Some("b")]));
+    }
+
+    proptest! {
+        #[test]
+        fn a_value_at_a_higher_level_always_wins(
+            levels in proptest::collection::vec(proptest::option::of("[a-z]{1,8}"), 4),
+            role in prop::sample::select(vec![
+                Role::TaskWorker, Role::Reviewer, Role::AreaLead, Role::ReviewLead, Role::Main,
+            ]),
+        ) {
+            let area = profile(levels[2].as_deref(), None);
+            let role_config = RoleSettings { model: levels[3].clone(), ..settings(role, "") };
+            let resolved =
+                resolve_model(role, levels[0].as_deref(), levels[1].as_deref(), Some(&area), &role_config);
+            let expected = levels
+                .iter()
+                .flatten()
+                .next()
+                .map(String::as_str)
+                .or(default_model(role));
+            prop_assert_eq!(resolved, expected);
+        }
+
+        #[test]
+        fn the_advisor_of_a_higher_level_always_wins(
+            area in proptest::option::of("[a-z]{1,8}"),
+            role_level in proptest::option::of("[a-z]{1,8}"),
+            role in prop::sample::select(vec![
+                Role::TaskWorker, Role::Reviewer, Role::AreaLead, Role::ReviewLead, Role::Main,
+            ]),
+        ) {
+            let profile = profile(None, area.as_deref());
+            let role_config = RoleSettings { advisor: role_level.clone(), ..settings(role, "") };
+            let expected = area
+                .as_deref()
+                .or(role_level.as_deref())
+                .or(default_advisor(role));
+            prop_assert_eq!(resolve_advisor(role, Some(&profile), &role_config), expected);
+        }
+
+        #[test]
+        fn the_lowest_numbered_model_wins_in_any_order(
+            mut tasks in proptest::collection::btree_map(1u32..1000, proptest::option::of("[a-z]{1,8}"), 0..8),
+            reverse in any::<bool>(),
+        ) {
+            let expected = tasks.values().flatten().next().cloned();
+            let mut list: Vec<_> = std::mem::take(&mut tasks).into_iter().collect();
+            if reverse {
+                list.reverse();
+            }
+            let got = model_of_tasks(list.iter().map(|(n, m)| (task(*n), m.as_deref())));
+            prop_assert_eq!(got, expected.as_deref());
+        }
+    }
+}

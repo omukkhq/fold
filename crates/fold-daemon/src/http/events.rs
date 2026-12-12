@@ -197,6 +197,7 @@ enum Frame<'a> {
     MessagePushed(&'a serde_json::Value),
     ChecksOutput(&'a serde_json::Value),
     DirectChangeQueueChanged(&'a serde_json::Value),
+    WorkerQueueChanged(&'a serde_json::Value),
     NeedsYouChanged(&'a serde_json::Value),
     Snapshot {
         seq: u64,
@@ -234,6 +235,11 @@ fn live_frame(event: &LiveEvent) -> Option<Frame<'_>> {
             Frame::DirectChangeQueueChanged(data),
             DirectChangeQueueChanged::deserialize(data).is_ok(),
         )
+    } else if event.event_type == types::WORKER_QUEUE_CHANGED {
+        (
+            Frame::WorkerQueueChanged(data),
+            WorkerQueueChanged::deserialize(data).is_ok(),
+        )
     } else if event.event_type == types::NEEDS_YOU_CHANGED {
         (
             Frame::NeedsYouChanged(data),
@@ -252,7 +258,7 @@ fn live_frame(event: &LiveEvent) -> Option<Frame<'_>> {
     Some(frame)
 }
 
-/// One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of Needs you, or the snapshot sent after a replay.
+/// One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of the worker start queue, a live change of Needs you, or the snapshot sent after a replay.
 // The `event` variant serialises as the stored `Event` plus `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -265,6 +271,7 @@ pub enum EventEnvelope {
     MessagePushed(MessagePushed),
     ChecksOutput(ChecksOutput),
     DirectChangeQueueChanged(DirectChangeQueueChanged),
+    WorkerQueueChanged(WorkerQueueChanged),
     NeedsYouChanged(NeedsYouChanged),
     Snapshot(Snapshot),
 }
@@ -295,7 +302,7 @@ pub struct DurableEvent {
     pub created_at: Timestamp,
 }
 
-/// Every stored event type. The live types arrive only as their own variants: `workspace.changed` as `workspace_changed`, `agent.presence_changed` as `agent_presence_changed`, `worker.output` as `worker_output`, `message.pushed` as `message_pushed`, `checks.output` as `checks_output`, `direct_change.queue_changed` as `direct_change_queue_changed` and `needs_you.changed` as `needs_you_changed`.
+/// Every stored event type. The live types arrive only as their own variants: `workspace.changed` as `workspace_changed`, `agent.presence_changed` as `agent_presence_changed`, `worker.output` as `worker_output`, `message.pushed` as `message_pushed`, `checks.output` as `checks_output`, `direct_change.queue_changed` as `direct_change_queue_changed`, `worker.queue_changed` as `worker_queue_changed` and `needs_you.changed` as `needs_you_changed`.
 pub struct DurableEventType;
 
 impl DurableEventType {
@@ -385,6 +392,13 @@ pub struct ChecksOutput {
 pub struct DirectChangeQueueChanged {
     #[schema(example = "C-40")]
     pub changeset: String,
+}
+
+/// A notice that the worker start queue changed as a pass of the queue found it: a start joined, started or dropped, or the place, the order or the reason of a waiting start changed, such as after a hand edit of `.fold/config.toml`. Read the workers again for the queue. It is the `data` of the live `worker.queue_changed` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkerQueueChanged {
+    /// The number of starts that wait now.
+    pub count: u64,
 }
 
 /// A notice that a Needs you item appeared only because time passed, such as the item of a proposal of Main once its grace ended, with no stored event at that moment. Read Needs you again for the items. It is the `data` of the live `needs_you.changed` event.
@@ -536,6 +550,19 @@ mod tests {
             serde_json::json!({}),
         )
         .unwrap();
+        assert!(live_frame(&bad).is_none());
+        let queue = WorkerQueueChanged { count: 2 };
+        let good = LiveEvent::new(
+            types::WORKER_QUEUE_CHANGED,
+            None,
+            serde_json::to_value(&queue).unwrap(),
+        )
+        .unwrap();
+        same(
+            &live_frame(&good).unwrap(),
+            &EventEnvelope::WorkerQueueChanged(queue),
+        );
+        let bad = LiveEvent::new(types::WORKER_QUEUE_CHANGED, None, serde_json::json!({})).unwrap();
         assert!(live_frame(&bad).is_none());
         let changed = NeedsYouChanged {
             project: "demo".into(),

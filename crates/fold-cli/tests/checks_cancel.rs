@@ -134,7 +134,9 @@ async fn fld_checks_cancel_ends_the_runs_it_names_and_prints_their_ids() {
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains("check_run_not_found: cr-999 does not exist (call get_proposal"),
+        stderr.contains(
+            "check_run_not_found: cr-999 does not exist (find the run and its id in the Checks tab of the web app; `fld checks cancel` takes that id)"
+        ),
         "{stderr}"
     );
 

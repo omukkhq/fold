@@ -5,12 +5,13 @@ use fold_core::policy::{self, Starter};
 use fold_core::reviews::ScopeChoice;
 use fold_core::roles::{
     AreaProfile, AreaProfileChange, CacheTtl, StartFacts, check_model, default_worker_name,
-    first_turn, outside_area, session_uuid,
+    first_turn, model_of_tasks, outside_area, resolve_model, session_uuid, task_models_differ,
 };
 use fold_core::tasks::areas::{check_led_area, check_new_area};
 use fold_core::{
     Actor, AgentName, AreaName, FoldError, LabelName, MessageId, NewEvent, ProjectConfig,
-    ProposalId, ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkspaceId, codes,
+    ProposalId, ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkerState, WorkspaceId,
+    codes,
 };
 use fold_store::agents::{self, AreaRow, NewWorkerProcess, WorkerProcessRow, WorkerRow};
 use fold_store::{SqliteConnection, StoreError, WriteTx};
@@ -51,10 +52,19 @@ pub use process::{
 };
 pub(crate) use queue::ordered as ordered_starts;
 pub use queue::{
-    QueueEntry, QueuedWorkerStart, RestartOutcome, StartOutcome, follow_queued_starts,
+    QUEUE_PASS_EVERY, QueueEntry, QueuePass, QueueRetries, QueuedWorkerStart, RestartOutcome,
+    StartOutcome, WaitingFor, follow_queued_starts,
 };
 pub use resume_groups::{DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP};
 pub use streams::{StreamFacts, WorkerStreams};
+
+/// The failure reason of a worker whose session fold found gone when it resumed the worker.
+pub(crate) const SESSION_LOST: &str = "session_lost";
+
+/// Whether fold found the session of `worker` gone, so the worker takes no turn in that session until a start begins a new one.
+pub(crate) fn session_lost(worker: &WorkerProcessRow) -> bool {
+    worker.state == WorkerState::Failed && worker.failed_reason.as_deref() == Some(SESSION_LOST)
+}
 
 /// What `start_worker` asks for. `area` names the area of an area lead; a task worker takes its lead's area. `tasks` binds a task worker, and `proposals` or the open proposals of `plan` a reviewer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -149,7 +159,12 @@ fn not_supervised(agent: &AgentName) -> AgentError {
 
 /// Refuses a start inside the transaction that would move a row to `starting` while the project's agents are paused. An automatic resume that this refuses stays owed and is served at the resume.
 pub(super) async fn refuse_while_paused(tx: &mut WriteTx) -> Result<(), AgentError> {
-    if agents::pause_state(tx.conn()).await?.is_paused() {
+    refuse_while_paused_on(tx.conn()).await
+}
+
+/// [`refuse_while_paused`] on any connection, such as a read that checks a queued start's place before its start.
+pub(super) async fn refuse_while_paused_on(conn: &mut SqliteConnection) -> Result<(), AgentError> {
+    if agents::pause_state(conn).await?.is_paused() {
         return Err(FoldError::new(
             codes::PROJECT_PAUSED,
             "the agents of this project are paused, so fold starts no worker",
@@ -307,7 +322,7 @@ impl AgentService {
         Ok(area)
     }
 
-    /// Changes the profile of area `name`. Running workers keep what they started with; the next start of a lead or a task worker of the area gets the new profile.
+    /// Changes the profile of area `name`. Running workers keep what they started with; the next start, restart or resume of a lead or a task worker of the area gets the new profile.
     pub async fn update_area(
         &self,
         actor: &Actor,
@@ -450,10 +465,14 @@ impl AgentService {
         if let Some(reviews) = &self.reviews {
             return Ok(reviews.setup_preflight_due().await?);
         }
-        Ok(self
-            .preflight
+        Ok(self.preflight_held())
+    }
+
+    /// Whether a setup preflight of main holds its lock now; `false` for a service without the lock. The queue reads only this, as the start of a queued task worker does.
+    fn preflight_held(&self) -> bool {
+        self.preflight
             .as_ref()
-            .is_some_and(|lock| lock.try_lock().is_err()))
+            .is_some_and(|lock| lock.try_lock().is_err())
     }
 
     /// The live task workspaces of `tasks` that a new task worker may adopt, each with its operation lock held, taken before the start's transaction as `claim_task` takes it: the adoption then waits for a sync, restore or record of the old owner. Only a task worker is started for tasks.
@@ -482,7 +501,7 @@ impl AgentService {
         Ok(held)
     }
 
-    /// Starts a worker agent: the agent and its main worker, its process row in state `starting`, its binding and its claims, in one transaction with `worker.started`; then its Claude Code process with its first turn. Only a lead claims, so the start gives the new worker its work: a task worker the implementation claim on each of its tasks (see [`assign_in_tx`]), a reviewer the review claim on its one proposal or a batch of its two or more (see [`assign_reviews_in_tx`]); a reviewer started for a review plan gets the plan's open proposals, the plan's waiting tasks leave it, and the plan records the reviewer and the batch with `review.plan_started`. A claim that cannot be given refuses the whole start, so no worker runs without its claims. A task worker is refused for a human task (`task_needs_human`) and for a task on hold (`task_on_hold`). A task worker's start is refused at once with `setup_preflight_pending` while the setup preflight of main runs or has no result for main's checks file, which the start then runs in the background, and with `setup_preflight_failed` while the newest result is a failure that no human let pass. An agent's start of a task worker or a reviewer that would take a place a resume fold owes waits for is refused with `worker_limit_reached` and the reason `owed_resume_waits`, so the owed resumes go first; a person's start obeys only the limits. A lead whose area or role already has a stopped or failed lead resumes that lead instead, under its own name whatever name the start asked for, and starts it in a new session when its old one is gone; [`StartedWorker`] says so.
+    /// Starts a worker agent: the agent and its main worker, its process row in state `starting`, its binding and its claims, in one transaction with `worker.started`; then its Claude Code process with its first turn. Only a lead claims, so the start gives the new worker its work: a task worker the implementation claim on each of its tasks (see [`assign_in_tx`]), a reviewer the review claim on its one proposal or a batch of its two or more (see [`assign_reviews_in_tx`]); a reviewer started for a review plan gets the plan's open proposals, the plan's waiting tasks leave it, and the plan records the reviewer and the batch with `review.plan_started`. A claim that cannot be given refuses the whole start, so no worker runs without its claims. A task worker is refused for a human task (`task_needs_human`) and for a task on hold (`task_on_hold`). A task worker's start is refused at once with `setup_preflight_pending` while the setup preflight of main runs or has no result for main's checks file, which the start then runs in the background, and with `setup_preflight_failed` while the newest result is a failure that no human let pass. An agent's start of a task worker or a reviewer that would take a place a resume fold owes waits for is refused with `worker_limit_reached` and the reason `owed_resume_waits`, so the owed resumes go first; a person's start obeys only the limits. A task worker whose tasks name different models is refused with `task_models_differ`. The start's `model` becomes the worker's requested model, which each later launch runs before the model of its tasks, area and role. A lead whose area or role already has a stopped or failed lead resumes that lead instead, under its own name whatever name the start asked for, with the start's `model` as its requested model or, without one, the request it has, and starts it in a new session when its old one is gone; [`StartedWorker`] says so.
     pub async fn start_worker(
         &self,
         actor: &Actor,
@@ -499,23 +518,18 @@ impl AgentService {
         queued: Option<i64>,
     ) -> Result<StartedWorker, AgentError> {
         let supervisor = self.supervisor()?.clone();
-        let role = request.role.ok_or_else(|| {
-            invalid(
-                "start_worker needs a role",
-                "pass area_lead, review_lead, task_worker or reviewer",
-            )
-        })?;
-        let starter = self.starter(actor).await?;
-        policy::can_start_worker(&starter, role).map_err(FoldError::from)?;
-        let area = binding_area(role, &starter, &request)?;
-        if let Some(area) = &area {
-            check_led_area(area)?;
-        }
-        if let Some(model) = &request.model {
-            check_model(model)?;
-        }
+        let (role, area) = {
+            let mut conn = self
+                .store
+                .read()
+                .acquire()
+                .await
+                .map_err(StoreError::from)?;
+            let checked = check_start(&mut conn, actor, &request).await?;
+            (checked.role, checked.area)
+        };
         let config = load_config(supervisor.paths()).await?;
-        let role_model = config.role(role).model;
+        let role_config = config.role(role);
         let session = new_session()?;
         let by = actor.event_actor();
         let clock = &*self.clock;
@@ -540,54 +554,25 @@ impl AgentService {
                 } else {
                     clock.now()
                 };
+                let StartChecks {
+                    area_row,
+                    task_models,
+                    ..
+                } = check_start(tx.conn(), actor, &request).await?;
                 refuse_while_paused(tx).await?;
-                let area_row = match &area {
-                    Some(area) => Some(
-                        agents::find_area(tx.conn(), area)
-                            .await?
-                            .ok_or_else(|| area_not_found(area))?,
-                    ),
-                    None => None,
-                };
-                let model = request.model.clone().or_else(|| {
-                    area_row
-                        .as_ref()
-                        .and_then(|area| area.profile.model.clone())
-                        .or_else(|| role_model.clone())
-                });
+                let requested = request.model.as_deref();
                 match role {
                     Role::AreaLead => {
                         if let Some(lead) = area_row.as_ref().and_then(|area| area.lead.clone()) {
-                            return existing_lead(tx, lead).await;
+                            return existing_lead(tx, lead, requested).await;
                         }
                     }
                     Role::ReviewLead => {
                         if let Some(lead) = agents::review_lead(tx.conn()).await? {
-                            return existing_lead(tx, lead).await;
+                            return existing_lead(tx, lead, requested).await;
                         }
                     }
                     Role::TaskWorker => {
-                        let label = area_row
-                            .as_ref()
-                            .map(|area| area.label.clone())
-                            .ok_or(StoreError::Corrupt("areas"))?;
-                        let mut facts = Vec::new();
-                        for task in &request.tasks {
-                            let Some(row) = tasks::fetch(tx.conn(), *task).await? else {
-                                return Err(crate::services::tasks::task_missing(*task)
-                                    .with_details([("task", json!(task.to_string()))])
-                                    .into());
-                            };
-                            if let Some(refusal) = crate::services::tasks::agent_refusal(&row) {
-                                return Err(refusal.into());
-                            }
-                            let labels = tasks::labels_for_conn(tx.conn(), *task)
-                                .await?
-                                .into_iter()
-                                .map(|label| label.name)
-                                .collect();
-                            facts.push((*task, labels));
-                        }
                         if let Some(row) =
                             fold_store::reviews::preflight::latest_preflight(tx.conn()).await?
                             && row.refuses_starts()
@@ -597,18 +582,22 @@ impl AgentService {
                             )
                             .into());
                         }
-                        if let Some(task) = outside_area(&label, &facts) {
-                            return Err(FoldError::new(
-                                codes::TASK_OUTSIDE_AREA,
-                                format!("task {task} does not carry the area's label {label}"),
-                            )
-                            .with_details([("task", json!(task.to_string()))])
-                            .with_hint("start task workers only for tasks of your own area")
-                            .into());
-                        }
                     }
                     Role::Reviewer | Role::Main => {}
                 }
+                let task_model = model_of_tasks(
+                    task_models
+                        .iter()
+                        .map(|(task, model)| (*task, model.as_deref())),
+                );
+                let model = resolve_model(
+                    role,
+                    requested,
+                    task_model,
+                    area_row.as_ref().map(|area| &area.profile),
+                    &role_config,
+                )
+                .map(str::to_owned);
                 let turn = match queued {
                     Some(_) => limits::Turn::Owed {
                         agent: None,
@@ -617,7 +606,7 @@ impl AgentService {
                     None => limits::Turn::of(actor, "start_worker"),
                 };
                 limits::check_running(
-                    tx,
+                    tx.conn(),
                     limits,
                     role,
                     area_row.as_ref().map(|area| (area.id, &area.name)),
@@ -665,6 +654,7 @@ impl AgentService {
                     },
                 )
                 .await?;
+                agents::set_requested_model(tx, id, requested).await?;
                 if let Some(queued) = queued {
                     queue::mark_started(tx, queued, id, now).await?;
                 }
@@ -994,6 +984,88 @@ pub(crate) async fn starter_in(
     Ok(Starter::of(actor, supervised))
 }
 
+/// What the start's own checks found: its role, the area it binds with that area's row, and for a task worker each task with the model it names.
+pub(super) struct StartChecks {
+    pub(super) role: Role,
+    pub(super) area: Option<AreaName>,
+    pub(super) area_row: Option<AreaRow>,
+    pub(super) task_models: Vec<(TaskId, Option<String>)>,
+}
+
+/// The refusals of a start that come from the start itself, read on `conn` and never from its place (a pause, the setup preflight of main, the limits): a role left out; a starter whose rights, read again from its worker process, do not let it start the role; a binding the role does not take; an area that is Main or does not exist; a model that is not valid; and for a task worker a task that is missing, on hold or needs a human, tasks that name different models and a task without the area's label. [`AgentService::start_worker_with`] calls it before it reads the configuration and again in its transaction, and the queue calls it for each waiting start before the start's place, so a waiting start that can never run drops at the next pass even while no place is free.
+pub(super) async fn check_start(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+    request: &StartWorker,
+) -> Result<StartChecks, AgentError> {
+    let role = request.role.ok_or_else(|| {
+        invalid(
+            "start_worker needs a role",
+            "pass area_lead, review_lead, task_worker or reviewer",
+        )
+    })?;
+    let starter = starter_in(&mut *conn, actor).await?;
+    policy::can_start_worker(&starter, role).map_err(FoldError::from)?;
+    let area = binding_area(role, &starter, request)?;
+    if let Some(area) = &area {
+        check_led_area(area)?;
+    }
+    if let Some(model) = &request.model {
+        check_model(model)?;
+    }
+    let area_row = match &area {
+        Some(area) => Some(
+            agents::find_area(&mut *conn, area)
+                .await?
+                .ok_or_else(|| area_not_found(area))?,
+        ),
+        None => None,
+    };
+    let mut task_models = Vec::new();
+    if role == Role::TaskWorker {
+        let label = area_row
+            .as_ref()
+            .map(|area| area.label.clone())
+            .ok_or(StoreError::Corrupt("areas"))?;
+        let mut facts = Vec::new();
+        for task in &request.tasks {
+            let Some(row) = tasks::fetch(&mut *conn, *task).await? else {
+                return Err(crate::services::tasks::task_missing(*task)
+                    .with_details([("task", json!(task.to_string()))])
+                    .into());
+            };
+            if let Some(refusal) = crate::services::tasks::agent_refusal(&row) {
+                return Err(refusal.into());
+            }
+            let labels = tasks::labels_for_conn(&mut *conn, *task)
+                .await?
+                .into_iter()
+                .map(|label| label.name)
+                .collect();
+            facts.push((*task, labels));
+            task_models.push((*task, row.model));
+        }
+        if task_models_differ(task_models.iter().map(|(_, model)| model.as_deref())) {
+            return Err(models_differ(&task_models).into());
+        }
+        if let Some(task) = outside_area(&label, &facts) {
+            return Err(FoldError::new(
+                codes::TASK_OUTSIDE_AREA,
+                format!("task {task} does not carry the area's label {label}"),
+            )
+            .with_details([("task", json!(task.to_string()))])
+            .with_hint("start task workers only for tasks of your own area")
+            .into());
+        }
+    }
+    Ok(StartChecks {
+        role,
+        area,
+        area_row,
+        task_models,
+    })
+}
+
 /// The area a start binds: an area lead names its own, a task worker takes its lead's, the other roles have none. It also checks that each role gets only its own kind of binding.
 fn binding_area(
     role: Role,
@@ -1079,8 +1151,12 @@ fn binding_area(
     }
 }
 
-/// A lead that exists: a running one refuses the start, a stopped or failed one resumes.
-async fn existing_lead(tx: &mut WriteTx, lead: AgentName) -> Result<Started, AgentError> {
+/// A lead that exists: a running one refuses the start and keeps its model until its next restart; a stopped or failed one resumes, with the start's `model` as its request. A start without `model` keeps the request the lead has, because a request lasts until the next start that names a model.
+async fn existing_lead(
+    tx: &mut WriteTx,
+    lead: AgentName,
+    model: Option<&str>,
+) -> Result<Started, AgentError> {
     let row = agents::find_worker_process(tx.conn(), &lead)
         .await?
         .ok_or(StoreError::Corrupt("areas.lead_agent_id"))?;
@@ -1090,14 +1166,36 @@ async fn existing_lead(tx: &mut WriteTx, lead: AgentName) -> Result<Started, Age
         } else {
             codes::WORKER_EXISTS
         };
+        let hint = if model.is_some() {
+            "the running lead keeps its model until its next restart; to change it, call stop_worker for it, then start_worker with model to resume it; else message the lead"
+        } else {
+            "call list_workers; message the lead instead"
+        };
         return Err(
             FoldError::new(code, format!("lead {lead} is already running"))
                 .with_details([("agent", json!(lead.as_str()))])
-                .with_hint("call list_workers; message the lead instead")
+                .with_hint(hint)
                 .into(),
         );
     }
+    if model.is_some() {
+        agents::set_requested_model(tx, row.id, model).await?;
+    }
     Ok(Started::Resume(lead))
+}
+
+/// The refusal of a task worker start whose tasks name different models, with each task that names one: one Claude Code process runs one model.
+fn models_differ(tasks: &[(TaskId, Option<String>)]) -> FoldError {
+    let named: serde_json::Map<String, serde_json::Value> = tasks
+        .iter()
+        .filter_map(|(task, model)| Some((task.to_string(), json!(model.as_deref()?))))
+        .collect();
+    FoldError::new(
+        codes::TASK_MODELS_DIFFER,
+        "the tasks of this start name different models, and one worker runs one model",
+    )
+    .with_details([("models", serde_json::Value::Object(named))])
+    .with_hint("start one task worker for each model: pass in tasks only the tasks that name the same model or none, or give the tasks one model with update_task")
 }
 
 async fn free_name(

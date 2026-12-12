@@ -76,7 +76,8 @@ const ATTACHMENT_REASONS: Record<string, (position: string) => string> = {
 };
 
 const TEXTS: Record<string, string | ((details: Details) => string)> = {
-  requester_required: "Only the requester can do this.",
+  requester_required:
+    "Only the requester can do this. Once an agent requester has stopped, the main agent or a human can.",
   request_not_open:
     "The request is approved or closed, so it takes no more changes.",
   request_not_found: "fold has no request with this id.",

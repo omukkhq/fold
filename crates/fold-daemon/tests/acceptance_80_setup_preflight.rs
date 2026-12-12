@@ -274,6 +274,11 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_runs() {
         )
         .await;
     assert_eq!(queued["queued"], true, "{queued}");
+    let workers = harness.call(AREA_LEAD, "list_workers", json!({})).await;
+    assert_eq!(
+        workers["queue"][0]["waiting_for"], "setup_of_main",
+        "{workers}"
+    );
 
     std::fs::remove_file(&hold).unwrap();
     failed_item(&harness).await;
@@ -283,6 +288,10 @@ async fn acceptance_80_a_start_answers_at_once_while_the_preflight_runs() {
     );
     let workers = harness.call(AREA_LEAD, "list_workers", json!({})).await;
     assert_eq!(workers["queue"].as_array().unwrap().len(), 1, "{workers}");
+    assert_eq!(
+        workers["queue"][0]["waiting_for"], "setup_of_main_failed",
+        "{workers}"
+    );
     let task = harness.call(MAIN, "get_task", json!({"id": "T-1"})).await;
     assert!(task["claim"].is_null(), "{task}");
 }

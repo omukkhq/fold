@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use crate::common::roles::give_role;
+use crate::daemon_support::command_events_after;
 use crate::proposal_tools_support::{Fixture, human, t};
 use axum::Router;
 use axum::body::Body;
@@ -247,13 +248,7 @@ async fn a_fix_in_the_checkout_becomes_the_reviewers_next_version_and_waits_in_t
     );
     assert_eq!(detail.task_status, TaskStatus::Review);
 
-    // The project's commit writer runs on its own task from the open, so its `git.*` events can land after `before`.
-    let appended: Vec<fold_core::Event> = scene
-        .events_after(before)
-        .await
-        .into_iter()
-        .filter(|event| !event.event_type.as_str().starts_with("git."))
-        .collect();
+    let appended = command_events_after(&scene.fx.handle.store, before).await;
     let kinds: Vec<&str> = appended.iter().map(|e| e.event_type.as_str()).collect();
     assert_eq!(
         kinds,
@@ -470,9 +465,15 @@ async fn the_fixes_name_exactly_the_files_that_changed() {
     let scene = Scene::new().await;
     let error = refusal(scene.fix(1, &[fix("src/lib.rs", "nothing")]).await);
     assert_eq!(error.code(), codes::VERSION_UNCHANGED);
+    // No fix on the version's own base moves it nowhere.
+    let error = refusal(scene.fix(1, &[]).await);
+    assert_eq!(error.code(), codes::VERSION_UNCHANGED);
 
     scene.edit("src/lib.rs", FIXED);
     scene.edit("tests/y.rs", TEST);
+    let error = refusal(scene.fix(1, &[]).await);
+    assert_eq!(details(&error)["reason"], "fixes_mismatch");
+    assert_eq!(details(&error)["unlisted_count"], 2);
     let error = refusal(scene.fix(1, &[fix("src/lib.rs", "y returns 1")]).await);
     assert_eq!(error.code(), codes::INVALID_REQUEST);
     assert_eq!(
@@ -826,7 +827,12 @@ async fn checked_fix(scene: &Scene, fixes: &[ReviewFix]) -> fold_core::CheckRunI
     };
     assert_eq!(checkout, ws(2));
     fold_store::testing::eventually(std::time::Duration::from_secs(30), async || {
-        let view = scene.fx.reviews().get_check_run(run, false).await.unwrap();
+        let view = scene
+            .fx
+            .reviews()
+            .get_check_run(&Actor::System, run, false)
+            .await
+            .unwrap();
         if view.run.state == fold_core::reviews::checks::RunState::Running {
             Err(view.run.state)
         } else {
@@ -860,7 +866,12 @@ async fn a_fix_becomes_a_version_only_after_its_proposal_checks_pass() {
         &[fix("src/lib.rs", "y returned nothing; it returns 1")],
     )
     .await;
-    let view = scene.fx.reviews().get_check_run(run, false).await.unwrap();
+    let view = scene
+        .fx
+        .reviews()
+        .get_check_run(&Actor::System, run, false)
+        .await
+        .unwrap();
     assert_eq!(view.run.state, fold_core::reviews::checks::RunState::Passed);
     let detail = fold_store::testing::eventually(std::time::Duration::from_secs(30), async || {
         let detail = scene.fx.reviews().get_proposal(p(1), None).await.unwrap();
@@ -893,7 +904,12 @@ async fn a_red_fix_adds_no_version_and_tells_the_reviewer() {
     let scene = scene_with_checks().await;
     scene.edit("src/lib.rs", "pub fn z() {}\n");
     let run = checked_fix(&scene, &[fix("src/lib.rs", "rename")]).await;
-    let view = scene.fx.reviews().get_check_run(run, false).await.unwrap();
+    let view = scene
+        .fx
+        .reviews()
+        .get_check_run(&Actor::System, run, false)
+        .await
+        .unwrap();
     assert_eq!(view.run.state, fold_core::reviews::checks::RunState::Failed);
     let detail = scene.fx.reviews().get_proposal(p(1), None).await.unwrap();
     assert_eq!(detail.summary.current_version, 1);

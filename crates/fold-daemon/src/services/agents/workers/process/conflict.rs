@@ -1,27 +1,30 @@
+use std::collections::hash_map::Entry;
 use std::sync::atomic::Ordering;
 
 use fold_core::events::types;
-use fold_core::{
-    AgentName, CheckRunId, Event, EventActor, NewEvent, ProposalId, Role, WorkerState, codes,
-};
+use fold_core::{AgentName, CheckRunId, Event, EventActor, NewEvent, ProposalId, Role, codes};
+use fold_store::agents::WorkerProcessRow;
 use fold_store::reviews::{self, ProposalRow, ProposalState, checks};
-use fold_store::{Store, StoreError, agents, events};
+use fold_store::{SqliteConnection, StoreError, agents, events};
 use serde_json::{Value, json};
 
-use super::message::SESSION_LOST;
 use super::own_work::OwnWork;
 use super::resume::SessionStart;
 use super::{Input, Supervisor, lock};
 use crate::services::agents::AgentError;
-use crate::services::agents::workers::is_paused_refusal;
+use crate::services::agents::workers::{SESSION_LOST, is_paused_refusal, session_lost};
 use crate::services::events::EventBuffer;
-use crate::services::reviews::{Handoff, NoReviewer, handoff_notice_in_tx, reviewer_turn};
+use crate::services::reviews::{
+    Handed, Handoff, NoReviewer, handed, handoff_notice_in_tx, of_version, reviewer_turn,
+};
 
 /// A conflict, or failed integration checks of a lane member after its lane moved, that an event gives to the reviewer that approved the version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Owed {
     pub proposal: ProposalId,
     pub version: u32,
+    /// The `seq` of the handoff event, which tells this handoff from a later one for the same version.
+    pub seq: u64,
     pub agent: AgentName,
     /// The lane main moved in since the version's base, for the note of the turn.
     pub lane: Option<String>,
@@ -29,6 +32,8 @@ pub(super) struct Owed {
     pub run: Option<CheckRunId>,
     /// The `refresh` of the lane that moved, which the reviewer redoes with the conflict.
     pub refresh: Option<String>,
+    /// fold gave the conflict to `agent` already: it only matters again when `agent`'s session is found gone, so the review lead is told.
+    pub taken: bool,
 }
 
 /// Whether `event` hands a version to a reviewer to fix on main: `integration.conflicted`, or a failed integration `checks.finished` with a `lane`.
@@ -69,20 +74,18 @@ pub(super) fn conflict_fixer(event: &Event) -> Option<Owed> {
     Some(Owed {
         proposal: event.proposal?,
         version,
+        seq: event.seq,
         agent,
         lane,
         run,
         refresh,
+        taken: false,
     })
 }
 
-fn of_version(event: &Event, version: u32) -> bool {
-    event.data.get("version").and_then(Value::as_u64) == Some(u64::from(version))
-}
-
-/// [`owed_fixer`] over the stored events of `proposal`, read newest first until a page holds a handoff of `version`: nothing older than the newest handoff decides what is owed.
+/// [`owed_fixer`] over the stored events of `proposal`, read newest first until a page holds a handoff of `version`: nothing older than the newest handoff decides what is owed. It reads on `conn`, so a write transaction reads its own state.
 async fn stored_owed_fixer(
-    store: &Store,
+    conn: &mut SqliteConnection,
     proposal: ProposalId,
     version: u32,
 ) -> Result<Option<Owed>, StoreError> {
@@ -94,14 +97,9 @@ async fn stored_owed_fixer(
     let mut found = Vec::new();
     let mut before = None;
     loop {
-        let page = events::newest_for_proposal(
-            store.read(),
-            proposal,
-            &decisive,
-            before,
-            events::MAX_PAGE,
-        )
-        .await?;
+        let page =
+            events::newest_for_proposal(&mut *conn, proposal, &decisive, before, events::MAX_PAGE)
+                .await?;
         let more = page.len() == events::MAX_PAGE
             && !page
                 .iter()
@@ -116,20 +114,69 @@ async fn stored_owed_fixer(
     Ok(owed_fixer(&found, version))
 }
 
-/// What the reviewer still owes for `version`, from the handoff and `worker.resumed` events of one proposal in `seq` order: the newest handoff of that version, unless a `worker.resumed` of reason `conflict` for that version follows it: a resume that ran, or with `resumed` false the notice that handed the conflict to the review lead.
+/// What the reviewer still owes for `version`, from the handoff and `worker.resumed` events of one proposal in `seq` order: the newest handoff of that version, unless a `worker.resumed` of reason `conflict` for that version follows it. When the newest of those records a resume that ran, the conflict stays owed as `taken`, for the notice to the review lead if that reviewer's session is found gone; when it records the notice to the review lead (`resumed` false), nothing is owed.
 pub(super) fn owed_fixer(events: &[Event], version: u32) -> Option<Owed> {
     let at = events
         .iter()
         .rposition(|event| is_handoff(event) && of_version(event, version))?;
-    let taken = events[at..].iter().any(|event| {
-        event.event_type == types::WORKER_RESUMED
-            && of_version(event, version)
-            && event.data.get("reason").and_then(Value::as_str) == Some("conflict")
-    });
-    if taken {
-        return None;
+    let owed = conflict_fixer(&events[at])?;
+    match handed(events[at + 1..].iter().rev(), version) {
+        None => Some(owed),
+        Some(Handed::Reviewer) => Some(Owed {
+            taken: true,
+            ..owed
+        }),
+        Some(Handed::ReviewLead(_)) => None,
     }
-    conflict_fixer(&events[at])
+}
+
+/// The proposal and version whose conflict one pass at a time gives.
+type GiveKey = (ProposalId, u32);
+
+/// The keys of the gives that run, each with the request of the passes that found it taken: `Some(ended_only)`, `ended_only` only when every such pass asked for it.
+type GiveKeys = std::collections::HashMap<GiveKey, Option<bool>>;
+
+/// Takes `key`. A pass that finds it taken leaves its request on the key and ends: the holder gives again before it frees the key, so a decision the holder made before that pass's event, such as a start the worker limits refused before they were raised, does not decide for it.
+fn take_key(keys: &mut GiveKeys, key: GiveKey, ended_only: bool) -> bool {
+    match keys.entry(key) {
+        Entry::Vacant(slot) => {
+            slot.insert(None);
+            true
+        }
+        Entry::Occupied(mut slot) => {
+            let request = slot.get_mut();
+            *request = Some(request.is_none_or(|earlier| earlier && ended_only));
+            false
+        }
+    }
+}
+
+/// The request that passes left on `key` since the holder last looked, which the holder now answers.
+fn take_request(keys: &mut GiveKeys, key: GiveKey) -> Option<bool> {
+    keys.get_mut(&key).and_then(Option::take)
+}
+
+/// [`take_request`], or, when there is none, frees `key` in the same step, so a pass that comes next takes it and no request falls between the holder's last look and its release.
+fn release_or_take_request(keys: &mut GiveKeys, key: GiveKey) -> Option<bool> {
+    let request = take_request(keys, key);
+    if request.is_none() {
+        keys.remove(&key);
+    }
+    request
+}
+
+/// The worker row of `agent` when it is a reviewer that still holds the review claim of `proposal`.
+async fn holding_reviewer(
+    conn: &mut SqliteConnection,
+    proposal: ProposalId,
+    agent: &AgentName,
+) -> Result<Option<WorkerProcessRow>, AgentError> {
+    let holds = reviews::unreleased_review_claim(&mut *conn, proposal)
+        .await?
+        .is_some_and(|claim| claim.worker.agent() == *agent);
+    Ok(agents::find_worker_process(conn, agent)
+        .await?
+        .filter(|worker| worker.role == Role::Reviewer && holds))
 }
 
 /// How the conflict reached the reviewer.
@@ -149,7 +196,7 @@ enum Given {
 }
 
 impl Supervisor {
-    /// Gives the conflict of `version` to `agent`, the reviewer that approved it: a running reviewer gets the conflict report as its next turn, and a stopped or failed one is resumed in its own session with it, with `worker.resumed` of reason `conflict` once that session runs. A reviewer that fold stops as finished, as it does once the reviewer's approval is in, which is often just before the integration that approval started conflicts, gets the conflict once the stop has settled: resumed in its own session when it stopped, told when it kept running. A start that the worker limits refuse leaves the conflict owed, and the next freed place gives it (see [`Supervisor::give_owed_conflicts_to_ended`]). Only when the reviewer cannot take it, because it lost the review claim, its session is gone or its process ends before it runs, does the review lead get the notice to start a reviewer for the conflict. A version that moved on, or a proposal that left `open`, is left alone, and so is a start that a pause refuses: the resume of the pause gives the conflict.
+    /// Gives the conflict of `version` to `agent`, the reviewer that approved it: a running reviewer gets the conflict report as its next turn, and a stopped or failed one is resumed in its own session with it, with `worker.resumed` of reason `conflict` once that session runs. A reviewer that fold stops as finished, as it does once the reviewer's approval is in, which is often just before the integration that approval started conflicts, gets the conflict once the stop has settled: resumed in its own session when it stopped, told when it kept running. A start that the worker limits refuse leaves the conflict owed, and the next freed place gives it (see [`Supervisor::give_owed_conflicts_to_ended`]). Only when the reviewer cannot take it, because it lost the review claim, it is parked by another agent, its session is gone or its process ends before it runs, does the review lead get the notice to start a reviewer for the conflict. A reviewer that took the conflict and whose session another resume then loses gets the same notice, once: a stored `taken` conflict is given again only when the session is gone. A version that moved on, or a proposal that left `open`, is left alone, and so is a start that a pause refuses: the resume of the pause gives the conflict.
     pub(super) async fn give_conflict_to_reviewer(self, owed: Owed) {
         self.give_conflict_once(owed, false).await;
     }
@@ -160,18 +207,108 @@ impl Supervisor {
     }
 
     async fn give_conflict_once(self, owed: Owed, ended_only: bool) {
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("conflict_give_owed_read");
+        self.give_keyed(owed, ended_only).await;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("conflict_give_ended");
+    }
+
+    /// A pass takes its resume place only for a conflict it can still act on, and acts on the owed state it reads once it holds the key: another pass may have given the conflict since `owed` was read, and the key lets one pass at a time read and act. The pass of a later handoff of the same version ends at once while the key is held, so the holder reads again after each give and gives a handoff it has not given yet; a handoff the pass was not started for is given as the handoff's own event gives it, also to a running reviewer.
+    async fn give_keyed(&self, owed: Owed, ended_only: bool) {
+        match self.taken_and_settled(&owed).await {
+            Ok(false) => {}
+            Ok(true) => return,
+            Err(error) => {
+                tracing::warn!(agent = %owed.agent, proposal = %owed.proposal, code = crate::services::agents::code_of(&error), "could not read the reviewer of a conflict");
+                return;
+            }
+        }
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("conflict_give_ticket");
         if !self.start_ticket().await {
             return;
         }
         let key = (owed.proposal, owed.version);
-        if !lock(&self.inner.giving_conflicts).insert(key) {
+        if !self.take_giving_key(key, ended_only) {
             return;
         }
-        let given = self.give_conflict(&owed, ended_only).await;
-        lock(&self.inner.giving_conflicts).remove(&key);
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("conflict_give_keyed");
+        let (mut given_seq, mut again, mut ended) = (None, false, ended_only);
+        let given = loop {
+            match self.give_round(&owed, ended, again, given_seq).await {
+                Err(error) => {
+                    lock(&self.inner.giving_conflicts).remove(&key);
+                    break Err(error);
+                }
+                // The next round reads again, for a later handoff of the version, and for a pass that asked for another round meanwhile.
+                Ok(Some(seq)) => {
+                    given_seq = Some(seq);
+                    let request = take_request(&mut lock(&self.inner.giving_conflicts), key);
+                    (again, ended) = (request.is_some(), request.unwrap_or(ended));
+                }
+                // Nothing left to give: the key is freed in the step that finds no other request, so no request falls between the last read and the release.
+                Ok(None) => {
+                    let request =
+                        release_or_take_request(&mut lock(&self.inner.giving_conflicts), key);
+                    match request {
+                        Some(request) => (again, ended) = (true, request),
+                        None => break Ok(()),
+                    }
+                }
+            }
+        };
         if let Err(error) = given {
             tracing::warn!(agent = %owed.agent, proposal = %owed.proposal, code = crate::services::agents::code_of(&error), "could not give a conflict to its reviewer");
         }
+    }
+
+    fn take_giving_key(&self, key: GiveKey, ended_only: bool) -> bool {
+        take_key(&mut lock(&self.inner.giving_conflicts), key, ended_only)
+    }
+
+    /// One read of the owed state and, when something is owed that this pass has not given (or `again`), one give of it; the `seq` of what it gave.
+    async fn give_round(
+        &self,
+        owed: &Owed,
+        ended: bool,
+        again: bool,
+        given_seq: Option<u64>,
+    ) -> Result<Option<u64>, AgentError> {
+        let fresh = self.read_stored_owed(owed.proposal, owed.version).await?;
+        let Some(fresh) = fresh.filter(|fresh| again || Some(fresh.seq) != given_seq) else {
+            return Ok(None);
+        };
+        let ended_only = ended && fresh.seq == owed.seq;
+        self.give_conflict(&fresh, ended_only).await?;
+        Ok(Some(fresh.seq))
+    }
+
+    /// Whether `owed` is a conflict that its reviewer took and whose session is intact: nothing is left to give, because a taken conflict matters again only when the reviewer's session is found gone (see [`Supervisor::offer`]).
+    async fn taken_and_settled(&self, owed: &Owed) -> Result<bool, AgentError> {
+        if !owed.taken {
+            return Ok(false);
+        }
+        let mut conn = self
+            .inner
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let reviewer = holding_reviewer(&mut conn, owed.proposal, &owed.agent).await?;
+        Ok(!reviewer.is_some_and(|worker| session_lost(&worker)))
+    }
+
+    /// The owed state of `version` as it is stored now: `None` when nothing is owed, such as when the review lead was told.
+    async fn read_stored_owed(
+        &self,
+        proposal: ProposalId,
+        version: u32,
+    ) -> Result<Option<Owed>, StoreError> {
+        let mut conn = self.inner.store.read().acquire().await?;
+        stored_owed_fixer(&mut conn, proposal, version).await
     }
 
     /// Gives each conflict that its reviewer has not taken, from the stored state: an open proposal flagged with a conflict and no requested changes, whose current version's newest `integration.conflicted` names a fixer that no `worker.resumed` of reason `conflict` answered (see [`owed_fixer`]). The watcher runs it after it fell behind the bus and a daemon start runs it, because the live event that gives a conflict can be lost; a reviewer that ran when fold told it of the conflict hears of it again then. A read that fails is logged and the rest is served.
@@ -195,8 +332,7 @@ impl Supervisor {
             .into_iter()
             .filter(|row| row.conflicted && !row.changes_requested)
         {
-            let owed = match stored_owed_fixer(&self.inner.store, row.id, row.current_version).await
-            {
+            let owed = match self.read_stored_owed(row.id, row.current_version).await {
                 Ok(owed) => owed,
                 Err(error) => {
                     tracing::warn!(proposal = %row.id, code = error.log_code(), "could not read the events of a conflicted proposal");
@@ -238,13 +374,9 @@ impl Supervisor {
             }
         };
         let lane = owed.lane.as_deref();
-        let mut given = self
-            .offer(&row, owed.version, &handoff, &owed.agent, lane, ended_only)
-            .await?;
+        let mut given = self.offer(&row, owed, &handoff, ended_only).await?;
         if matches!(given, Given::AfterStop) && self.until_stop_settled(&owed.agent).await {
-            given = self
-                .offer(&row, owed.version, &handoff, &owed.agent, lane, ended_only)
-                .await?;
+            given = self.offer(&row, owed, &handoff, ended_only).await?;
         }
         match given {
             // A stop that has not settled in time ends with `worker.stopped`, whose freed place gives the conflict.
@@ -264,12 +396,12 @@ impl Supervisor {
     async fn offer(
         &self,
         row: &ProposalRow,
-        version: u32,
+        owed: &Owed,
         handoff: &Handoff<'_>,
-        agent: &AgentName,
-        lane: Option<&str>,
         ended_only: bool,
     ) -> Result<Given, AgentError> {
+        let (agent, version) = (&owed.agent, owed.version);
+        let lane = owed.lane.as_deref();
         // The proposal, the claim and the row are read under the lock, so a second start of the reviewer finds it running.
         let resuming = self.inner.resuming.lock().await;
         let mut conn = self
@@ -288,21 +420,21 @@ impl Supervisor {
         {
             return Ok(Given::Stale);
         }
-        let holds = reviews::unreleased_review_claim(&mut *conn, row.id)
-            .await?
-            .is_some_and(|claim| claim.worker.agent() == *agent);
-        let Some(worker) = agents::find_worker_process(&mut conn, agent)
-            .await?
-            .filter(|worker| worker.role == Role::Reviewer && holds)
-        else {
-            return Ok(Given::Refused { lost: None });
+        let Some(worker) = holding_reviewer(&mut conn, row.id, agent).await? else {
+            return Ok(if owed.taken {
+                Given::Stale
+            } else {
+                Given::Refused { lost: None }
+            });
         };
         drop(conn);
-        // A session that another resume lost, such as one for a message, cannot take the conflict either.
-        if worker.state == WorkerState::Failed
-            && worker.failed_reason.as_deref() == Some(SESSION_LOST)
-        {
+        // A session that another resume lost, such as one for a message, cannot take the conflict either, also after fold gave it.
+        if session_lost(&worker) {
             return Ok(Given::Refused { lost: None });
+        }
+        // A conflict that fold gave to a reviewer whose session is intact is that reviewer's to fix.
+        if owed.taken {
+            return Ok(Given::Stale);
         }
         // A retry leaves a running reviewer alone: it was told, or it runs for other work and gets the conflict once it stops again.
         if ended_only && worker.state.is_running() {
@@ -397,7 +529,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The notice for a conflict its reviewer could not take, to the review lead or, for a task of main, the main agent; `lost` is the worker row whose session is gone, recorded so a later start begins a new session. The same write appends `worker.resumed` of reason `conflict` with `resumed` false for the version, so [`owed_fixer`] counts the conflict as handed on and no retry or daemon start sends the notice again.
+    /// The notice for a conflict its reviewer could not take, to the review lead or, for a task of main, the main agent; `lost` is the worker row whose session is gone, recorded so a later start begins a new session. The same write appends `worker.resumed` of reason `conflict` with `resumed` false for the version: [`owed_fixer`] counts the conflict as handed on, so no retry or daemon start sends the notice again, and [`crate::services::reviews::handed`] makes `waits_for` and `conflicted_reason` name the review lead. The write reads the owed state of the version first, and writes nothing, not even `lost`, when it is not the state `owed` came from: the review lead was told, the reviewer took the conflict or a later handoff replaced it.
     async fn conflict_to_review_lead(
         &self,
         row: &ProposalRow,
@@ -412,6 +544,13 @@ impl Supervisor {
         self.inner
             .store
             .write(async |tx| {
+                // The state `owed` was read in can have moved while the pass ran: the review lead was told, the reviewer took the conflict, or a later handoff replaced it. The write then does nothing.
+                let still_owed = stored_owed_fixer(tx.conn(), row.id, owed.version)
+                    .await?
+                    .is_some_and(|stored| stored.seq == owed.seq && stored.taken == owed.taken);
+                if !still_owed {
+                    return Ok::<_, AgentError>(());
+                }
                 if let Some(id) = lost {
                     agents::mark_session_lost(tx, id, SESSION_LOST).await?;
                 }
@@ -457,43 +596,70 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_is_owed_until_its_reviewer_is_resumed_for_that_version() {
+    fn a_conflict_is_owed_until_the_review_lead_is_told_and_after_a_resume_only_for_a_lost_session()
+    {
         let conflicted = |version: u32, fixer: Value| {
             event(
                 types::INTEGRATION_CONFLICTED,
                 json!({"version": version, "fixer": fixer}),
             )
         };
-        let resumed = |version: u32, reason: &str| {
+        let resumed = |version: u32, reason: &str, ran: bool| {
             event(
                 types::WORKER_RESUMED,
-                json!({"agent": "reviewer-3", "version": version, "reason": reason}),
+                json!({"agent": "reviewer-3", "version": version, "reason": reason, "resumed": ran}),
             )
         };
-        let owed =
-            |events: &[Event]| owed_fixer(events, 2).map(|owed| owed.agent.as_str().to_owned());
+        let owed = |events: &[Event]| {
+            owed_fixer(events, 2).map(|owed| (owed.agent.as_str().to_owned(), owed.taken))
+        };
+        let reviewer = |taken: bool| Some(("reviewer-3".to_owned(), taken));
+        assert_eq!(owed(&[conflicted(2, json!("reviewer-3"))]), reviewer(false));
         assert_eq!(
-            owed(&[conflicted(2, json!("reviewer-3"))]),
-            Some("reviewer-3".to_owned())
+            owed(&[
+                conflicted(2, json!("reviewer-3")),
+                resumed(2, "new_version", true)
+            ]),
+            reviewer(false)
         );
         assert_eq!(
             owed(&[
                 conflicted(2, json!("reviewer-3")),
-                resumed(2, "new_version")
+                resumed(1, "conflict", true)
             ]),
-            Some("reviewer-3".to_owned())
+            reviewer(false)
         );
         assert_eq!(
-            owed(&[conflicted(2, json!("reviewer-3")), resumed(1, "conflict")]),
-            Some("reviewer-3".to_owned())
+            owed(&[
+                conflicted(2, json!("reviewer-3")),
+                resumed(2, "conflict", true)
+            ]),
+            reviewer(true),
+            "a resume that ran leaves the conflict owed for a lost session"
         );
         assert_eq!(
-            owed(&[conflicted(2, json!("reviewer-3")), resumed(2, "conflict")]),
-            None
+            owed(&[
+                conflicted(2, json!("reviewer-3")),
+                resumed(2, "conflict", false)
+            ]),
+            None,
+            "the review lead was told"
         );
         assert_eq!(
-            owed(&[resumed(2, "conflict"), conflicted(2, json!("reviewer-3"))]),
-            Some("reviewer-3".to_owned())
+            owed(&[
+                conflicted(2, json!("reviewer-3")),
+                resumed(2, "conflict", true),
+                resumed(2, "conflict", false)
+            ]),
+            None,
+            "the newest record decides"
+        );
+        assert_eq!(
+            owed(&[
+                resumed(2, "conflict", false),
+                conflicted(2, json!("reviewer-3"))
+            ]),
+            reviewer(false)
         );
         assert_eq!(owed(&[conflicted(2, json!(null))]), None);
         assert_eq!(owed(&[conflicted(1, json!("reviewer-3"))]), None);
@@ -509,6 +675,7 @@ mod tests {
         let owed = conflict_fixer(&given).unwrap();
         assert_eq!(owed.proposal.to_string(), "P-4");
         assert_eq!(owed.version, 2);
+        assert!(!owed.taken);
         assert_eq!(owed.agent.as_str(), "reviewer-3");
         assert_eq!((owed.lane, owed.run, owed.refresh), (None, None, None));
         let refresh = event(
@@ -555,12 +722,44 @@ mod tests {
         };
         let resumed = event(
             types::WORKER_RESUMED,
-            json!({"agent": "reviewer-3", "version": 2, "reason": "conflict"}),
+            json!({"agent": "reviewer-3", "version": 2, "reason": "conflict", "resumed": false}),
         );
         let plain = event(types::CHECKS_FINISHED, json!({"version": 2, "run": "cr-3"}));
         let owed = owed_fixer(&[lane_checks(2), plain.clone()], 2).unwrap();
         assert_eq!(owed.run.map(|run| run.to_string()).as_deref(), Some("cr-2"));
         assert!(owed_fixer(&[lane_checks(2), resumed], 2).is_none());
         assert!(owed_fixer(&[plain], 2).is_none());
+    }
+
+    #[test]
+    fn a_pass_that_finds_the_key_taken_leaves_a_request_the_holder_answers_before_it_frees_the_key()
+    {
+        let key = (ProposalId::from_number(4).unwrap(), 2);
+        let mut keys = GiveKeys::new();
+        assert!(take_key(&mut keys, key, true));
+        assert_eq!(take_request(&mut keys, key), None);
+
+        assert!(!take_key(&mut keys, key, true));
+        assert!(!take_key(&mut keys, key, false));
+        assert_eq!(
+            take_request(&mut keys, key),
+            Some(false),
+            "a request for a give that is not only for ended reviewers wins"
+        );
+        assert_eq!(
+            take_request(&mut keys, key),
+            None,
+            "a request is answered once"
+        );
+
+        assert!(!take_key(&mut keys, key, true));
+        assert_eq!(release_or_take_request(&mut keys, key), Some(true));
+        assert!(!take_key(&mut keys, key, true), "the key is still held");
+        assert_eq!(release_or_take_request(&mut keys, key), Some(true));
+        assert_eq!(release_or_take_request(&mut keys, key), None);
+        assert!(keys.is_empty());
+        assert!(take_key(&mut keys, key, false), "the key is free again");
+        let other = (key.0, 3);
+        assert!(take_key(&mut keys, other, false), "keys are by version");
     }
 }

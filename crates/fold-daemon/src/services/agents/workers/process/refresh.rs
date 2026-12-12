@@ -19,6 +19,7 @@ use crate::services::agents::AgentError;
 use crate::services::agents::workers::new_session;
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
+use crate::services::tasks::notify_ended_requester_in_tx;
 
 /// The context window of the worker's model among the windows a result reported: the entry of `model`, else the smallest one reported, else 0 for unknown.
 fn context_window(windows: &[(String, u64)], model: Option<&str>) -> u64 {
@@ -255,6 +256,7 @@ impl Supervisor {
                     buffer
                         .append(tx, &stopped_event(&current, None, false)?, now)
                         .await?;
+                    notify_ended_requester_in_tx(tx, &mut buffer, agent, now).await?;
                     return Ok(None);
                 }
                 let note = agents::session_handoff(tx.conn(), &current.session_id)

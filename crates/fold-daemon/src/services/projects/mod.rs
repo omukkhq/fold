@@ -72,6 +72,7 @@ mod reset;
 mod shared_watch;
 pub mod sharing;
 mod stash;
+mod tool_writes;
 mod untrack;
 mod web_auth;
 
@@ -104,6 +105,7 @@ pub use stash::{
     UnstashConflict, UnstashOutcome, drop_stash_entries, restore_agent_changes, stash, stash_list,
     unstash,
 };
+pub use tool_writes::ToolWrites;
 pub use untrack::{FOLD_SKILLS_TITLE, FoldSkills, UntrackOutcome, keep_fold_skills_out, untrack};
 pub use web_auth::{
     DEFAULT_SESSION_LIFETIME, SIGN_IN_LINK_LIFETIME, SignInLink, SignedIn, WEB_TOUCH_INTERVAL,

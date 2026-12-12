@@ -215,6 +215,47 @@ async fn main_worker(harness: &Harness) -> fold_store::agents::WorkerRow {
 }
 
 #[tokio::test]
+async fn the_supervised_main_runs_its_role_model_and_advisor_and_a_reported_model_never_reaches_its_restart()
+ {
+    let mut fake = FakeClaude::new("result");
+    fake.launcher.claude_version = Some(fold_daemon::services::agents::claude::ClaudeVersion::new(
+        2, 1, 337,
+    ));
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    fold_daemon::services::projects::ensure_human(
+        harness.project.registry(),
+        harness.project.clock(),
+        &fold_core::HumanName::parse(HUMAN).unwrap(),
+    )
+    .await
+    .unwrap();
+    std::fs::write(
+        std::path::Path::new(harness.root()).join(".fold/config.toml"),
+        "[main]\nsupervised = true\n\n[roles.main]\nmodel = \"claude-sonnet-5-5\"\nadvisor = \"claude-fable-5-2\"\n",
+    )
+    .unwrap();
+    harness.restart().await;
+    let first = until_runs(&fake, MAIN, 1).await.remove(0);
+    let idle = until_state(&harness, MAIN, WorkerState::Idle).await;
+    assert_eq!(idle.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(first.flag("--model"), Some("claude-sonnet-5-5"));
+    let settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(first.flag("--settings").unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(settings["advisorModel"], "claude-fable-5-2");
+    let (status, body) = http(
+        &harness,
+        Method::POST,
+        "/workers/main/restart",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let runs = until_runs(&fake, MAIN, 2).await;
+    assert_eq!(runs[1].flag("--model"), Some("claude-sonnet-5-5"));
+}
+
+#[tokio::test]
 async fn a_message_to_the_stopped_supervised_main_resumes_it_once() {
     let fake = FakeClaude::new("result");
     let mut harness = supervised(&fake).await;

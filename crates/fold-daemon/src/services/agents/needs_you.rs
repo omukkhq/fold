@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use fold_core::policy::RequesterStanding;
 use fold_core::requests::{RequestState, Requester};
 use fold_core::reviews::checks::CHECKS_FILE;
 use fold_core::roles::{CLAUDE_NOT_FOUND, restart_hint};
@@ -8,8 +9,8 @@ use fold_core::turn_waits::{
     LIMIT_WAIT_HINT, LimitKind, NETWORK_WAIT_HINT, WaitReason, login_wait_hint, shows_wait,
 };
 use fold_core::{
-    AddressedAs, AgentName, Choice, HumanName, MessageId, PermissionQuestionId, ProposalId,
-    RequestId, Sender, Target, TaskId, Timestamp, WorkerState,
+    AddressedAs, AgentName, CheckRunId, Choice, HumanName, MessageId, PermissionQuestionId,
+    ProposalId, RequestId, ReviewBatchId, Sender, Target, TaskId, Timestamp, WorkerState,
 };
 use fold_store::agents::{self, QuestionKind};
 use fold_store::reviews;
@@ -19,9 +20,11 @@ use fold_store::{Store, StoreError, messages};
 
 use crate::live::{LiveActivity, LiveState};
 use crate::services::reviews::{
-    awaiting_human_review, awaiting_main_approval, next_main_approval_due,
+    BlockedIntegration, BlockedReason, awaiting_human_review, awaiting_main_approval,
+    next_main_approval_due,
 };
 use crate::services::tasks::PersonAction;
+use crate::services::tasks::requester_facts;
 use fold_store::tasks::claims::{self, ClaimForPerson, ClaimTarget};
 
 /// What waits for a human.
@@ -33,7 +36,7 @@ pub enum NeedsYouKind {
     Permission,
     /// A proposal of a marked task that waits for a human approval, or an open proposal of a task of Main without the mark that no counted approval stands on: `reason` then says that the main agent approves it, or any human.
     HumanReview,
-    /// A card draft that waits for its human requester.
+    /// A card draft that waits for its human requester, whom `human` names, or for a decision instead of its agent requester whose worker has ended: `agent` then names that requester and `reason` says that the main agent or a human decides.
     RequestDraft,
     /// A human task in Todo: every prerequisite is Done and a person does the work.
     HumanTask,
@@ -69,6 +72,8 @@ pub enum NeedsYouKind {
     UsageLimit,
     /// A claim went stale: its holder made no fold call for the lease, fold told the holder's lead, or else the main agent, and one more stall window passed without a renewal, or no agent can act on it. `agent` names the holder, `task` its task, `proposal` the proposal of a review claim, `action` and `reason` what the human does. The item ends when the holder renews the claim, which any of its fold calls does, or when the claim is released or taken over.
     StaleClaim,
+    /// The automatic integration skips an approved open proposal because fold's own step failed its integration run: fold could not run the checks (`fold_failed`), or their setup failed the first time for the version in fold's check directory (`check_dir_setup`). `proposal`, `task`, `version` and `run` name it, `blocked` holds the reason, `title` the proposal title and `reason` the next steps. fold told the review lead and the main agent once for the run. The item ends when the proposal integrates, a newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run.
+    IntegrationBlocked,
     /// The API refused the login of turns of the project's workers: the token of an account, or Claude Code's own login for `default`. One item for the project: `agents` names the workers whose turn waits, `title` holds Claude Code's newest message, `account` the account of that newest refusal, which the process ran with, `reason` that account's fix and `actions` the pause and a switch to each account other than the project's and other than a refused one; `reason` names a switch only when there is one. A new token of the account, a switch of the account or a new login of Claude Code runs every waiting turn again at once in its session; the item ends when no turn waits for a working login.
     LoginRefused,
 }
@@ -125,6 +130,7 @@ impl NeedsYouKind {
             NeedsYouKind::UsageLimit => "usage_limit",
             NeedsYouKind::StaleClaim => "stale_claim",
             NeedsYouKind::LoginRefused => "login_refused",
+            NeedsYouKind::IntegrationBlocked => "integration_blocked",
         }
     }
 
@@ -132,7 +138,7 @@ impl NeedsYouKind {
         match self {
             NeedsYouKind::Question => Screen::Messages,
             NeedsYouKind::Permission => Screen::Worker,
-            NeedsYouKind::HumanReview => Screen::Proposal,
+            NeedsYouKind::HumanReview | NeedsYouKind::IntegrationBlocked => Screen::Proposal,
             NeedsYouKind::RequestDraft => Screen::Request,
             NeedsYouKind::HumanTask
             | NeedsYouKind::Hold
@@ -188,7 +194,8 @@ impl NeedsYouKind {
             | NeedsYouKind::WorkerStalled
             | NeedsYouKind::UsageLimit
             | NeedsYouKind::StaleClaim
-            | NeedsYouKind::LoginRefused => NeedsYouGroup::Waiting,
+            | NeedsYouKind::LoginRefused
+            | NeedsYouKind::IntegrationBlocked => NeedsYouGroup::Waiting,
         }
     }
 }
@@ -260,6 +267,18 @@ pub(crate) fn permission_command(tool: &str, input: &serde_json::Value) -> Strin
 pub const MAIN_APPROVAL_REASON: &str =
     "no human review mark: the main agent approves it, or any human approves it";
 
+/// The reason of a `RequestDraft` item whose agent requester has ended.
+pub const ENDED_REQUESTER_NEXT: &str = "its requester has stopped: the main agent or a human approves the draft, asks for changes or closes the request";
+
+/// What a human does about an `IntegrationBlocked` item whose run fold could not complete.
+pub const INTEGRATION_FOLD_FAILED_NEXT: &str = "fold could not run the integration checks: read the run's log, fix the fault, then integrate the proposal again";
+
+/// What a human does about an `IntegrationBlocked` item of a review batch whose own run fold could not complete.
+pub const INTEGRATION_BATCH_FOLD_FAILED_NEXT: &str = "fold could not run the integration checks of the review batch: read the run's log, fix the fault, then integrate the batch again";
+
+/// What a human does about an `IntegrationBlocked` item whose setup failed in fold's check folder.
+pub const INTEGRATION_SETUP_NEXT: &str = "the setup of the integration checks failed in fold's check folder: read the run's log, then clean the check folder, and fold integrates the same version once more";
+
 /// What a human does about a `SharedChanged` item.
 pub const SHARED_CHANGED_NEXT: &str =
     "check the shared files in the project folder, then run `fld share --dismiss`";
@@ -320,6 +339,16 @@ pub struct NeedsYouItem {
     pub account: Option<fold_core::accounts::AccountName>,
     /// The end of the setup's log of a `SetupPreflightFailed`.
     pub log: Option<String>,
+    /// The proposal version of an `IntegrationBlocked`.
+    pub version: Option<u32>,
+    /// The review batch of an `IntegrationBlocked` whose own run holds all its members; `proposal` is then the member the run is stored on.
+    pub batch: Option<ReviewBatchId>,
+    /// The integration run of an `IntegrationBlocked`.
+    pub run: Option<CheckRunId>,
+    /// Why fold's own step holds an `IntegrationBlocked`.
+    pub blocked: Option<BlockedReason>,
+    /// The current version of the proposal of a `HumanReview` changes `fold-checks.toml` against its base.
+    pub changes_checks_file: bool,
 }
 
 impl NeedsYouItem {
@@ -371,7 +400,35 @@ impl NeedsYouItem {
             action: None,
             account: None,
             log: None,
+            version: None,
+            batch: None,
+            run: None,
+            blocked: None,
+            changes_checks_file: false,
         }
+    }
+
+    /// The `IntegrationBlocked` item of `blocked`, keyed by its run, with the next steps for its reason.
+    pub fn integration_blocked(blocked: BlockedIntegration) -> Self {
+        let run = blocked.blocked;
+        let mut item = Self::new(NeedsYouKind::IntegrationBlocked, run.since);
+        item.about = Some(run.run.to_string());
+        item.task = Some(blocked.task);
+        item.proposal = Some(blocked.proposal);
+        item.version = Some(blocked.version);
+        item.batch = blocked.batch;
+        item.run = Some(run.run);
+        item.blocked = Some(run.reason);
+        item.title = Some(blocked.title);
+        item.reason = Some(
+            match (run.reason, blocked.batch) {
+                (BlockedReason::FoldFailed, Some(_)) => INTEGRATION_BATCH_FOLD_FAILED_NEXT,
+                (BlockedReason::FoldFailed, None) => INTEGRATION_FOLD_FAILED_NEXT,
+                (BlockedReason::CheckDirSetup, _) => INTEGRATION_SETUP_NEXT,
+            }
+            .to_owned(),
+        );
+        item
     }
 
     /// The `SetupPreflightFailed` item of the failed preflight `row`.
@@ -706,7 +763,6 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
     }
     let human_tasks = tasks::ready_human_tasks(&mut *conn).await?;
     let held = tasks::held_tasks(&mut *conn).await?;
-    drop(conn);
     for (kind, waiting) in human_tasks
         .into_iter()
         .map(|task| (NeedsYouKind::HumanTask, task))
@@ -719,15 +775,23 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         items.push(item);
     }
     for request in drafts {
-        let Requester::Human(human) = request.requester else {
-            continue;
-        };
         let mut item = NeedsYouItem::new(NeedsYouKind::RequestDraft, request.updated_at);
+        match &request.requester {
+            Requester::Human(human) => item.human = Some(human.clone()),
+            Requester::Agent(agent) => {
+                let facts = requester_facts(&mut conn, &request.requester).await?;
+                if facts.standing != RequesterStanding::Ended {
+                    continue;
+                }
+                item.agent = Some(agent.clone());
+                item.reason = Some(ENDED_REQUESTER_NEXT.to_owned());
+            }
+        }
         item.request = Some(request.id);
-        item.human = Some(human);
         item.title = request.title;
         items.push(item);
     }
+    drop(conn);
     let waiting_reviews = awaiting_human_review(store).await?;
     let waiting_main = awaiting_main_approval(store, now).await?;
     let mut conn = store.read().acquire().await?;
@@ -745,9 +809,11 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         item.proposal = Some(waiting.proposal);
         item.human = waiting.reviewer;
         item.reason = reason.map(str::to_owned);
-        item.title = reviews::get_proposal(&mut *conn, waiting.proposal)
-            .await?
-            .map(|proposal| proposal.title);
+        let proposal = reviews::get_proposal(&mut *conn, waiting.proposal).await?;
+        item.changes_checks_file = proposal
+            .as_ref()
+            .is_some_and(|proposal| proposal.changes_checks_file);
+        item.title = proposal.map(|proposal| proposal.title);
         items.push(item);
     }
     items.sort_by_key(|item| item.since);

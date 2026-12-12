@@ -13,7 +13,7 @@ use fold_core::{
 };
 use fold_daemon::services::events::EventBus;
 use fold_daemon::services::tasks::{
-    CreateTask, NewRequestAttachment, RequestFilter, SubmitDraft, TaskError, TaskService,
+    CreateTask, CreatedAs, NewRequestAttachment, RequestFilter, SubmitDraft, TaskError, TaskService,
 };
 use fold_store::testing::{TestProject, execute};
 use fold_vcs::objects::ObjectStore;
@@ -1039,8 +1039,9 @@ async fn an_approved_card_that_needs_an_existing_task_waits_for_it_and_a_human_c
                 description: TaskDescription::new("**Scope** the contract".to_owned()),
                 labels: Vec::new(),
             },
-            TaskKind::Human,
+            CreatedAs::plain(TaskKind::Human),
             &[],
+            None,
             None,
         )
         .await
@@ -1147,8 +1148,9 @@ async fn a_needed_task_cannot_be_deleted_and_an_archived_one_refuses_the_approva
                 description: TaskDescription::new("**Scope** the contract".to_owned()),
                 labels: Vec::new(),
             },
-            TaskKind::Human,
+            CreatedAs::plain(TaskKind::Human),
             &[],
+            None,
             None,
         )
         .await

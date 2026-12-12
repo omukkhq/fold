@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use fold_core::events::types;
 use fold_core::object::ObjectHash;
@@ -30,6 +30,7 @@ use super::integrate::{
     Step, Subject, caller_facts, decide, held_refusal, queued_actor, refusal_of, refusal_text,
 };
 use super::lanes::lane_held_refusal;
+use super::queue::{BlockedReason, BlockedRun};
 use super::verdicts::update_refusal;
 use super::views::integration_conflicted;
 use super::{ReviewError, ReviewService};
@@ -182,6 +183,8 @@ pub(super) struct BatchHolds {
     pub by_batch: HashMap<ProposalId, ReviewBatchId>,
     /// The places of the lane members, which hold the members behind each front.
     pub lanes: Vec<LanePlace>,
+    /// Each submitted batch whose own newest run fold could not complete on main's head, which keeps it out of `ready`, with the member the run is stored on and the run.
+    pub blocked: BTreeMap<ReviewBatchId, (ProposalId, BlockedRun)>,
 }
 
 /// One member as the batch's procedure merges and publishes it.
@@ -468,6 +471,10 @@ impl ReviewService {
                     .collect();
                 let checked = checks::run_member_versions(&mut *read, newest.id).await?;
                 if checked.iter().all(|version| current.contains(version)) {
+                    if let Some(proposal) = newest.proposal {
+                        let run = BlockedRun::of(&newest, BlockedReason::FoldFailed);
+                        holds.blocked.insert(batch, (proposal, run));
+                    }
                     continue;
                 }
             }

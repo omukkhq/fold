@@ -1187,6 +1187,38 @@ async fn ended_run(fx: &Fixture, run: fold_core::CheckRunId) -> Value {
     .await
 }
 
+/// A human reads and cancels a run that does not exist: the hint names the Checks tab and `fld checks cancel`, never an MCP tool. A request that names no human gets the agent step.
+#[tokio::test]
+async fn a_missing_check_run_names_the_step_the_human_can_take() {
+    let fx = Fixture::new().await;
+    let human_step = fold_core::policy::check_run_id_source(&human(TANIM));
+    assert!(human_step.contains("Checks tab"), "{human_step}");
+    assert!(!human_step.contains("get_proposal"), "{human_step}");
+
+    let read = send(&fx, Method::GET, "/check-runs/cr-7", None, Some(TANIM)).await;
+    assert_eq!(read.status, StatusCode::NOT_FOUND);
+    assert_eq!(read.code(), "check_run_not_found");
+    assert_eq!(read.body["error"]["details"]["hint"], human_step);
+    assert_eq!(read.body["error"]["message"], "cr-7 does not exist");
+
+    let cancel = send(
+        &fx,
+        Method::POST,
+        "/check-runs/cancel",
+        Some(json!({"run": "cr-7"})),
+        Some(TANIM),
+    )
+    .await;
+    assert_eq!(cancel.status, StatusCode::NOT_FOUND);
+    assert_eq!(cancel.code(), "check_run_not_found");
+    assert_eq!(cancel.body["error"]["details"]["hint"], human_step);
+
+    let unnamed = send(&fx, Method::GET, "/check-runs/cr-7", None, None).await;
+    assert_eq!(unnamed.code(), "check_run_not_found");
+    let agent_step = unnamed.body["error"]["details"]["hint"].as_str().unwrap();
+    assert!(agent_step.contains("list_check_runs"), "{agent_step}");
+}
+
 #[tokio::test]
 async fn a_check_run_names_who_cancelled_it_and_why_and_only_a_cancelled_run_does() {
     let fx = Fixture::new().await;

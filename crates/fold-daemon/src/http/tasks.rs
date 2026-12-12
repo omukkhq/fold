@@ -3,11 +3,13 @@ use std::str::FromStr;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use fold_core::container::FlowTestState;
 use fold_core::policy::Starter;
 use fold_core::{
     CheckRunId, ChecklistItemId, ChecklistName, FoldError, IdParseError, LabelColor, LabelName,
     ProposalId, StepText, TaskDescription, TaskId, TaskTitle, Timestamp,
 };
+use fold_store::tasks::reopens::TaskReopen;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
@@ -44,6 +46,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(send_back_task))
         .routes(routes!(back_to_todo))
         .routes(routes!(reopen_task))
+        .routes(routes!(record_flow_test))
         .routes(routes!(set_hold, clear_hold))
         .routes(routes!(add_dependency))
         .routes(routes!(remove_dependency))
@@ -321,6 +324,10 @@ pub struct BoardCard {
     /// The check run in progress for the task: an integration run of its proposal on the merged tree, else a proposal-stage run in its workspace, whose worker waits for the result and is not stalled while it goes. Null while no run goes.
     #[schema(required = true)]
     pub check_run: Option<CardCheckRun>,
+    /// The flow test state of a feature parent whose children are all Done; left out for any other task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, nullable = false)]
+    pub flow_test_state: Option<FlowTestStateView>,
 }
 
 /// A check run in progress for a board card's task.
@@ -465,6 +472,7 @@ impl BoardCard {
             activity: card.activity.map(BoardActivity::from),
             edits_after_version: card.edits_after_version,
             check_run: card.check_run.map(CardCheckRun::from),
+            flow_test_state: card.flow_test_state.map(FlowTestStateView::from),
         }
     }
 }
@@ -598,6 +606,10 @@ pub struct TaskView {
     pub labels: Vec<Label>,
     /// True when the task carries the labels of two or more areas. Every write refuses such a label set, but the database can hold one; such a task's title and description change freely, and each change of its labels must leave at most one area label.
     pub areas_conflict: bool,
+    /// The Claude Code model the task's task worker uses; left out when the area, role and default model apply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, example = "opus")]
+    pub model: Option<String>,
     /// The first checklist is `Subtasks` when the task was split.
     pub checklists: Vec<Checklist>,
     pub progress: ChecklistCounts,
@@ -649,6 +661,8 @@ pub struct TaskView {
     pub integration: Option<TaskIntegration>,
     /// The task worker's reports on a `no_proposal` task, newest first; the first one without a resolution waits for a lead check.
     pub reports: Vec<TaskReport>,
+    /// Every reopen of the task, newest first; empty for a task never reopened.
+    pub reopens: Vec<TaskReopenView>,
     /// The task's newest stored events, newest first, at most 50.
     pub history: Vec<TaskEvent>,
     /// Whether the human who made the request may turn the human review mark on, change it or clear it. False without a named human.
@@ -661,8 +675,87 @@ pub struct TaskView {
     pub can_mark_done: bool,
     /// Whether the human who made the request may send the task back to To-do: false without a named human, without an implementation claim, for a Done or archived task and while its report waits for a lead check.
     pub can_send_back: bool,
-    /// Whether the human who made the request may reopen the task: false without a named human, for any other kind than a human task, for an open or archived one and for a linked checklist child of a Done task.
+    /// Whether the human who made the request may reopen the task: false without a named human, for an open or archived task, for a linked checklist child of a Done task and for a parent whose children are all Done.
     pub can_reopen: bool,
+    /// True for a feature parent: after every child is Done it waits for a flow test that passed. Left out for any other task.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub feature: bool,
+    /// The flow tests of a feature parent, newest first; left out when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub flow_tests: Vec<TaskFlowTest>,
+    /// The flow test state of a feature parent whose children are all Done; left out for any other task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, nullable = false)]
+    pub flow_test_state: Option<FlowTestStateView>,
+}
+
+/// Where a feature parent stands on its flow test: `ready` when every child is Done and no test was recorded after the newest child completion, `failed` or `passed` by the newest test recorded after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = FlowTestState)]
+pub enum FlowTestStateView {
+    Ready,
+    Failed,
+    Passed,
+}
+
+impl From<FlowTestState> for FlowTestStateView {
+    fn from(state: FlowTestState) -> Self {
+        match state {
+            FlowTestState::Ready => Self::Ready,
+            FlowTestState::Failed => Self::Failed,
+            FlowTestState::Passed => Self::Passed,
+        }
+    }
+}
+
+/// The result of a flow test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowTestResult {
+    Passed,
+    Failed,
+}
+
+/// One flow test of a feature parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TaskFlowTest {
+    pub result: FlowTestResult,
+    /// What the tester ran and saw.
+    pub evidence: String,
+    /// A worker, or `human:<name>`.
+    pub by: String,
+    /// UTC milliseconds.
+    pub at: i64,
+}
+
+impl From<fold_store::tasks::flow_tests::FlowTestRow> for TaskFlowTest {
+    fn from(row: fold_store::tasks::flow_tests::FlowTestRow) -> Self {
+        Self {
+            result: if row.passed {
+                FlowTestResult::Passed
+            } else {
+                FlowTestResult::Failed
+            },
+            evidence: row.evidence,
+            by: row
+                .agent
+                .or_else(|| row.human.map(|human| format!("human:{human}")))
+                .unwrap_or_default(),
+            at: row.created_at.as_millis(),
+        }
+    }
+}
+
+/// The result of a flow test and its evidence.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RecordFlowTestBody {
+    /// True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed.
+    pub passed: bool,
+    /// The revision of the copy of main that was tested, and what the human ran and saw: not empty, at most 20000 characters.
+    pub evidence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -715,6 +808,9 @@ pub struct TaskProposal {
     pub version: u32,
     /// The integration checks of the current version failed, so the proposal is back with its author until a new version.
     pub checks_failed: bool,
+    /// The current version changes `fold-checks.toml` against its base, whether or not the task has a human review mark. Always sent; false for a version made before fold stored the flag.
+    #[schema(required = false)]
+    pub changes_checks_file: bool,
     /// Newest first.
     pub reviews: Vec<TaskReview>,
 }
@@ -765,6 +861,36 @@ pub struct TaskReport {
     pub send_back_note: Option<String>,
 }
 
+/// One reopen of a Done task, with the reason a reopen of a code task carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct TaskReopenView {
+    /// UTC milliseconds.
+    pub at: i64,
+    /// The agent's name, or `human:<name>`.
+    pub by: String,
+    /// What was wrong with the integrated work; null for the reopen of a human task.
+    #[schema(required = true)]
+    pub defect: Option<String>,
+    /// How the defect was found; null for the reopen of a human task.
+    #[schema(required = true)]
+    pub how_found: Option<String>,
+    /// The evidence of the defect; null for the reopen of a human task.
+    #[schema(required = true)]
+    pub evidence: Option<String>,
+}
+
+impl From<TaskReopen> for TaskReopenView {
+    fn from(reopen: TaskReopen) -> Self {
+        Self {
+            at: reopen.created_at.as_millis(),
+            by: reopen.by.label(),
+            defect: reopen.defect,
+            how_found: reopen.how_found,
+            evidence: reopen.evidence,
+        }
+    }
+}
+
 impl From<service::ReportView> for TaskReport {
     fn from(report: service::ReportView) -> Self {
         use fold_store::tasks::reports::Resolution;
@@ -796,7 +922,7 @@ pub struct TaskEvent {
     pub created_at: i64,
 }
 
-/// What a task waits for. The first kind that applies wins, in this order: `hold`, `dependency`, `queue_position`, `permission_question`, `ask`, `worker_parked`, `human_mark`, `main_approval`, `review_turn`, `integration`.
+/// What a task waits for. The first kind that applies wins, in this order: `hold`, `dependency`, `queue_position`, `permission_question`, `ask`, `worker_parked`, `human_mark`, `main_approval`, `review_turn`, `integration`, `flow_test`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskWaitKind {
@@ -816,10 +942,12 @@ pub enum TaskWaitKind {
     HumanMark,
     /// The open proposal of a task of the area Main waits for the main agent's approval.
     MainApproval,
-    /// The open proposal waits for a reviewer, or for its author after a request for changes or a conflict.
+    /// The open proposal waits for a reviewer, or for its author after a request for changes. A conflict, lane refresh or lane check failure waits for the agent that acts on its handoff: the review claim holder when it approved the version or took the claim after the handoff and fold did not find its session gone, else the review lead; for a task of the area Main, the main agent.
     ReviewTurn,
     /// The approved proposal waits in the automatic integration queue or for the reason the queue skips it.
     Integration,
+    /// A feature parent has every child Done and no flow test that passed after its newest child completion; `item` is the feature parent's task id and `next` the main agent.
+    FlowTest,
 }
 
 impl From<service::WaitKind> for TaskWaitKind {
@@ -835,6 +963,7 @@ impl From<service::WaitKind> for TaskWaitKind {
             service::WaitKind::MainApproval => Self::MainApproval,
             service::WaitKind::ReviewTurn => Self::ReviewTurn,
             service::WaitKind::Integration => Self::Integration,
+            service::WaitKind::FlowTest => Self::FlowTest,
         }
     }
 }
@@ -957,6 +1086,7 @@ impl From<service::TaskDetail> for TaskView {
             updated_at: task.updated_at.as_millis(),
             areas_conflict: task.areas_conflict,
             labels: labels(task.labels),
+            model: task.model,
             checklists: detail
                 .checklists
                 .into_iter()
@@ -1017,6 +1147,7 @@ impl From<service::TaskDetail> for TaskView {
                 state: proposal.standing.into(),
                 version: proposal.version,
                 checks_failed: proposal.checks_failed,
+                changes_checks_file: proposal.changes_checks_file,
                 reviews: proposal
                     .reviews
                     .into_iter()
@@ -1036,6 +1167,18 @@ impl From<service::TaskDetail> for TaskView {
                 commit: integration.commit,
             }),
             reports: detail.reports.into_iter().map(TaskReport::from).collect(),
+            reopens: detail
+                .reopens
+                .into_iter()
+                .map(TaskReopenView::from)
+                .collect(),
+            feature: detail.feature,
+            flow_test_state: detail.flow_test_state.map(FlowTestStateView::from),
+            flow_tests: detail
+                .flow_tests
+                .into_iter()
+                .map(TaskFlowTest::from)
+                .collect(),
             history: detail
                 .history
                 .into_iter()
@@ -1110,6 +1253,9 @@ pub struct CreateTaskBody {
     /// `proposal` when left out. A `no_proposal` task is for work that changes no project file: its task worker reports the work and a lead check completes it. A `human` task is work only a person can do: no agent takes it and a human marks it Done.
     #[serde(default)]
     pub kind: Option<TaskKind>,
+    /// The Claude Code model of the task's task worker, such as `opus`: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// The note a send-back gives the task worker of the task.
@@ -1117,6 +1263,23 @@ pub struct CreateTaskBody {
 pub struct SendBackBody {
     /// What to change: plain text, not empty.
     pub note: String,
+}
+
+/// The reason and the corrected description of a reopen. A Done code task needs all four, each as text that is not empty; a human task takes none.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct ReopenBody {
+    /// The defect in the integrated work.
+    #[serde(default)]
+    pub defect: Option<String>,
+    /// How the defect was found.
+    #[serde(default)]
+    pub how_found: Option<String>,
+    /// The evidence of the defect, such as a failing test or a log line.
+    #[serde(default)]
+    pub evidence: Option<String>,
+    /// The whole corrected task description: its Scope or Acceptance text carries the corrected rule, and its Decisions section gets a new dated entry with its source.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// Why the task waits for a person.
@@ -1136,6 +1299,12 @@ pub struct UpdateTaskBody {
     /// The whole new label set, by name; at most one of them is the label of an area.
     #[serde(default)]
     pub labels: Option<Vec<String>>,
+    /// The new model of the task's task worker, a name without spaces; a running worker gets it at its next restart.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// True removes the task's model; not with `model`.
+    #[serde(default)]
+    pub clear_model: bool,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1312,7 +1481,14 @@ pub async fn create_task(
     let tasks = &project.0.tasks;
     let kind = body.kind.map_or(fold_core::TaskKind::Proposal, Into::into);
     let created = tasks
-        .create_task_of_kind(&human.actor(), create, kind, &needs, parent)
+        .create_task_of_kind(
+            &human.actor(),
+            create,
+            service::CreatedAs::plain(kind),
+            &needs,
+            parent,
+            body.model.as_deref(),
+        )
         .await?;
     let view = read_task(&project, created.id, Some(&human)).await?;
     Ok((StatusCode::CREATED, Json(view)))
@@ -1412,7 +1588,7 @@ pub async fn task_readers(
     }))
 }
 
-/// Changes the title, the description or the label set.
+/// Changes the title, the description, the label set or the model, or clears the model.
 #[utoipa::path(
     patch,
     path = "/api/v1/projects/{slug}/tasks/{id}",
@@ -1443,6 +1619,8 @@ pub async fn update_task(
         title: fold(body.title.as_deref().map(TaskTitle::parse).transpose())?,
         description: body.description.map(TaskDescription::new),
         labels: body.labels.as_deref().map(label_names).transpose()?,
+        model: fold(service::model_change(body.model, body.clear_model))?,
+        feature: None,
     };
     let tasks = &project.0.tasks;
     tasks.update_task(&human.actor(), task, patch).await?;
@@ -1681,7 +1859,7 @@ pub async fn back_to_todo(
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
-/// Reopens a Done human task that a person marked Done by mistake: its completion is reversed, so it leaves Done and its dependents wait for it again. A linked checklist child of a Done task is refused, and nothing changes.
+/// Reopens a Done task: its completion is reversed, so it leaves Done and its dependents wait for it again. A human task that a person marked Done by mistake takes no body. A Done code task takes its reason and its whole corrected description in the same call: the description updates, the reason is stored with the reopen, and the lead of its area is told the task is ready again. A linked checklist child of a Done task is refused, and nothing changes.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/tasks/{id}/reopen",
@@ -1690,12 +1868,13 @@ pub async fn back_to_todo(
         ("slug" = String, Path, description = "The project slug"),
         ("id" = String, Path, description = "The task id, such as T-12"),
     ),
+    request_body(content = Option<ReopenBody>, description = "Required for a Done code task, left out for a human task"),
     responses(
         (status = 200, description = "The reopened task", body = TaskView),
-        (status = 400, description = "`invalid_id` or `invalid_name`", body = ErrorEnvelope),
+        (status = 400, description = "`invalid_id`, `invalid_name`, `invalid_request` (a body for a human task, or one that is not valid) or the refusal of a reopen of a code task: `task_reopen_reason_missing` (`details.part`: defect, how_found or evidence), `task_reopen_description_unchanged` or `task_reopen_decision_missing`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`task_not_found` or `project_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`task_kind_mismatch` (not a human task), `task_not_done` (the task is open) or `task_closed` (archived, or `details.reason` `done_parent` with `details.parent`: a linked checklist child of a Done task)", body = ErrorEnvelope),
+        (status = 409, description = "`task_not_done` (the task is open) or `task_closed` (archived, or `details.reason` `done_parent` with `details.parent`: a linked checklist child of a Done task, or `details.reason` `completed_by_children`: a parent whose children are all Done)", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )
@@ -1704,12 +1883,55 @@ pub async fn reopen_task(
     human: Human,
     project: Project,
     Path((_slug, task)): Path<(String, String)>,
+    body: Option<ApiJson<ReopenBody>>,
+) -> Result<Json<TaskView>, ApiError> {
+    let task: TaskId = id(&task)?;
+    let body = body.map(|ApiJson(body)| body).unwrap_or_default();
+    let fields = service::ReopenFields {
+        defect: body.defect,
+        how_found: body.how_found,
+        evidence: body.evidence,
+        description: body.description,
+    };
+    project
+        .0
+        .tasks
+        .reopen_task(&human.actor(), task, None, &fields)
+        .await?;
+    Ok(Json(read_task(&project, task, Some(&human)).await?))
+}
+
+/// Records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision; other integrations continue during the test, and the `evidence` names that revision. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/tasks/{id}/flow-tests",
+    operation_id = "record_flow_test",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The feature parent, such as T-12"),
+    ),
+    request_body = RecordFlowTestBody,
+    responses(
+        (status = 200, description = "The feature parent with its flow tests", body = TaskView),
+        (status = 400, description = "`invalid_request` (the evidence is empty, `details.reason` `evidence_empty`, or too long, `evidence_too_long`), `invalid_id` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`task_not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived)", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn record_flow_test(
+    human: Human,
+    project: Project,
+    Path((_slug, task)): Path<(String, String)>,
+    ApiJson(body): ApiJson<RecordFlowTestBody>,
 ) -> Result<Json<TaskView>, ApiError> {
     let task: TaskId = id(&task)?;
     project
         .0
         .tasks
-        .reopen_task(&human.actor(), task, None)
+        .record_flow_test(&human.actor(), task, body.passed, &body.evidence)
         .await?;
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }

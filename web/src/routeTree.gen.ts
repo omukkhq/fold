@@ -16,6 +16,7 @@ import { Route as PSlugRouteImport } from './routes/p.$slug'
 import { Route as PSlugActivityRouteImport } from './routes/p.$slug.activity'
 import { Route as PSlugAgentsRouteImport } from './routes/p.$slug.agents'
 import { Route as PSlugBoardRouteImport } from './routes/p.$slug.board'
+import { Route as PSlugChecksRouteImport } from './routes/p.$slug.checks'
 import { Route as PSlugDiffRouteImport } from './routes/p.$slug.diff'
 import { Route as PSlugMessagesRouteImport } from './routes/p.$slug.messages'
 import { Route as PSlugProposalsRouteImport } from './routes/p.$slug.proposals'
@@ -63,6 +64,11 @@ const PSlugAgentsRoute = PSlugAgentsRouteImport.update({
 const PSlugBoardRoute = PSlugBoardRouteImport.update({
   id: '/board',
   path: '/board',
+  getParentRoute: () => PSlugRoute,
+} as any)
+const PSlugChecksRoute = PSlugChecksRouteImport.update({
+  id: '/checks',
+  path: '/checks',
   getParentRoute: () => PSlugRoute,
 } as any)
 const PSlugDiffRoute = PSlugDiffRouteImport.update({
@@ -139,6 +145,7 @@ export interface FileRoutesByFullPath {
   '/p/$slug/activity': typeof PSlugActivityRoute
   '/p/$slug/agents': typeof PSlugAgentsRoute
   '/p/$slug/board': typeof PSlugBoardRoute
+  '/p/$slug/checks': typeof PSlugChecksRoute
   '/p/$slug/diff': typeof PSlugDiffRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
@@ -161,6 +168,7 @@ export interface FileRoutesByTo {
   '/p/$slug/activity': typeof PSlugActivityRoute
   '/p/$slug/agents': typeof PSlugAgentsRoute
   '/p/$slug/board': typeof PSlugBoardRoute
+  '/p/$slug/checks': typeof PSlugChecksRoute
   '/p/$slug/diff': typeof PSlugDiffRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
@@ -184,6 +192,7 @@ export interface FileRoutesById {
   '/p/$slug/activity': typeof PSlugActivityRoute
   '/p/$slug/agents': typeof PSlugAgentsRoute
   '/p/$slug/board': typeof PSlugBoardRoute
+  '/p/$slug/checks': typeof PSlugChecksRoute
   '/p/$slug/diff': typeof PSlugDiffRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
@@ -208,6 +217,7 @@ export interface FileRouteTypes {
     | '/p/$slug/activity'
     | '/p/$slug/agents'
     | '/p/$slug/board'
+    | '/p/$slug/checks'
     | '/p/$slug/diff'
     | '/p/$slug/messages'
     | '/p/$slug/proposals'
@@ -230,6 +240,7 @@ export interface FileRouteTypes {
     | '/p/$slug/activity'
     | '/p/$slug/agents'
     | '/p/$slug/board'
+    | '/p/$slug/checks'
     | '/p/$slug/diff'
     | '/p/$slug/messages'
     | '/p/$slug/proposals'
@@ -252,6 +263,7 @@ export interface FileRouteTypes {
     | '/p/$slug/activity'
     | '/p/$slug/agents'
     | '/p/$slug/board'
+    | '/p/$slug/checks'
     | '/p/$slug/diff'
     | '/p/$slug/messages'
     | '/p/$slug/proposals'
@@ -323,6 +335,13 @@ declare module '@tanstack/react-router' {
       path: '/board'
       fullPath: '/p/$slug/board'
       preLoaderRoute: typeof PSlugBoardRouteImport
+      parentRoute: typeof PSlugRoute
+    }
+    '/p/$slug/checks': {
+      id: '/p/$slug/checks'
+      path: '/checks'
+      fullPath: '/p/$slug/checks'
+      preLoaderRoute: typeof PSlugChecksRouteImport
       parentRoute: typeof PSlugRoute
     }
     '/p/$slug/diff': {
@@ -423,6 +442,7 @@ interface PSlugRouteChildren {
   PSlugActivityRoute: typeof PSlugActivityRoute
   PSlugAgentsRoute: typeof PSlugAgentsRoute
   PSlugBoardRoute: typeof PSlugBoardRoute
+  PSlugChecksRoute: typeof PSlugChecksRoute
   PSlugDiffRoute: typeof PSlugDiffRoute
   PSlugMessagesRoute: typeof PSlugMessagesRoute
   PSlugProposalsRoute: typeof PSlugProposalsRoute
@@ -442,6 +462,7 @@ const PSlugRouteChildren: PSlugRouteChildren = {
   PSlugActivityRoute: PSlugActivityRoute,
   PSlugAgentsRoute: PSlugAgentsRoute,
   PSlugBoardRoute: PSlugBoardRoute,
+  PSlugChecksRoute: PSlugChecksRoute,
   PSlugDiffRoute: PSlugDiffRoute,
   PSlugMessagesRoute: PSlugMessagesRoute,
   PSlugProposalsRoute: PSlugProposalsRoute,

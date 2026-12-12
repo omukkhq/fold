@@ -38,6 +38,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hooks/main-handoff-due": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Whether the main agent owes a new hand-off note. It reads the plan and decision changes of main or of a human after its newest note. The Stop hook asks it at the end of a turn. Socket only. A process under a worker names only that worker's own agent. */
+        post: operations["hook_main_handoff_due"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hooks/main-handoff-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Before a takeover: asks the live interactive main session to write its hand-off note, then waits up to 60 seconds by the daemon's clock for a new note or for that session to end, and answers. It posts the notice to the session's inbox, so a main session without an inbox socket is not asked. The takeover itself stays as it is: `fld claude` and `fld new` start it after this call. Socket only. A process under a worker names only that worker's own agent. */
+        post: operations["hook_main_handoff_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hooks/main-handoff-text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The newest hand-off note of the main agent, for the hook that shows it after a compaction. The text is the note's own: it goes into no log. Socket only. A process under a worker names only that worker's own agent. */
+        post: operations["hook_main_handoff_text"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hooks/main-role": {
         parameters: {
             query?: never;
@@ -433,6 +484,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/check-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's check runs, newest first, with the filters, and on the first page the integrations that wait with no run yet: manual requests, turns of the automatic integration and a submitted direct change. */
+        get: operations["list_check_runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/check-runs/cancel": {
         parameters: {
             query?: never;
@@ -818,7 +886,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every item that waits for a human, oldest first: open asks from agents to a human (messages marked as asking, questions with choices and `AskUserQuestion` calls), workers' permission questions, proposals waiting for a human approval, card drafts waiting for their human requester, a Git branch of the project folder that fold did not move, a project folder that waits on changes of the human's that no revision records, which a waiting conflicted human change stands for while it waits, an unstash whose conflict markers wait in the folder, which stands for the folder too, a worker that failed because it cannot reach fold, a worker whose turns fail before they reach the model, the turns that could not reach the model at all and those that reached a usage limit, which fold runs again, a notice target fold turned off, which a person's change of the target or a test send that gets through ends, and the files that changed in the project folder during supervised workers' tool calls, whose paths leave the waiting folder's item, and stale claims whose holder's lead did not act or that no agent can act on. Each item names the screen that answers it. The list changes with the stored events `message.sent`, `message.ask_closed`, `message.ask_reopened`, `worker.permission_asked`, `worker.permission_answered`, `worker.stopped`, `worker.failed`, `review.submitted`, `task.human_review_set`, `task.human_review_cleared`, `proposal.*`, `request.*`, `git.head_moved`, `git.uncommitted_changes`, `git.attention_cleared`, `stash.conflicted`, `stash.dropped`, `stash.discarded`, `worker.started`, `worker.resumed`, `worker.refreshed` and `worker.model_unreachable`, `notify.target_changed`, `folder.agent_changed`, `folder.agent_change_cleared`, `worker.waiting`, `worker.wait_ended`, `claim.*`, and with the live `worker.output` steps `result` and `result_error`, which end a turn, and with the live `workspace.changed` whose `stalled` changed, which starts or ends a `worker_stalled` item. */
+        /** Every item that waits for a human, oldest first: open asks from agents to a human (messages marked as asking, questions with choices and `AskUserQuestion` calls), workers' permission questions, proposals waiting for a human approval, card drafts waiting for their human requester, a Git branch of the project folder that fold did not move, a project folder that waits on changes of the human's that no revision records, which a waiting conflicted human change stands for while it waits, an unstash whose conflict markers wait in the folder, which stands for the folder too, a worker that failed because it cannot reach fold, a worker whose turns fail before they reach the model, the turns that could not reach the model at all and those that reached a usage limit, which fold runs again, a notice target fold turned off, which a person's change of the target or a test send that gets through ends, and the files that changed in the project folder during supervised workers' tool calls, whose paths leave the waiting folder's item, stale claims whose holder's lead did not act or that no agent can act on, and approved proposals that the automatic integration skips because fold's own step failed their integration run. Each item names the screen that answers it. The list changes with the stored events `message.sent`, `message.ask_closed`, `message.ask_reopened`, `worker.permission_asked`, `worker.permission_answered`, `worker.stopped`, `worker.failed`, `review.submitted`, `task.human_review_set`, `task.human_review_cleared`, `proposal.*`, `request.*`, `git.head_moved`, `git.uncommitted_changes`, `git.attention_cleared`, `stash.conflicted`, `stash.dropped`, `stash.discarded`, `worker.started`, `worker.resumed`, `worker.refreshed` and `worker.model_unreachable`, `notify.target_changed`, `folder.agent_changed`, `folder.agent_change_cleared`, `worker.waiting`, `worker.wait_ended`, `claim.*`, `checks.started`, `checks.finished`, `checks.dir_cleaned` and `main.advanced`, and with the live `worker.output` steps `result` and `result_error`, which end a turn, and with the live `workspace.changed` whose `stalled` changed, which starts or ends a `worker_stalled` item. */
         get: operations["list_needs_you"];
         put?: never;
         post?: never;
@@ -1264,7 +1332,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One request with every draft version, the comments, the clarification thread and the tasks its approval created. Reading needs no human name. */
+        /** One request with every draft version, the comments, the clarification thread and the tasks its approval created. Reading needs no human name; a named human also gets `can_decide`. */
         get: operations["get_request"];
         put?: never;
         post?: never;
@@ -1819,7 +1887,7 @@ export interface paths {
         delete: operations["delete_task"];
         options?: never;
         head?: never;
-        /** Changes the title, the description or the label set. */
+        /** Changes the title, the description, the label set or the model, or clears the model. */
         patch: operations["update_task"];
         trace?: never;
     };
@@ -1925,6 +1993,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/tasks/{id}/flow-tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision; other integrations continue during the test, and the `evidence` names that revision. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one. */
+        post: operations["record_flow_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/tasks/{id}/hold": {
         parameters: {
             query?: never;
@@ -2022,7 +2107,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reopens a Done human task that a person marked Done by mistake: its completion is reversed, so it leaves Done and its dependents wait for it again. A linked checklist child of a Done task is refused, and nothing changes. */
+        /** Reopens a Done task: its completion is reversed, so it leaves Done and its dependents wait for it again. A human task that a person marked Done by mistake takes no body. A Done code task takes its reason and its whole corrected description in the same call: the description updates, the reason is stored with the reopen, and the lead of its area is told the task is ready again. A linked checklist child of a Done task is refused, and nothing changes. */
         post: operations["reopen_task"];
         delete?: never;
         options?: never;
@@ -2557,6 +2642,11 @@ export interface components {
         /** @description A part of the project that one area lead owns through one task label. */
         AreaEntry: {
             /**
+             * @description The advisor model of the area's lead and task workers; left out when the role's advisor applies.
+             * @example fable
+             */
+            advisor?: string | null;
+            /**
              * @description The Claude Code Bash rules the area's workers and the reviewers of its proposals get as `permissions.deny`, after the project's; null for none.
              * @example [
              *       "Bash(psql:*)"
@@ -2724,6 +2814,8 @@ export interface components {
             completed_at: number | null;
             /** @description Whether the files of the live workspace differ from the tree of the open proposal's newest version and, while a reviewer made that version in its review checkout, from the tree of the author's own newest version: false while every file is the same as one of them, so the holder sent its work and waits, true from the first file that differs. Null without an open proposal or before the live state compared them. */
             edits_after_version: boolean | null;
+            /** @description The flow test state of a feature parent whose children are all Done; left out for any other task. */
+            flow_test_state?: components["schemas"]["FlowTestState"];
             /** @description The held tasks this task waits on, directly or through other open tasks, as public task ids sorted by number. Calculated on each read; left out when none. */
             held_by?: string[];
             hold: components["schemas"]["HoldMark"] | null;
@@ -2959,6 +3051,11 @@ export interface components {
              */
             cancelled_by?: string | null;
             /**
+             * @description The changeset of the main workspace that the run of a direct change checks; null for every other run.
+             * @example C-40
+             */
+            changeset?: string | null;
+            /**
              * Format: int64
              * @description UTC milliseconds.
              */
@@ -2968,6 +3065,11 @@ export interface components {
             /** @example cr-4 */
             id: string;
             log_lines?: components["schemas"]["CheckLogLines"] | null;
+            /**
+             * @description The proposal whose version the run checks or whose next version it makes; null for any other run, such as one of `run_checks`, `create_proposal` or a direct change.
+             * @example P-3
+             */
+            proposal?: string | null;
             purpose: components["schemas"]["CheckPurpose"];
             reason: components["schemas"]["CheckRunReason"] | null;
             /** @description In run order: the setup first, then each check of the stage. */
@@ -2975,8 +3077,11 @@ export interface components {
             running?: components["schemas"]["RunningCheck"] | null;
             stage: components["schemas"]["CheckStage"];
             state: components["schemas"]["CheckRunState"];
-            /** @example T-12 */
-            task: string;
+            /**
+             * @description The task the run checks; null for the run of a direct change, which names its `changeset`.
+             * @example T-12
+             */
+            task?: string | null;
             /**
              * Format: int32
              * @description The version an integration run checks.
@@ -3007,6 +3112,18 @@ export interface components {
          * @enum {string}
          */
         CheckRunCancelKind: "worker_stop" | "project_pause";
+        /** @description One page of the project's check runs. */
+        CheckRunList: {
+            /**
+             * @description The `before` of the next page; null on the last page.
+             * @example cr-40
+             */
+            next_before: string | null;
+            /** @description The integrations that wait with no run yet and that the filters admit, one row per proposal, batch or changeset: the direct change first, then the manual requests, then the automatic queue. Empty on every page but the first. */
+            queued: components["schemas"]["QueuedCheckRun"][];
+            /** @description Newest first. */
+            runs: components["schemas"]["ListedCheckRun"][];
+        };
         /**
          * @description Why a run failed or stopped.
          * @enum {string}
@@ -3344,10 +3461,10 @@ export interface components {
             main: string;
             version: string;
         };
-        /** @description Why an open proposal is `conflicted` on its current version, as its newest handoff to a fixer stored it. */
+        /** @description Why an open proposal is `conflicted` on its current version, from its newest handoff, with the agent that acts on that handoff now. */
         ConflictedReason: {
             /**
-             * @description The reviewer agent that fixes it; null when the review lead got the conflict to start a reviewer for it.
+             * @description The agent that fixes it now: the review claim holder when it approved the version or took the claim after the handoff, and fold did not find its session gone; null when the review lead acts, to start a reviewer for it.
              * @example reviewer
              */
             fixer: string | null;
@@ -3355,7 +3472,7 @@ export interface components {
             kind: "merge_conflict";
         } | {
             /**
-             * @description The reviewer agent that redoes it; null when the review lead got the refresh to start a reviewer for it.
+             * @description The agent that redoes it now, chosen as for `merge_conflict`; null when the review lead acts, to start a reviewer for it.
              * @example reviewer
              */
             fixer: string | null;
@@ -3370,7 +3487,7 @@ export interface components {
             refresh: string;
         } | {
             /**
-             * @description The reviewer agent that fixes it; null when the review lead got the failure to start a reviewer for it.
+             * @description The agent that fixes it now, chosen as for `merge_conflict`; null when the review lead acts, to start a reviewer for it.
              * @example reviewer
              */
             fixer: string | null;
@@ -3442,6 +3559,8 @@ export interface components {
             kind?: components["schemas"]["TaskKind"] | null;
             /** @description Names of existing labels; at most one of them is the label of an area. */
             labels?: string[];
+            /** @description The Claude Code model of the task's task worker, such as `opus`: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model. */
+            model?: string | null;
             /** @description Tasks the new task needs; each adds one direct edge. */
             needs?: string[];
             /** @description The task to split: the new task becomes a linked item of its `Subtasks` checklist. */
@@ -3533,6 +3652,8 @@ export interface components {
             decisions: components["schemas"]["DecisionItem"][];
         };
         DefineAreaBody: {
+            /** @description The advisor model of the area's lead and task workers, a name without spaces; leave it out for the role's advisor. */
+            advisor?: string | null;
             /** @description Claude Code Bash rules, such as `Bash(psql:*)`, that the area's workers may never run; leave it out for none. */
             deny_commands?: string[] | null;
             /** @description What every worker of the area must know about its kind of work, at most 8000 characters. */
@@ -3699,7 +3820,7 @@ export interface components {
             workspace: string | null;
         };
         /** @enum {string} */
-        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened";
+        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded";
         /**
          * @description `needs`: this task needs the other task. `needed_by`: the other task needs this one.
          * @enum {string}
@@ -3770,7 +3891,7 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorBody"];
         };
-        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of Needs you, or the snapshot sent after a replay. */
+        /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of the worker start queue, a live change of Needs you, or the snapshot sent after a replay. */
         EventEnvelope: (components["schemas"]["DurableEvent"] & {
             /** @enum {string} */
             kind: "event";
@@ -3792,6 +3913,9 @@ export interface components {
         }) | (components["schemas"]["DirectChangeQueueChanged"] & {
             /** @enum {string} */
             kind: "direct_change_queue_changed";
+        }) | (components["schemas"]["WorkerQueueChanged"] & {
+            /** @enum {string} */
+            kind: "worker_queue_changed";
         }) | (components["schemas"]["NeedsYouChanged"] & {
             /** @enum {string} */
             kind: "needs_you_changed";
@@ -3914,6 +4038,16 @@ export interface components {
              */
             days: number;
         };
+        /**
+         * @description The result of a flow test.
+         * @enum {string}
+         */
+        FlowTestResult: "passed" | "failed";
+        /**
+         * @description Where a feature parent stands on its flow test: `ready` when every child is Done and no test was recorded after the newest child completion, `failed` or `passed` by the newest test recorded after it.
+         * @enum {string}
+         */
+        FlowTestState: "ready" | "failed" | "passed";
         /**
          * @description What keeps the project folder from following main, or the human's changes off main. `head_moved`: the Git branch or HEAD shows a change fold did not make. `commits_waiting`: the Git branch holds commits of the human's that fold has not recorded yet. `unstash_open`: an unstash stopped part-way and waits to be finished. `unstash_conflicted`: the conflict markers of `fld unstash` wait in the files. `human_change`: a change of the human's conflicts with main and waits for the main agent. `folder_held`: paths main changed hold changes of the human's that no revision records.
          * @enum {string}
@@ -4289,6 +4423,11 @@ export interface components {
              */
             expected_version: number;
         };
+        /**
+         * @description Why fold's own step holds an `integration_blocked` item: the same value as `details.reason` of the refusal of `integrate_proposal`.
+         * @enum {string}
+         */
+        IntegrationBlockedReason: "fold_failed" | "check_dir_setup";
         /** @description The place of an approved open proposal in the automatic integration queue, in the order the job takes the turns: the ready review batches first, then the proposals in number order. */
         IntegrationQueuePlace: {
             /**
@@ -4468,6 +4607,73 @@ export interface components {
         LinkSignIn: {
             link: string;
         };
+        /** @description One run of the project's list. */
+        ListedCheckRun: {
+            /**
+             * @description The revision the checked tree is based on.
+             * @example r17
+             */
+            base: string;
+            /**
+             * @description The review batch whose members an integration run checked together.
+             * @example rb-2
+             */
+            batch: string | null;
+            cancel_cause: components["schemas"]["CheckRunCancelCause"] | null;
+            /**
+             * @description The public name of the actor that cancelled the run; null unless the run ended with reason `cancelled`.
+             * @example human:ana
+             */
+            cancelled_by: string | null;
+            /**
+             * @description The changeset of a direct change's run.
+             * @example C-40
+             */
+            changeset: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            created_at: number;
+            /**
+             * @description The names of the commands that failed or timed out, in run order; the setup command is `setup`.
+             * @example [
+             *       "test"
+             *     ]
+             */
+            failed_checks: string[];
+            /**
+             * Format: int64
+             * @description UTC milliseconds; null while the run goes.
+             */
+            finished_at: number | null;
+            /** @example cr-4 */
+            id: string;
+            /** @example P-3 */
+            proposal: string | null;
+            purpose: components["schemas"]["CheckPurpose"];
+            reason: components["schemas"]["CheckRunReason"] | null;
+            stage: components["schemas"]["CheckStage"];
+            /**
+             * @description Who started the run: an agent's worker name, `human:<name>`, or `fold` for the automatic integration.
+             * @example daemon-worker-4
+             */
+            started_by: string;
+            state: components["schemas"]["CheckRunState"];
+            /**
+             * @description Null for the run of a direct change.
+             * @example T-12
+             */
+            task: string | null;
+            task_title: string | null;
+            /** @description What the run checked: the member titles of a batch, the first line of a direct change's message, the proposal title or the task title; null when none exists. */
+            title: string | null;
+            /**
+             * Format: int32
+             * @description The proposal version an integration run checks.
+             */
+            version: number | null;
+        };
         /** @description A listed proposal with its lane and the reason of its conflict flag. */
         ListedProposal: components["schemas"]["ProposalSummary"] & {
             conflicted_reason: components["schemas"]["ConflictedReason"] | null;
@@ -4562,6 +4768,41 @@ export interface components {
             worker: string;
             /** @example ws-9 */
             workspace: string;
+        };
+        MainHandoffDue: {
+            /** @description The main agent owes a new hand-off note: after its newest note, or with no note, it or a human changed the plan or a decision. `false` for an agent that is not the main agent. */
+            due: boolean;
+            /**
+             * Format: int64
+             * @description UTC milliseconds when the newest note was stored; `null` without a note and for an agent that is not the main agent.
+             */
+            newest_note_at: number | null;
+        };
+        MainHandoffHook: {
+            /** @description `FOLD_AGENT` of the session. */
+            agent: string;
+            /** @description The session's canonical working directory. */
+            cwd: string;
+        };
+        MainHandoffRequested: {
+            /** @description How the request ended: `written` (a new note was stored), `session_ended` (the old session ended without one), `timed_out` (60 s passed without one), `no_live_session` (no interactive main session is live, nobody was asked) or `unreachable` (a main session is live but fold has no inbox socket to post to, nobody was asked). */
+            outcome: string;
+            /**
+             * Format: int64
+             * @description How long the call waited, in milliseconds by the daemon's clock.
+             */
+            waited_ms: number;
+        };
+        MainHandoffText: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds when the note was stored; `null` when `text` is `null`.
+             */
+            at: number | null;
+            /** @description The session that wrote the note; `null` when `text` is `null`. */
+            session: string | null;
+            /** @description The newest note with its time (UTC) and session before it, as the session-start context shows it. `null` for an agent that is not the main agent and for a main agent without a note. */
+            text: string | null;
         };
         MainRole: {
             /** @description A newer main session took the main role over from the window with this inbox socket, and its process still holds the socket. `false` for a socket fold does not know. */
@@ -4772,7 +5013,7 @@ export interface components {
             actions: components["schemas"]["NeedsYouActionEntry"][];
             activity: components["schemas"]["LiveActivity"] | null;
             /**
-             * @description The agent that asks.
+             * @description The agent that asks; for a `request_draft`, its requester whose worker has stopped.
              * @example web-worker
              */
             agent: string | null;
@@ -4783,6 +5024,13 @@ export interface components {
              *     ]
              */
             agents: string[];
+            /**
+             * @description The review batch of an `integration_blocked` whose own run holds all its members; absent for one proposal's run and for every other kind.
+             * @example rb-3
+             */
+            batch?: string | null;
+            /** @description The current version of the proposal of a `human_review` changes `fold-checks.toml` against its base, whether or not the task had a human review mark before. Always sent; false for every other kind. */
+            changes_checks_file?: boolean;
             /** @description The options of a `question` with choices; empty otherwise. */
             choices: components["schemas"]["MessageChoice"][];
             /**
@@ -4808,6 +5056,7 @@ export interface components {
              *     ]
              */
             humans: string[];
+            integration_reason?: components["schemas"]["IntegrationBlockedReason"] | null;
             kind: components["schemas"]["NeedsYouItemKind"];
             limit: components["schemas"]["UsageLimitKind"] | null;
             /**
@@ -4832,7 +5081,7 @@ export interface components {
             /** @description How many questions a `question` asks as one set, which a human answers together in one reply; 0 for every other kind. */
             questions: number;
             /**
-             * @description The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`.
+             * @description The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`; who decides a `request_draft` whose agent requester has stopped.
              * @example Wait until the design is signed off
              */
             reason: string | null;
@@ -4848,6 +5097,11 @@ export interface components {
              * @description UTC milliseconds of the reset of a `usage_limit`, when Claude Code's message gives the instant; null otherwise.
              */
             resets_at: number | null;
+            /**
+             * @description The integration run of an `integration_blocked`; absent for every other kind.
+             * @example cr-12
+             */
+            run?: string | null;
             screen: components["schemas"]["NeedsYouScreen"];
             /**
              * Format: int64
@@ -4867,7 +5121,7 @@ export interface components {
              */
             thread: string | null;
             /**
-             * @description The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
+             * @description The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
              * @example Database schema for reports
              */
             title: string | null;
@@ -4876,12 +5130,18 @@ export interface components {
              * @example Bash
              */
             tool: string | null;
+            /**
+             * Format: int32
+             * @description The proposal version of an `integration_blocked`; absent for every other kind.
+             * @example 4
+             */
+            version?: number | null;
         };
         /**
          * @description Why an item waits for a human.
          * @enum {string}
          */
-        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused";
+        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "integration_blocked";
         /** @description Every item that waits for a human, oldest first. */
         NeedsYouList: {
             items: components["schemas"]["NeedsYouEntry"][];
@@ -5418,6 +5678,8 @@ export interface components {
         ProposalSummary: {
             /** @description The worker that opened the proposal, named as its agent. */
             author: string;
+            /** @description The current version changes `fold-checks.toml` against its base. It comes from the version's changed files, so it holds with or without a human review mark. Always sent; false for a version made before fold stored the flag. */
+            changes_checks_file?: boolean;
             /** @description The integration checks of the current version failed on its merge with main, so the proposal is with its author until a new version. */
             checks_failed: boolean;
             /** @description Why a closed proposal closed. */
@@ -5483,6 +5745,8 @@ export interface components {
              * @example r17
              */
             base: string;
+            /** @description This version changes `fold-checks.toml` against its base. Always sent; false for a version made before fold stored the flag. */
+            changes_checks_file?: boolean;
             /**
              * @description The changeset that holds the proposed tree.
              * @example C-40
@@ -5584,6 +5848,117 @@ export interface components {
             message: string | null;
         };
         /**
+         * @description Why a waiting worker start has not started, as a pass of the queue finds it now:
+         *     - `next`: nothing holds it; the next pass starts it.
+         *     - `owed_resume`: a resume that fold owes the stopped worker `owed_agent` takes the free place first.
+         *     - `setup_of_main`: a task worker start waits while the setup preflight of main runs.
+         *     - `setup_of_main_failed`: the newest setup preflight of main failed, and no human let task worker starts continue.
+         *     - `role_limit`: the running workers fill the limit of the start's role.
+         *     - `area_limit`: the running workers fill the limit of the start's area.
+         *     - `project_paused`: the agents of the project are paused.
+         *     - `drops`: its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold; the next pass drops it.
+         *     - `retry`: its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `.fold/config.toml` that does not parse; a later pass tries it again.
+         * @enum {string}
+         */
+        QueueWaitReason: "next" | "owed_resume" | "setup_of_main" | "setup_of_main_failed" | "role_limit" | "area_limit" | "project_paused" | "drops" | "retry";
+        /** @description An integration that waits for its turn and has no run yet. */
+        QueuedCheckRun: {
+            /**
+             * @description The proposal or batch one place ahead in the automatic queue; null for the first place and the other queues.
+             * @example P-2
+             */
+            ahead: string | null;
+            /** @example rb-2 */
+            batch: string | null;
+            /**
+             * @description The integration run it waits for, with `wait` `behind_run`; null otherwise.
+             * @example cr-9
+             */
+            behind_run: string | null;
+            /** @example C-40 */
+            changeset: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds when its automatic turn starts by the average of the recent integration runs; null without such runs and for the other queues.
+             */
+            estimated_start: number | null;
+            /**
+             * Format: int32
+             * @description The place in its `queue`, from 1.
+             */
+            position: number;
+            /** @example P-3 */
+            proposal: string | null;
+            queue: components["schemas"]["QueuedCheckRunQueue"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds when a manual request was made; null for the other queues.
+             */
+            requested_at: number | null;
+            /**
+             * @description Who asked for the integration: the caller of a manual integrate, `fold` for the automatic integration, or the author of the direct change's changeset.
+             * @example human:ana
+             */
+            started_by: string;
+            /** @example T-12 */
+            task: string | null;
+            task_title: string | null;
+            /** @description What the integration will integrate, by the same rule as a run's title; null when none exists. */
+            title: string | null;
+            /**
+             * Format: int32
+             * @description The proposal version it will integrate.
+             */
+            version: number | null;
+            wait: components["schemas"]["QueuedCheckRunWait"];
+        };
+        /**
+         * @description The queue whose count a queued row's `position` is.
+         * @enum {string}
+         */
+        QueuedCheckRunQueue: "manual" | "automatic" | "direct";
+        /**
+         * @description Why a queued integration has no run yet.
+         * @enum {string}
+         */
+        QueuedCheckRunWait: "next" | "behind_run" | "behind_queue" | "main_checks_invalid";
+        /** @description One worker start that waits for a place: a queued `start_worker`, or the queued `restart_worker` of the stopped worker `name`. */
+        QueuedStartEntry: {
+            area?: string | null;
+            /** @description The agent name the start asked for, or the worker a queued restart starts again. */
+            name?: string | null;
+            /** @description The stopped worker whose owed resume goes first, with `waiting_for` `owed_resume`; else null. */
+            owed_agent?: string | null;
+            /** @description The review plan a reviewer starts for. */
+            plan?: string | null;
+            /** @description 1 runs first. */
+            position: number;
+            /** @description Whether it goes before every start without priority. */
+            priority: boolean;
+            /**
+             * @example [
+             *       "P-3"
+             *     ]
+             */
+            proposals: string[];
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the queueing.
+             */
+            queued_at: number;
+            /** @description Who queued it: an agent such as `web-lead`, or a human such as `human:tanim`. */
+            queued_by: string;
+            role: components["schemas"]["WorkerRole"];
+            /**
+             * @example [
+             *       "T-12"
+             *     ]
+             */
+            tasks: string[];
+            /** @description Why it waits now. */
+            waiting_for: components["schemas"]["QueueWaitReason"];
+        };
+        /**
          * @description Why a reader is offered for a human's feedback on a task.
          * @enum {string}
          */
@@ -5616,6 +5991,13 @@ export interface components {
             pushed_at: number | null;
             /** @description For an agent recipient, whether fold can post a notice into one of the agent's sessions now; false means the agent learns of the message only when it reads its inbox. Null for a human and for an agent without a connected session. */
             reachable: boolean | null;
+        };
+        /** @description The result of a flow test and its evidence. */
+        RecordFlowTestBody: {
+            /** @description The revision of the copy of main that was tested, and what the human ran and saw: not empty, at most 20000 characters. */
+            evidence: string;
+            /** @description True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed. */
+            passed: boolean;
         };
         RecordResult: {
             /** @description The Git commit of the new revision while Git sync is on; null otherwise. */
@@ -5676,6 +6058,17 @@ export interface components {
              * @example dev
              */
             to: string;
+        };
+        /** @description The reason and the corrected description of a reopen. A Done code task needs all four, each as text that is not empty; a human task takes none. */
+        ReopenBody: {
+            /** @description The defect in the integrated work. */
+            defect?: string | null;
+            /** @description The whole corrected task description: its Scope or Acceptance text carries the corrected rule, and its Decisions section gets a new dated entry with its source. */
+            description?: string | null;
+            /** @description The evidence of the defect, such as a failing test or a log line. */
+            evidence?: string | null;
+            /** @description How the defect was found. */
+            how_found?: string | null;
         };
         /** @description The ask a reopen made wait again. */
         ReopenedAsk: {
@@ -5793,6 +6186,8 @@ export interface components {
             attachments: components["schemas"]["RequestAttachmentView"][];
             /** @description The message in Markdown, as the requester wrote it. `#` names a fold item and `@` names a file. */
             body: string;
+            /** @description Whether the calling human may take the requester's steps now: the request is not approved or closed, and the daemon's rule for who decides admits the caller (the requester, or any human once an agent requester has stopped). `state` then tells which steps apply: approve only in `draft_ready`, ask for changes and edit while a draft exists, close in every open state. False for a read that names no human. */
+            can_decide?: boolean;
             /** @description Set once the request is closed. */
             close_reason: string | null;
             comments: components["schemas"]["RequestCommentView"][];
@@ -6355,7 +6750,7 @@ export interface components {
              */
             cache_ttl: string;
             /**
-             * @description The model of the role's workers from `[roles.<role>] model`; null when the role sets none and Claude Code picks.
+             * @description The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
              * @example sonnet
              */
             model: string | null;
@@ -6395,7 +6790,7 @@ export interface components {
         /** @description A token, or the secret of a sign-in link. */
         SessionRequest: components["schemas"]["TokenSignIn"] | components["schemas"]["LinkSignIn"];
         SessionStartContext: {
-            /** @description The text for the session's context, at most 1500 characters. */
+            /** @description The text for the session's context, at most 1500 characters. For the interactive main agent the full text of its newest hand-off note follows, with its time (UTC) and session, and the whole text has at most 10,000 characters. Every source of the session gets it. */
             context: string;
         };
         /** @description Not `Debug`: `token` must never reach a log line. */
@@ -6581,7 +6976,7 @@ export interface components {
             area?: string | null;
             /** @description Added to the worker's first turn. */
             instructions?: string | null;
-            /** @description The Claude Code model; leave it out for the role's model from `.fold/config.toml`. */
+            /** @description The Claude Code model, which the worker keeps through its restarts and resumes until a start names another; leave it out to keep a resumed lead's earlier model, else for the area's model, else the role's model from `.fold/config.toml`, else fold's default for the role. */
             model?: string | null;
             /** @description Leave it out for a name from the role and area, such as `web-lead`. */
             name?: string | null;
@@ -6779,6 +7174,19 @@ export interface components {
             seq: number;
             type: components["schemas"]["DurableEventType"];
         };
+        /** @description One flow test of a feature parent. */
+        TaskFlowTest: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at: number;
+            /** @description A worker, or `human:<name>`. */
+            by: string;
+            /** @description What the tester ran and saw. */
+            evidence: string;
+            result: components["schemas"]["FlowTestResult"];
+        };
         TaskIntegration: {
             /**
              * Format: int64
@@ -6834,6 +7242,8 @@ export interface components {
             plans: components["schemas"]["TaskPlanRecord"][];
         };
         TaskProposal: {
+            /** @description The current version changes `fold-checks.toml` against its base, whether or not the task has a human review mark. Always sent; false for a version made before fold stored the flag. */
+            changes_checks_file?: boolean;
             /** @description The integration checks of the current version failed, so the proposal is back with its author until a new version. */
             checks_failed: boolean;
             /**
@@ -6867,6 +7277,22 @@ export interface components {
         TaskReaders: {
             /** @description The default reader first: the claim holder, else the area lead, else the main agent. Each worker once, under its first role. */
             readers: components["schemas"]["TaskReader"][];
+        };
+        /** @description One reopen of a Done task, with the reason a reopen of a code task carries. */
+        TaskReopenView: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at: number;
+            /** @description The agent's name, or `human:<name>`. */
+            by: string;
+            /** @description What was wrong with the integrated work; null for the reopen of a human task. */
+            defect: string | null;
+            /** @description The evidence of the defect; null for the reopen of a human task. */
+            evidence: string | null;
+            /** @description How the defect was found; null for the reopen of a human task. */
+            how_found: string | null;
         };
         /** @description A task worker's report that the work of a `no_proposal` task is finished, with the lead check that answered it. */
         TaskReport: {
@@ -6936,7 +7362,7 @@ export interface components {
             can_clear_hold: boolean;
             /** @description Whether the human who made the request may mark this human task Done: false without a named human, for any other kind and for a Done or archived task. The daemon refuses it while a prerequisite is not Done. */
             can_mark_done: boolean;
-            /** @description Whether the human who made the request may reopen the task: false without a named human, for any other kind than a human task, for an open or archived one and for a linked checklist child of a Done task. */
+            /** @description Whether the human who made the request may reopen the task: false without a named human, for an open or archived task, for a linked checklist child of a Done task and for a parent whose children are all Done. */
             can_reopen: boolean;
             /** @description Whether the human who made the request may send the task back to To-do: false without a named human, without an implementation claim, for a Done or archived task and while its report waits for a lead check. */
             can_send_back: boolean;
@@ -6963,6 +7389,12 @@ export interface components {
             description: string;
             /** @description Whether the files of the live workspace differ from the tree of the open proposal's newest version and, while a reviewer made that version in its review checkout, from the tree of the author's own newest version: false while every file is the same as one of them, so the holder sent its work and waits, true from the first file that differs. Null without an open proposal or before the live state compared them. */
             edits_after_version: boolean | null;
+            /** @description True for a feature parent: after every child is Done it waits for a flow test that passed. Left out for any other task. */
+            feature?: boolean;
+            /** @description The flow test state of a feature parent whose children are all Done; left out for any other task. */
+            flow_test_state?: components["schemas"]["FlowTestState"];
+            /** @description The flow tests of a feature parent, newest first; left out when there are none. */
+            flow_tests?: components["schemas"]["TaskFlowTest"][];
             /** @description The held tasks this task waits on, directly or through other open tasks, as public task ids sorted by number. Calculated on each read; left out when none. */
             held_by?: string[];
             /** @description The task's newest stored events, newest first, at most 50. */
@@ -6977,8 +7409,15 @@ export interface components {
             integration: components["schemas"]["TaskIntegration"] | null;
             kind: components["schemas"]["TaskKind"];
             labels: components["schemas"]["Label"][];
+            /**
+             * @description The Claude Code model the task's task worker uses; left out when the area, role and default model apply.
+             * @example opus
+             */
+            model?: string | null;
             progress: components["schemas"]["ChecklistCounts"];
             proposal: components["schemas"]["TaskProposal"] | null;
+            /** @description Every reopen of the task, newest first; empty for a task never reopened. */
+            reopens: components["schemas"]["TaskReopenView"][];
             /** @description The task worker's reports on a `no_proposal` task, newest first; the first one without a resolution waits for a lead check. */
             reports: components["schemas"]["TaskReport"][];
             status: components["schemas"]["TaskStatus"];
@@ -7001,10 +7440,10 @@ export interface components {
             workspace_info: components["schemas"]["TaskWorkspaceInfo"] | null;
         };
         /**
-         * @description What a task waits for. The first kind that applies wins, in this order: `hold`, `dependency`, `queue_position`, `permission_question`, `ask`, `worker_parked`, `human_mark`, `main_approval`, `review_turn`, `integration`.
+         * @description What a task waits for. The first kind that applies wins, in this order: `hold`, `dependency`, `queue_position`, `permission_question`, `ask`, `worker_parked`, `human_mark`, `main_approval`, `review_turn`, `integration`, `flow_test`.
          * @enum {string}
          */
-        TaskWaitKind: "hold" | "dependency" | "queue_position" | "permission_question" | "ask" | "worker_parked" | "human_mark" | "main_approval" | "review_turn" | "integration";
+        TaskWaitKind: "hold" | "dependency" | "queue_position" | "permission_question" | "ask" | "worker_parked" | "human_mark" | "main_approval" | "review_turn" | "integration" | "flow_test";
         /** @description What a task waits for, since when and who acts next. */
         TaskWaitsFor: {
             /**
@@ -7250,6 +7689,10 @@ export interface components {
         };
         /** @description A change of an area's profile; a field left out and not cleared stays as it is. */
         UpdateAreaBody: {
+            /** @description The new advisor model, a name without spaces. */
+            advisor?: string | null;
+            /** @description True gives the area's workers the role's advisor again. */
+            clear_advisor?: boolean;
             /** @description True removes the area's denied commands. */
             clear_deny_commands?: boolean;
             /** @description True removes the instructions. */
@@ -7266,9 +7709,13 @@ export interface components {
         };
         /** @description Fields left out stay as they are. */
         UpdateTaskBody: {
+            /** @description True removes the task's model; not with `model`. */
+            clear_model?: boolean;
             description?: string | null;
             /** @description The whole new label set, by name; at most one of them is the label of an area. */
             labels?: string[] | null;
+            /** @description The new model of the task's task worker, a name without spaces; a running worker gets it at its next restart. */
+            model?: string | null;
             title?: string | null;
         };
         /**
@@ -7352,6 +7799,8 @@ export interface components {
             claude?: string | null;
             /** @description The absolute path of the `git` on that `PATH`; null when it holds none. */
             git?: string | null;
+            /** @description The version of the `claude` that the daemon read when it started, in the form of `version`; workers start with the advisor only when it is new enough. Null when the daemon read none. It differs from `version` after `claude` was updated and the daemon was not restarted. */
+            launch_version?: string | null;
             shell_problem?: components["schemas"]["ShellProblemKind"] | null;
             /** @description The sorted names of the variables of the workers' environment that decide how Claude Code signs in, such as `HOME`, `CLAUDE_CONFIG_DIR` and `ANTHROPIC_API_KEY`. */
             sign_in_variables: string[];
@@ -7375,6 +7824,8 @@ export interface components {
             /** @description Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on. */
             main_supervised: boolean;
             pause: components["schemas"]["PauseEntry"];
+            /** @description The task worker and reviewer starts that wait for a place, in the order fold runs them. */
+            queue?: components["schemas"]["QueuedStartEntry"][] | null;
             /** @description Each role with the cache time a new worker of the role gets; empty when fold cannot read `.fold/config.toml`. */
             roles: components["schemas"]["RoleEntry"][];
             /** @description In start order. */
@@ -7481,7 +7932,7 @@ export interface components {
              * @description UTC milliseconds of `last_error`; null without one.
              */
             last_error_at: number | null;
-            /** @description The model Claude Code reported, or the one fold asked for; null for Claude Code's default before the first turn. */
+            /** @description The model Claude Code reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none. */
             model: string | null;
             /** @description The worker's turns failed often enough in a row without reaching the model that it cannot work until a human fixes Claude Code; the daemon decides it, and the human's list of what waits for them holds an item for it. */
             model_unreachable: boolean;
@@ -7497,6 +7948,11 @@ export interface components {
             previous_sessions: components["schemas"]["PreviousSessionEntry"][];
             /** @description The proposals a reviewer is bound to. */
             proposals: string[];
+            /**
+             * @description The model of the latest `start_worker` call that named one, which each later start, restart and resume of the worker runs; left out when the worker follows the model of its tasks, area, role and fold's default.
+             * @example opus
+             */
+            requested_model?: string | null;
             role: components["schemas"]["WorkerRole"];
             /** @description The worker's current Claude Code session, whose transcript Claude Code keeps under this id. */
             session_id: string;
@@ -7555,6 +8011,14 @@ export interface components {
         /** @description The open permission questions, oldest first. */
         WorkerQuestionList: {
             items: components["schemas"]["WorkerQuestionEntry"][];
+        };
+        /** @description A notice that the worker start queue changed as a pass of the queue found it: a start joined, started or dropped, or the place, the order or the reason of a waiting start changed, such as after a hand edit of `.fold/config.toml`. Read the workers again for the queue. It is the `data` of the live `worker.queue_changed` event. */
+        WorkerQueueChanged: {
+            /**
+             * Format: int64
+             * @description The number of starts that wait now.
+             */
+            count: number;
         };
         /**
          * @description The kinds of worker fold runs.
@@ -7763,6 +8227,240 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditDecision"];
+                };
+            };
+            /** @description The body or the agent name is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or no registered project holds `cwd` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_handoff_due: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainHandoffHook"];
+            };
+        };
+        responses: {
+            /** @description Whether a new main hand-off note is due */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainHandoffDue"];
+                };
+            };
+            /** @description The body or the agent name is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or no registered project holds `cwd` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_handoff_request: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainHandoffHook"];
+            };
+        };
+        responses: {
+            /** @description How the request ended */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainHandoffRequested"];
+                };
+            };
+            /** @description The body or the agent name is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or no registered project holds `cwd` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_handoff_text: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainHandoffHook"];
+            };
+        };
+        responses: {
+            /** @description The newest main hand-off note */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainHandoffText"];
                 };
             };
             /** @description The body or the agent name is not valid */
@@ -9881,6 +10579,106 @@ export interface operations {
             };
         };
     };
+    list_check_runs: {
+        parameters: {
+            query?: {
+                /** @description Only runs in this state. A queued integration has no state, so any state leaves the queued rows out. */
+                state?: components["schemas"]["CheckRunState"];
+                /** @description Only runs of this stage; a queued integration is of stage `integration`. */
+                stage?: components["schemas"]["CheckStage"];
+                /** @description Only runs of this purpose; a queued proposal or batch is `integrate`, a queued direct change `integrate_direct`. */
+                purpose?: components["schemas"]["CheckPurpose"];
+                /** @description Only the runs of this task, such as T-12. */
+                task?: string;
+                /** @description Only the runs of this proposal, such as P-3. */
+                proposal?: string;
+                /** @description Only the runs of this direct change, such as C-40. */
+                changeset?: string;
+                /** @description Only the runs of this review batch, such as rb-2. */
+                batch?: string;
+                /** @description Only the runs this actor started: an agent's worker name, `human:<name>`, or `fold` for the automatic integration. */
+                actor?: string;
+                /** @description Only the runs checked against this revision, such as r17. A queued integration has no base yet, so a base leaves the queued rows out. */
+                base?: string;
+                /** @description The `next_before` of the previous page: only runs older than this run, such as cr-40. The queued rows come only on the first page, without `before`. */
+                before?: string;
+                /** @description The page size, 1 to 200; 50 when left out, and 200 for a larger limit. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of runs, with the queued integrations on the first page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckRunList"];
+                };
+            };
+            /** @description `invalid_id` for a task, proposal, changeset, batch, base or before that is no id of its kind; `invalid_request` for an unknown state, stage or purpose, or a limit of 0 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     cancel_check_runs: {
         parameters: {
             query?: never;
@@ -10021,7 +10819,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14702,7 +15500,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14785,7 +15583,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `requester_required`: the human is not the requester; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14958,7 +15756,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `requester_required`: the human is not the requester; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15050,7 +15848,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `requester_required`: the human is not the requester; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15142,7 +15940,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `requester_required`: the human is not the requester; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18265,6 +19063,98 @@ export interface operations {
             };
         };
     };
+    record_flow_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The feature parent, such as T-12 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordFlowTestBody"];
+            };
+        };
+        responses: {
+            /** @description The feature parent with its flow tests */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskView"];
+                };
+            };
+            /** @description `invalid_request` (the evidence is empty, `details.reason` `evidence_empty`, or too long, `evidence_too_long`), `invalid_id` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `task_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     set_hold: {
         parameters: {
             query?: never;
@@ -18975,7 +19865,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Required for a Done code task, left out for a human task */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReopenBody"] | null;
+            };
+        };
         responses: {
             /** @description The reopened task */
             200: {
@@ -18986,7 +19881,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskView"];
                 };
             };
-            /** @description `invalid_id` or `invalid_name` */
+            /** @description `invalid_id`, `invalid_name`, `invalid_request` (a body for a human task, or one that is not valid) or the refusal of a reopen of a code task: `task_reopen_reason_missing` (`details.part`: defect, how_found or evidence), `task_reopen_description_unchanged` or `task_reopen_decision_missing` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19022,7 +19917,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `task_kind_mismatch` (not a human task), `task_not_done` (the task is open) or `task_closed` (archived, or `details.reason` `done_parent` with `details.parent`: a linked checklist child of a Done task) */
+            /** @description `task_not_done` (the task is open) or `task_closed` (archived, or `details.reason` `done_parent` with `details.parent`: a linked checklist child of a Done task, or `details.reason` `completed_by_children`: a parent whose children are all Done) */
             409: {
                 headers: {
                     [name: string]: unknown;

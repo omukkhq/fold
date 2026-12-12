@@ -406,6 +406,7 @@ pub fn run(args: &ServeArgs) -> Result<(), ServeError> {
         .map_err(ServeError::Runtime)?;
     block_on_then_end(runtime, RUNTIME_END_LIMIT, async {
         let signals = shutdown_signal().map_err(ServeError::Signals)?;
+        let launcher = launcher.with_claude_version().await;
         let daemon = Daemon::start_with_sharing(
             config,
             clock,

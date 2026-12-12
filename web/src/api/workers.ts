@@ -9,6 +9,7 @@ export type WorkerRole = Schemas["WorkerRole"];
 export type WorkerState = Schemas["WorkerProcessState"];
 export type AreaEntry = Schemas["AreaEntry"];
 export type WorkerList = Schemas["WorkerList"];
+export type QueuedStartEntry = Schemas["QueuedStartEntry"];
 export type RoleEntry = Schemas["RoleEntry"];
 export type StartWorkerBody = Schemas["StartWorkerBody"];
 export type RestartWorkerBody = Schemas["RestartWorkerBody"];

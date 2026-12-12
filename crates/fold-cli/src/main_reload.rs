@@ -4,7 +4,7 @@ use fold_core::roles::{Role, needs_update_note, reload_note};
 use fold_core::tool_schemas::changed_tools;
 use serde_json::Value;
 
-/// The Claude Code event of the main agent's prompt hook, which refuses a prompt in a window that lost the main role and repeats the reload note at each turn.
+/// The Claude Code event of the main agent's prompt hook, which refuses a prompt in a window that lost the main role, moves the session record to the session of the prompt and repeats the reload note at each turn.
 pub const PROMPT_HOOK_EVENT: &str = "UserPromptSubmit";
 /// The command of [`PROMPT_HOOK_EVENT`].
 pub const PROMPT_HOOK_COMMAND: &str = "fld hook user-prompt-submit";
@@ -12,6 +12,10 @@ pub const PROMPT_HOOK_COMMAND: &str = "fld hook user-prompt-submit";
 pub const SKILL_HOOK_EVENT: &str = "PostToolUse";
 /// The command of [`SKILL_HOOK_EVENT`].
 pub const SKILL_HOOK_COMMAND: &str = "fld hook post-tool-use";
+/// The Claude Code event of the hook that gives the main agent's summary its newest hand-off note before a compaction.
+pub const COMPACT_HOOK_EVENT: &str = "PreCompact";
+/// The command of [`COMPACT_HOOK_EVENT`].
+pub const COMPACT_HOOK_COMMAND: &str = "fld hook pre-compact";
 /// The Claude Code tool through which a model loads a skill.
 const SKILL_TOOL: &str = "Skill";
 
@@ -126,6 +130,7 @@ pub fn main_hooks() -> Value {
     serde_json::json!({
         PROMPT_HOOK_EVENT: [{"hooks": [{"type": "command", "command": PROMPT_HOOK_COMMAND}]}],
         SKILL_HOOK_EVENT: [{"matcher": SKILL_TOOL, "hooks": [{"type": "command", "command": SKILL_HOOK_COMMAND}]}],
+        COMPACT_HOOK_EVENT: [{"hooks": [{"type": "command", "command": COMPACT_HOOK_COMMAND}]}],
     })
 }
 
@@ -271,11 +276,20 @@ mod tests {
     }
 
     #[test]
-    fn the_main_hooks_run_at_each_prompt_and_after_a_skill_call() {
+    fn the_main_hooks_run_at_each_prompt_after_a_skill_call_and_before_a_compaction() {
         let hooks = main_hooks();
         assert_eq!(
             hooks[PROMPT_HOOK_EVENT][0]["hooks"][0]["command"],
             PROMPT_HOOK_COMMAND
+        );
+        assert_eq!(
+            hooks[COMPACT_HOOK_EVENT][0]["hooks"][0]["command"],
+            COMPACT_HOOK_COMMAND
+        );
+        assert_eq!(
+            hooks[COMPACT_HOOK_EVENT][0].get("matcher"),
+            None,
+            "manual and automatic compactions"
         );
         assert_eq!(hooks[SKILL_HOOK_EVENT][0]["matcher"], "Skill");
         assert_eq!(

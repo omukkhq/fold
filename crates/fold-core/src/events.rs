@@ -174,6 +174,7 @@ define_event_types! {
     SHARED_CHANGED = "shared.changed",
     SHARED_CHANGES_DISMISSED = "shared.changes_dismissed",
     SHARED_PATHS_CHANGED = "shared.paths_changed",
+    SHARED_FILE_CHANGED = "shared.file_changed",
     STASH_DISCARDED = "stash.discarded",
     WORKER_STALLED = "worker.stalled",
     WORKERS_ACCOUNT_CHANGED = "workers.account_changed",
@@ -190,13 +191,35 @@ define_event_types! {
     SETUP_PREFLIGHT_OVERRIDDEN = "setup.preflight_overridden",
     CHECKS_OUTPUT = "checks.output",
     DIRECT_CHANGE_QUEUE_CHANGED = "direct_change.queue_changed",
+    WORKER_QUEUE_CHANGED = "worker.queue_changed",
     NEEDS_YOU_CHANGED = "needs_you.changed",
     CHECKS_DIR_CLEANED = "checks.dir_cleaned",
     TASK_REOPENED = "task.reopened",
     PROPOSAL_REVIEW_FIX_PENDING = "proposal.review_fix_pending",
     PROPOSAL_REVIEW_FIX_DROPPED = "proposal.review_fix_dropped",
     MESSAGE_ASK_REOPENED = "message.ask_reopened",
+    PROPOSAL_LANE_REFRESH_ENDED = "proposal.lane_refresh_ended",
+    FLOW_TEST_RECORDED = "flow_test.recorded",
 }
+
+/// The event types by which main or a human changes the plan or a decision. A new hand-off note of the main agent is due once one of them follows its newest note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.
+pub const HANDOFF_CHANGE_TYPES: &[EventType] = &[
+    types::TASK_CREATED,
+    types::TASK_ARCHIVED,
+    types::TASK_UPDATED,
+    types::REQUEST_APPROVED,
+    types::INTEGRATION_SUCCEEDED,
+    types::HUMAN_CHANGE_RECORDED,
+    types::TASK_HOLD_CLEARED,
+    types::TASK_HUMAN_REVIEW_CLEARED,
+    types::AREA_DEFINED,
+    types::AREA_UPDATED,
+    types::TASK_REOPENED,
+    types::FLOW_TEST_RECORDED,
+];
+
+/// The `kind` in the data of an `integration.succeeded` event of a direct change from the main workspace.
+pub const INTEGRATION_KIND_DIRECT: &str = "direct";
 
 /// Types that record what the machinery does, not what the work needs: sessions, workers, claims, checkpoints, workspace upkeep and acknowledgements. They never concern an agent, even on one of its tasks.
 pub const LIFECYCLE: &[&str] = &[
@@ -246,7 +269,7 @@ impl EventType {
         LIFECYCLE.contains(&self.0)
     }
 
-    /// `workspace.changed`, `agent.presence_changed`, `worker.output`, `message.pushed`, `checks.output`, `direct_change.queue_changed` and `needs_you.changed` are the live types: they are sent on the bus and never stored.
+    /// `workspace.changed`, `agent.presence_changed`, `worker.output`, `message.pushed`, `checks.output`, `direct_change.queue_changed`, `worker.queue_changed` and `needs_you.changed` are the live types: they are sent on the bus and never stored.
     pub fn is_live(self) -> bool {
         self == types::WORKSPACE_CHANGED
             || self == types::AGENT_PRESENCE_CHANGED
@@ -254,6 +277,7 @@ impl EventType {
             || self == types::MESSAGE_PUSHED
             || self == types::CHECKS_OUTPUT
             || self == types::DIRECT_CHANGE_QUEUE_CHANGED
+            || self == types::WORKER_QUEUE_CHANGED
             || self == types::NEEDS_YOU_CHANGED
     }
 }

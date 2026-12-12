@@ -215,6 +215,28 @@ pub async fn mark_conflicted(
     Ok(updated == 1)
 }
 
+/// Clears the conflict flag of an open proposal whose current version is `version`, without a new version: for a hold that main no longer asks for. False, with nothing changed, when the proposal is not open, not flagged or has another current version.
+pub async fn clear_conflicted(
+    tx: &mut WriteTx,
+    proposal: ProposalId,
+    version: u32,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
+    let (number, version, now) = (proposal.to_db(), i64::from(version), now.as_millis());
+    let updated = sqlx::query!(
+        "UPDATE proposals SET conflicted = 0, updated_at = ?3
+          WHERE number = ?1 AND state = 'open' AND conflicted = 1
+            AND (SELECT MAX(v.version) FROM proposal_versions v WHERE v.proposal_id = proposals.id) = ?2",
+        number,
+        version,
+        now
+    )
+    .execute(tx.conn())
+    .await?
+    .rows_affected();
+    Ok(updated == 1)
+}
+
 /// Sends an open proposal back to its author because the integration checks of its current version failed; a new version clears the flag. False when the proposal is not open.
 pub async fn mark_checks_failed(
     tx: &mut WriteTx,

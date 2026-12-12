@@ -483,6 +483,18 @@ const SPECS: Record<EventType, Spec> = {
     icon: Undo2,
     text: (e) => `sent ${taskOf(e)} back to its task worker`,
   },
+  "flow_test.recorded": {
+    icon: ClipboardCheck,
+    text: (e) => {
+      if (e.data.result === "passed") {
+        return `recorded a passed flow test of ${taskOf(e)}`;
+      }
+      if (e.data.result === "failed") {
+        return `recorded a failed flow test of ${taskOf(e)}`;
+      }
+      return `recorded a flow test of ${taskOf(e)}`;
+    },
+  },
   "task.blocked_changed": {
     icon: Hand,
     text: (e) =>
@@ -695,6 +707,15 @@ const SPECS: Record<EventType, Spec> = {
       return e.data.reason === "new_version"
         ? `dropped ${fix}: the author sent a new version first`
         : `dropped ${fix}`;
+    },
+  },
+  "proposal.lane_refresh_ended": {
+    icon: Undo2,
+    text: (e) => {
+      const version = count(e.data.version);
+      return version === null
+        ? `ended the lane refresh hold of ${proposalOf(e)}`
+        : `ended the lane refresh hold of v${String(version)} of ${proposalOf(e)}`;
     },
   },
   "proposal.review_again_requested": {
@@ -1223,6 +1244,15 @@ const SPECS: Record<EventType, Spec> = {
       return parts.length === 0
         ? "changed the shared paths"
         : parts.join(", and ");
+    },
+  },
+  "shared.file_changed": {
+    icon: Link2,
+    text: (e) => {
+      const path = text(e.data.path);
+      return path === null
+        ? "changed a shared file"
+        : `changed the shared file ${path}`;
     },
   },
   "workers.account_changed": { icon: Bot, text: accountChangedText },

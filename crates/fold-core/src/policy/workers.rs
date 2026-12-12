@@ -303,18 +303,88 @@ pub fn can_complete_human_task(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
-/// A person sometimes marks a human task Done by mistake. A reopen reverses that completion, so the task is open again and its dependents wait for it again. It undoes a person's word, so a human reopens the task, or the main agent when the call carries the user's own words for it.
-pub fn can_reopen_human_task(
+/// A flow test runs the whole user flow of a feature on the local preview stack, which the main agent manages for the user, so the main agent or a named human records its result. A lead that tested the flow sends the result to the main agent; a task worker or a reviewer sends it to its lead, because it never messages the main agent.
+pub fn can_record_flow_test(starter: &Starter) -> Result<(), PolicyDenied> {
+    match starter {
+        Starter::Human | Starter::MainAgent => Ok(()),
+        Starter::Unsupervised => Err(not_the_main_agent(
+            "ask the main agent to call record_flow_test",
+        )),
+        Starter::ShortLived => Err(PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: "only the main agent or a human records a flow test",
+            hint: "call send_message to give the test result to your area lead, or to the review lead if you are a reviewer",
+        }),
+        _ => Err(PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: "only the main agent or a human records a flow test",
+            hint: "call send_message to give the main agent the test result; the main agent calls record_flow_test",
+        }),
+    }
+}
+
+/// The feature mark makes a parent wait for a flow test before it is Done, so taking it off skips that gate: only the main agent or a named human takes it off (`on` false). Putting it on is part of planning the work, so the main agent, a named human or the lead of an area whose label the task carries puts it on (`on` true). `task_areas` are the areas whose label the task carries. The hint names the step of the refused actor.
+pub fn can_change_feature_mark(
     starter: &Starter,
-    words: Option<&UserWords>,
+    on: bool,
+    task_areas: &[AreaName],
 ) -> Result<(), PolicyDenied> {
+    match starter {
+        Starter::Human | Starter::MainAgent => return Ok(()),
+        Starter::AreaLead(own) if on && task_areas.contains(own) => return Ok(()),
+        _ => {}
+    }
+    let (message, hint) = match (starter, on) {
+        (Starter::Unsupervised, true) => {
+            return Err(not_the_main_agent(
+                "ask the main agent to mark the task as a feature parent",
+            ));
+        }
+        (Starter::Unsupervised, false) => {
+            return Err(not_the_main_agent(
+                "ask the main agent to take the feature mark off the task",
+            ));
+        }
+        (Starter::ShortLived, _) => (
+            "only the main agent, a human or the lead of the task's area changes the feature mark",
+            THROUGH_YOUR_LEAD,
+        ),
+        (Starter::AreaLead(_), true) => (
+            "only the main agent, a human or the lead of the task's area marks a task as a feature parent",
+            "give the task your area's label, or call send_message to ask the main agent",
+        ),
+        (_, true) => (
+            "only the main agent, a human or the lead of the task's area marks a task as a feature parent",
+            "call send_message to ask the main agent or the lead of the task's area",
+        ),
+        (_, false) => (
+            "only the main agent or a human takes the feature mark off a task",
+            "call send_message to ask the main agent to take the mark off",
+        ),
+    };
+    Err(PolicyDenied {
+        code: codes::MAIN_AGENT_REQUIRED,
+        message,
+        hint,
+    })
+}
+
+/// A reopen reverses a completion that a person or an integration made: a human task a person marked Done by mistake, or a code task whose integrated work has a defect. It makes the task open again, so its dependents wait for it again. It undoes a settled result, so a human reopens the task, or the main agent when the call carries the user's own words for it. The hint of a refusal names the step of the refused actor: a lead or a worker asks a human, a session without a role asks the user, and the system has no step of its own.
+pub fn can_reopen_task(starter: &Starter, words: Option<&UserWords>) -> Result<(), PolicyDenied> {
+    let hint = match starter {
+        Starter::Unsupervised => "ask the user to reopen the task in the web interface",
+        Starter::System => {
+            "a person reopens the task in the web interface or through the main agent"
+        }
+        _ => "call send_message with asks_human to ask a human to reopen the task",
+    };
     human_or_main_with_words(
         starter,
         words,
         PolicyDenied {
             code: codes::MAIN_AGENT_REQUIRED,
-            message: "only a human, or the main agent with the user's words, reopens a Done human task",
-            hint: "call send_message to ask a human to reopen the task",
+            message: "only a human, or the main agent with the user's words, reopens a Done task",
+            hint,
         },
     )
 }
@@ -355,6 +425,27 @@ pub fn can_change_main_directly(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// A copy of main is a throwaway folder outside the project in which the main agent's flow-test subagent runs the `[preview]` commands, so the main agent, which runs the flow test for the user, alone makes and removes one. Every other actor asks the main agent; a task worker or a reviewer asks through its lead, because it never messages the main agent.
+pub fn can_make_main_copy(starter: &Starter) -> Result<(), PolicyDenied> {
+    const MESSAGE: &str = "only the main agent makes or removes a copy of main";
+    match starter {
+        Starter::MainAgent => Ok(()),
+        Starter::Unsupervised => Err(not_the_main_agent(ASK_FOR_MAIN_COPIES)),
+        Starter::ShortLived => Err(PolicyDenied {
+            code: codes::MAIN_AGENT_REQUIRED,
+            message: MESSAGE,
+            hint: THROUGH_YOUR_LEAD,
+        }),
+        Starter::Human | Starter::AreaLead(_) | Starter::ReviewLead | Starter::System => {
+            Err(PolicyDenied {
+                code: codes::MAIN_AGENT_REQUIRED,
+                message: MESSAGE,
+                hint: ASK_FOR_MAIN_COPIES,
+            })
+        }
+    }
+}
+
 /// fold's check directory holds the ignored files that the integration checks of every proposal share, such as installed dependencies, so only a named human or the main agent, which asks the human, removes them. A worker that removed them could change the result of another proposal's integration.
 pub fn can_clean_check_dir(starter: &Starter) -> Result<(), PolicyDenied> {
     match starter {
@@ -371,6 +462,11 @@ pub fn can_clean_check_dir(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// The step of a task worker or a reviewer for a call only the main agent makes: it never messages the main agent, so its lead passes the request on.
+const THROUGH_YOUR_LEAD: &str = "call send_message to ask your area lead, or the review lead if you are a reviewer, to pass the request to the main agent";
+
+const ASK_FOR_MAIN_COPIES: &str = "ask the main agent, which makes and removes the copies of main";
+
 /// An agent that fold does not supervise leaves the plan of the whole project to the main agent, which `fld claude` starts, whether or not it runs now. `hint` names the call the main agent makes instead.
 fn not_the_main_agent(hint: &'static str) -> PolicyDenied {
     PolicyDenied {
@@ -380,20 +476,19 @@ fn not_the_main_agent(hint: &'static str) -> PolicyDenied {
     }
 }
 
-/// Only a long-lived worker gets a fresh context: a short-lived one stops when its work is done, and the interactive main agent is the user's own session, which clears its context itself. The supervised main, the worker of role `main` (`role`) that fold runs as the main agent, is long-lived and has no terminal to clear its context, so fold refreshes it from its note like a lead.
-pub fn can_write_handoff(starter: &Starter, role: Option<Role>) -> Result<(), PolicyDenied> {
+/// A lead, the supervised main and the interactive main agent store a hand-off note, which the next session of the same agent reads. A short-lived worker stops when its work is done, so it has no next session.
+pub fn can_write_handoff(starter: &Starter) -> Result<(), PolicyDenied> {
     match starter {
-        Starter::AreaLead(_) | Starter::ReviewLead => Ok(()),
-        Starter::MainAgent if role == Some(Role::Main) => Ok(()),
-        Starter::MainAgent => Err(PolicyDenied {
+        Starter::AreaLead(_) | Starter::ReviewLead | Starter::MainAgent => Ok(()),
+        Starter::ShortLived => Err(PolicyDenied {
             code: codes::HANDOFF_DENIED,
-            message: "fold does not refresh the main agent's session",
-            hint: "send yourself the note with send_message, then run /clear",
+            message: "a task worker or a reviewer writes no hand-off note",
+            hint: "keep working; fold stops a short-lived worker when its work is done, so put what the next worker needs in the task or a message",
         }),
-        _ => Err(PolicyDenied {
+        Starter::Human | Starter::Unsupervised | Starter::System => Err(PolicyDenied {
             code: codes::HANDOFF_DENIED,
-            message: "only an area lead or the review lead writes a hand-off note",
-            hint: "keep working; fold stops a short-lived worker when its work is done",
+            message: "only an area lead, the review lead or the main agent writes a hand-off note",
+            hint: "ask the main agent or a lead to write it with write_handoff",
         }),
     }
 }
@@ -676,7 +771,7 @@ mod tests {
         );
         assert!(can_stop_worker(&Starter::Unsupervised, Role::TaskWorker, None).is_err());
         assert_eq!(
-            can_write_handoff(&Starter::Unsupervised, None)
+            can_write_handoff(&Starter::Unsupervised)
                 .unwrap_err()
                 .code(),
             codes::HANDOFF_DENIED
@@ -839,6 +934,111 @@ mod tests {
     }
 
     #[test]
+    fn only_a_human_or_the_main_agent_records_a_flow_test() {
+        for starter in [Starter::Human, Starter::MainAgent] {
+            assert!(can_record_flow_test(&starter).is_ok(), "{starter:?}");
+        }
+        for starter in [
+            Starter::AreaLead(area("web")),
+            Starter::ReviewLead,
+            Starter::ShortLived,
+            Starter::System,
+        ] {
+            let denied = can_record_flow_test(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert!(denied.hint().contains("send_message"), "{starter:?}");
+            assert!(denied.to_string().contains("flow test"), "{starter:?}");
+            let to_main = denied.hint().contains("main agent");
+            assert_eq!(to_main, starter != Starter::ShortLived, "{starter:?}");
+        }
+        let worker = can_record_flow_test(&Starter::ShortLived).unwrap_err();
+        assert!(worker.hint().contains("lead"));
+        let denied = can_record_flow_test(&Starter::Unsupervised).unwrap_err();
+        assert_eq!(denied.code(), codes::ORCHESTRATOR_REQUIRED);
+        assert!(denied.hint().contains("record_flow_test"));
+    }
+
+    #[test]
+    fn only_the_main_agent_makes_a_copy_of_main() {
+        assert!(can_make_main_copy(&Starter::MainAgent).is_ok());
+        let unsupervised = can_make_main_copy(&Starter::Unsupervised).unwrap_err();
+        assert_eq!(unsupervised.code(), codes::ORCHESTRATOR_REQUIRED);
+        assert_eq!(
+            unsupervised.hint(),
+            "ask the main agent, which makes and removes the copies of main"
+        );
+        let worker = can_make_main_copy(&Starter::ShortLived).unwrap_err();
+        assert_eq!(worker.code(), codes::MAIN_AGENT_REQUIRED);
+        assert!(worker.hint().contains("your area lead"));
+        assert!(worker.hint().contains("review lead"));
+        for starter in [
+            Starter::Human,
+            Starter::AreaLead(area("web")),
+            Starter::ReviewLead,
+            Starter::System,
+        ] {
+            let denied = can_make_main_copy(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert_eq!(
+                denied.hint(),
+                "ask the main agent, which makes and removes the copies of main",
+                "{starter:?}"
+            );
+            assert!(denied.to_string().contains("copy of main"), "{starter:?}");
+        }
+    }
+
+    #[test]
+    fn the_feature_mark_comes_off_only_by_the_main_agent_or_a_human() {
+        let web = [area("web")];
+        for starter in [Starter::Human, Starter::MainAgent] {
+            assert!(can_change_feature_mark(&starter, false, &web).is_ok());
+            assert!(can_change_feature_mark(&starter, true, &[]).is_ok());
+        }
+        for starter in [
+            Starter::AreaLead(area("web")),
+            Starter::ReviewLead,
+            Starter::ShortLived,
+            Starter::System,
+        ] {
+            let denied = can_change_feature_mark(&starter, false, &web).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert!(denied.hint().contains("send_message"), "{starter:?}");
+        }
+        let worker = can_change_feature_mark(&Starter::ShortLived, false, &web).unwrap_err();
+        assert!(worker.hint().contains("area lead") && worker.hint().contains("review lead"));
+        let lead =
+            can_change_feature_mark(&Starter::AreaLead(area("web")), false, &web).unwrap_err();
+        assert!(lead.hint().contains("main agent"));
+        let loner = can_change_feature_mark(&Starter::Unsupervised, false, &web).unwrap_err();
+        assert_eq!(loner.code(), codes::ORCHESTRATOR_REQUIRED);
+        assert!(loner.hint().contains("take the feature mark off"));
+    }
+
+    #[test]
+    fn the_feature_mark_goes_on_by_the_main_agent_a_human_or_the_lead_of_the_tasks_area() {
+        let web = [area("web")];
+        assert!(can_change_feature_mark(&Starter::AreaLead(area("web")), true, &web).is_ok());
+        let other =
+            can_change_feature_mark(&Starter::AreaLead(area("api")), true, &web).unwrap_err();
+        assert_eq!(other.code(), codes::MAIN_AGENT_REQUIRED);
+        assert!(other.hint().contains("your area's label"));
+        let nolabel =
+            can_change_feature_mark(&Starter::AreaLead(area("web")), true, &[]).unwrap_err();
+        assert!(nolabel.hint().contains("your area's label"));
+        for starter in [Starter::ReviewLead, Starter::ShortLived, Starter::System] {
+            let denied = can_change_feature_mark(&starter, true, &web).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+            assert!(denied.hint().contains("send_message"), "{starter:?}");
+        }
+        let review = can_change_feature_mark(&Starter::ReviewLead, true, &web).unwrap_err();
+        assert!(review.hint().contains("lead of the task's area"));
+        let loner = can_change_feature_mark(&Starter::Unsupervised, true, &web).unwrap_err();
+        assert_eq!(loner.code(), codes::ORCHESTRATOR_REQUIRED);
+        assert!(loner.hint().contains("mark the task as a feature parent"));
+    }
+
+    #[test]
     fn only_a_human_or_the_main_agent_clears_a_hold_or_completes_a_human_task() {
         for starter in [Starter::Human, Starter::MainAgent] {
             assert!(can_clear_hold(&starter).is_ok());
@@ -871,7 +1071,7 @@ mod tests {
         type Gate = fn(&Starter, Option<&UserWords>) -> Result<(), PolicyDenied>;
         let words = UserWords::parse("T-7 is not done, open it again").unwrap();
         let gates: [(Gate, &str); 2] = [
-            (can_reopen_human_task, "reopens"),
+            (can_reopen_task, "reopens"),
             (can_return_task_to_todo, "back to To-do"),
         ];
         for (gate, action) in gates {
@@ -891,29 +1091,47 @@ mod tests {
                     let denied = gate(&starter, words).unwrap_err();
                     assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
                     assert!(denied.to_string().contains(action), "{starter:?}");
-                    assert!(denied.hint().contains("send_message"));
+                    if action == "back to To-do" {
+                        assert!(denied.hint().contains("send_message"));
+                    }
                 }
             }
         }
     }
 
     #[test]
-    fn only_a_lead_or_the_supervised_main_writes_a_hand_off_note() {
-        assert!(can_write_handoff(&Starter::AreaLead(area("web")), Some(Role::AreaLead)).is_ok());
-        assert!(can_write_handoff(&Starter::ReviewLead, Some(Role::ReviewLead)).is_ok());
-        assert!(can_write_handoff(&Starter::MainAgent, Some(Role::Main)).is_ok());
-        let interactive = can_write_handoff(&Starter::MainAgent, None).unwrap_err();
-        assert_eq!(interactive.code(), codes::HANDOFF_DENIED);
-        assert!(interactive.hint().contains("/clear"));
-        for (starter, role) in [
-            (Starter::Human, None),
-            (Starter::ShortLived, Some(Role::TaskWorker)),
-            (Starter::System, None),
+    fn a_refused_reopen_names_the_step_of_each_kind_of_actor() {
+        let words = UserWords::parse("T-7 is not done, open it again").unwrap();
+        for (starter, step) in [
+            (Starter::Unsupervised, "web interface"),
+            (Starter::AreaLead(area("web")), "asks_human"),
+            (Starter::ReviewLead, "asks_human"),
+            (Starter::ShortLived, "asks_human"),
+            (Starter::System, "through the main agent"),
         ] {
-            assert_eq!(
-                can_write_handoff(&starter, role).unwrap_err().code(),
-                codes::HANDOFF_DENIED
-            );
+            for words in [None, Some(&words)] {
+                let denied = can_reopen_task(&starter, words).unwrap_err();
+                assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED, "{starter:?}");
+                assert!(denied.hint().contains(step), "{starter:?}");
+            }
+        }
+        let without = can_reopen_task(&Starter::MainAgent, None).unwrap_err();
+        assert!(without.hint().contains("user_words"));
+    }
+
+    #[test]
+    fn a_lead_and_the_main_agent_write_a_hand_off_note_and_a_short_lived_worker_does_not() {
+        assert!(can_write_handoff(&Starter::AreaLead(area("web"))).is_ok());
+        assert!(can_write_handoff(&Starter::ReviewLead).is_ok());
+        assert!(can_write_handoff(&Starter::MainAgent).is_ok());
+        let short = can_write_handoff(&Starter::ShortLived).unwrap_err();
+        assert_eq!(short.code(), codes::HANDOFF_DENIED);
+        assert!(short.hint().contains("fold stops a short-lived worker"));
+        for starter in [Starter::Human, Starter::Unsupervised, Starter::System] {
+            let denied = can_write_handoff(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::HANDOFF_DENIED, "{starter:?}");
+            assert!(denied.hint().contains("write_handoff"), "{starter:?}");
+            assert_ne!(denied.hint(), short.hint(), "{starter:?}");
         }
     }
 }

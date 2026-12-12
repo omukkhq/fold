@@ -28,6 +28,7 @@ use crate::services::agents::claude::{ClaudeMessage, ContentBlock, UserContent};
 use crate::services::agents::workers::code_of;
 use crate::services::events::{BusMessage, EventBuffer};
 use crate::services::projects::file_clock_now;
+use crate::services::tasks::notify_ended_requester_in_tx;
 
 /// How long the reader waits for one more line after the process ended.
 const LAST_LINES: Duration = Duration::from_millis(200);
@@ -498,6 +499,7 @@ impl Supervisor {
                     NewEvent::new(types::WORKER_FAILED, EventActor::fold())?.data(data)?
                 };
                 buffer.append(tx, &event, now).await?;
+                notify_ended_requester_in_tx(tx, &mut buffer, agent, now).await?;
                 Ok(())
             })
             .await?;

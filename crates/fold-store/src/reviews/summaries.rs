@@ -33,6 +33,8 @@ pub struct ProposalSummary {
     pub checks_failed: bool,
     /// The highest version number.
     pub version: u32,
+    /// The highest version changes `fold-checks.toml` against its base.
+    pub changes_checks_file: bool,
     /// The latest verdict on the current version that is not a comment.
     pub verdict: Option<Verdict>,
     /// Set once the proposal is integrated.
@@ -55,7 +57,7 @@ pub struct OpenTurn {
     pub proposal: ProposalId,
     /// The time of the latest verdict on the current version when that verdict requests changes.
     pub changes_requested_at: Option<Timestamp>,
-    /// While the proposal is flagged as conflicting or failing its integration checks: the last change of its row, which is the flag or a later handover to a new author.
+    /// While the proposal is flagged as failing its integration checks: the last change of its row, which is the flag or a later handover to a new author. A conflict with main never sets it: the fix of a conflict is not the author's.
     pub flagged_at: Option<Timestamp>,
 }
 
@@ -63,7 +65,7 @@ pub struct OpenTurn {
 pub async fn open_turns(conn: &mut SqliteConnection) -> Result<Vec<OpenTurn>, StoreError> {
     let rows = sqlx::query!(
         r#"SELECT t.number AS "task!: i64", p.number AS "proposal!: i64",
-                  CASE WHEN p.conflicted OR p.checks_failed THEN p.updated_at END AS "flagged_at?: i64",
+                  CASE WHEN p.checks_failed THEN p.updated_at END AS "flagged_at?: i64",
                   CASE WHEN (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) = 'request_changes'
                        THEN (SELECT MAX(r.created_at) FROM reviews r
                              WHERE r.verdict = 'request_changes'
@@ -113,6 +115,7 @@ pub async fn proposal_summaries(
                   p.checks_failed AS "checks_failed: bool",
                   (SELECT MAX(v.version) FROM proposal_versions v WHERE v.proposal_id = p.id) AS "version?: i64",
                   (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) AS "verdict?: String",
+                  COALESCE((SELECT v.changes_checks_file FROM proposal_versions v WHERE v.proposal_id = p.id ORDER BY v.version DESC LIMIT 1), 0) AS "changes_checks_file!: bool",
                   rev.number AS "revision?: i64",
                   i.actor AS "integrated_by?: String",
                   i.created_at AS "integrated_at?: i64",
@@ -164,6 +167,7 @@ pub async fn proposal_summaries(
                     .version
                     .and_then(|value| u32::try_from(value).ok())
                     .ok_or(StoreError::Corrupt("proposal_versions.version"))?,
+                changes_checks_file: row.changes_checks_file,
                 verdict: row.verdict.as_deref().map(parse_verdict).transpose()?,
                 integration,
             })

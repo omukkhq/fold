@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fold_core::events::types;
+use fold_core::roles::check_model;
 use fold_core::tasks::areas::{areas_conflict, check_one_area, in_main_area};
 use fold_core::{
     Actor, AreaName, ChecklistName, Clock, DependencyOrigin, EventError, FoldError, HoldMark,
@@ -25,6 +26,7 @@ mod claims;
 mod decisions;
 mod dependencies;
 mod drafts;
+mod flow_tests;
 mod hold;
 mod lead_checks;
 mod leases;
@@ -33,6 +35,7 @@ mod ready;
 mod recompute;
 mod removal;
 mod reopen;
+mod requesters;
 mod requests;
 mod views;
 mod waits;
@@ -55,6 +58,9 @@ pub use drafts::{
     DraftPart, MAX_PLAN_NAME_CHARS, PlanContent, PlanDetail, PlanSummary, PublishMode, Published,
     problem_json,
 };
+pub use flow_tests::{
+    FlowTestRecorded, MAX_EVIDENCE_CHARS, RESULT_FAILED, RESULT_PASSED, follow_ready_features,
+};
 pub use fold_core::reviews::HumanReviewMark;
 pub(crate) use hold::agent_refusal;
 pub use hold::{HOLD_NAMES_TASK_HINT, HumanTaskRights, human_task_rights, reason_names_task};
@@ -64,6 +70,8 @@ pub use leases::sweep_leases;
 pub(crate) use leases::{Holders, claims_wait_on_others};
 pub use ready::ReadyTask;
 pub use recompute::{Recomputed, recompute};
+pub use reopen::ReopenFields;
+pub(crate) use requesters::{notify_ended_requester_in_tx, requester_facts};
 pub(crate) use requests::request_missing;
 pub use requests::{
     ApprovedRequest, CreatedRequest, DEFAULT_REQUEST_LIST, MAX_REQUEST_LIST, NewRequestAttachment,
@@ -139,6 +147,30 @@ pub struct TaskPatch {
     pub title: Option<TaskTitle>,
     pub description: Option<TaskDescription>,
     pub labels: Option<Vec<LabelName>>,
+    /// `Some(None)` clears the task's model; build it with [`model_change`].
+    pub model: Option<Option<String>>,
+    /// `Some(true)` marks the task as a feature parent and `Some(false)` takes the mark off.
+    pub feature: Option<bool>,
+}
+
+/// The model change of an `update_task` call from its `model` and `clear_model` inputs: `None` keeps the model, `Some(None)` clears it and `Some(Some(_))` sets a name that `check_model` accepts. Both inputs at once are refused with `invalid_request`.
+pub fn model_change(
+    model: Option<String>,
+    clear: bool,
+) -> Result<Option<Option<String>>, FoldError> {
+    match (model, clear) {
+        (Some(_), true) => Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            "model cannot be set and cleared in one call",
+        )
+        .with_hint("pass model or clear_model, not both")),
+        (Some(model), false) => {
+            check_model(&model)?;
+            Ok(Some(Some(model)))
+        }
+        (None, true) => Ok(Some(None)),
+        (None, false) => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +198,8 @@ pub struct TaskView {
     /// `None` while the task is not on hold.
     pub hold: Option<HoldMark>,
     pub labels: Vec<LabelView>,
+    /// The model the task asks its task worker to use; `None` follows the area, role and default model.
+    pub model: Option<String>,
     /// The labels hold two or more areas' labels. Every write refuses such a label set, but the database can hold one; such a task's title and description change freely, and each change of its labels must leave at most one area label.
     pub areas_conflict: bool,
 }
@@ -240,6 +274,14 @@ impl TaskService {
         Ok(self.lease.staleness_minutes(&self.store).await?)
     }
 
+    /// [`human_review_all`] of the project. A service without [`TaskService::with_project_config`] reads the defaults, where the setting is off.
+    async fn human_review_all(&self) -> ReviewAll {
+        match &self.lease {
+            Lease::Config(config) => human_review_all(config.paths()).await,
+            Lease::Minutes(_) => ReviewAll::Off,
+        }
+    }
+
     /// Shares the workspace locks of the project's `WorkspaceService`. A service without them adopts or archives a workspace while a workspace command may still be writing its files.
     #[must_use]
     pub fn with_workspace_locks(mut self, ops: Arc<WorkspaceLocks>) -> Self {
@@ -262,7 +304,7 @@ impl TaskService {
         self.create_linked_task(actor, input, &[], None).await
     }
 
-    /// [`TaskService::create_task_of_kind`] for a task with a proposal.
+    /// [`TaskService::create_task_of_kind`] for a task with a proposal and no model.
     pub async fn create_linked_task(
         &self,
         actor: &Actor,
@@ -270,33 +312,53 @@ impl TaskService {
         needs: &[TaskId],
         parent: Option<TaskId>,
     ) -> Result<TaskView, TaskError> {
-        self.create_task_of_kind(actor, input, TaskKind::Proposal, needs, parent)
-            .await
+        self.create_task_of_kind(
+            actor,
+            input,
+            CreatedAs::plain(TaskKind::Proposal),
+            needs,
+            parent,
+            None,
+        )
+        .await
     }
 
-    /// Creates a task of `kind` with a direct edge to each task in `needs` and, with a `parent`, a linked item on the parent's `Subtasks` checklist, so the parent needs the new task. Everything is one transaction: a refusal of any edge, such as a cycle, leaves nothing behind. A task named twice in `needs` gets one edge. A `no_proposal` or `human` task is created only by whoever plans the work (`policy::can_choose_no_proposal`), judged by the areas of its labels.
+    /// Creates a task as `created_as` (its kind, and whether it is a feature parent) with a direct edge to each task in `needs` and, with a `parent`, a linked item on the parent's `Subtasks` checklist, so the parent needs the new task. Everything is one transaction: a refusal of any edge, such as a cycle, leaves nothing behind. A task named twice in `needs` gets one edge. A `no_proposal` or `human` task is created only by whoever plans the work (`policy::can_choose_no_proposal`), judged by the areas of its labels. A `model`, which `check_model` checks, is stored on the task for its task worker.
     pub async fn create_task_of_kind(
         &self,
         actor: &Actor,
         input: CreateTask,
-        kind: TaskKind,
+        created_as: CreatedAs,
         needs: &[TaskId],
         parent: Option<TaskId>,
+        model: Option<&str>,
     ) -> Result<TaskView, TaskError> {
+        let CreatedAs { kind, .. } = created_as;
+        if let Some(model) = model {
+            check_model(model)?;
+        }
         let now = self.clock.now();
         let mut needs = needs.to_vec();
         let mut seen = BTreeSet::new();
         needs.retain(|need| seen.insert(*need));
+        let review_all = self.human_review_all().await;
         let mut buffer = EventBuffer::new();
         let id = self
             .store
             .write(async |tx| {
+                if created_as.feature {
+                    require_feature_right(tx, actor, true, &input.labels).await?;
+                }
                 if kind != TaskKind::Proposal {
                     let starter = crate::services::agents::starter_of(tx, actor).await?;
                     let areas = areas_of(tx, &input.labels).await?;
                     policy::can_choose_no_proposal(&starter, &areas).map_err(FoldError::from)?;
                 }
-                let id = create_in_tx(tx, &mut buffer, actor, &input, kind, now).await?;
+                let id = create_in_tx(tx, &mut buffer, actor, &input, created_as, review_all, now)
+                    .await?;
+                if model.is_some() {
+                    tasks::set_model(tx, id, model, now).await?;
+                }
                 for need in &needs {
                     add_edge_in_tx(
                         tx,
@@ -473,6 +535,7 @@ fn view(
         human_review: row.human_review,
         hold: row.hold,
         labels: labels.into_iter().map(label_view).collect(),
+        model: row.model,
     }
 }
 
@@ -531,29 +594,77 @@ async fn require_labels(tx: &mut WriteTx, names: &[LabelName]) -> Result<(), Tas
     ))
 }
 
-/// Creates a task of `kind` and its label links inside the caller's transaction and appends `task.created`, whose data names the kind of a task without a proposal or a human task. A task created in Main gets fold's human review mark ([`mark_main_task`]). Task creation, request approval and the sync task of a conflicted pull call it, so each adds its edges and links in the same transaction. The caller runs `recompute` on the new task before it commits, once every edge is in place.
+/// Creates a task of `kind` and its label links inside the caller's transaction and appends `task.created`, whose data names the kind of a task without a proposal or a human task. With `review_all`, which the caller read before its transaction with [`human_review_all`], a proposal task gets the setting's mark ([`mark_new_task`]); a task created in Main then gets fold's mark of Main only when it has no mark yet ([`mark_main_task`]). Task creation, the sync task of a conflicted pull and the task of an unstash conflict call it, so each adds its edges and links in the same transaction. The caller runs `recompute` on the new task before it commits, once every edge is in place.
 pub(crate) async fn create_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     actor: &Actor,
     input: &CreateTask,
-    kind: TaskKind,
+    created: CreatedAs,
+    review_all: ReviewAll,
     now: Timestamp,
 ) -> Result<TaskId, TaskError> {
-    let id = insert_in_tx(tx, buffer, actor, input, kind, now).await?;
+    let id = insert_in_tx(tx, buffer, actor, input, created, now).await?;
+    let kind = created.kind;
+    mark_new_task(tx, buffer, id, kind, review_all, now).await?;
     mark_main_task(tx, buffer, id, in_main_area(&input.labels), now).await?;
     Ok(id)
 }
 
-/// [`create_in_tx`] without the mark of Main, for a plan, which sets its own marks first.
+/// What a new task is: its kind, and whether it is a feature parent.
+#[derive(Debug, Clone, Copy)]
+pub struct CreatedAs {
+    pub kind: TaskKind,
+    pub feature: bool,
+}
+
+impl CreatedAs {
+    /// A task of `kind` that is no feature parent.
+    pub fn plain(kind: TaskKind) -> Self {
+        Self {
+            kind,
+            feature: false,
+        }
+    }
+}
+
+/// What the project setting `human_review_all` says for a task made now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewAll {
+    Off,
+    On,
+    /// `.fold/config.toml` could not be read, so fold cannot tell whether the setting is on.
+    Unread,
+}
+
+/// The reason of the mark fold sets on a new proposal task when it cannot read `.fold/config.toml` and so cannot tell whether `human_review_all` is on.
+pub const CONFIG_UNREAD_REASON: &str = "fold could not read .fold/config.toml, so it marked this task for human review; ask a human to fix the file";
+
+/// The project's `review.human_review_all` from `.fold/config.toml`, for a command that makes a task. It is read once before the command's transaction, so a later change of the setting touches no open task. A file that cannot be read fails closed but leaves the command working: the task is made with the mark of [`CONFIG_UNREAD_REASON`], because only the calls that need the lease fail on an invalid file.
+pub(crate) async fn human_review_all(paths: &ProjectPaths) -> ReviewAll {
+    match crate::services::projects::load_config(paths).await {
+        Ok(config) if config.review.human_review_all => ReviewAll::On,
+        Ok(_) => ReviewAll::Off,
+        Err(error) => {
+            tracing::warn!(
+                code = error.log_code(),
+                "the configuration file could not be read; a new proposal task gets the human review mark"
+            );
+            ReviewAll::Unread
+        }
+    }
+}
+
+/// [`create_in_tx`] without the marks, for a plan, which sets its own marks first. A feature parent gets its flag in this write, and `task.created` carries `"feature": true`; no `task.updated` follows for it.
 pub(crate) async fn insert_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     actor: &Actor,
     input: &CreateTask,
-    kind: TaskKind,
+    created: CreatedAs,
     now: Timestamp,
 ) -> Result<TaskId, TaskError> {
+    let CreatedAs { kind, feature } = created;
     require_labels(tx, &input.labels).await?;
     require_one_area(tx, &input.labels).await?;
     let number = counters::allocate(tx, IdKind::Task).await?;
@@ -575,6 +686,10 @@ pub(crate) async fn insert_in_tx(
     let mut data = json!({"labels": labels});
     if kind != TaskKind::Proposal {
         data["kind"] = json!(kind.as_str());
+    }
+    if feature {
+        tasks::set_feature(tx, id, true, now).await?;
+        data["feature"] = json!(true);
     }
     let event = NewEvent::new(types::TASK_CREATED, actor.event_actor())?
         .task(id)
@@ -632,6 +747,25 @@ async fn update_in_tx(
         }
         None => None,
     };
+    let model = patch.model.as_ref().filter(|model| **model != row.model);
+    let feature = match patch.feature {
+        Some(wanted) => {
+            let current = tasks::load_facts(tx.conn(), &[id])
+                .await?
+                .pop()
+                .is_some_and(|loaded| loaded.container.feature);
+            (wanted != current).then_some(wanted)
+        }
+        None => None,
+    };
+    if let Some(on) = feature {
+        let own: Vec<LabelName> = tasks::labels_for_conn(tx.conn(), id)
+            .await?
+            .into_iter()
+            .map(|label| label.name)
+            .collect();
+        require_feature_right(tx, actor, on, &own).await?;
+    }
     let mut fields = Vec::new();
     if title.is_some() {
         fields.push("title");
@@ -641,6 +775,12 @@ async fn update_in_tx(
     }
     if new_labels.is_some() {
         fields.push("labels");
+    }
+    if model.is_some() {
+        fields.push("model");
+    }
+    if feature.is_some() {
+        fields.push("feature");
     }
     if fields.is_empty() {
         return Ok(());
@@ -657,11 +797,17 @@ async fn update_in_tx(
             now,
         )
         .await?;
-    } else {
+    } else if model.is_none() && feature.is_none() {
         tasks::touch(tx, id, now).await?;
+    }
+    if let Some(model) = model {
+        tasks::set_model(tx, id, model.as_deref(), now).await?;
     }
     if let Some(names) = new_labels {
         tasks::replace_labels(tx, id, names).await?;
+    }
+    if let Some(wanted) = feature {
+        tasks::set_feature(tx, id, wanted, now).await?;
     }
     let entering_main = labels_added.contains(&fold_core::MAIN_AREA);
     let event = NewEvent::new(types::TASK_UPDATED, actor.event_actor())?
@@ -670,7 +816,23 @@ async fn update_in_tx(
     buffer.append(tx, &event, now).await?;
     mark_main_task(tx, buffer, id, entering_main, now).await?;
     unmark_main_task(tx, buffer, id, leaving_main, now).await?;
+    if feature.is_some() {
+        buffer.extend(recompute(tx, &[id], now).await?.events);
+    }
     crate::services::reviews::settle_plans(tx, buffer, now).await?;
+    Ok(())
+}
+
+/// Refuses an actor that may not put the feature mark on (`on`) or take it off a task that carries `labels` (`policy::can_change_feature_mark`).
+async fn require_feature_right(
+    tx: &mut WriteTx,
+    actor: &Actor,
+    on: bool,
+    labels: &[LabelName],
+) -> Result<(), TaskError> {
+    let starter = crate::services::agents::starter_of(tx, actor).await?;
+    let areas = areas_of(tx, labels).await?;
+    policy::can_change_feature_mark(&starter, on, &areas).map_err(FoldError::from)?;
     Ok(())
 }
 
@@ -721,7 +883,42 @@ pub(crate) async fn mark_main_task(
     let Some(mark) = policy::main_area_mark(current.as_ref(), entering) else {
         return Ok(());
     };
-    tasks::set_human_review(tx, task, &mark, now).await?;
+    set_fold_mark(tx, buffer, task, &mark, now).await
+}
+
+/// Gives a new task the mark of the project setting `human_review_all` (`review_all`), with `task.human_review_set` by fold, unless it is not a proposal task or has a mark (`policy::human_review_all_mark`). A setting fold could not read marks as if it were on, with [`CONFIG_UNREAD_REASON`]. It runs before [`mark_main_task`], so a new task of Main carries the setting's mark, which [`unmark_main_task`] keeps when the task leaves Main.
+pub(crate) async fn mark_new_task(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    task: TaskId,
+    kind: TaskKind,
+    review_all: ReviewAll,
+    now: Timestamp,
+) -> Result<(), TaskError> {
+    if review_all == ReviewAll::Off {
+        return Ok(());
+    }
+    let current = tasks::fetch(tx.conn(), task)
+        .await?
+        .ok_or_else(|| task_not_found(task))?
+        .human_review;
+    let Some(mut mark) = policy::human_review_all_mark(true, kind, current.as_ref()) else {
+        return Ok(());
+    };
+    if review_all == ReviewAll::Unread {
+        CONFIG_UNREAD_REASON.clone_into(&mut mark.reason);
+    }
+    set_fold_mark(tx, buffer, task, &mark, now).await
+}
+
+async fn set_fold_mark(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    task: TaskId,
+    mark: &HumanReviewMark,
+    now: Timestamp,
+) -> Result<(), TaskError> {
+    tasks::set_human_review(tx, task, mark, now).await?;
     let event = NewEvent::new(types::TASK_HUMAN_REVIEW_SET, mark.set_by.clone())?
         .task(task)
         .data(json!({

@@ -1,6 +1,9 @@
 #![cfg(test)]
 
-use fold_core::{ProposalId, Role, TaskId, TaskStatus, Timestamp, WorkerState};
+use fold_core::events::types;
+use fold_core::{
+    EventActor, NewEvent, ProposalId, Role, TaskId, TaskStatus, Timestamp, WorkerState,
+};
 use fold_store::Store;
 use fold_store::agents::{self, NewWorkerProcess};
 
@@ -227,4 +230,134 @@ async fn each_left_session_is_kept_in_order_with_its_reason() {
         ]
     );
     fold_store::testing::assert_append_only(&store, "worker_previous_sessions").await;
+}
+
+#[tokio::test]
+async fn the_interactive_main_keeps_notes_without_a_worker_process() {
+    let (_dir, _paths, store) = open().await;
+    exec(
+        &store,
+        "INSERT INTO agents (id, name, created_at) VALUES (3, 'main', 0)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(agents::latest_handoff(store.read(), 3).await.unwrap(), None);
+    for (session, body, time) in [("claude-1", "plan one", 20), ("claude-2", "plan two", 40)] {
+        store
+            .write(async |tx| agents::insert_handoff(tx, 3, session, body, at(time)).await)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM worker_processes").await,
+        0
+    );
+    let latest = agents::latest_handoff(store.read(), 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            latest.session_id.as_str(),
+            latest.body.as_str(),
+            latest.created_at
+        ),
+        ("claude-2", "plan two", at(40))
+    );
+    let older = agents::session_handoff(store.read(), "claude-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(older.body, "plan one");
+    let all = agents::latest_handoffs(store.read()).await.unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].0.as_str(), "main");
+}
+
+async fn append_events(store: &Store, events: &[(fold_core::EventType, &str, i64)]) {
+    store
+        .write(async |tx| {
+            for (event_type, actor, time) in events {
+                let event = NewEvent::new(*event_type, EventActor::parse(actor).unwrap()).unwrap();
+                fold_store::events::append(tx, &event, at(*time)).await?;
+            }
+            Ok::<_, fold_store::StoreError>(())
+        })
+        .await
+        .unwrap();
+}
+
+const KINDS: [fold_core::EventType; 3] = [
+    types::TASK_CREATED,
+    types::TASK_UPDATED,
+    types::TASK_ARCHIVED,
+];
+
+async fn changes(store: &Store, after: Option<i64>, limit: usize) -> Vec<(String, String)> {
+    let main = fold_core::AgentName::parse("main").unwrap();
+    fold_store::events::handoff_changes_after(store.read(), &main, &KINDS, after.map(at), limit)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|event| {
+            (
+                event.event_type.as_str().to_owned(),
+                event.actor.as_str().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_changes_of_main_or_a_human_after_a_time_are_read_by_type_oldest_first() {
+    let (_dir, _paths, store) = open().await;
+    append_events(
+        &store,
+        &[
+            (types::TASK_CREATED, "main", 10),
+            (types::TASK_UPDATED, "human:ana", 20),
+            (types::MESSAGE_SENT, "main", 25),
+            (types::TASK_ARCHIVED, "backend", 30),
+            (types::TASK_ARCHIVED, "mainframe", 30),
+            (types::TASK_ARCHIVED, "fold", 30),
+            (types::TASK_UPDATED, "main/ui", 40),
+        ],
+    )
+    .await;
+    let pair = |event_type: &str, actor: &str| (event_type.to_owned(), actor.to_owned());
+    assert_eq!(
+        changes(&store, None, 10).await,
+        [
+            pair("task.created", "main"),
+            pair("task.updated", "human:ana"),
+            pair("task.updated", "main/ui"),
+        ]
+    );
+    assert_eq!(
+        changes(&store, Some(10), 10).await,
+        [
+            pair("task.updated", "human:ana"),
+            pair("task.updated", "main/ui")
+        ],
+        "a change at the given time is not after it"
+    );
+    assert_eq!(changes(&store, Some(40), 10).await, []);
+    assert_eq!(
+        changes(&store, None, 1).await,
+        [pair("task.created", "main")]
+    );
+}
+
+#[tokio::test]
+async fn changes_of_other_agents_never_fill_the_page_before_a_change_of_main() {
+    let (_dir, _paths, store) = open().await;
+    let mut events: Vec<_> = (0..fold_store::events::MAX_PAGE + 5)
+        .map(|_| (types::TASK_UPDATED, "backend", 20))
+        .collect();
+    events.push((types::TASK_CREATED, "human:ana", 30));
+    append_events(&store, &events).await;
+    assert_eq!(
+        changes(&store, Some(10), fold_store::events::MAX_PAGE).await,
+        [("task.created".to_owned(), "human:ana".to_owned())]
+    );
 }

@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::common::signed_in_router;
+use crate::daemon_support::command_events_after;
 
 const BASE: &str = "/api/v1/projects/demo";
 
@@ -1054,10 +1055,10 @@ async fn labels_attach_and_detach_one_at_a_time_without_undoing_each_other() {
     let (status, view) = fx.send(Method::PUT, "/tasks/T-1/labels/ui", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(view["labels"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        fx.head().await,
-        after,
-        "a label already there writes no event"
+    let written = command_events_after(&fx.handle.store, after).await;
+    assert!(
+        written.is_empty(),
+        "a label already there writes no event: {written:?}"
     );
 
     let (status, view) = fx.send(Method::DELETE, "/tasks/T-1/labels/api", None).await;
@@ -1220,4 +1221,73 @@ async fn the_board_card_shows_a_running_integration_run_until_it_ends() {
     })
     .await;
     assert_eq!(card().await["check_run"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_task_model_is_created_shown_changed_and_cleared_over_http() {
+    let fx = Fixture::new().await;
+    let (status, created) = fx
+        .send(
+            Method::POST,
+            "/tasks",
+            Some(json!({"title": "Hard", "model": "opus"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["model"], "opus");
+    assert_eq!(
+        fx.ok(Method::GET, "/tasks/T-1", None).await["model"],
+        "opus"
+    );
+    let after = fx.head().await;
+    let changed = fx
+        .ok(
+            Method::PATCH,
+            "/tasks/T-1",
+            Some(json!({"model": "sonnet"})),
+        )
+        .await;
+    assert_eq!(changed["model"], "sonnet");
+    assert_eq!(
+        fx.actors_after(after).await,
+        [("task.updated".to_owned(), "human:ana".to_owned())]
+    );
+    let cleared = fx
+        .ok(
+            Method::PATCH,
+            "/tasks/T-1",
+            Some(json!({"clear_model": true})),
+        )
+        .await;
+    assert!(cleared.get("model").is_none(), "{cleared}");
+    for (method, path, body) in [
+        (
+            Method::POST,
+            "/tasks",
+            json!({"title": "Bad", "model": "two words"}),
+        ),
+        (Method::PATCH, "/tasks/T-1", json!({"model": "-x"})),
+        (
+            Method::PATCH,
+            "/tasks/T-1",
+            json!({"model": "opus", "clear_model": true}),
+        ),
+    ] {
+        let template = if method == Method::POST {
+            "/tasks"
+        } else {
+            "/tasks/{id}"
+        };
+        let verb = method.as_str().to_lowercase();
+        let (status, refused) = fx.send(method, path, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["error"]["code"], "invalid_request");
+        assert_declared(&verb, template, status, &refused);
+    }
+    assert!(
+        fx.ok(Method::GET, "/tasks/T-1", None)
+            .await
+            .get("model")
+            .is_none()
+    );
 }

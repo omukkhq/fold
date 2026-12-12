@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 114] = [
+const FOLD_TOOLS: [&str; 119] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -136,6 +136,7 @@ const FOLD_TOOLS: [&str; 114] = [
     "send_back_task",
     "back_to_todo",
     "reopen_task",
+    "record_flow_test",
     "set_hold",
     "clear_hold",
     "watch_tasks",
@@ -192,6 +193,7 @@ const FOLD_TOOLS: [&str; 114] = [
     "get_check_run",
     "cancel_check_run",
     "list_flaky_checks",
+    "list_check_runs",
     "clean_check_dir",
     "set_review_scope",
     "restart_worker",
@@ -205,14 +207,17 @@ const FOLD_TOOLS: [&str; 114] = [
     "get_needs_you",
     "settle_agent_changes",
     "share_paths",
+    "change_shared_file",
     "reopen_ask",
+    "create_main_copy",
+    "remove_main_copy",
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 210] = [
+const FOLD_ERROR_CODES: [&str; 217] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -347,6 +352,7 @@ const FOLD_ERROR_CODES: [&str; 210] = [
     "task_outside_area",
     "worker_limit_reached",
     "worker_exists",
+    "task_models_differ",
     "worker_process_not_found",
     "main_tag_denied",
     "handoff_denied",
@@ -423,13 +429,19 @@ const FOLD_ERROR_CODES: [&str; 210] = [
     "project_not_shared",
     "shared_command_refused",
     "linked_human_refused",
+    "path_not_shared",
+    "task_reopen_reason_missing",
+    "task_reopen_description_unchanged",
+    "task_reopen_decision_missing",
+    "task_not_feature_parent",
+    "feature_children_not_done",
 ];
 
 /// The codes of `FOLD_ERROR_CODES` that `fold_core::codes` does not define yet. A code leaves this list in the change that adds it.
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 21] = [
+const INVALID_REQUEST_REASONS: [&str; 34] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -451,9 +463,22 @@ const INVALID_REQUEST_REASONS: [&str; 21] = [
     "folder_held",
     "shared_path",
     "not_an_ask",
+    "model_in_draft",
+    "fixes_mismatch",
+    "queued_start_overlaps",
+    "queued_start_ended",
+    "content_xor_edits",
+    "no_edits",
+    "empty_old_text",
+    "edit_not_found",
+    "edit_ambiguous",
+    "not_text",
+    "fields_for_human_task",
+    "evidence_empty",
+    "evidence_too_long",
 ];
 
-const NON_TOOL_NAMES: [&str; 110] = [
+const NON_TOOL_NAMES: [&str; 148] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -485,6 +510,8 @@ const NON_TOOL_NAMES: [&str; 110] = [
     "last_reviewed",
     "clear_instructions",
     "clear_model",
+    "clear_advisor",
+    "requested_model",
     "clear_mcp",
     "deny_commands",
     "clear_deny_commands",
@@ -564,6 +591,42 @@ const NON_TOOL_NAMES: [&str; 110] = [
     "review_fix_dropped",
     "reviewer_fixed",
     "park_ended",
+    "next_before",
+    "area_limit",
+    "changes_checks_file",
+    "direct_change",
+    "fold_failed_checks",
+    "human_review_all",
+    "human_review_set",
+    "integration_blocked",
+    "owed_agent",
+    "owed_resume",
+    "presence_changed",
+    "queue_changed",
+    "queued_at",
+    "queued_by",
+    "request_draft",
+    "role_limit",
+    "setup_of_main",
+    "setup_of_main_failed",
+    "unchanged_count",
+    "unlisted_count",
+    "start_queued",
+    "conflicted_reason",
+    "lane_refresh_ended",
+    "session_lost",
+    "old_text",
+    "new_text",
+    "size_before",
+    "size_after",
+    "file_changed",
+    "not_a_file",
+    "not_a_folder",
+    "missing_folder",
+    "flow_test",
+    "flow_tests",
+    "how_found",
+    "completed_by_children",
 ];
 
 /// The sections of the index before the shared ones.
@@ -646,6 +709,8 @@ fn role_steps(role: Role) -> &'static [&'static str] {
             "list_open_asks",
             "get_needs_you",
             "share_paths",
+            "change_shared_file",
+            "record_flow_test",
         ],
         Role::AreaLead => &[
             "get_task_graph",
@@ -1157,7 +1222,7 @@ fn each_role_reaches_every_step_of_its_role() {
 /// A rule that several skills need sits in one section that each of them includes, so it is in every skill that needs it and once in each.
 #[test]
 fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
-    let requester = "Only the requester decides.";
+    let requester = "The requester and its deputy decide a draft; once an agent requester has stopped, the main agent and a named human decide it too.";
     for text in Role::ALL.into_iter().map(role_skill).chain([index()]) {
         assert_eq!(text.matches(requester).count(), 1);
     }
@@ -1168,7 +1233,8 @@ fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
         .chain([index().to_owned()])
     {
         assert_eq!(text.matches(when_to_message_main).count(), 1);
-        assert!(text.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where a rule names the main agent for an area without a lead."));
+        assert!(text.contains("Send it no message for information only, thanks, status or a decision that the task already records, unless your role names that message."));
+        assert!(text.contains("A task worker messages its own lead, and a reviewer messages the review lead, never the main agent, except where its role allows a message to the main agent."));
         assert!(!text.contains("short line with the thread id"));
         assert!(!text.contains("short lines name"));
     }
@@ -1258,7 +1324,11 @@ fn the_approving_reviewer_keeps_its_claim_until_the_proposal_ends() {
         ),
         (
             Role::ReviewLead,
-            "or when its session is gone, fold sends you a notice",
+            "or when it cannot take the conflict (it lost the claim, another agent parked it, its session is lost, also after fold gave it the conflict, its running process did not take the turn, or its resume ended before it ran outside a pause), fold sends you one notice",
+        ),
+        (
+            Role::ReviewLead,
+            "Until a reviewer takes the review claim at or after that notice, `waits_for.next` names you and `conflicted_reason.fixer` is null; then both name that reviewer.",
         ),
     ] {
         assert!(role_skill(role).contains(rule), "{role}: {rule}");
@@ -1308,13 +1378,19 @@ fn the_main_skill_states_the_rules_of_the_main_prompt() {
             "{name}"
         );
         assert!(!text.contains("until a human clears them."), "{name}");
+        assert!(
+            !text.contains("send yourself a hand-off note"),
+            "{name}: the main agent stores its note with write_handoff"
+        );
     }
     let reading = role_reading(Role::Main);
     for step in [
         "`- <date, UTC>: <decision>. By: <who gave it>.",
         "call `list_open_asks` and find every open ask this answers",
-        "send yourself a hand-off note with `send_message` and ask the user to run `/clear`",
-        "Ask the user to run `/clear`, then read `get_inbox`",
+        "call `write_handoff`, then ask the user to run `/clear`",
+        "Update your hand-off with write_handoff",
+        "posts the old session a notice to call `write_handoff` and waits up to 60 seconds",
+        "Before clearing context, call `write_handoff` with your hand-off note",
         "replies to the asker in that thread with the user's own words, quoted, then calls `mark_answered`",
     ] {
         assert!(reading.contains(step), "{step}");
@@ -1531,6 +1607,153 @@ fn each_rare_procedure_is_in_its_on_demand_file_and_read_once_by_its_roles() {
     }
 }
 
+/// The security method is for any project that fold builds, so its text names no fold term and only the one tool that sends a Not verified fact to its owner; the skills that build, review and plan work at a trust boundary carry its steps short and say when to read it.
+#[test]
+fn the_security_file_reads_on_its_own_and_its_roles_say_when_to_read_it() {
+    assert_eq!(ON_DEMAND_FILES[12], ".claude/skills/fold/SECURITY.md");
+    let security = skill_text(ON_DEMAND_FILES[12]);
+    for heading in [
+        "## When to read this file\n",
+        "## The gate for a concern\n",
+        "## Three outcomes\n",
+        "## Priority\n",
+        "## What to read for\n",
+        "## The smallest check that settles a claim\n",
+        "## The fix\n",
+        "## Writing one concern\n",
+        "## Neutral titles\n",
+    ] {
+        assert_eq!(security.matches(heading).count(), 1, "{heading}");
+    }
+    for rule in [
+        "- **Blocking**: ",
+        "- **Not verified**: ",
+        "- **Dropped**: ",
+        "- **Critical**: ",
+        "- **High**: ",
+        "- **Medium**: ",
+        "- **Low**: ",
+        "A crash is not code execution.",
+        "a prompt is not a boundary",
+        "Add a test that fails on the old code.",
+        "a hardening note never blocks.",
+        "then send a `create_request` to that owner or tell your lead.",
+        "Write a neutral title, such as \"Security fix S-3 (backend)\"",
+    ] {
+        assert!(security.contains(rule), "{rule}");
+    }
+    let (_, method) = security
+        .split_once("\n## ")
+        .expect("the method follows the title");
+    assert_eq!(
+        backticked_identifiers(method),
+        BTreeSet::from(["create_request".to_owned()])
+    );
+    assert!(
+        method
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .all(|word| !word.eq_ignore_ascii_case("fold"))
+    );
+    for tool in FOLD_TOOLS
+        .into_iter()
+        .filter(|tool| *tool != "create_request")
+    {
+        assert!(!method.contains(tool), "{tool}");
+    }
+    for role in [Role::Main, Role::AreaLead, Role::TaskWorker, Role::Reviewer] {
+        let line = role_skill(role)
+            .lines()
+            .find(|line| line.starts_with("- `SECURITY.md`: "))
+            .unwrap_or_else(|| panic!("{role} does not list SECURITY.md"));
+        assert!(line.contains("Read it before"), "{role}: {line}");
+    }
+    let build = "Build with the abuse case in mind. When the code sits at a trust boundary";
+    for role in [Role::Main, Role::TaskWorker] {
+        assert_eq!(role_reading(role).matches(build).count(), 1, "{role}");
+    }
+    let lens = "7. Security, when the diff touches a trust boundary: read `.claude/skills/fold/SECURITY.md` and give each concern one of its three outcomes. Blocking: ";
+    for role in [Role::Main, Role::Reviewer] {
+        let reading = role_reading(role);
+        assert_eq!(reading.matches(lens).count(), 1, "{role}");
+        for outcome in [
+            "Not verified: one fact outside the source decides it",
+            "Dropped: the source shows a control",
+        ] {
+            assert!(reading.contains(outcome), "{role}: {outcome}");
+        }
+    }
+    let acceptance =
+        "has a line that names the abuse case and a test of it that fails on the old code.";
+    for role in [Role::Main, Role::AreaLead] {
+        assert!(role_skill(role).contains(acceptance), "{role}");
+    }
+}
+
+/// The audit file holds the main agent's steps of a code review or an audit in their order, then only the security input, the neutral titles, the false-positive close, the gap pass and the audit parent task; only the main agent reads it, and the close flow names the rights that fold gives each actor.
+#[test]
+fn the_audit_file_keeps_the_review_steps_and_its_additions_and_only_main_reads_it() {
+    assert_eq!(ON_DEMAND_FILES[13], ".claude/skills/fold/AUDIT.md");
+    let audit = skill_text(ON_DEMAND_FILES[13]);
+    let headings: Vec<&str> = audit
+        .lines()
+        .filter(|line| line.starts_with("## ") || line.starts_with("### "))
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "## Code review or audit",
+            "### The review prompt",
+            "## Security input",
+            "## Neutral titles",
+            "## Closing a false positive",
+            "## Gap pass",
+            "## Audit parent task",
+        ]
+    );
+    let steps: Vec<usize> = (1..=8)
+        .map(|step| {
+            audit
+                .find(&format!("\n{step}. "))
+                .unwrap_or_else(|| panic!("step {step} is missing"))
+        })
+        .collect();
+    assert!(steps.is_sorted(), "{steps:?}");
+    for placeholder in [
+        "<path>",
+        "<revision>",
+        "<docs to read>",
+        "<exact paths>",
+        "<what to look for",
+    ] {
+        assert!(audit.contains(placeholder), "{placeholder}");
+    }
+    for rule in [
+        "`Security fix S-3 (backend)`",
+        "`Audit A-2 of 2026-12-09`",
+        "tells its lead with `send_message` on the task",
+        "with `update_task`, `- <date, UTC>: False positive: <reason>. By: <lead>. Source: #m-<id>.`",
+        "then calls `archive_task` on the task.",
+        "the lead tells the main agent with `send_message` and `no_reply`",
+        "refuses you with `not_claim_holder`",
+        "give each fix task the parent's key in `parent`",
+        "an audit is partial",
+        "never only the file name",
+    ] {
+        assert!(audit.contains(rule), "{rule}");
+    }
+    for role in Role::ALL {
+        let names = named_on_demand(role_skill(role))
+            .iter()
+            .any(|(path, _)| *path == ON_DEMAND_FILES[13]);
+        assert_eq!(names, role == Role::Main, "{role}");
+    }
+    let line = role_skill(Role::Main)
+        .lines()
+        .find(|line| line.starts_with("- `AUDIT.md`: "))
+        .expect("the main skill lists AUDIT.md");
+    assert!(line.contains("Read it before"), "{line}");
+}
+
 #[test]
 fn every_on_demand_file_is_named_by_a_role_skill_and_every_named_file_is_written() {
     for (path, text) in ON_DEMAND_FILES.into_iter().zip(ON_DEMAND_TEXTS) {
@@ -1581,6 +1804,53 @@ fn every_on_demand_file_is_named_by_a_role_skill_and_every_named_file_is_written
                 "{role} names {path}, which its On-demand files list leaves out"
             );
         }
+    }
+}
+
+/// The model order, the defaults and the advisor's Claude Code version come from the daemon's constants, so the text and the code stay in step; the requested model lasts until the next `start_worker` call with a model.
+#[test]
+fn the_templates_describe_the_model_and_advisor_rules() {
+    use fold_core::roles::{DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL};
+    use fold_daemon::services::agents::claude::MIN_ADVISOR_VERSION;
+    for text in [
+        format!(
+            "fold's default: `{DEFAULT_TASK_WORKER_MODEL}` for a task worker, `{DEFAULT_LEAD_MODEL}` for a reviewer"
+        ),
+        format!("else fold's default `{DEFAULT_ADVISOR}` for every role but the supervised main"),
+        format!("only when the installed Claude Code is {MIN_ADVISOR_VERSION} or later"),
+        format!("older than {MIN_ADVISOR_VERSION} or gives no version fold can read"),
+        "it lasts until the next `start_worker` call with a model; a call without `model` keeps it"
+            .to_owned(),
+        "the `model` of its tasks: the lowest task number that sets one".to_owned(),
+        "a running worker keeps its model and advisor until then".to_owned(),
+    ] {
+        assert!(REFERENCE.contains(&text), "{text}");
+    }
+    let lead = role_reading(Role::AreaLead);
+    for text in [
+        "Leave `model` out for the model of the tasks (the lowest task number that sets one)",
+        "Tasks that name different models refuse the start with `task_models_differ`",
+        "`create_task(title, description?, labels?, needs?, parent?, kind?, model?)`",
+        "remove the model with `clear_model`",
+    ] {
+        assert!(lead.contains(text), "{text}");
+    }
+    let main = role_reading(Role::Main);
+    for text in [
+        "`define_area(name, label, instructions?, model?, advisor?, mcp?, deny_commands?)`",
+        "clear_advisor?",
+        "reason `model_in_draft`, so publish the draft, then call `update_task` with `model`",
+        "A running lead keeps its model until its next restart or resume: to change it, call `stop_worker` for it, then `start_worker` with `model`",
+    ] {
+        assert!(main.contains(text), "{text}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    for row in ["| `task_models_differ` |", "| `worker_exists` |"] {
+        assert!(errors.contains(row), "{row}");
+    }
+    assert!(errors.contains("With `model_in_draft` from `create_task_plan`"));
+    for file in skill_files() {
+        assert!(!file.1.contains("first model"), "{}", file.0);
     }
 }
 
@@ -1830,7 +2100,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 22] = [
+const REFERENCE_NAMES: [&str; 39] = [
     "one_at_a_time",
     "start_queued",
     "checked_at_integration",
@@ -1853,6 +2123,23 @@ const REFERENCE_NAMES: [&str; 22] = [
     "no_main_change",
     "permission_answered",
     "answered_by",
+    "started_by",
+    "finished_at",
+    "cancelled_by",
+    "cancel_cause",
+    "worker_stop",
+    "project_pause",
+    "stopped_worker",
+    "behind_run",
+    "behind_queue",
+    "main_checks_invalid",
+    "estimated_start",
+    "lane_refresh",
+    "lane_gone",
+    "no_refresh",
+    "not_moved",
+    "main_revision",
+    "can_reopen",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
@@ -1873,6 +2160,7 @@ fn config_keys() -> BTreeSet<(String, String)> {
         "task_worker".to_owned(),
         RoleConfig {
             model: Some("sonnet".to_owned()),
+            advisor: Some("opus".to_owned()),
             cache_ttl: Some(fold_core::roles::CacheTtl::FiveMinutes),
             idle_minutes: Some(1),
             mcp: Some(vec!["fold".to_owned()]),
@@ -1920,10 +2208,11 @@ fn checks_keys(table: &str) -> Vec<String> {
 }
 
 fn run_state_names() -> BTreeSet<&'static str> {
-    use fold_core::reviews::checks::{Outcome, RunReason, RunState, Stage};
+    use fold_core::reviews::checks::{Outcome, Purpose, RunReason, RunState, Stage};
     Stage::ALL
         .map(Stage::as_str)
         .into_iter()
+        .chain(Purpose::ALL.map(Purpose::as_str))
         .chain(RunState::ALL.map(RunState::as_str))
         .chain(RunReason::ALL.map(RunReason::as_str))
         .chain(Outcome::ALL.map(Outcome::as_str))
@@ -2040,7 +2329,7 @@ fn the_reference_shows_every_config_key_in_its_example() {
 #[test]
 fn the_reference_names_every_checks_key_and_run_state() {
     let top = checks_keys("");
-    assert_eq!(top, ["setup", "check", "serial", "runs"]);
+    assert_eq!(top, ["setup", "check", "serial", "runs", "preview"]);
     assert!(REFERENCE.contains("`[setup]`") && REFERENCE.contains("`[[check]]`"));
     assert!(REFERENCE.contains("`[[serial]]`") && REFERENCE.contains("`paths`"));
     // The keys of [runs] hold an underscore, which the backticked-name check of the reference would need on its list, so the reference names them without backticks.
@@ -2393,6 +2682,84 @@ fn the_templates_give_the_main_agents_steps_for_a_conflict_of_a_task_of_main() {
     }
 }
 
+/// fold owes the author no resume for a conflict, a lane's refresh or a lane's failed checks, so `queue_position` never shows for one and a conflicted proposal waits for the author only after requested changes.
+#[test]
+fn the_templates_owe_the_author_no_resume_for_a_conflict() {
+    for text in [
+        "fold owes its stopped or failed worker a resume (`position` null) for requested changes, failed integration checks, a send-back or failed proposal checks, never for a conflict, a lane's refresh or a lane's failed integration checks;",
+        "A conflicted proposal (a merge conflict, a lane's refresh or a lane's failed integration checks) waits for its author only when its latest verdict requests changes; else `next` is the main agent for a task of area `main`, else `conflicted_reason.fixer` of `get_proposal`, else the review lead, else the main agent, else `humans`. `conflicted_reason.fixer` names the review claim holder only when fold did not find its session lost (a worker failed with `session_lost`) and either it is the reviewer that approved the version and fold did not tell the review lead, or it took the claim at or after the handoff, and at or after the notice when fold told the review lead; else it is null and the review lead acts. The conflict notice, `waits_for.next` and `fixer` name the same agent. fold stores `worker.resumed` with reason `conflict` for the version when the approving reviewer's resume for the conflict runs (`resumed` true) and when fold tells the review lead instead (`resumed` false).",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
+    assert!(!REFERENCE.contains("after a request for changes or a conflict"));
+    assert!(
+        !REFERENCE
+            .contains("else the review claim holder, else the review lead, else the main agent.")
+    );
+    let integration = skill_text(ON_DEMAND_FILES[6]);
+    assert!(integration.contains(
+        "`conflicted_reason.fixer` of `get_proposal` names the agent that acts now, as `waits_for.next` does: the review claim holder only when fold did not find its session lost (a worker failed with `session_lost`) and either it is the reviewer that approved the version and fold did not tell the review lead, or it took the claim at or after the handoff, and at or after the notice when fold told the review lead; else it is null and the review lead acts."
+    ));
+    assert!(integration.contains(
+        "the review lead gets one notice to start a reviewer, and fold stores `worker.resumed` with reason `conflict` and `resumed` false for the version."
+    ));
+    let workers = skill_text(ON_DEMAND_FILES[0]);
+    for text in [integration, workers] {
+        assert!(!text.contains("when the resume cannot run"));
+        assert!(text.contains("its running process did not take the turn, or its resume ended before it ran outside a pause)"));
+    }
+    for text in [
+        "a conflicted proposal whose latest verdict requests changes owes its author one resume.",
+        "so `list_workers` shows no `owed_resume` and `start_worker` gives no `owed_resume_waits` for an author whose proposal a reviewer fixes.",
+    ] {
+        assert!(workers.contains(text), "{text}");
+    }
+}
+
+/// fold ends a lane's refresh hold without a new version when main no longer asks for the refresh, so the reference gives the event with its reasons, and the reviewer and the review lead read that they do nothing for it.
+#[test]
+fn the_templates_describe_the_end_of_a_lane_refresh_hold() {
+    use fold_core::events::types;
+    use fold_core::reviews::lanes::RefreshEnd;
+
+    let event = types::PROPOSAL_LANE_REFRESH_ENDED.as_str();
+    assert!(REFERENCE.contains(&format!(
+        "fold stores `{event}` with actor `fold`, linked to the task, the proposal and main's head revision."
+    )));
+    let reasons = [
+        RefreshEnd::LaneGone,
+        RefreshEnd::NoRefresh,
+        RefreshEnd::NotMoved,
+    ]
+    .map(RefreshEnd::as_str);
+    assert!(REFERENCE.contains(&format!(
+        "and `reason` is `{}`, `{}` or `{}`.",
+        reasons[0], reasons[1], reasons[2]
+    )));
+    for reason in reasons {
+        assert!(REFERENCE.contains(&format!("(`{reason}`)")), "{reason}");
+    }
+    let dropped = REFERENCE.find("`proposal.review_fix_dropped` has").unwrap();
+    let ended = REFERENCE.find(&format!("fold stores `{event}`")).unwrap();
+    assert!(dropped < ended);
+    assert!(REFERENCE.contains(
+        "fold ends a refresh hold without a new version when main no longer asks for the refresh"
+    ));
+    assert!(REFERENCE.contains("The reviewer and the review lead do nothing for an ended hold;"));
+    assert!(REFERENCE.contains("in a project that does not integrate automatically, waits for `integrate_proposal`. The reviewer"));
+    let integration = skill_text(ON_DEMAND_FILES[6]);
+    for text in [
+        &format!(
+            "fold ends the hold without a new version and stores `{event}`: the reviewer and the review lead do nothing for it, and the proposal takes its place in the integration queue, or, in a project that does not integrate automatically, waits for `integrate_proposal`."
+        ),
+        &format!(
+            "when its `conflicted_reason` is null, fold ended the hold with `{event}`, so send no fix; the approved version integrates as it is, by itself or, in a project that does not integrate automatically, with `integrate_proposal`."
+        ),
+    ] {
+        assert!(integration.contains(text.as_str()), "{text}");
+    }
+}
+
 /// A queued batch integration answers before fold knows how it goes, so the reference gives the refused members and fold's messages, and the integration file says what the caller does with them.
 #[test]
 fn the_templates_describe_the_refused_members_of_a_batch_integration() {
@@ -2493,4 +2860,576 @@ fn the_skill_points_to_the_reference_and_it_has_no_imports_or_design_documents()
     assert!(!REFERENCE.contains("ARCHITECTURE.md"));
     assert!(!REFERENCE.contains("IMPLEMENTATION_PLAN.md"));
     assert!(!REFERENCE.to_lowercase().contains("pull request"));
+}
+
+/// Who decides a request draft: the requester, its deputy, and once an agent requester has stopped, the main agent and a named human. No text keeps the older rule that only the requester decides.
+#[test]
+fn the_templates_describe_who_decides_a_draft_of_a_stopped_requester() {
+    let readme = include_str!("../../../README.md");
+    for text in SKILL_TEXTS.into_iter().chain([readme]) {
+        assert!(!text.contains("Only the requester decides"));
+        assert!(!text.contains("Only the requester approves"));
+    }
+    let shared = skill_text(ON_DEMAND_FILES[8]);
+    for needle in [
+        "and its requester <agent> has stopped. Read it with get_request, then decide with approve_request_draft, request_draft_changes or close_request.",
+        "its requester has stopped: the main agent or a human approves the draft, asks for changes or closes the request",
+    ] {
+        assert!(shared.contains(needle), "SHARED.md lacks {needle}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    assert!(errors.contains("call get_request to see the requester, or send_message to ask them"));
+    assert!(errors.contains("the requester has stopped: call get_request to see it, then send_message to ask its starter, the main agent or a human to decide"));
+    assert!(role_skill(Role::Main).contains("its agent requester has stopped, you decide it"));
+    assert!(
+        role_skill(Role::ReviewLead).contains("a draft of a stopped reviewer's request is ready")
+    );
+    assert!(REFERENCE.contains(
+        "once an agent requester has stopped, the main agent and a named human may as well"
+    ));
+}
+
+/// A refresh that changes no file still sends a fix with an empty `fixes`, and the refusals of a wrong list are named.
+#[test]
+fn the_templates_describe_a_review_fix_that_changes_no_file() {
+    let fix = "call `submit_review_fix` with `fixes: []`, then approve the new version with `submit_review`";
+    assert!(skill_text(ON_DEMAND_FILES[6]).contains(fix));
+    assert!(REFERENCE.contains("the reviewer calls `submit_review_fix` with `fixes: []`"));
+    let reviewing = skill_text(ON_DEMAND_FILES[4]);
+    for needle in [
+        "`details.reason` `fixes_mismatch`",
+        "is refused with `version_unchanged`",
+        "No file changed: the version only moves onto the new main rN.",
+        "`fixes` holds at most 50 entries",
+    ] {
+        assert!(reviewing.contains(needle), "REVIEWING.md lacks {needle}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    assert!(errors.contains("| `version_unchanged` |"));
+    assert!(errors.contains("With `fixes_mismatch` from `submit_review_fix`"));
+}
+
+/// The start queue: each reason of `waiting_for`, `owed_agent`, merged starts, the overlap refusal and the live event.
+#[test]
+fn the_templates_describe_the_reasons_and_the_merges_of_the_start_queue() {
+    let workers = skill_text(ON_DEMAND_FILES[0]);
+    for reason in [
+        "next",
+        "owed_resume",
+        "setup_of_main",
+        "setup_of_main_failed",
+        "role_limit",
+        "area_limit",
+        "project_paused",
+        "drops",
+        "retry",
+    ] {
+        assert!(
+            workers.contains(&format!("`{reason}`")),
+            "WORKERS.md lacks {reason}"
+        );
+        assert!(
+            REFERENCE.contains(&format!("`{reason}`")),
+            "REFERENCE.md lacks {reason}"
+        );
+    }
+    for needle in [
+        "`owed_agent`",
+        "holds only the starts of that area",
+        "The owed worker's own queued restart is never held by its own resume.",
+        "The setup of main holds only new task worker starts",
+        "`worker.queue_changed`",
+        "`wait_for_events` never wakes on it",
+        "`merged: true`",
+        "`details.reason` `queued_start_overlaps`",
+    ] {
+        assert!(workers.contains(needle), "WORKERS.md lacks {needle}");
+    }
+    assert!(REFERENCE.contains("`waiting_for` is never null"));
+    assert!(
+        REFERENCE.contains(
+            "`direct_change.queue_changed`, `worker.queue_changed` and `needs_you.changed`"
+        )
+    );
+    assert!(
+        skill_text(claude_files::ERRORS_FILE)
+            .contains("With `queued_start_overlaps` from `start_worker` or `restart_worker`")
+    );
+    for role in [Role::AreaLead, Role::ReviewLead] {
+        assert!(
+            role_skill(role).contains("`queued_start_overlaps`"),
+            "{role}"
+        );
+    }
+    assert!(workers.contains("a timer pass once 10 seconds have passed since the last pass"));
+    assert!(role_skill(Role::Main).contains(
+        "When the user raises a limit for named work, first ask the leads with `send_message` to queue those starts with `priority: true`, then raise the limit"
+    ));
+    assert!(
+        role_skill(Role::ReviewLead)
+            .contains("before it raises the reviewer limit, start them with `priority: true`")
+    );
+}
+
+/// The flag of a version that changes the checks file, the setting that marks every proposal task, and the blocked integration.
+#[test]
+fn the_templates_describe_the_checks_file_flag_the_review_setting_and_a_blocked_integration() {
+    let main = role_skill(Role::Main);
+    assert!(main.contains("changes fold-checks.toml`: tell the user"));
+    assert!(REFERENCE.contains("no gate reads it"));
+    assert!(
+        REFERENCE.contains("\"the project setting human_review_all marks every proposal task\"")
+    );
+    assert!(REFERENCE.contains("\"fold could not read .fold/config.toml, so it marked this task for human review; ask a human to fix the file\""));
+    for text in [main, REFERENCE] {
+        assert!(text.contains("`main_approves` has no effect"));
+    }
+    assert!(role_skill(Role::AreaLead).contains("except while `human_review_all` is on"));
+    for text in [skill_text(ON_DEMAND_FILES[6]), main, REFERENCE] {
+        assert!(text.contains("`integration_blocked`"));
+        assert!(text.contains("`integrate_review_batch`"));
+    }
+    assert!(REFERENCE.contains("the queue reason `fold_failed_checks`"));
+    assert!(skill_text(ON_DEMAND_FILES[4]).contains(
+        "When `changes_checks_file` is true, read the change of `fold-checks.toml` with care"
+    ));
+    assert!(
+        skill_text(claude_files::ERRORS_FILE)
+            .contains("With `details.reason` `fold_failed` from `integrate_proposal`")
+    );
+    assert!(role_skill(Role::ReviewLead).contains("you and the main agent get the same message"));
+    let readme = include_str!("../../../README.md");
+    assert!(readme.contains("`human_review_all = true` under `[review]`"));
+    assert!(readme.contains("whose integration checks fold could not run"));
+}
+
+/// The main agent changes a shared file with `change_shared_file`, never by hand in the project folder, and for a worker or a lead only when the path and the change fit the task; the other agents ask it, and a lead names the task.
+#[test]
+fn the_templates_teach_change_shared_file_and_send_the_main_agent_to_no_hand_edit() {
+    let project_folder = skill_text(ON_DEMAND_FILES[7]);
+    for needle in [
+        "When you or the user want a shared text file changed, or a worker or a lead asks for it, change it with `change_shared_file(path, content?, edits?)`, never with an edit in the project folder",
+        "`size_before` (null for a new file)",
+        "so no sync is needed",
+        "never reports it as a worker's change",
+        "`shared.file_changed`",
+        "`wait_for_events` with `shared.*`",
+    ] {
+        assert!(project_folder.contains(needle), "{needle}");
+    }
+    assert!(role_skill(Role::Main).contains("`share_paths` and `change_shared_file`"));
+    assert!(role_skill(Role::Main).contains("or the user, a worker or a lead asks to change a shared file, read `.claude/skills/fold/PROJECT_FOLDER.md` first."));
+    for role in Role::ALL {
+        assert!(
+            role_skill(role).contains("To change it, call `send_message` to the main agent with the path and the change; your role allows this message to the main agent. An area lead also names an open task of its area that needs the change, and the review lead names the task of the proposal that needs it. The main agent changes it with `change_shared_file` only when the path and the change fit your task, or the task a lead names, and refuses otherwise."),
+            "{role}"
+        );
+    }
+    let guard = "For a worker's ask, change the file only when the path and the change fit its task; for a lead's ask, only when they fit the open task it names: of its area, or of a proposal for the review lead. Otherwise refuse. Tell the user each change you make; a request from the user needs no check.";
+    assert!(project_folder.contains(guard));
+    assert!(REFERENCE.contains("For a worker's ask, the main agent changes the file only when the path and the change fit its task; for a lead's ask, only when they fit the open task it names: of its area, or of a proposal for the review lead. Otherwise it refuses; it tells the user each change, and a request from the user needs no check."));
+    assert!(REFERENCE.contains("the main agent changes it for a worker only when the path and the change fit that worker's task, for a lead only when they fit the open task it names, and tells the user each change."));
+    assert!(
+        skill_text(claude_files::ERRORS_FILE).contains(
+            "which changes it for a worker only when the path and the change fit its task, and for a lead only when they fit the open task it names."
+        )
+    );
+    assert!(REFERENCE.contains("`change_shared_file(path, content?, edits?)` (the main agent, when it or the user wants the change or a worker or a lead asks for it"));
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    for row in ["| `invalid_path` |", "| `path_not_shared` |"] {
+        assert!(errors.contains(row), "{row}");
+    }
+    for reason in [
+        "content_xor_edits",
+        "no_edits",
+        "empty_old_text",
+        "edit_not_found",
+        "edit_ambiguous",
+        "not_text",
+        "too_large",
+        "link",
+        "not_a_file",
+        "not_a_folder",
+        "missing",
+        "missing_folder",
+    ] {
+        assert!(errors.contains(&format!("`{reason}`")), "{reason}");
+    }
+    let readme = include_str!("../../../README.md");
+    assert!(readme.contains(
+        "or the main agent changes a shared text file with its tool `change_shared_file`"
+    ));
+    for (name, text) in skill_files().into_iter().chain([
+        ("REFERENCE.md", REFERENCE),
+        ("README.md", readme),
+        ("agents_section.md", AGENTS_SECTION),
+    ]) {
+        for old in [
+            "you or the user change it in the project folder",
+            "you or the main agent change it in the project folder",
+            "the user's or the main agent's edit",
+        ] {
+            assert!(!text.contains(old), "{name}: {old}");
+        }
+        for sentence in text.split(". ") {
+            assert!(
+                !(sentence.contains("change_shared_file")
+                    && sentence.contains("when the user asks")),
+                "{name}: {sentence}"
+            );
+        }
+    }
+}
+
+/// The live log of a running command, as the web app reads it.
+#[test]
+fn the_reference_and_the_readme_describe_the_live_log_of_a_running_check() {
+    let readme = include_str!("../../../README.md");
+    for text in [REFERENCE, readme] {
+        assert!(text.contains("at most once every 5 seconds"));
+        assert!(text.contains("Following the end"));
+        assert!(text.contains("Refresh"));
+    }
+}
+
+#[test]
+fn the_handoff_denied_row_names_who_writes_a_note_and_a_step_for_each_refused_caller() {
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = errors
+        .lines()
+        .find(|line| line.starts_with("| `handoff_denied` |"))
+        .unwrap();
+    for text in [
+        "Only an area lead, the review lead or the main agent calls `write_handoff`",
+        "As a task worker or a reviewer, keep working",
+        "put what the next worker needs in the task or a message",
+        "As a human or a session without a role, ask the main agent or a lead to write it with `write_handoff`",
+    ] {
+        assert!(row.contains(text), "{text}");
+    }
+    assert!(!row.contains("send yourself"), "{row}");
+}
+
+/// The flow test of a feature parent is a rare procedure of the main agent: its file reads on its own, gives the subagent's prompt, and only the main skill names it, with when to read it.
+#[test]
+fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() {
+    assert_eq!(ON_DEMAND_FILES[14], ".claude/skills/fold/FLOW_TEST.md");
+    let flow = skill_text(ON_DEMAND_FILES[14]);
+    let heading = "## Flow test\n";
+    assert_eq!(flow.matches(heading).count(), 1);
+    for role in Role::ALL {
+        assert!(!role_skill(role).contains(heading), "{role}");
+        let names = named_on_demand(role_skill(role))
+            .iter()
+            .any(|(path, _)| *path == ON_DEMAND_FILES[14]);
+        assert_eq!(names, role == Role::Main, "{role}");
+    }
+    assert_eq!(role_reading(Role::Main).matches(heading).count(), 1);
+    let line = role_skill(Role::Main)
+        .lines()
+        .find(|line| line.starts_with("- `FLOW_TEST.md`: "))
+        .expect("the main skill lists FLOW_TEST.md");
+    assert!(
+        line.contains("Read it when fold says that a feature is ready to test"),
+        "{line}"
+    );
+    assert!(index().contains("- `FLOW_TEST.md`, next to this file: "));
+    for rule in [
+        "It waits for a flow test: `get_task` shows `waits_for` kind `flow_test`",
+        "\"#T-12 is ready to test. Every child is Done. Start the preview with `docker compose up -d`. Seed it with `make seed`. Open it at http://localhost:8080. Run the whole user flow, then call record_flow_test with the result and the evidence.\"",
+        "the notice says so in place of the commands",
+        "The notice comes again when a fix child is Done after a failed test.",
+        "Give the test to a Claude Code subagent, not to a fold worker: make no task for it and start no worker.",
+        "Read `down`, the command that stops the stack, from the `[preview]` section of main's `fold-checks.toml`; the notice does not give it.",
+        "Record the result with `record_flow_test(task, passed, evidence)`.",
+        "not empty and at most 20000 characters",
+        "A pass counts only when it is recorded later than the newest completion of a child",
+        "Create a fix task under the parent with `create_task_plan` and `parent`",
+        "reopen the Done child at fault with `reopen_task`",
+        "`invalid_request` with `details.reason` `evidence_empty` or `evidence_too_long`",
+        "### The subagent's prompt\n\n```text\n",
+        "Test one user flow of this app in a browser, once, and report the result. Change no file of the project.",
+        "5. Report: passed or failed and the revision <revision>, then each step with what you did and what you saw.",
+        "2. Make the copy of main with `create_main_copy` before you start the subagent. The stack runs only in a separate copy of main at one fixed revision (other integrations continue during the test), never in the project folder or in the main workspace.",
+        "The result gives `copy`, the name of the copy such as `r812-1`, `path`, its absolute folder, `revision`, the revision of main that it holds, and `holds`",
+        "no other ignored file, such as installed dependencies, so the `up` command must install the dependencies.",
+        "The copy is below the daemon's data folder, outside the project folder, and fold removes copies older than 24 hours by itself.",
+        "Write the prompt below with the copy's `path` and `revision`",
+        "The subagent runs each command in the copy as `cd '<path>' && <one command>`. The copy is outside the folder of your session, so Claude Code can ask for permission the first time",
+        "`evidence` is the revision of the copy of main that you tested and the steps you ran and what you saw",
+        "6. Remove the copy with `remove_main_copy(copy)` and the `copy` name, also after a failed test. The result gives `copy` and `removed` true.",
+        "When the remove fails with `workspace_io` and `details.path`, the path that fold could not remove, such as files that a container owns, run the `down` command in the copy first, then call `remove_main_copy` again.",
+        "A later integration never changes the copy.",
+        "test again from step 1, with a new copy.",
+        "`create_main_copy` and `remove_main_copy` refuse every caller other than the main agent; `ERRORS.md` gives the step for each of their errors.",
+        "The stack runs only in a separate copy of main at revision <revision>, in the folder <path>, never in the project folder or in the main workspace. Run each command there as cd '<path>' && <one command>. Claude Code can ask for permission the first time",
+        "1. Start the stack with: cd '<path>' && <up>",
+        "2. Seed it with: cd '<path>' && <seed>.",
+        "4. Stop the stack with: cd '<path>' && <down>. Run this step also when an earlier step failed.",
+        "When `[preview]` has a `down` command, remove the copy only after it ran there: when the report does not show that the subagent ran it, run it in the copy yourself first.",
+    ] {
+        assert_eq!(flow.matches(rule).count(), 1, "{rule}");
+    }
+    for old in [
+        "Write down that revision",
+        "`evidence` names the revision of the copy that the subagent tested",
+        "so the copy stays at the revision it started with",
+    ] {
+        assert!(!flow.contains(old), "{old}");
+    }
+}
+
+/// The main skill carries the planning, lead start and reopen rules of the main role text in skill form, with the reopen refusals as the code gives them.
+#[test]
+fn the_main_skill_plans_feature_parents_a_local_first_run_and_starts_leads_last() {
+    let skill = role_skill(Role::Main);
+    for rule in [
+        "Give each feature a parent task with `feature` true whose Acceptance is the whole user flow, with its work as children",
+        "Put the local preview stack, the `[preview]` section of `fold-checks.toml`, early in the plan.",
+        "\"Run the app\" means a local `docker compose up` with seed data on the dev machine: plan servers, backups, TLS and other production work only when the user asks for them.",
+        "A draft takes `feature` too, and `publish_task_plan` checks who may set it.",
+        "You and a human put the mark on and take it off; the lead of the task's area only puts it on.",
+        "Start no lead until the docs, the plan and the checks are complete: the plan is published, and its docs and `fold-checks.toml` are on main.",
+        "never write text in `start_worker` instructions, an area profile or a task description that tells a lead or a worker not to ask the humans, or to ask you instead.",
+        "When fold says a feature is ready to test, read `.claude/skills/fold/FLOW_TEST.md` first and follow it",
+        "make a copy of main with `create_main_copy`, then give the test to a Claude Code subagent, not a fold worker; it starts the stack from `[preview]` in that copy",
+        "Record its result with `record_flow_test`, then remove the copy with `remove_main_copy`, also after a failed test. After a failed test, create fix tasks under the parent, or reopen the child at fault with the user's words.",
+        "`reopen_task(task, user_words, defect?, how_found?, evidence?, description?)`",
+        "A human task that was marked Done by mistake takes only `task` and `user_words`.",
+        "A Done code task (kind `proposal` or `no_proposal`) also takes the `defect` in its integrated work, `how_found`, the `evidence` and `description`",
+        "gets a new dated entry with By and Source",
+        "A parent that its children completed does not reopen, and neither does a linked child of a Done parent: create a new task for the missing work.",
+        "While the parent is open, such as a feature parent after a failed flow test, reopen the child at fault.",
+    ] {
+        assert!(skill.contains(rule), "{rule}");
+    }
+    assert!(!skill.contains("on `done_parent`, create a new task"));
+    let lead = role_skill(Role::AreaLead);
+    for name in ["`feature`", "`reopen_task`", "`record_flow_test`"] {
+        assert!(!lead.contains(name), "the area lead skill names {name}");
+    }
+}
+
+/// The reference extends the `[preview]` paragraph with an example that fold parses, and describes the feature mark, the flow test, the `flow_test` wait and the reopen of a code task as the tools on main give them.
+#[test]
+fn the_reference_describes_the_feature_mark_the_flow_test_and_the_reopen_of_a_code_task() {
+    assert_eq!(REFERENCE.matches("- `[preview]`, optional:").count(), 1);
+    let (_, rest) = REFERENCE
+        .split_once("  ```toml\n  [preview]\n")
+        .expect("the preview example");
+    let (body, _) = rest.split_once("  ```\n").expect("the end of the example");
+    let example: String = format!("[preview]\n{body}")
+        .lines()
+        .map(|line| format!("{}\n", line.trim_start()))
+        .collect();
+    let preview = fold_core::reviews::checks::ChecksFile::parse(&example)
+        .unwrap()
+        .preview
+        .expect("the example has a preview");
+    assert_eq!(preview.up, "docker compose up -d");
+    assert_eq!(preview.seed.as_deref(), Some("make seed"));
+    assert_eq!(preview.down.as_deref(), Some("docker compose down"));
+    assert_eq!(preview.url, "http://localhost:8080");
+    assert_eq!(REFERENCE.matches("    - `flow_test`: ").count(), 1);
+    for text in [
+        "fold's ready-to-test notice to the main agent names `up`, `seed` and `url` of main's section, and the main agent reads `down` from the file",
+        "`feature`, a flag of `create_task`, `create_task_plan` and `update_task`",
+        "the lead of an area whose label the task carries only puts it on, because taking it off skips the flow test",
+        "`get_task` of a feature parent gives `flow_tests`, newest first, each `{result, evidence, by, at}`",
+        "`record_flow_test(task, passed, evidence)` (the main agent, or a human on the task in the web app)",
+        "records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision (other integrations continue during the test).",
+        "`evidence` is the revision of the copy of main that you tested and the steps you ran and what you saw",
+        "answers `task`, `result` (`passed` or `failed`) and `done`",
+        "`task_not_feature_parent`, `feature_children_not_done`",
+        "`since` the newest completion of its children",
+        "\"#T-12 is ready to test. Every child is Done. Start the preview with `<up>`. Seed it with `<seed>`. Open it at <url>. Run the whole user flow, then call record_flow_test with the result and the evidence.\"",
+        "`reopen_task(task, user_words?, defect?, how_found?, evidence?, description?)`",
+        "A Done code task (kind `proposal` or `no_proposal`) needs all four",
+        "\"T-12 was reopened because its integrated work has a defect, and its description is corrected. It is ready again: start a task worker for it, and read its new description and Decisions with get_task.\"",
+        "`details.reason` `fields_for_human_task`",
+        "`task_reopen_reason_missing` (`details.part` is `defect`, `how_found` or `evidence`)",
+        "`task_reopen_description_unchanged` (also for a left-out `description`)",
+        "`task_reopen_decision_missing`",
+        "or `completed_by_children`, the task's linked children are all Done",
+        "the reopen route takes an optional JSON body with `defect`, `how_found`, `evidence` and `description`",
+    ] {
+        assert!(REFERENCE.contains(text), "{text}");
+    }
+    assert!(!REFERENCE.contains("`task_kind_mismatch` (not a human task)"));
+    assert!(!REFERENCE.contains("preview stack of the newest main"));
+    assert!(!REFERENCE.contains("then the steps that ran and what they showed"));
+    assert!(REFERENCE.contains("A draft plan takes `feature` on a planned task, `get_task_plan` with a name shows `feature` true on each marked task of a drafting plan"));
+    for (name, text) in skill_files()
+        .into_iter()
+        .chain([("REFERENCE.md", REFERENCE)])
+    {
+        assert!(
+            !text.contains("then call `update_task` with `feature` true"),
+            "{name}: a draft plan takes the feature mark"
+        );
+    }
+}
+
+/// Each new refusal of the flow test, the feature mark and the reopen has its row or reason with the step to take, and no row sends a reopen of a code task to a new task by its kind.
+#[test]
+fn the_errors_give_a_step_for_the_flow_test_the_feature_mark_and_the_reopen_refusals() {
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = |code: &str| {
+        errors
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{code}` |")))
+            .unwrap_or_else(|| panic!("no row for {code}"))
+    };
+    for (code, step) in [
+        (
+            "task_reopen_reason_missing",
+            "call `reopen_task` again with all three parts as text",
+        ),
+        (
+            "task_reopen_description_unchanged",
+            "call `get_task` to read the description, then give the whole corrected text",
+        ),
+        (
+            "task_reopen_decision_missing",
+            "add a line such as `- <date, UTC>: <decision>. By: <who>. Source: <source>. Replaces: <old value>.`",
+        ),
+        (
+            "task_not_feature_parent",
+            "Call `get_task` on the task's parent and record the flow test on the feature parent.",
+        ),
+        (
+            "feature_children_not_done",
+            "Wait until every child is Done: fold tells the main agent when the feature is ready to test.",
+        ),
+    ] {
+        assert!(row(code).contains(step), "{code}: {step}");
+    }
+    for (code, text) in [
+        (
+            "main_agent_required",
+            "records a flow test with `record_flow_test`",
+        ),
+        (
+            "main_agent_required",
+            "a lead or a worker asks a human with `send_message` and `asks_human`",
+        ),
+        (
+            "main_agent_required",
+            "Only the main agent or a human takes the `feature` mark off a task",
+        ),
+        (
+            "orchestrator_required",
+            "`record_flow_test` and for a change of the `feature` mark",
+        ),
+        (
+            "task_closed",
+            "With `completed_by_children` from `reopen_task`",
+        ),
+        (
+            "invalid_request",
+            "With `fields_for_human_task` from `reopen_task`",
+        ),
+        (
+            "invalid_request",
+            "With `evidence_empty` or `evidence_too_long` from `record_flow_test`",
+        ),
+        ("task_reopen_reason_missing", "`details.part`"),
+    ] {
+        assert!(row(code).contains(text), "{code}: {text}");
+    }
+    assert!(!row("task_kind_mismatch").contains("reopen_task"));
+    assert!(!row("main_agent_required").contains("reopens a human task with `reopen_task`. A lead or a short-lived worker asks the main agent."));
+}
+
+/// The reference describes the two tools of the copy of main as the daemon gives them: who calls them, the result, the content, the place, the cleanup and every refusal, and each refusal has its step in the one row of its code.
+#[test]
+fn the_reference_and_the_errors_describe_the_copy_of_main() {
+    let index = REFERENCE
+        .lines()
+        .find(|line| line.starts_with("- Repository and workspaces: "))
+        .expect("the workspaces line of the tools index");
+    assert!(
+        index.contains("`create_main_copy`, `remove_main_copy` (the copy of main for a flow test: see `record_flow_test` under Tasks)"),
+        "{index}"
+    );
+    for text in [
+        "  - `create_main_copy()` (the main agent only) makes the copy of main for a flow test: the tracked files of main's head at that moment, and a real copy of each shared path (see `share_paths`) as the project folder holds it then.",
+        "A shared path is left out when it is missing, is a symbolic link or lies below one, when its place in the copy lies below a link or a file, or when a tracked file is at its place. A link inside a copied folder stays a link.",
+        "It answers `copy`, the name `<revision>-<n>` such as `r812-1`, where `n` is one more than the highest number of a copy of that revision, `path`, the absolute folder of the copy, `revision`, and `holds`",
+        "\"no shared path of the project, and no other ignored file of the project, such as installed dependencies\"",
+        "\"a copy of the shared paths .env, design; no other ignored file of the project, such as installed dependencies\"",
+        "The folder is `<daemon data folder>/main-copies/<project slug>/<copy>`, mode 0700, outside the project folder",
+        "The copy holds no `.fold` folder and no other ignored file, such as installed dependencies, so the `[preview]` `up` command installs them.",
+        "no workspace, table or event records it, so a later integration, sync, restore or gc never changes it.",
+        "fold's hook does not confine the main agent's shell, so fold refuses no command in the copy; Claude Code can ask for permission for a command outside the session's folder, depending on its permission mode.",
+        "  - `remove_main_copy(copy)` (the main agent only) removes the copy that `copy` names, a name and never a path, and answers `copy` and `removed` true. Run the `[preview]` `down` command in the copy first, so that no container holds its files.",
+        "at each `create_main_copy` and when the daemon opens the project, it removes the copies older than 24 hours, the copies whose time file is missing or cannot be read, and what a stopped create left, and a failed cleanup never fails the create.",
+        "  - Refusals of both: `orchestrator_required` (a session without a role: ask the main agent), `main_agent_required` (a human, a lead, the review lead or fold itself: ask the main agent; a task worker or a reviewer calls `send_message` to ask its area lead, or the review lead, to pass the request to the main agent)",
+        "`workspace_io`: with `details.path`, a relative shared path that fold could not read, and no copy is left; without it, another file error, and the result gives no copy.",
+        "`workspace_io`: with `details.path`, the absolute path that fold could not remove, in the copy or beside it, so run the `down` command in the copy, then call `remove_main_copy` again; without it, fold removed the copy but could not flush its folder.",
+        "When the project leaves fold, the daemon removes its folder of copies; `fld doctor` without a running daemon takes a project whose `.fold` folder is gone out of fold but leaves its copies of main.",
+        "`internal_error` (the daemon keeps no copies for the project: restart it with `fld serve`)",
+        "`create_main_copy` also gives `revision_not_found` (main has no revision: run `fld init`)",
+        "`remove_main_copy` also gives `invalid_id` with `details.field` `copy`",
+        "`workspace_not_found` with `details.copy` (no such copy: call `create_main_copy` for a new one)",
+    ] {
+        assert_eq!(REFERENCE.matches(text).count(), 1, "{text}");
+    }
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    let row = |code: &str| {
+        let rows: Vec<&str> = errors
+            .lines()
+            .filter(|line| line.starts_with(&format!("| `{code}` |")))
+            .collect();
+        assert_eq!(rows.len(), 1, "{code} has one row");
+        rows[0]
+    };
+    for (code, step) in [
+        (
+            "orchestrator_required",
+            "It also gets it from `create_main_copy` and `remove_main_copy`: ask the main agent, which makes and removes the copies of main.",
+        ),
+        (
+            "main_agent_required",
+            "Only the main agent makes and removes a copy of main with `create_main_copy` and `remove_main_copy`, and a human gets this refusal too",
+        ),
+        (
+            "main_agent_required",
+            "a task worker or a reviewer calls `send_message` to ask its area lead, or the review lead, to pass the request to the main agent; a human, a lead or the review lead asks the main agent.",
+        ),
+        (
+            "invalid_id",
+            "From `remove_main_copy` with `details.field` `copy`, pass the copy name that `create_main_copy` gave, such as `r812-1`, never a path.",
+        ),
+        (
+            "workspace_not_found",
+            "From `remove_main_copy` with `details.copy`, there is no such copy, such as after the cleanup of the copies older than 24 hours: call `create_main_copy` for a new copy.",
+        ),
+        (
+            "workspace_io",
+            "From `create_main_copy` with a relative `details.path`, fold could not read that shared path of the project folder and no copy is left: make it readable for the daemon's user, or ask the user to stop sharing it, then call `create_main_copy` again.",
+        ),
+        (
+            "workspace_io",
+            "From `create_main_copy` without `details.path`, another file error stopped the create and the result gives no copy: call `create_main_copy` again; the cleanup removes what the create left.",
+        ),
+        (
+            "workspace_io",
+            "From `remove_main_copy` with `details.path`, the absolute path that fold could not remove, in the copy or beside it, such as files that a container owns: run the `[preview]` `down` command of `fold-checks.toml` in the copy, then call `remove_main_copy` again.",
+        ),
+        (
+            "workspace_io",
+            "From `remove_main_copy` without `details.path`, fold removed the copy but could not flush its folder: a second call gives `workspace_not_found`.",
+        ),
+        (
+            "revision_not_found",
+            "From `create_main_copy`, main has no revision: a human runs `fld init` to make the first revision.",
+        ),
+        (
+            "internal_error",
+            "From `create_main_copy` or `remove_main_copy`, the daemon keeps no copies of main for the project: the hint says to restart the daemon with `fld serve`, then call `create_main_copy` again.",
+        ),
+    ] {
+        assert!(row(code).contains(step), "{code}: {step}");
+    }
 }

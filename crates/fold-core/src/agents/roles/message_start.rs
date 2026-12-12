@@ -25,7 +25,7 @@ pub struct MessageStartFacts<'a> {
     pub role: Role,
     /// The tasks bound to the worker.
     pub tasks: &'a [BoundTask],
-    /// fold owes the worker a resume for its own work, such as requested changes, failed integration checks, a send-back or a conflict fix for a task worker, or a new version for a reviewer.
+    /// fold owes the worker a resume for its own work, for a task worker requested changes, failed integration checks, a send-back or failed proposal checks, and for a reviewer a new version to review or the conflict of an open proposal that it approved and whose review claim it holds.
     pub owed_resume: bool,
     /// The worker limits refuse a start of the worker now: [`super::check_limits`] answers `worker_limit_reached`, or, without `owed_resume`, the owed-first check of the start ([`super::check_owed_first`]) does. With `owed_resume` only [`super::check_limits`] counts, because the owed resume takes its own turn among the owed resumes, and the messages wait for it while the limits have room.
     pub limits_refuse: bool,

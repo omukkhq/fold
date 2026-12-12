@@ -32,6 +32,7 @@ pub struct ProjectConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub remotes: BTreeMap<String, RemoteConfig>,
     pub integration: IntegrationConfig,
+    pub review: ReviewConfig,
     pub workers: WorkersConfig,
     pub main: MainConfig,
     /// The settings of each worker role by role name, as `[roles.<role>]` sections; a role without one takes its defaults.
@@ -85,6 +86,9 @@ pub struct RoleConfig {
     /// The Claude Code model name or alias, passed as `--model`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The advisor model, a model name like `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<CacheTtl>,
     /// Only for the short-lived roles.
@@ -152,6 +156,7 @@ mod handoff_value {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleSettings {
     pub model: Option<String>,
+    pub advisor: Option<String>,
     pub cache_ttl: CacheTtl,
     /// `None` for a long-lived role, which never stops for being idle.
     pub idle_minutes: Option<u64>,
@@ -209,6 +214,7 @@ impl std::fmt::Debug for RemoteConfig {
 pub const GIT_SECTION: &str = "git";
 pub const REMOTES_SECTION: &str = "remotes";
 pub const INTEGRATION_SECTION: &str = "integration";
+pub const REVIEW_SECTION: &str = "review";
 pub const WORKERS_SECTION: &str = "workers";
 pub const MAIN_SECTION: &str = "main";
 pub const ROLES_SECTION: &str = "roles";
@@ -240,6 +246,14 @@ pub struct MainConfig {
     pub supervised: bool,
 }
 
+/// The `[review]` section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReviewConfig {
+    /// fold marks every new task of kind `proposal` that has no human review mark for a human's review. Open tasks keep what they have.
+    pub human_review_all: bool,
+}
+
 impl Default for IntegrationConfig {
     fn default() -> Self {
         Self { automatic: true }
@@ -262,6 +276,7 @@ impl Default for ProjectConfig {
             git: GitConfig::default(),
             remotes: BTreeMap::new(),
             integration: IntegrationConfig::default(),
+            review: ReviewConfig::default(),
             workers: WorkersConfig::default(),
             main: MainConfig::default(),
             roles: BTreeMap::new(),
@@ -276,6 +291,7 @@ impl ProjectConfig {
         let section = self.roles.get(role.as_str()).cloned().unwrap_or_default();
         RoleSettings {
             model: section.model,
+            advisor: section.advisor,
             cache_ttl: section.cache_ttl.unwrap_or(role.default_cache_ttl()),
             idle_minutes: (!role.is_long_lived())
                 .then(|| section.idle_minutes.unwrap_or(DEFAULT_IDLE_MINUTES)),
@@ -309,6 +325,10 @@ impl ProjectConfig {
             }
             if key == INTEGRATION_SECTION {
                 check_integration_section(value)?;
+                continue;
+            }
+            if key == REVIEW_SECTION {
+                check_review_section(value)?;
                 continue;
             }
             if key == WORKERS_SECTION {
@@ -525,6 +545,21 @@ fn check_integration_section(value: &toml::Value) -> Result<(), FoldError> {
     Ok(())
 }
 
+fn check_review_section(value: &toml::Value) -> Result<(), FoldError> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| refused(REVIEW_SECTION, "must be a table"))?;
+    for (key, value) in table {
+        let name = format!("{REVIEW_SECTION}.{key}");
+        match key.as_str() {
+            "human_review_all" if value.is_bool() => {}
+            "human_review_all" => return Err(refused(&name, "must be true or false")),
+            _ => return Err(refused(&name, "is not a config key")),
+        }
+    }
+    Ok(())
+}
+
 fn check_main_section(value: &toml::Value) -> Result<(), FoldError> {
     let table = value
         .as_table()
@@ -577,7 +612,7 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
         for (key, value) in fields {
             let name = format!("{section}.{key}");
             match key.as_str() {
-                "model" => match value.as_str() {
+                "model" | "advisor" => match value.as_str() {
                     Some(model) if plain_word(model) => {}
                     _ => return Err(refused(&name, "must be a model name such as sonnet")),
                 },
@@ -761,7 +796,7 @@ mod tests {
         // No remote exists by default, so the template names the section in a comment only.
         assert!(CONFIG_TEMPLATE.contains("`[remotes.<name>]`"));
         assert_eq!(named, fields);
-        assert_eq!(fields.len(), 15);
+        assert_eq!(fields.len(), 16);
         assert_eq!(known_keys().len(), 10);
         // Only comments: the file as written changes nothing.
         let as_written = ProjectConfig::from_toml(CONFIG_TEMPLATE).unwrap();
@@ -832,7 +867,7 @@ mod tests {
     #[test]
     fn the_workers_and_roles_sections_set_limits_and_role_settings() {
         let config = ProjectConfig::from_toml(
-            "[workers]\ntask_worker = 5\nreviewer = 2\nmax_per_area = 1\n[roles.task_worker]\nmodel = \"sonnet\"\ncache_ttl = \"1h\"\nidle_minutes = 3\nmcp = [\"fold\", \"pencil\"]\n[roles.area_lead]\ncache_ttl = \"5m\"\n",
+            "[workers]\ntask_worker = 5\nreviewer = 2\nmax_per_area = 1\n[roles.task_worker]\nmodel = \"sonnet\"\nadvisor = \"opus\"\ncache_ttl = \"1h\"\nidle_minutes = 3\nmcp = [\"fold\", \"pencil\"]\n[roles.area_lead]\ncache_ttl = \"5m\"\n",
         )
         .unwrap();
         assert_eq!(
@@ -857,6 +892,7 @@ mod tests {
         );
         let task_worker = config.role(Role::TaskWorker);
         assert_eq!(task_worker.model.as_deref(), Some("sonnet"));
+        assert_eq!(task_worker.advisor.as_deref(), Some("opus"));
         assert_eq!(task_worker.cache_ttl, CacheTtl::OneHour);
         assert_eq!(task_worker.idle_minutes, Some(3));
         assert_eq!(
@@ -880,6 +916,7 @@ mod tests {
         let lead = defaults.role(Role::ReviewLead);
         assert_eq!(lead.idle_minutes, None);
         assert_eq!(lead.model, None);
+        assert_eq!(lead.advisor, None);
         assert_eq!(
             defaults.role(Role::TaskWorker).cache_ttl,
             CacheTtl::FiveMinutes
@@ -995,6 +1032,18 @@ mod tests {
                 "roles.task_worker.model",
             ),
             ("[roles.task_worker]\nmodel = 3", "roles.task_worker.model"),
+            (
+                "[roles.task_worker]\nadvisor = \"-x\"",
+                "roles.task_worker.advisor",
+            ),
+            (
+                "[roles.reviewer]\nadvisor = \"two words\"",
+                "roles.reviewer.advisor",
+            ),
+            (
+                "[roles.task_worker]\nadvisor = 3",
+                "roles.task_worker.advisor",
+            ),
             (
                 "[roles.task_worker]\ncache_ttl = \"2h\"",
                 "roles.task_worker.cache_ttl",
@@ -1219,6 +1268,41 @@ mod tests {
             ("[main]\nsupervised = 1", "main.supervised"),
             ("[main]\nname = \"main\"", "main.name"),
             ("[roles.main]\nidle_minutes = 5", "roles.main.idle_minutes"),
+        ] {
+            let error = ProjectConfig::from_toml(text).unwrap_err();
+            assert_eq!(error.code(), "invalid_config", "{text}");
+            assert_eq!(
+                error.details().cloned().map(serde_json::Value::Object),
+                Some(serde_json::json!({"key": key})),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_review_section_switches_human_review_of_every_proposal_task() {
+        assert!(!ProjectConfig::default().review.human_review_all);
+        let on = ProjectConfig::from_toml("[review]\nhuman_review_all = true\n").unwrap();
+        assert!(on.review.human_review_all);
+        assert_eq!(on.integration, IntegrationConfig::default());
+        let off = ProjectConfig::from_toml("[review]\nhuman_review_all = false\n").unwrap();
+        assert!(!off.review.human_review_all);
+        let absent = ProjectConfig::from_toml("[review]\n").unwrap();
+        assert!(!absent.review.human_review_all);
+        assert!(
+            !ProjectConfig::from_toml("")
+                .unwrap()
+                .review
+                .human_review_all
+        );
+        for (text, key) in [
+            ("review = true", "review"),
+            ("[review]\nhuman_review_all = 1", "review.human_review_all"),
+            (
+                "[review]\nhuman_review_all = \"true\"",
+                "review.human_review_all",
+            ),
+            ("[review]\nall = true", "review.all"),
         ] {
             let error = ProjectConfig::from_toml(text).unwrap_err();
             assert_eq!(error.code(), "invalid_config", "{text}");

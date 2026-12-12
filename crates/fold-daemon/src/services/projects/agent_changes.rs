@@ -38,10 +38,12 @@ pub(crate) fn file_clock_now() -> Timestamp {
     Timestamp::from_system_time(SystemTime::now()).unwrap_or(Timestamp::EPOCH)
 }
 
-/// The tool calls of the project's supervised workers that can write files: those that run and those that ended in the last [`KEPT`]. They live in memory only, so a restarted daemon places no change in a call made before it started.
+/// The tool calls of the project's supervised workers that can write files: those that run and those that ended in the last [`KEPT`], and the files fold's own tools wrote, which no call is blamed for. They live in memory only, so a restarted daemon places no change in a call made before it started.
 #[derive(Debug, Default)]
 pub struct ToolWindows {
     calls: Mutex<Calls>,
+    /// The files fold's own tools wrote in the project folder.
+    pub writes: super::ToolWrites,
     /// A call ended since the Git job last looked, so the job follows the project folder at its next tick.
     ended: AtomicBool,
 }
@@ -229,6 +231,12 @@ async fn note(
         let Some(at) = change.changed_at else {
             continue;
         };
+        if windows
+            .writes
+            .covers_change(&change.path, change.changed_at)
+        {
+            continue;
+        }
         for agent in agents_at(&calls, at) {
             if !known.contains(&(change.path.as_slice(), &agent)) {
                 found.push((change.path.as_slice(), agent, at));

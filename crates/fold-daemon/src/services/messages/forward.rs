@@ -1,6 +1,6 @@
 use fold_core::{
-    Actor, AddressedAs, AgentName, EventActor, HumanName, MessageBody, Recipient, Role, Sender,
-    Target, TaskId, Timestamp, WorkerName,
+    Actor, AddressedAs, AgentName, EventActor, HumanName, MessageBody, Recipient, RequestId, Role,
+    Sender, Target, TaskId, Timestamp, WorkerName,
 };
 use fold_store::agents::WorkerProcessRow;
 use fold_store::messages::{self, OwedMessage};
@@ -153,6 +153,30 @@ pub(crate) async fn tell_lead_in_tx(
     Ok(Some(lead))
 }
 
+/// Tells the lead of the area that `task` belongs to, else the main agent, `text` from fold about `task`, such as that it is ready again. Returns the agent told; `None`, and nothing is sent, when neither exists. The caller publishes the buffer after the commit.
+pub(crate) async fn tell_task_area_lead_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    task: TaskId,
+    text: String,
+    now: Timestamp,
+) -> Result<Option<AgentName>, MessageError> {
+    let lead = match area_lead(tx, Some(task), None).await? {
+        Some(lead) => Some(lead),
+        None => main_agent(tx).await?,
+    };
+    let Some(lead) = lead else {
+        return Ok(None);
+    };
+    let body = MessageBody::parse(text)?;
+    let to = Recipient {
+        target: Target::Worker(WorkerName::main(&lead)),
+        addressed_as: AddressedAs::Agent,
+    };
+    super::send_from_fold_in_tx(tx, buffer, vec![to], (task, None), &body, now).await?;
+    Ok(Some(lead))
+}
+
 /// Tells the agent that decides who reviews `proposal` with `text` from fold, such as about its conflict that waits for a reviewer or a cleared human review mark: the main agent for a task of the area main (`main_task`), whose reviews only it or a human decides, else the review lead, else the main agent. Returns the agent told; `None`, and nothing is sent, when none exists. The caller publishes the buffer after the commit.
 pub(crate) async fn tell_review_decider_in_tx(
     tx: &mut WriteTx,
@@ -193,6 +217,89 @@ pub(crate) async fn tell_main_in_tx(
         .map(Some)
 }
 
+/// Tells the project's review lead and the main agent `text` from fold about `proposal` of `task` in one message, leaving out `except`, such as the caller whose own answer says it already. Returns the agents told, review lead first; empty, and nothing is sent, when neither exists or each is `except`. The caller publishes the buffer after the commit.
+pub(crate) async fn tell_review_lead_and_main_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    except: Option<&AgentName>,
+    task: TaskId,
+    proposal: fold_core::ProposalId,
+    text: String,
+    now: Timestamp,
+) -> Result<Vec<AgentName>, MessageError> {
+    let mut told = Vec::new();
+    for agent in [agents::review_lead(tx.conn()).await?, main_agent(tx).await?]
+        .into_iter()
+        .flatten()
+    {
+        if Some(&agent) != except && !told.contains(&agent) {
+            told.push(agent);
+        }
+    }
+    if told.is_empty() {
+        return Ok(told);
+    }
+    tell_agents_in_tx(tx, buffer, &told, task, proposal, text, now).await?;
+    Ok(told)
+}
+
+/// Tells `deputy` and the main agent `text` from fold about `request` in one message, which joins the request's clarification thread. A deputy comes from a worker's stored starter, so one that is not a registered agent is left out. Returns the agents told, the deputy first; empty, and nothing is sent, when neither exists. The caller knows the request exists and publishes the buffer after the commit.
+pub(crate) async fn tell_deputy_and_main_about_request_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    deputy: Option<AgentName>,
+    request: RequestId,
+    text: String,
+    now: Timestamp,
+) -> Result<Vec<AgentName>, MessageError> {
+    let agents = messages::directory(tx.conn(), Vec::new()).await?.agents;
+    let mut told: Vec<AgentName> = deputy
+        .filter(|deputy| agents.iter().any(|agent| agent.name == *deputy))
+        .into_iter()
+        .collect();
+    if let Some(main) = main_agent(tx).await?
+        && !told.contains(&main)
+    {
+        told.push(main);
+    }
+    if told.is_empty() {
+        return Ok(told);
+    }
+    let body = MessageBody::parse(text)?;
+    let join = messages::request_thread(tx.conn(), request).await?;
+    write_message(
+        tx,
+        buffer,
+        Draft {
+            actor: &Actor::System,
+            sender: &Sender::Fold,
+            task: None,
+            proposal: None,
+            request: Some(request),
+            join,
+            parent: None,
+            body: &body,
+            choices: None,
+            questions: None,
+            lines: None,
+            answers: None,
+            relay: None,
+            asks_human: false,
+            no_reply: false,
+            recipients: told
+                .iter()
+                .map(|agent| Recipient {
+                    target: Target::Worker(WorkerName::main(agent)),
+                    addressed_as: AddressedAs::Agent,
+                })
+                .collect(),
+            now,
+        },
+    )
+    .await?;
+    Ok(told)
+}
+
 /// Sends `text` from fold to the main worker of `agent`, linked to `task` and `proposal`.
 async fn tell_agent_in_tx(
     tx: &mut WriteTx,
@@ -203,6 +310,29 @@ async fn tell_agent_in_tx(
     text: String,
     now: Timestamp,
 ) -> Result<AgentName, MessageError> {
+    tell_agents_in_tx(
+        tx,
+        buffer,
+        std::slice::from_ref(&agent),
+        task,
+        proposal,
+        text,
+        now,
+    )
+    .await?;
+    Ok(agent)
+}
+
+/// Sends `text` from fold in one message to the main worker of each of `agents`, linked to `task` and `proposal`.
+async fn tell_agents_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    agents: &[AgentName],
+    task: TaskId,
+    proposal: fold_core::ProposalId,
+    text: String,
+    now: Timestamp,
+) -> Result<(), MessageError> {
     let body = MessageBody::parse(text)?;
     write_message(
         tx,
@@ -223,15 +353,18 @@ async fn tell_agent_in_tx(
             relay: None,
             asks_human: false,
             no_reply: false,
-            recipients: vec![Recipient {
-                target: Target::Worker(WorkerName::main(&agent)),
-                addressed_as: AddressedAs::Agent,
-            }],
+            recipients: agents
+                .iter()
+                .map(|agent| Recipient {
+                    target: Target::Worker(WorkerName::main(agent)),
+                    addressed_as: AddressedAs::Agent,
+                })
+                .collect(),
             now,
         },
     )
     .await?;
-    Ok(agent)
+    Ok(())
 }
 
 /// Sends fold's `text` to `to`, the stored label of an agent's worker or a human; a label of fold itself, or one that names neither, gets nothing and returns false. The caller publishes the buffer after the commit.
@@ -296,7 +429,7 @@ async fn lead_of(
     worker: &WorkerProcessRow,
 ) -> Result<Option<AgentName>, StoreError> {
     let lead = match worker.role {
-        Role::TaskWorker => area_lead(tx, task, worker).await?,
+        Role::TaskWorker => area_lead(tx, task, Some(worker)).await?,
         Role::Reviewer => agents::review_lead(tx.conn()).await?,
         Role::AreaLead | Role::ReviewLead | Role::Main => None,
     };
@@ -306,11 +439,11 @@ async fn lead_of(
     }
 }
 
-/// The lead of the area that `task` belongs to by its labels, else of the worker's own area; `None` for a task of the area Main and when no area names a lead.
+/// The lead of the area that `task` belongs to by its labels, else of the `worker`'s own area; `None` for a task of the area Main and when no area names a lead.
 async fn area_lead(
     tx: &mut WriteTx,
     task: Option<TaskId>,
-    worker: &WorkerProcessRow,
+    worker: Option<&WorkerProcessRow>,
 ) -> Result<Option<AgentName>, StoreError> {
     let labels = match task {
         Some(task) => tasks::labels_for_conn(tx.conn(), task).await?,
@@ -327,7 +460,10 @@ async fn area_lead(
     if of_task.is_some() {
         return Ok(of_task);
     }
-    match worker.area.as_ref().filter(|area| !area.is_main()) {
+    match worker
+        .and_then(|worker| worker.area.as_ref())
+        .filter(|area| !area.is_main())
+    {
         Some(area) => Ok(agents::find_area(tx.conn(), area)
             .await?
             .and_then(|row| row.lead)),

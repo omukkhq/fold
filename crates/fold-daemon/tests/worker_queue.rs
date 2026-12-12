@@ -1,10 +1,20 @@
 #![cfg(test)]
 
-use fold_core::codes;
+use std::time::Duration;
+
+use axum::http::{Method, StatusCode};
+use fold_core::events::types;
+use fold_core::{WorkerState, codes};
+use fold_daemon::services::agents::QUEUE_PASS_EVERY;
+use fold_daemon::services::events::BusMessage;
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
+use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 use crate::common::acceptance::{Harness, WAIT, body};
+use crate::worker_resume::{
+    TASK_WORKER, proposed_by_a_task_worker, request_changes, until_state, worker,
+};
 use crate::workers_support::FakeClaude;
 
 const MAIN: &str = "frontend";
@@ -789,4 +799,849 @@ async fn an_area_limit_of_0_with_a_full_role_limit_refuses_and_queues_nothing() 
         .await;
     let queued = harness.call(WEB_LEAD, "start_worker", plain).await;
     assert_eq!(queued["queued"], true, "{queued}");
+}
+
+/// The `waiting_for` of each queued start in `list_workers`, in queue order.
+async fn waiting_for(harness: &Harness) -> Vec<Value> {
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    listed["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["waiting_for"].clone())
+        .collect()
+}
+
+/// Writes `.fold/config.toml` without `set_worker_limits`, so no event wakes the queue. The harness clock moves only when a test moves it, so no timer pass runs either until [`next_timer_pass`], and the queue shows what a pass would find.
+fn write_config(harness: &Harness, text: &str) {
+    std::fs::write(
+        std::path::Path::new(harness.root()).join(".fold/config.toml"),
+        text,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn each_queued_start_shows_why_it_waits_as_a_pass_finds_it() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+    for task in ["T-2", "T-3"] {
+        let queued = harness
+            .call(WEB_LEAD, "start_worker", task_worker(task, true))
+            .await;
+        assert_eq!(queued["queued"], true, "{queued}");
+    }
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("role_limit"), json!("role_limit")],
+        "the second start waits for the role the first one waits for"
+    );
+    let (status, listed) = harness
+        .http(
+            Method::GET,
+            "/api/v1/projects/demo/workers",
+            None,
+            crate::common::acceptance::HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let entry = &listed["queue"][0];
+    assert_eq!(entry["waiting_for"], "role_limit", "{listed}");
+    assert_eq!(entry["owed_agent"], Value::Null);
+    assert_eq!(entry["position"], 1);
+    assert_eq!(entry["role"], "task_worker");
+    assert_eq!(entry["area"], "web");
+    assert_eq!(entry["tasks"], json!(["T-2"]));
+    assert_eq!(entry["queued_by"], WEB_LEAD);
+
+    write_config(&harness, "[workers]\ntask_worker = 4\nmax_per_area = 1\n");
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("area_limit"), json!("area_limit")],
+        "a full area holds no other start of the role"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = 3\n");
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("next"), json!("next")],
+        "a free place and no pass yet"
+    );
+
+    harness
+        .handle
+        .store
+        .write(async |tx| {
+            sqlx::query("UPDATE tasks SET archived_at = 1 WHERE number = 3")
+                .execute(tx.conn())
+                .await?;
+            Ok::<_, fold_store::StoreError>(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("next"), json!("drops")],
+        "the next pass drops the start of an archived task"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = -1\n");
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("retry"), json!("drops")],
+        "fold cannot read the limits"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = 2\n");
+    harness.call(MAIN, "pause_project", json!({})).await;
+    harness
+        .call(MAIN, "set_worker_limits", json!({"task_worker": 3}))
+        .await;
+    until_dropped(&harness, &Value::Null).await;
+    assert_eq!(waiting_for(&harness).await, [json!("project_paused")]);
+
+    harness.call(MAIN, "resume_project", json!({})).await;
+    let started = until_queued_started(&harness, 1).await;
+    assert_eq!(started[0]["tasks"], json!(["T-2"]));
+    assert_eq!(waiting_for(&harness).await, Vec::<Value>::new());
+}
+
+/// The waiting starts as `list_workers` shows them: each entry's proposals, tasks, name and priority.
+async fn queue_of(harness: &Harness) -> Vec<Value> {
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    listed["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            json!({
+                "proposals": entry["proposals"],
+                "tasks": entry["tasks"],
+                "name": entry["name"],
+                "priority": entry["priority"],
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_second_queued_start_for_the_same_proposal_merges_and_one_for_part_of_it_is_refused() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    write_config(&harness, "[workers]\nreviewer = 1\n");
+    harness
+        .call(MAIN, "start_worker", json!({"role": "review_lead"}))
+        .await;
+    harness.connect("review-lead").await;
+    let mut proposals = Vec::new();
+    for title in ["Add the form", "Add the route", "Add the page"] {
+        let task = harness.create_task(MAIN, title).await;
+        let work = harness.start_work(MAIN, &task).await;
+        work.write(&[(&format!("src/{}.txt", proposals.len()), "text\n")]);
+        proposals.push(harness.propose(MAIN, &work, title).await);
+    }
+    let reviewer = |proposals: Value| json!({"role": "reviewer", "proposals": proposals});
+    harness
+        .call("review-lead", "start_worker", reviewer(json!(["P-1"])))
+        .await;
+
+    let page = harness
+        .call("review-lead", "start_worker", reviewer(json!(["P-3"])))
+        .await;
+    assert_eq!(page["position"], 1, "{page}");
+    let route = harness
+        .call("review-lead", "start_worker", reviewer(json!(["P-2"])))
+        .await;
+    assert_eq!(route["position"], 2, "{route}");
+    assert_eq!(route.get("merged"), None);
+    let again = harness
+        .call(
+            "review-lead",
+            "start_worker",
+            json!({"role": "reviewer", "proposals": ["P-2"], "priority": true}),
+        )
+        .await;
+    assert_eq!(again["queued"], true, "{again}");
+    assert_eq!(again["merged"], true, "{again}");
+    assert_eq!(again["priority"], true);
+    assert_eq!(
+        again["position"], 1,
+        "the merged entry goes first with priority"
+    );
+    let plain = harness
+        .call("review-lead", "start_worker", reviewer(json!(["P-2"])))
+        .await;
+    assert_eq!(plain["merged"], true, "{plain}");
+    assert_eq!(plain["priority"], true, "a merge keeps the higher priority");
+    assert_eq!(
+        queue_of(&harness).await,
+        [
+            json!({"proposals": ["P-2"], "tasks": [], "name": null, "priority": true}),
+            json!({"proposals": ["P-3"], "tasks": [], "name": null, "priority": false}),
+        ]
+    );
+
+    let partial = harness
+        .refused(
+            "review-lead",
+            "start_worker",
+            reviewer(json!(["P-1", "P-2"])),
+        )
+        .await;
+    assert_eq!(partial["code"], codes::INVALID_REQUEST, "{partial}");
+    assert_eq!(partial["details"]["reason"], "queued_start_overlaps");
+    assert_eq!(partial["details"]["proposals"], json!(["P-2"]));
+    assert!(
+        partial["hint"]
+            .as_str()
+            .unwrap()
+            .contains("exactly its tasks, proposals and name"),
+        "{partial}"
+    );
+    let both = harness
+        .refused(
+            "review-lead",
+            "start_worker",
+            reviewer(json!(["P-3", "P-2"])),
+        )
+        .await;
+    assert_eq!(both["details"]["reason"], "queued_start_overlaps", "{both}");
+    assert_eq!(queue_of(&harness).await.len(), 2);
+
+    let queued: Vec<(Value, Value, Value)> = harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.start_queued")
+        .map(|event| {
+            (
+                event.data["proposals"].clone(),
+                event.data["priority"].clone(),
+                event.data["merged"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        queued,
+        [
+            (json!(["P-3"]), json!(false), Value::Null),
+            (json!(["P-2"]), json!(false), Value::Null),
+            (json!(["P-2"]), json!(true), json!(true)),
+            (json!(["P-2"]), json!(true), json!(true)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_second_queued_restart_merges_and_a_restart_of_work_another_start_waits_for_is_refused() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    let web = start(&harness, WEB_LEAD, "T-1").await;
+    harness
+        .call(MAIN, "stop_worker", json!({"name": web}))
+        .await;
+    let other = start(&harness, WEB_LEAD, "T-4").await;
+    harness
+        .call(MAIN, "stop_worker", json!({"name": other}))
+        .await;
+    start(&harness, WEB_LEAD, "T-2").await;
+    start(&harness, API_LEAD, "T-5").await;
+
+    let first = harness
+        .call(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": web, "queue": true, "instructions": "read the notes"}),
+        )
+        .await;
+    assert_eq!(first["queued"], true, "{first}");
+    assert_eq!(first.get("merged"), None);
+    let second = harness
+        .call(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": web, "queue": true, "priority": true}),
+        )
+        .await;
+    assert_eq!(second["merged"], true, "{second}");
+    assert_eq!(second["priority"], true);
+    assert_eq!(second["position"], 1);
+    assert_eq!(second["name"], web.as_str());
+    assert_eq!(
+        queue_of(&harness).await,
+        [json!({"proposals": [], "tasks": ["T-1"], "name": web, "priority": true})]
+    );
+
+    // A plain start for the same task is another start: the restart names its worker.
+    let unnamed = harness
+        .refused(WEB_LEAD, "start_worker", task_worker("T-1", true))
+        .await;
+    assert_eq!(
+        unnamed["details"]["reason"], "queued_start_overlaps",
+        "{unnamed}"
+    );
+    assert_eq!(unnamed["details"]["name"], web.as_str());
+
+    // A plain start waits for T-4; the restart of the worker that held it is refused.
+    harness
+        .call(WEB_LEAD, "start_worker", task_worker("T-4", true))
+        .await;
+    let restart = harness
+        .refused(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": other, "queue": true}),
+        )
+        .await;
+    assert_eq!(restart["code"], codes::INVALID_REQUEST, "{restart}");
+    assert_eq!(restart["details"]["reason"], "queued_start_overlaps");
+    assert_eq!(restart["details"]["tasks"], json!(["T-4"]));
+    assert!(
+        restart["hint"]
+            .as_str()
+            .unwrap()
+            .contains("wait until it runs or drops, then restart the worker"),
+        "{restart}"
+    );
+    let main_restart = harness
+        .refused(
+            MAIN,
+            "restart_worker",
+            json!({"name": other, "queue": true}),
+        )
+        .await;
+    assert_eq!(main_restart["details"]["reason"], "queued_start_overlaps");
+    assert_eq!(queue_of(&harness).await.len(), 2);
+
+    // The merged restart goes first and runs once.
+    harness
+        .call(MAIN, "set_worker_limits", json!({"task_worker": 3}))
+        .await;
+    let refreshed = eventually(WAIT, async || {
+        harness
+            .events()
+            .await
+            .into_iter()
+            .find(|event| event.kind == "worker.refreshed" && event.data["queued"] == true)
+            .ok_or(())
+    })
+    .await;
+    assert_eq!(refreshed.data["agent"], web.as_str());
+    assert_eq!(
+        queue_of(&harness).await,
+        [json!({"proposals": [], "tasks": ["T-4"], "name": null, "priority": false})]
+    );
+}
+
+/// Moves the project clock past [`QUEUE_PASS_EVERY`], so the queue pump runs its next timer pass while a start waits.
+fn next_timer_pass(harness: &Harness) {
+    harness.project.clock().advance(QUEUE_PASS_EVERY).unwrap();
+}
+
+/// The data of the next live `worker.queue_changed` on `live`.
+async fn next_queue_changed(live: &mut Receiver<BusMessage>) -> Value {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            if let Ok(BusMessage::Live(event)) = live.recv().await
+                && event.event_type == types::WORKER_QUEUE_CHANGED
+            {
+                return event.data.clone();
+            }
+        }
+    })
+    .await
+    .expect("a worker.queue_changed")
+}
+
+/// Every live `worker.queue_changed` that `live` holds now.
+fn queue_changes_sent(live: &mut Receiver<BusMessage>) -> Vec<Value> {
+    let mut sent = Vec::new();
+    loop {
+        match live.try_recv() {
+            Ok(BusMessage::Live(event)) if event.event_type == types::WORKER_QUEUE_CHANGED => {
+                sent.push(event.data.clone());
+            }
+            Ok(_) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return sent,
+            Err(TryRecvError::Lagged(_)) => panic!("the test lagged behind the bus"),
+        }
+    }
+}
+
+async fn never_stored(harness: &Harness) {
+    assert!(
+        harness
+            .events()
+            .await
+            .iter()
+            .all(|event| event.kind != "worker.queue_changed"),
+        "worker.queue_changed is live only"
+    );
+}
+
+#[tokio::test]
+async fn a_hand_raised_limit_starts_the_waiting_start_at_the_next_timer_pass() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+    let mut live = harness.handle.bus.subscribe();
+    let queued = harness
+        .call(WEB_LEAD, "start_worker", task_worker("T-2", true))
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+    assert_eq!(
+        next_queue_changed(&mut live).await,
+        json!({"count": 1}),
+        "the pump's pass after the queued start"
+    );
+    assert_eq!(waiting_for(&harness).await, [json!("role_limit")]);
+
+    write_config(&harness, "[workers]\ntask_worker = 3\n");
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("next")],
+        "a free place, and no pass has run since the edit"
+    );
+    next_timer_pass(&harness);
+    let started = until_queued_started(&harness, 1).await;
+    assert_eq!(started[0]["tasks"], json!(["T-2"]));
+    assert_eq!(
+        next_queue_changed(&mut live).await,
+        json!({"count": 0}),
+        "the timer pass tells of the queue it emptied, with a count and no content"
+    );
+    assert_eq!(waiting_for(&harness).await, Vec::<Value>::new());
+    never_stored(&harness).await;
+}
+
+#[tokio::test]
+async fn a_start_whose_try_failed_for_a_passing_cause_shows_retry_and_starts_once_the_cause_ends() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+    let mut live = harness.handle.bus.subscribe();
+    harness
+        .call(WEB_LEAD, "start_worker", task_worker("T-2", true))
+        .await;
+    assert_eq!(
+        next_queue_changed(&mut live).await,
+        json!({"count": 1}),
+        "the pump's pass after the queued start"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = -1\n");
+    next_timer_pass(&harness);
+    assert_eq!(
+        next_queue_changed(&mut live).await,
+        json!({"count": 1}),
+        "the timer pass found the start's reason changed"
+    );
+    assert_eq!(waiting_for(&harness).await, [json!("retry")]);
+
+    write_config(&harness, "[workers]\ntask_worker = 3\n");
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("retry")],
+        "a place is free, but the last try of the start failed"
+    );
+    next_timer_pass(&harness);
+    let started = until_queued_started(&harness, 1).await;
+    assert_eq!(started[0]["tasks"], json!(["T-2"]));
+    assert!(
+        harness
+            .events()
+            .await
+            .iter()
+            .all(|event| event.kind != "worker.queued_start_dropped"),
+        "a passing failure never drops the start"
+    );
+}
+
+#[tokio::test]
+async fn a_queued_start_for_a_task_on_hold_shows_drops_and_drops_at_the_next_pass_while_the_role_is_full()
+ {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+    for task in ["T-2", "T-3"] {
+        harness
+            .call(WEB_LEAD, "start_worker", task_worker(task, true))
+            .await;
+    }
+    harness
+        .call(
+            MAIN,
+            "set_hold",
+            json!({"id": "T-2", "reason": "Wait for the data owner"}),
+        )
+        .await;
+    assert_eq!(
+        waiting_for(&harness).await,
+        [json!("drops"), json!("role_limit")],
+        "the start's own refusal comes before its place, and holds no role"
+    );
+
+    next_timer_pass(&harness);
+    let dropped = until_dropped(&harness, &Value::Null).await;
+    assert_eq!(dropped.data["tasks"], json!(["T-2"]));
+    assert_eq!(dropped.data["refusal"], codes::TASK_ON_HOLD);
+    assert_eq!(waiting_for(&harness).await, [json!("role_limit")]);
+    assert!(
+        harness
+            .fold_messages(WEB_LEAD)
+            .await
+            .iter()
+            .any(
+                |notice| notice.contains("fold dropped the worker start you queued")
+                    && notice.contains("T-2")
+                    && notice.contains(codes::TASK_ON_HOLD)
+            ),
+        "the starter hears of the drop"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_tells_of_a_changed_queue_view_only_and_never_stores_it() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    start(&harness, WEB_LEAD, "T-1").await;
+    start(&harness, API_LEAD, "T-5").await;
+    let mut live = harness.handle.bus.subscribe();
+    harness
+        .call(WEB_LEAD, "start_worker", task_worker("T-2", true))
+        .await;
+    assert_eq!(
+        next_queue_changed(&mut live).await,
+        json!({"count": 1}),
+        "the pump's pass after the queued start"
+    );
+    queue_changes_sent(&mut live);
+
+    let service = harness.handle.agents();
+    let mut published = Vec::new();
+    let pass = service.pass_queue(&mut published).await;
+    assert!(pass.waiting);
+    assert!(!pass.met_preflight);
+    assert_eq!(published.len(), 1);
+    assert_eq!(queue_changes_sent(&mut live), [json!({"count": 1})]);
+
+    let again = service.pass_queue(&mut published).await;
+    assert!(again.waiting);
+    assert_eq!(
+        queue_changes_sent(&mut live),
+        Vec::<Value>::new(),
+        "the same view tells nothing"
+    );
+    never_stored(&harness).await;
+}
+
+/// The `waiting_for` and `owed_agent` of each queued start in `list_workers`, with its tasks, in queue order.
+async fn waits_of(harness: &Harness) -> Vec<Value> {
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    listed["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            json!({
+                "tasks": entry["tasks"],
+                "waiting_for": entry["waiting_for"],
+                "owed_agent": entry["owed_agent"],
+            })
+        })
+        .collect()
+}
+
+/// `web-worker` of area `web` is owed a resume for `P-1` of `T-1` while a second web task worker holds the only task worker place. Area `api` has its lead, and `web-lead` and `api-lead` each queued a start, `T-3` of `web` before `T-4` of `api`.
+async fn an_owed_resume_and_a_queued_start_of_each_area(fake: &FakeClaude) -> Harness {
+    let (mut harness, _work) =
+        proposed_by_a_task_worker(fake, &[("page.html", "<p>page</p>\n")]).await;
+    write_config(&harness, "[workers]\ntask_worker = 1\n");
+    for title in ["Draw the menu", "Draw the footer"] {
+        harness
+            .call(
+                MAIN,
+                "create_task",
+                json!({"title": title, "labels": ["ui"]}),
+            )
+            .await;
+    }
+    harness
+        .call(
+            MAIN,
+            "create_label",
+            json!({"name": "srv", "color": "sage"}),
+        )
+        .await;
+    harness
+        .call(MAIN, "define_area", json!({"name": "api", "label": "srv"}))
+        .await;
+    harness
+        .call(
+            MAIN,
+            "create_task",
+            json!({"title": "Serve the page", "labels": ["srv"]}),
+        )
+        .await;
+    harness
+        .call(
+            MAIN,
+            "start_worker",
+            json!({"role": "area_lead", "area": "api"}),
+        )
+        .await;
+    harness.connect(API_LEAD).await;
+    let other = start(&harness, WEB_LEAD, "T-2").await;
+    until_state(&harness, &other, WorkerState::Idle).await;
+    harness
+        .project
+        .clock()
+        .advance(Duration::from_secs(1))
+        .unwrap();
+    request_changes(&harness, "P-1", "Split the page.").await;
+    assert_eq!(
+        worker(&harness, TASK_WORKER).await.state,
+        WorkerState::Stopped,
+        "the other web task worker holds the only place"
+    );
+    let mut live = harness.handle.bus.subscribe();
+    for (lead, task) in [(WEB_LEAD, "T-3"), (API_LEAD, "T-4")] {
+        let queued = harness
+            .call(lead, "start_worker", task_worker(task, true))
+            .await;
+        assert_eq!(queued["queued"], true, "{queued}");
+        harness
+            .project
+            .clock()
+            .advance(Duration::from_millis(1))
+            .unwrap();
+    }
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 2}) {}
+    })
+    .await
+    .expect("the pump's pass after both queued starts");
+    harness
+}
+
+#[tokio::test]
+async fn an_owed_resume_of_one_area_holds_only_that_area_and_one_of_the_role_holds_both() {
+    let fake = FakeClaude::new("result");
+    let harness = an_owed_resume_and_a_queued_start_of_each_area(&fake).await;
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            json!({"tasks": ["T-3"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER}),
+            json!({"tasks": ["T-4"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER}),
+        ],
+        "the owed resume takes the only place of the role, so it holds both areas"
+    );
+    let met_preflight = harness.handle.agents().run_queued_starts().await.unwrap();
+    assert!(!met_preflight);
+    assert!(
+        harness
+            .events()
+            .await
+            .iter()
+            .all(|event| !(event.kind == "worker.started" && event.data["queued"] == true)),
+        "a hold of the role starts neither area's start"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = 3\nmax_per_area = 2\n");
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            json!({"tasks": ["T-3"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER}),
+            json!({"tasks": ["T-4"], "waiting_for": "next", "owed_agent": null}),
+        ],
+        "the owed resume takes the last free place of web only, and api has a place of its own"
+    );
+    harness.handle.agents().run_queued_starts().await.unwrap();
+    let started = until_queued_started(&harness, 1).await;
+    assert_eq!(
+        started[0]["tasks"],
+        json!(["T-4"]),
+        "the api start starts in the pass that holds the web start"
+    );
+    assert_eq!(started[0]["area"], "api");
+}
+
+#[tokio::test]
+async fn a_queued_restart_of_the_owed_worker_starts_behind_a_start_that_its_owed_resume_holds() {
+    let fake = FakeClaude::new("result");
+    let harness = an_owed_resume_and_a_queued_start_of_each_area(&fake).await;
+    let mut live = harness.handle.bus.subscribe();
+    let queued = harness
+        .call(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": TASK_WORKER, "queue": true}),
+        )
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 3}) {}
+    })
+    .await
+    .expect("the pump's pass after the queued restart");
+    let owed = json!({"tasks": ["T-3"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER});
+    let owed_api =
+        json!({"tasks": ["T-4"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER});
+    let restart = |waiting_for: &str| json!({"tasks": ["T-1"], "waiting_for": waiting_for, "owed_agent": null});
+    assert_eq!(
+        waits_of(&harness).await,
+        [owed.clone(), owed_api.clone(), restart("role_limit")],
+        "the owed worker's restart waits for the full role, not for its own resume"
+    );
+
+    write_config(&harness, "[workers]\ntask_worker = 2\n");
+    assert_eq!(
+        waits_of(&harness).await,
+        [owed, owed_api, restart("next")],
+        "the place owed to the worker is free for its own restart"
+    );
+    harness.handle.agents().run_queued_starts().await.unwrap();
+    let refreshed: Vec<Value> = harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.refreshed" && event.data["queued"] == true)
+        .map(|event| event.data["agent"].clone())
+        .collect();
+    assert_eq!(
+        refreshed,
+        [json!(TASK_WORKER)],
+        "the pass that skips the starts its owed resume holds restarts the owed worker"
+    );
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            json!({"tasks": ["T-4"], "waiting_for": "role_limit", "owed_agent": null}),
+            json!({"tasks": ["T-3"], "waiting_for": "role_limit", "owed_agent": null}),
+        ],
+        "the restarted worker took the place it was owed, and api goes first since web just ran a queued start"
+    );
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 2}) {}
+    })
+    .await
+    .expect("a worker.queue_changed for the queue without the restart");
+}
+
+/// Stores a failed setup preflight of main for `r1` without a check and without an event, so the newest preflight refuses task worker starts and no queue pass runs until the test runs one.
+async fn a_failed_setup_of_main(harness: &Harness) {
+    use fold_store::reviews::preflight::{NewPreflight, PreflightResult, insert_preflight};
+    let at = fold_core::Timestamp::from_millis(1).unwrap();
+    harness
+        .handle
+        .store
+        .write(async |tx| {
+            insert_preflight(
+                tx,
+                &NewPreflight {
+                    revision: fold_core::RevisionId::from_number(1).unwrap(),
+                    checks_file: None,
+                    result: PreflightResult::Failed,
+                    exit_code: Some(4),
+                    log: "",
+                    started_at: at,
+                    finished_at: at,
+                },
+            )
+            .await
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_queued_restart_behind_a_start_that_the_setup_of_main_holds_starts_in_the_same_pass() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    two_areas(&mut harness).await;
+    let web = start(&harness, WEB_LEAD, "T-1").await;
+    harness
+        .call(MAIN, "stop_worker", json!({"name": web}))
+        .await;
+    start(&harness, WEB_LEAD, "T-2").await;
+    start(&harness, API_LEAD, "T-5").await;
+    let mut live = harness.handle.bus.subscribe();
+    harness
+        .call(WEB_LEAD, "start_worker", task_worker("T-3", true))
+        .await;
+    harness
+        .project
+        .clock()
+        .advance(Duration::from_millis(1))
+        .unwrap();
+    let queued = harness
+        .call(
+            WEB_LEAD,
+            "restart_worker",
+            json!({"name": web, "queue": true}),
+        )
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 2}) {}
+    })
+    .await
+    .expect("the pump's pass after the queued restart");
+
+    a_failed_setup_of_main(&harness).await;
+    let held = json!({"tasks": ["T-3"], "waiting_for": "setup_of_main_failed", "owed_agent": null});
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            held.clone(),
+            json!({"tasks": ["T-1"], "waiting_for": "role_limit", "owed_agent": null}),
+        ],
+        "the restart waits for the full role only"
+    );
+    write_config(&harness, "[workers]\ntask_worker = 3\n");
+    assert_eq!(
+        waits_of(&harness).await,
+        [
+            held.clone(),
+            json!({"tasks": ["T-1"], "waiting_for": "next", "owed_agent": null}),
+        ],
+        "the setup of main holds only the new start"
+    );
+    let met_preflight = harness.handle.agents().run_queued_starts().await.unwrap();
+    assert!(!met_preflight);
+    let events = harness.events().await;
+    let refreshed: Vec<Value> = events
+        .iter()
+        .filter(|event| event.kind == "worker.refreshed" && event.data["queued"] == true)
+        .map(|event| event.data["agent"].clone())
+        .collect();
+    assert_eq!(
+        refreshed,
+        [json!(web)],
+        "the pass that skips the held start restarts the worker"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !(event.kind == "worker.started" && event.data["queued"] == true)),
+        "the failed setup of main still holds the new start"
+    );
+    assert_eq!(waits_of(&harness).await, [held]);
+    tokio::time::timeout(WAIT, async {
+        while next_queue_changed(&mut live).await != json!({"count": 1}) {}
+    })
+    .await
+    .expect("a worker.queue_changed for the queue without the restart");
 }

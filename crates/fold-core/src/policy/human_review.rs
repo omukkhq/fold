@@ -3,6 +3,7 @@ use crate::agents::{AgentName, HumanName};
 use crate::error::codes;
 use crate::events::EventActor;
 use crate::reviews::{HumanReviewMark, ReviewFact, deciding_approval};
+use crate::tasks::TaskKind;
 
 use super::user_words::{UserWords, human_or_main_with_words};
 use super::{PolicyDenied, Starter};
@@ -65,11 +66,31 @@ pub fn checks_file_mark(
     })
 }
 
+/// The reason of the mark fold sets on a new proposal task when the project setting `human_review_all` is on.
+pub const HUMAN_REVIEW_ALL_REASON: &str =
+    "the project setting human_review_all marks every proposal task";
+
+/// With `human_review_all` on, a new task of kind `proposal` gets the human review mark, so the owner reviews all code: any human may approve, and `set_by` is fold. A task of kind `no_proposal` or `human` has no proposal to review, and a task that already has a mark keeps it. The setting marks new tasks only.
+pub fn human_review_all_mark(
+    human_review_all: bool,
+    kind: TaskKind,
+    current: Option<&HumanReviewMark>,
+) -> Option<HumanReviewMark> {
+    if !human_review_all || kind != TaskKind::Proposal || current.is_some() {
+        return None;
+    }
+    Some(HumanReviewMark {
+        reviewer: None,
+        reason: HUMAN_REVIEW_ALL_REASON.to_owned(),
+        set_by: EventActor::fold(),
+    })
+}
+
 /// The reason of the mark fold sets on a task that comes into the area Main.
 pub const MAIN_AREA_REASON: &str =
     "a task of the main agent's own area main, so a human approves its proposal";
 
-/// A task of Main is reviewed by no review agent, so fold gives it the human review mark when it comes into Main, in the transaction that gives it the label: any human may approve, and `set_by` is fold. A task that already has a mark keeps it, and so does a task that is not coming into Main (`entering`). A plan the user agreed to leaves the mark off with `main_approves`, which is the user's word that the main agent approves the task's proposal itself.
+/// A task of Main is reviewed by no review agent, so fold gives it the human review mark when it comes into Main, in the transaction that gives it the label: any human may approve, and `set_by` is fold. A task that already has a mark keeps it, and so does a task that is not coming into Main (`entering`). A plan the user agreed to leaves the mark off with `main_approves`, which is the user's word that the main agent approves the task's proposal itself, except while the project setting `human_review_all` is on: its mark applies first, and a task that has a mark keeps it.
 pub fn main_area_mark(
     current: Option<&HumanReviewMark>,
     entering: bool,
@@ -391,6 +412,26 @@ mod tests {
                 assert_eq!(denied.code(), codes::HUMAN_REQUIRED, "{starter:?}");
                 assert!(denied.hint().contains("ask a human"));
             }
+        }
+    }
+
+    #[test]
+    fn the_setting_marks_a_new_proposal_task_without_a_mark_only() {
+        let set = human_review_all_mark(true, TaskKind::Proposal, None).unwrap();
+        assert_eq!(set.reviewer, None);
+        assert_eq!(
+            set.reason,
+            "the project setting human_review_all marks every proposal task"
+        );
+        assert_eq!(set.set_by, EventActor::fold());
+        for kind in [TaskKind::NoProposal, TaskKind::Human] {
+            assert_eq!(human_review_all_mark(true, kind, None), None);
+        }
+        let own = mark(Some("tanim"), "billing");
+        for kind in [TaskKind::Proposal, TaskKind::NoProposal, TaskKind::Human] {
+            assert_eq!(human_review_all_mark(true, kind, Some(&own)), None);
+            assert_eq!(human_review_all_mark(false, kind, None), None);
+            assert_eq!(human_review_all_mark(false, kind, Some(&own)), None);
         }
     }
 

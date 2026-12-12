@@ -171,6 +171,28 @@ pub async fn insert_queued_start(
     Ok(id)
 }
 
+/// Merges a second start of the same work into the waiting start `id`: it takes the higher priority, and `model` and `instructions` when they are given. Returns false and changes nothing when the start has ended already or does not exist.
+pub async fn merge_into_queued_start(
+    tx: &mut WriteTx,
+    id: i64,
+    priority: bool,
+    model: Option<&str>,
+    instructions: Option<&str>,
+) -> Result<bool, StoreError> {
+    let result = sqlx::query!(
+        "UPDATE worker_start_queue
+         SET priority = MAX(priority, ?), model = COALESCE(?, model), instructions = COALESCE(?, instructions)
+         WHERE id = ? AND ended_at IS NULL",
+        priority,
+        model,
+        instructions,
+        id
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// Ends a waiting start with the worker it started. Returns false and changes nothing when the start has ended already or does not exist.
 pub async fn mark_queued_start_started(
     tx: &mut WriteTx,

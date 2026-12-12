@@ -948,7 +948,7 @@ async fn a_window_that_a_newer_main_session_took_over_is_blocked_and_moves_no_re
         "the new window's prompt goes through and loads the skill"
     );
 
-    // `/clear` and `/resume` run no prompt hook, only the session-start hook.
+    // `/clear` runs the session-start hook, which moves no record; the first prompt of the new session moves it, but never in the window that lost the role.
     let [in_old, in_new, without_inbox] = [
         "11111111-1111-4111-8111-111111111111",
         "22222222-2222-4222-8222-222222222222",
@@ -963,10 +963,21 @@ async fn a_window_that_a_newer_main_session_took_over_is_blocked_and_moves_no_re
     );
     assert_eq!(recorded(&host), session);
     for (inbox, id) in [(Some(&new_inbox), in_new), (None, without_inbox)] {
-        let moved = window_clear(&host, inbox.map(PathBuf::as_path), id).await;
-        assert_eq!(text(&moved.stderr), "");
-        assert_eq!(recorded(&host), id);
+        let cleared = window_clear(&host, inbox.map(PathBuf::as_path), id).await;
+        assert_eq!(text(&cleared.stderr), "");
+        assert_eq!(recorded(&host), session, "a session start moves no record");
     }
+    let prompt_in = |id: &str| serde_json::json!({"session_id": id, "cwd": host.root, "hook_event_name": "UserPromptSubmit", "prompt": "go on"});
+    let blocked = window_prompt(&host, &old_inbox, &prompt_in(in_old)).await;
+    assert!(
+        text(&blocked.stdout).contains("\"block\""),
+        "{}",
+        text(&blocked.stdout)
+    );
+    assert_eq!(recorded(&host), session, "a lost window moves nothing");
+    let first = window_prompt(&host, &new_inbox, &prompt_in(in_new)).await;
+    assert_eq!(text(&first.stderr), "");
+    assert_eq!(recorded(&host), in_new, "the first prompt moves the record");
 
     new.cancel().await.unwrap();
     new_child.wait().await.unwrap();
@@ -997,6 +1008,35 @@ async fn a_prompt_goes_through_with_its_notes_when_no_daemon_answers() {
     assert!(
         daemons(&host.default_socket()).is_empty(),
         "a prompt starts no daemon"
+    );
+}
+
+#[tokio::test]
+async fn the_pre_compact_hook_prints_the_stored_note_as_text() {
+    let host = Host::new().await;
+    let session = "0f8e2c1a-5b7d-4c3e-9a1f-2d4b6c8e0a13";
+    let paths = ProjectPaths::new(&host.root);
+    let record = paths.main_session(&AgentName::parse("main").unwrap());
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, session).unwrap();
+    let stdin = serde_json::json!({"session_id": session, "cwd": host.root, "hook_event_name": "PreCompact", "trigger": "auto"});
+
+    let output = main_hook(&host, "pre-compact", &stdin).await;
+    assert_eq!(text(&output.stdout), "", "no note, no text");
+
+    let note = "Main hand-off note, written 2026-12-11 09:30 UTC by session main-41-1797000000000:\nShip the login form.";
+    std::fs::write(paths.fold_dir().join("main-handoff.md"), note).unwrap();
+    let output = main_hook(&host, "pre-compact", &stdin).await;
+    let printed = text(&output.stdout);
+    assert!(printed.starts_with("fold: keep the decisions"), "{printed}");
+    assert!(printed.ends_with(&format!("\n\n{note}\n")), "{printed}");
+    assert_eq!(
+        text(&output.stderr),
+        "fld hook pre-compact: daemon_unreachable\n"
+    );
+    assert!(
+        daemons(&host.default_socket()).is_empty(),
+        "the hook starts no daemon"
     );
 }
 

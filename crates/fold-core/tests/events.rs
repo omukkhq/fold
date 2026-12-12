@@ -145,6 +145,7 @@ fn all_equals_the_plans_event_types() {
         "shared.changed",
         "shared.changes_dismissed",
         "shared.paths_changed",
+        "shared.file_changed",
         "stash.discarded",
         "worker.stalled",
         "workers.account_changed",
@@ -161,12 +162,15 @@ fn all_equals_the_plans_event_types() {
         "setup.preflight_overridden",
         "checks.output",
         "direct_change.queue_changed",
+        "worker.queue_changed",
         "needs_you.changed",
         "checks.dir_cleaned",
         "task.reopened",
         "proposal.review_fix_pending",
         "proposal.review_fix_dropped",
         "message.ask_reopened",
+        "proposal.lane_refresh_ended",
+        "flow_test.recorded",
     ]);
     assert_eq!(declared, expected);
 }
@@ -175,6 +179,12 @@ fn all_equals_the_plans_event_types() {
 fn an_ask_reopen_is_stored_not_live() {
     assert!(!types::MESSAGE_ASK_REOPENED.is_live());
     assert!(!types::MESSAGE_ASK_CLOSED.is_live());
+}
+
+#[test]
+fn a_shared_file_change_is_stored_not_live() {
+    assert!(!types::SHARED_FILE_CHANGED.is_live());
+    assert!(NewEvent::new(types::SHARED_FILE_CHANGED, EventActor::fold()).is_ok());
 }
 
 #[test]
@@ -233,11 +243,14 @@ fn only_the_live_types_are_live() {
             &types::MESSAGE_PUSHED,
             &types::CHECKS_OUTPUT,
             &types::DIRECT_CHANGE_QUEUE_CHANGED,
+            &types::WORKER_QUEUE_CHANGED,
             &types::NEEDS_YOU_CHANGED
         ]
     );
     assert!(!types::TASK_REOPENED.is_live());
     assert!(NewEvent::new(types::TASK_REOPENED, EventActor::fold()).is_ok());
+    assert!(!types::FLOW_TEST_RECORDED.is_live());
+    assert!(NewEvent::new(types::FLOW_TEST_RECORDED, EventActor::fold()).is_ok());
     assert!(matches!(
         NewEvent::new(types::CHECKS_OUTPUT, EventActor::fold()),
         Err(EventError::LiveNotStored)

@@ -3,6 +3,7 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use clap::{Args, ValueEnum};
 use fold_cli::claude_files;
@@ -17,7 +18,7 @@ use fold_core::{AgentName, FoldError, MAIN_TAG, ProjectConfig, ProjectPaths, cod
 use fold_daemon::mcp::tool_schema_hashes;
 use fold_daemon::services::agents::accounts;
 use fold_daemon::services::agents::claude::transcript_path;
-use fold_daemon::services::agents::new_session_id;
+use fold_daemon::services::agents::{MAIN_HANDOFF_WAIT, new_session_id};
 use fold_daemon::services::projects::{ProjectError, load_config, registration_for_dir_on_host};
 use hyper::Method;
 use thiserror::Error;
@@ -61,7 +62,7 @@ pub enum NewTarget {
 /// Which Claude Code session the main agent gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Session {
-    /// The main session that `fld` started last, or a new one when Claude Code no longer has it.
+    /// The recorded main session: the one in which the user sent the last prompt, else the one that `fld` started last; a new one when Claude Code no longer has it.
     Continue,
     New,
 }
@@ -148,7 +149,7 @@ pub fn run_new(args: &NewArgs, dirs: &Dirs) -> Result<(), ClaudeError> {
     }
 }
 
-/// Starts the daemon when it is not running, then replaces this process with the user's own `claude`, an interactive session in the project root that is the main agent. `FOLD_AGENT` and `--name` give the session its agent name and its messaging socket, and `FOLD_AGENT_TAGS` makes `fld mcp` register it with the `main` tag. The main agent prompt is appended to the session's system prompt on every start and resume, because a system prompt flag holds only for the `claude` run that gets it. fold chooses the id of every new session and records it, so that [`Session::Continue`] resumes the session `fld` started and never one the user started without it, which `claude --continue` could pick. It offers once to add fold to the user's Claude Code configuration, and a session of a user without that setup gets fold's server, permission and hooks as flags; every session gets the main agent's own hooks, which repeat the reload note until the session loads its skill, by `--settings` unless the user's own arguments pass one; it writes no project settings, and only the files of fold's skills that differ from this binary's. Before it resumes a session, it warns for each live process that still has that session open. It returns only when it could not start `claude`.
+/// Starts the daemon when it is not running, then replaces this process with the user's own `claude`, an interactive session in the project root that is the main agent. `FOLD_AGENT` and `--name` give the session its agent name and its messaging socket, and `FOLD_AGENT_TAGS` makes `fld mcp` register it with the `main` tag. The main agent prompt is appended to the session's system prompt on every start and resume, because a system prompt flag holds only for the `claude` run that gets it. fold chooses the id of every new session and records it, so that [`Session::Continue`] resumes the session `fld` started and never one the user started without it, which `claude --continue` could pick. It offers once to add fold to the user's Claude Code configuration, and a session of a user without that setup gets fold's server, permission and hooks as flags; every session gets the main agent's own hooks, which move the session record at each prompt, repeat the reload note until the session loads its skill and give a compaction the newest hand-off note, by `--settings` unless the user's own arguments pass one; it writes no project settings, and only the files of fold's skills that differ from this binary's. Before it takes over a live main session, it asks that session for its hand-off note and waits for the daemon's answer. Before it resumes a session, it warns for each live process that still has that session open. It returns only when it could not start `claude`.
 pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeError> {
     let agent = AgentName::parse(&args.name).map_err(FoldError::from)?;
     let host = host_paths(dirs)?;
@@ -195,6 +196,13 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
                 && let Some(line) = takeover_line(&agents, &agent)
             {
                 let _ = crate::output::line(&mut io::stdout(), &line);
+                ask_for_handoff(
+                    &mut io::stdout(),
+                    &root,
+                    &agent,
+                    async |method, path, body| client.request(method, path, Some(body)).await,
+                )
+                .await;
             }
         }
         Ok::<_, ClaudeError>((root, account))
@@ -667,6 +675,36 @@ fn main_is_free(response: &Response, agent: &AgentName) -> Result<(), ClaudeErro
         }),
         _ => Ok(()),
     }
+}
+
+/// The daemon route that asks the live main session for its hand-off note before a takeover.
+const HANDOFF_REQUEST_PATH: &str = "/api/v1/hooks/main-handoff-request";
+
+/// How long `fld claude` waits for the answer of [`HANDOFF_REQUEST_PATH`]: longer than the daemon's own wait, so the daemon's answer ends the wait.
+const HANDOFF_REQUEST_TIMEOUT: Duration = Duration::from_secs(MAIN_HANDOFF_WAIT.as_secs() + 15);
+
+/// The line `fld claude` prints while the old main session writes its hand-off note.
+fn handoff_wait_line() -> String {
+    format!(
+        "asking the live main session to write its hand-off note first; this waits up to {} s",
+        MAIN_HANDOFF_WAIT.as_secs()
+    )
+}
+
+/// Before a takeover of the live main session of `agent` in the project at `root`: prints [`handoff_wait_line`] to `out`, posts [`HANDOFF_REQUEST_PATH`] through `request` and waits for the daemon's answer at most [`HANDOFF_REQUEST_TIMEOUT`]. Every answer, a refusal, an error and the timeout end the wait the same way, and the takeover goes on, so it returns nothing.
+async fn ask_for_handoff(
+    out: &mut impl io::Write,
+    root: &Path,
+    agent: &AgentName,
+    request: impl AsyncFnOnce(Method, &str, &serde_json::Value) -> Result<Response, ClientError>,
+) {
+    let _ = crate::output::line(out, &handoff_wait_line());
+    let body = serde_json::json!({"cwd": root.to_string_lossy(), "agent": agent.as_str()});
+    let _ = tokio::time::timeout(
+        HANDOFF_REQUEST_TIMEOUT,
+        request(Method::POST, HANDOFF_REQUEST_PATH, &body),
+    )
+    .await;
 }
 
 /// The line `fld claude` prints before it starts a session that takes over the live sessions of `agent` in the daemon's agent list `response`; `None` when the agent has none. The daemon closes them when the new session's adapter connects.
@@ -1508,6 +1546,59 @@ mod tests {
             body: json!({"agents": []}),
         };
         assert_eq!(takeover_line(&none, &agent), None);
+    }
+
+    #[test]
+    fn a_takeover_asks_for_the_hand_off_and_goes_on_after_every_answer() {
+        assert!(HANDOFF_REQUEST_TIMEOUT > MAIN_HANDOFF_WAIT);
+        let runtime = serve::current_thread_runtime().unwrap();
+        let answers = [
+            "written",
+            "session_ended",
+            "timed_out",
+            "no_live_session",
+            "unreachable",
+        ]
+        .map(|outcome| {
+            Ok(Response {
+                status: 200,
+                body: json!({"outcome": outcome, "waited_ms": 1200}),
+            })
+        })
+        .into_iter()
+        .chain([
+            Ok(Response {
+                status: 403,
+                body: json!({"error": {"code": "worker_peer_refused", "message": "refused"}}),
+            }),
+            Err(ClientError::StartFailed),
+        ]);
+        let agent = AgentName::parse("main").unwrap();
+        for answer in answers {
+            let mut out = Vec::new();
+            let mut asked = Vec::new();
+            runtime.block_on(ask_for_handoff(
+                &mut out,
+                Path::new("/srv/app"),
+                &agent,
+                async |method, path, body| {
+                    asked.push((method, path.to_owned(), body.clone()));
+                    answer
+                },
+            ));
+            assert_eq!(
+                asked,
+                [(
+                    Method::POST,
+                    "/api/v1/hooks/main-handoff-request".to_owned(),
+                    json!({"cwd": "/srv/app", "agent": "main"})
+                )]
+            );
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                "asking the live main session to write its hand-off note first; this waits up to 60 s\n"
+            );
+        }
     }
 
     #[test]

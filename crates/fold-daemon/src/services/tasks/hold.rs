@@ -130,7 +130,7 @@ pub fn human_task_rights(detail: &TaskDetail, named_human: bool) -> HumanTaskRig
             && policy::can_return_task_to_todo(&Starter::Human, None).is_ok()
             && detail.send_back_allowed,
         reopen: named_human
-            && policy::can_reopen_human_task(&Starter::Human, None).is_ok()
+            && policy::can_reopen_task(&Starter::Human, None).is_ok()
             && detail.reopen_allowed,
     }
 }

@@ -28,7 +28,13 @@ import { taskCanMarkAnswered } from "@/features/messages/answered";
 import { activityLine, type ActivityLine } from "./activityLine";
 import { currentCheckRun } from "./checkRun";
 import { taskPath } from "./card";
-import { cardChip, heldChip, metaFact, type CardChip } from "./chip";
+import {
+  cardChip,
+  flowTestChip,
+  heldChip,
+  metaFact,
+  type CardChip,
+} from "./chip";
 import { cardDetails, type DetailRow } from "./details";
 import { hoverPeek, panelBoundary, type HoverPeek } from "./hoverPeek";
 
@@ -317,9 +323,11 @@ export function BoardCard({
     run === null && card.status !== "done"
       ? workerActivity(streamed, now)
       : null;
-  const chips = [cardChip(card, run, activity), heldChip(card)].filter(
-    (chip): chip is CardChip => chip !== null,
-  );
+  const chips = [
+    cardChip(card, run, activity),
+    heldChip(card),
+    flowTestChip(card),
+  ].filter((chip): chip is CardChip => chip !== null);
   const [open, peek] = usePeek();
   const box = useRef<HTMLDivElement>(null);
   const [boundary, setBoundary] = useState<Element | null>(null);

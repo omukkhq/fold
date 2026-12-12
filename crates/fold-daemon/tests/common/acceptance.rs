@@ -723,6 +723,16 @@ impl Harness {
             .collect()
     }
 
+    /// The stored events after the first `count` of [`Harness::events`], without the `git.*` events ([`crate::daemon_support::is_git_event`]); a test that checks what its own commands wrote reads this, never the total count.
+    pub async fn command_events_since(&self, count: usize) -> Vec<StoredEvent> {
+        self.events()
+            .await
+            .into_iter()
+            .skip(count)
+            .filter(|event| !crate::daemon_support::is_git_event(&event.kind))
+            .collect()
+    }
+
     /// The head of main, read from the project's read pool.
     pub async fn head(&self) -> RevisionRow {
         workspaces::head(self.handle.store.read())
@@ -911,6 +921,11 @@ pub fn read_tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     files
 }
 
+/// The daemon's folder of the copies of main in a test: beside the project folder, never inside it.
+pub fn main_copies_dir(project: &TestProject) -> std::path::PathBuf {
+    project.paths().root().parent().unwrap().join("main-copies")
+}
+
 async fn open(
     project: &TestProject,
     row: &ProjectRow,
@@ -926,7 +941,8 @@ async fn open(
             .with_watch_start(watch.clone())
             .with_folder_files(folder_files.clone())
             .with_registry(project.registry().clone())
-            .with_notify_dir(project.paths().root().parent().unwrap().join("notices")),
+            .with_notify_dir(project.paths().root().parent().unwrap().join("notices"))
+            .with_main_copies(main_copies_dir(project)),
         clock: clock.clone(),
         assets: AssetSource::Embedded,
         listen: "127.0.0.1:0".parse().unwrap(),

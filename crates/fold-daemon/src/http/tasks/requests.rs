@@ -296,6 +296,9 @@ pub struct RequestDetailView {
     pub thread: Option<RequestThreadSummary>,
     /// The tasks the approval created, in card order.
     pub tasks: Vec<String>,
+    /// Whether the calling human may take the requester's steps now: the request is not approved or closed, and the daemon's rule for who decides admits the caller (the requester, or any human once an agent requester has stopped). `state` then tells which steps apply: approve only in `draft_ready`, ask for changes and edit while a draft exists, close in every open state. False for a read that names no human.
+    #[schema(required = false)]
+    pub can_decide: bool,
 }
 
 impl From<service::RequestDetail> for RequestDetailView {
@@ -362,6 +365,7 @@ impl From<service::RequestDetail> for RequestDetailView {
                 last_at: thread.last_at.as_millis(),
             }),
             tasks: detail.tasks.iter().map(ToString::to_string).collect(),
+            can_decide: detail.can_decide,
         }
     }
 }
@@ -490,8 +494,18 @@ fn invalid_filter(name: &str) -> ApiError {
     )
 }
 
-async fn detail(project: &Project, request: RequestId) -> Result<RequestDetailView, ApiError> {
-    Ok(project.0.tasks.get_request(request).await?.into())
+async fn detail(
+    project: &Project,
+    viewer: Option<&Human>,
+    request: RequestId,
+) -> Result<RequestDetailView, ApiError> {
+    let viewer = viewer.map(Human::actor);
+    Ok(project
+        .0
+        .tasks
+        .get_request_for(viewer.as_ref(), request)
+        .await?
+        .into())
 }
 
 /// The project's requests, newest first. Reading needs no human name.
@@ -593,7 +607,10 @@ pub async fn create_request(
         .create_request(&human.actor(), &body, attachments)
         .await
         .map_err(ApiError::from)?;
-    Ok((StatusCode::CREATED, Json(detail(&project, view.id).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(detail(&project, Some(&human), view.id).await?),
+    ))
 }
 
 /// A named human creates a request about lines they selected in a revision of main or in a proposal version. It is the same request as `POST /requests` makes, with the code location and a short excerpt of the lines added.
@@ -624,7 +641,10 @@ pub async fn create_code_request(
         .tasks
         .create_code_request(&human.actor(), &body, selection)
         .await?;
-    Ok((StatusCode::CREATED, Json(detail(&project, view.id).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(detail(&project, Some(&human), view.id).await?),
+    ))
 }
 
 /// Why `POST /requests` refused: an error with its envelope, or a body over the route's limit, which answers axum's plain 413.
@@ -680,11 +700,12 @@ async fn upload(mut field: Field<'_>, position: usize) -> Result<NewRequestAttac
     })
 }
 
-/// One request with every draft version, the comments, the clarification thread and the tasks its approval created. Reading needs no human name.
+/// One request with every draft version, the comments, the clarification thread and the tasks its approval created. Reading needs no human name; a named human also gets `can_decide`.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/requests/{id}",
     operation_id = "get_request",
+    extensions(("x-fold-takes-human" = json!("optional"))),
     params(
         ("slug" = String, Path, description = "The project slug"),
         ("id" = String, Path, description = "The request id, such as RQ-4"),
@@ -698,10 +719,13 @@ async fn upload(mut field: Field<'_>, position: usize) -> Result<NewRequestAttac
     )
 )]
 pub async fn get_request(
+    human: Option<Human>,
     project: Project,
     Path((_slug, id)): Path<(String, String)>,
 ) -> Result<Json<RequestDetailView>, ApiError> {
-    Ok(Json(detail(&project, request_id(&id)?).await?))
+    Ok(Json(
+        detail(&project, human.as_ref(), request_id(&id)?).await?,
+    ))
 }
 
 /// The bytes of one attachment, always as a download: the bytes come from users, so they are never shown in the page or sniffed as another type.
@@ -791,7 +815,7 @@ pub fn content_disposition(name: &str) -> String {
         (status = 200, description = "The request, now with changes requested", body = RequestDetailView),
         (status = 400, description = "`invalid_request` (an empty comment, or `details.reason` `state` when there is no draft to send back) or `invalid_id`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
-        (status = 403, description = "`requester_required`: the human is not the requester", body = ErrorEnvelope),
+        (status = 403, description = "`requester_required`: the human is not the requester, or the requester is an agent that has not stopped", body = ErrorEnvelope),
         (status = 404, description = "`request_not_found` or `project_not_found`", body = ErrorEnvelope),
         (status = 409, description = "`stale_version` or `request_not_open`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
@@ -810,7 +834,7 @@ pub async fn request_draft_changes(
         .tasks
         .request_draft_changes(&human.actor(), request, body.version, &body.comment)
         .await?;
-    Ok(Json(detail(&project, request).await?))
+    Ok(Json(detail(&project, Some(&human), request).await?))
 }
 
 /// The requester writes the next draft version instead of asking for changes.
@@ -827,7 +851,7 @@ pub async fn request_draft_changes(
         (status = 200, description = "The request with the new version", body = RequestDetailView),
         (status = 400, description = "`invalid_draft` with `details.reason`, `invalid_request` (`details.reason` `state` when there is no draft to edit) or `invalid_id`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
-        (status = 403, description = "`requester_required`: the human is not the requester", body = ErrorEnvelope),
+        (status = 403, description = "`requester_required`: the human is not the requester, or the requester is an agent that has not stopped", body = ErrorEnvelope),
         (status = 404, description = "`request_not_found`, `task_not_found` for a needed task or `project_not_found`", body = ErrorEnvelope),
         (status = 409, description = "`dependency_cycle` or `request_not_open`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
@@ -880,7 +904,7 @@ pub async fn edit_request_draft(
         .tasks
         .edit_request_draft(&human.actor(), request, draft)
         .await?;
-    Ok(Json(detail(&project, request).await?))
+    Ok(Json(detail(&project, Some(&human), request).await?))
 }
 
 /// The requester approves the latest draft version: one task per card and one dependency per edge, in one transaction.
@@ -897,7 +921,7 @@ pub async fn edit_request_draft(
         (status = 200, description = "The approved request with the tasks it created", body = RequestDetailView),
         (status = 400, description = "`invalid_request` (`details.reason` `state` when no draft waits for approval) or `invalid_id`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
-        (status = 403, description = "`requester_required`: the human is not the requester", body = ErrorEnvelope),
+        (status = 403, description = "`requester_required`: the human is not the requester, or the requester is an agent that has not stopped", body = ErrorEnvelope),
         (status = 404, description = "`request_not_found` or `project_not_found`", body = ErrorEnvelope),
         (status = 409, description = "`stale_version` or `request_not_open`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
@@ -916,7 +940,7 @@ pub async fn approve_request_draft(
         .tasks
         .approve_request_draft(&human.actor(), request, body.expected_version)
         .await?;
-    Ok(Json(detail(&project, request).await?))
+    Ok(Json(detail(&project, Some(&human), request).await?))
 }
 
 /// The requester closes the request with a reason; it then only reads.
@@ -933,7 +957,7 @@ pub async fn approve_request_draft(
         (status = 200, description = "The closed request", body = RequestDetailView),
         (status = 400, description = "`invalid_request` (an empty reason) or `invalid_id`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
-        (status = 403, description = "`requester_required`: the human is not the requester", body = ErrorEnvelope),
+        (status = 403, description = "`requester_required`: the human is not the requester, or the requester is an agent that has not stopped", body = ErrorEnvelope),
         (status = 404, description = "`request_not_found` or `project_not_found`", body = ErrorEnvelope),
         (status = 409, description = "`request_not_open`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
@@ -952,5 +976,5 @@ pub async fn close_request(
         .tasks
         .close_request(&human.actor(), request, &body.reason)
         .await?;
-    Ok(Json(detail(&project, request).await?))
+    Ok(Json(detail(&project, Some(&human), request).await?))
 }

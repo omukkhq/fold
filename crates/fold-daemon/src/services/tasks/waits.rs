@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use fold_core::container::awaits_flow_test;
 use fold_core::messages::Target;
 use fold_core::reviews::{ProposalStanding, Verdict, main_approval};
 use fold_core::{HumanName, ProposalId, Role, TaskId, TaskStatus, Timestamp};
@@ -11,7 +12,9 @@ use fold_store::{SqliteConnection, StoreError, messages, reviews, tasks};
 use super::task_in_main_area;
 use super::views::{held_by_of, main_agents, readers_in};
 use crate::services::agents::ordered_starts;
-use crate::services::reviews::{QueueStanding, WaitReason, awaiting_human_review_in};
+use crate::services::reviews::{
+    QueueStanding, WaitReason, awaiting_human_review_in, conflicted_reason,
+};
 
 /// `next` when any human acts.
 pub const HUMANS: &str = "humans";
@@ -37,10 +40,12 @@ pub enum WaitKind {
     HumanMark,
     /// The open proposal of a task of the area Main waits for the main agent's approval.
     MainApproval,
-    /// The open proposal waits for a reviewer, or for its author after a request for changes or a conflict.
+    /// The open proposal waits for a reviewer, or for its author after a request for changes. A conflict, lane refresh or lane check failure waits for the agent that acts on its handoff: the review claim holder when it approved the version and fold gave it the handoff, or when it took the claim after the handoff, unless its session is lost or fold told the review lead because it could not take the handoff, else the review lead; for a task of the area Main the main agent; with requested changes the author.
     ReviewTurn,
     /// The approved proposal waits for its integration: its place in the automatic integration queue, or the reason the queue skips it.
     Integration,
+    /// A feature parent has every child Done and no flow test that passed after its newest child completion: the main agent runs the flow test. `item` is the feature parent's task id.
+    FlowTest,
 }
 
 impl WaitKind {
@@ -56,6 +61,7 @@ impl WaitKind {
             WaitKind::MainApproval => "main_approval",
             WaitKind::ReviewTurn => "review_turn",
             WaitKind::Integration => "integration",
+            WaitKind::FlowTest => "flow_test",
         }
     }
 }
@@ -93,6 +99,8 @@ pub struct ApprovedProposal {
     pub reviewer: String,
     /// The implementation claim holder, else the task's lead, else the main agent, else [`HUMANS`].
     pub author: String,
+    /// The review lead, else the main agent, else [`HUMANS`]: who acts when fold's own step holds the integration.
+    pub lead: String,
 }
 
 /// The wait of each kind that applies to a task, read in one snapshot. [`WaitCandidates::first`] picks the task's wait, except for `integration`, which the caller reads from the integration queue for `approved`.
@@ -107,6 +115,7 @@ pub struct WaitCandidates {
     pub human_mark: Option<WaitsFor>,
     pub main_approval: Option<WaitsFor>,
     pub review_turn: Option<WaitsFor>,
+    pub flow_test: Option<WaitsFor>,
     pub approved: Option<ApprovedProposal>,
 }
 
@@ -123,6 +132,7 @@ impl WaitCandidates {
             &self.human_mark,
             &self.main_approval,
             &self.review_turn,
+            &self.flow_test,
         ]
         .into_iter()
         .find_map(Option::as_ref)
@@ -137,7 +147,7 @@ fn human(name: Option<&HumanName>) -> String {
     )
 }
 
-/// The `integration` wait of `approved` from its standing in the automatic integration queue: fold acts on a queued proposal and on one that waits for fold's own step; the reason names who acts on the others.
+/// The `integration` wait of `approved` from its standing in the automatic integration queue: fold acts on a queued proposal and on one that waits for its lane, its next version's run or its prerequisites; the reason names who acts on the others, such as the review lead, else the main agent, for a version that fold's own failed integration run holds.
 pub fn integration_wait(approved: &ApprovedProposal, standing: Option<&QueueStanding>) -> WaitsFor {
     let (next, position) = match standing {
         Some(QueueStanding::Queued { place, .. }) => (FOLD.to_owned(), Some(place.position)),
@@ -148,12 +158,13 @@ pub fn integration_wait(approved: &ApprovedProposal, standing: Option<&QueueStan
             | WaitReason::Batch { .. }
             | WaitReason::NotApproved => (approved.reviewer.clone(), None),
             WaitReason::ChecksFailed => (approved.author.clone(), None),
+            WaitReason::FoldFailedChecks => (approved.lead.clone(), None),
             WaitReason::ConfigInvalid | WaitReason::MainChecksInvalid => (HUMANS.to_owned(), None),
             WaitReason::HumanReview { reviewer } => (human(reviewer.as_ref()), None),
             WaitReason::Lane { position, .. } => (FOLD.to_owned(), Some(*position)),
-            WaitReason::FoldFailedChecks
-            | WaitReason::NextVersionRun
-            | WaitReason::Prerequisites { .. } => (FOLD.to_owned(), None),
+            WaitReason::NextVersionRun | WaitReason::Prerequisites { .. } => {
+                (FOLD.to_owned(), None)
+            }
         },
         None => (FOLD.to_owned(), None),
     };
@@ -238,6 +249,21 @@ pub(crate) async fn read_candidates(
             });
     }
 
+    if let Some(loaded) = tasks::load_facts(&mut *conn, &[id]).await?.pop()
+        && awaits_flow_test(&loaded.container)
+    {
+        let next = main_agents(conn)
+            .await?
+            .into_iter()
+            .next()
+            .map_or_else(|| HUMANS.to_owned(), |agent| agent.to_string());
+        let since = loaded
+            .container
+            .newest_child_completion
+            .unwrap_or(row.updated_at);
+        found.flow_test = Some(wait(WaitKind::FlowTest, id, since, next));
+    }
+
     let open = proposal_waits(conn, id, &mut found).await?;
     found.ask = messages::awaiting_human(conn)
         .await?
@@ -271,7 +297,7 @@ async fn first_reader(conn: &mut SqliteConnection, task: TaskId) -> Result<Strin
         .map_or_else(|| HUMANS.to_owned(), |reader| reader.name.to_string()))
 }
 
-/// The task worker start for `task` that waits in the start queue, with its place, else the resume fold owes the task's worker.
+/// The task worker start for `task` that waits in the start queue, with its place, else the resume fold owes the task's worker. fold owes the author no resume for a conflict, so a conflict of the task's proposal shows as its `review_turn`.
 async fn queue_wait(
     conn: &mut SqliteConnection,
     task: TaskId,
@@ -326,15 +352,13 @@ async fn proposal_waits(
             )
         });
     let main = main_agents(conn).await?.into_iter().next();
-    let reviewer = match &summary.review_claim {
-        Some(holder) => holder.clone(),
-        None => match agents::review_lead(&mut *conn).await? {
-            Some(lead) => lead.to_string(),
-            None => main
-                .as_ref()
-                .map_or_else(|| HUMANS.to_owned(), ToString::to_string),
-        },
+    let lead = match agents::review_lead(&mut *conn).await? {
+        Some(lead) => lead.to_string(),
+        None => main
+            .as_ref()
+            .map_or_else(|| HUMANS.to_owned(), ToString::to_string),
     };
+    let reviewer = summary.review_claim.clone().unwrap_or_else(|| lead.clone());
     let author = first_reader(conn, task).await?;
     let entries = reviews::review_entries(conn, proposal).await?;
     let current = summary.version;
@@ -354,10 +378,16 @@ async fn proposal_waits(
             false
         }
         ProposalStanding::Conflict => {
-            let next = if summary.verdict == Some(Verdict::Approve) {
-                &reviewer
+            let next = if summary.verdict == Some(Verdict::RequestChanges) {
+                author.clone()
+            } else if in_main {
+                main.as_ref()
+                    .map_or_else(|| HUMANS.to_owned(), ToString::to_string)
             } else {
-                &author
+                conflicted_reason(conn, proposal, current)
+                    .await?
+                    .and_then(|reason| reason.fixer().map(ToString::to_string))
+                    .unwrap_or_else(|| lead.clone())
             };
             found.review_turn = Some(wait(WaitKind::ReviewTurn, proposal, version_at, next));
             false
@@ -385,6 +415,7 @@ async fn proposal_waits(
             since: approved_at.unwrap_or(version_at),
             reviewer,
             author,
+            lead,
         });
     }
     Ok(Some(proposal))
@@ -417,6 +448,7 @@ mod tests {
             human_mark: some(WaitKind::HumanMark),
             main_approval: some(WaitKind::MainApproval),
             review_turn: some(WaitKind::ReviewTurn),
+            flow_test: some(WaitKind::FlowTest),
             approved: None,
         };
         let order = [
@@ -429,6 +461,7 @@ mod tests {
             WaitKind::HumanMark,
             WaitKind::MainApproval,
             WaitKind::ReviewTurn,
+            WaitKind::FlowTest,
         ];
         for kind in order {
             assert_eq!(candidates.first().map(|wait| wait.kind), Some(kind));
@@ -442,6 +475,7 @@ mod tests {
                 WaitKind::HumanMark => &mut candidates.human_mark,
                 WaitKind::MainApproval => &mut candidates.main_approval,
                 WaitKind::ReviewTurn => &mut candidates.review_turn,
+                WaitKind::FlowTest => &mut candidates.flow_test,
                 WaitKind::Integration => unreachable!(),
             };
             *slot = None;
@@ -453,8 +487,9 @@ mod tests {
         ApprovedProposal {
             id: ProposalId::from_number(3).unwrap(),
             since: at(50),
-            reviewer: "review-lead".to_owned(),
+            reviewer: "reviewer-4".to_owned(),
             author: "web-worker-1".to_owned(),
+            lead: "review-lead".to_owned(),
         }
     }
 
@@ -485,7 +520,8 @@ mod tests {
 
     #[test]
     fn each_skip_reason_names_who_acts() {
-        let reviewer = ("review-lead".to_owned(), None);
+        let reviewer = ("reviewer-4".to_owned(), None);
+        let lead = ("review-lead".to_owned(), None);
         let author = ("web-worker-1".to_owned(), None);
         let fold = (FOLD.to_owned(), None);
         let humans = (HUMANS.to_owned(), None);
@@ -512,7 +548,7 @@ mod tests {
             position: 3,
         };
         assert_eq!(next_of(waits(lane)), (FOLD.to_owned(), Some(3)));
-        assert_eq!(next_of(waits(WaitReason::FoldFailedChecks)), fold);
+        assert_eq!(next_of(waits(WaitReason::FoldFailedChecks)), lead);
         assert_eq!(next_of(waits(WaitReason::NextVersionRun)), fold);
         let prerequisites = WaitReason::Prerequisites { unfinished: vec![] };
         assert_eq!(next_of(waits(prerequisites)), fold);
@@ -531,6 +567,7 @@ mod tests {
             WaitKind::MainApproval,
             WaitKind::ReviewTurn,
             WaitKind::Integration,
+            WaitKind::FlowTest,
         ]
         .into_iter()
         .map(WaitKind::as_str)
@@ -547,7 +584,8 @@ mod tests {
                 "human_mark",
                 "main_approval",
                 "review_turn",
-                "integration"
+                "integration",
+                "flow_test"
             ]
         );
     }

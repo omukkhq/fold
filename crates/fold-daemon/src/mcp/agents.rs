@@ -25,10 +25,12 @@ use super::parse;
 use super::{FoldServer, FooterCounts, FooterPart, FooterSource};
 use crate::services::agents::{
     AgentOverview, ClaimSummary, OverviewFilter, PauseState, ProposalSummary, QueueEntry,
-    QueuedWorkerStart, RestartOutcome, StartOutcome, StartWorker, StartedWorker, WorkerOverview,
-    WorkspaceSummary,
+    QueuedWorkerStart, RestartOutcome, StartOutcome, StartWorker, StartedWorker, WaitingFor,
+    WorkerOverview, WorkspaceSummary,
 };
-use crate::services::agents::{AgentService, NeedsYouGroup, NeedsYouItem, SessionContext};
+use crate::services::agents::{
+    AgentService, HandoffStored, NeedsYouGroup, NeedsYouItem, SessionContext,
+};
 
 pub const GET_ACTIVITY: &str = "get_activity";
 pub const LIST_AGENTS: &str = "list_agents";
@@ -58,9 +60,12 @@ pub struct DefineAreaInput {
     /// What every worker of the area must know about its kind of work, such as "draw screens in Pencil", at most 8000 characters. fold adds it to the system prompt of the area lead and the task workers. Leave it out for none.
     #[serde(default)]
     pub instructions: Option<String>,
-    /// The Claude Code model of the area's lead and task workers, such as opus. A start_worker model comes first. Leave it out for the role's model from .fold/config.toml.
+    /// The Claude Code model of the area's lead and task workers, such as opus. A start_worker model and a task's model come first. Leave it out for the role's model from .fold/config.toml, else fold's default for the role.
     #[serde(default)]
     pub model: Option<String>,
+    /// The advisor model of the area's lead and task workers, such as fable: a name without spaces. Leave it out for the role's advisor from .fold/config.toml.
+    #[serde(default)]
+    pub advisor: Option<String>,
     /// The MCP servers the area's lead and task workers load, by name: fold and servers of the project's .mcp.json, such as ["fold", "pencil"]. Leave it out for the role's servers.
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
@@ -80,6 +85,9 @@ pub struct UpdateAreaInput {
     /// The new Claude Code model of the area's lead and task workers, such as opus. Leave it out to keep it.
     #[serde(default)]
     pub model: Option<String>,
+    /// The new advisor model of the area's lead and task workers, such as fable: a name without spaces. Leave it out to keep it.
+    #[serde(default)]
+    pub advisor: Option<String>,
     /// The new MCP server list of the area's lead and task workers, such as ["fold", "pencil"]. Leave it out to keep it.
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
@@ -92,6 +100,9 @@ pub struct UpdateAreaInput {
     /// True removes the area's model, so its workers get the role's model again. Do not combine it with model.
     #[serde(default)]
     pub clear_model: bool,
+    /// True removes the area's advisor, so its workers get the role's advisor again. Do not combine it with advisor.
+    #[serde(default)]
+    pub clear_advisor: bool,
     /// True removes the area's MCP server list, so its workers get the role's servers again. Do not combine it with mcp.
     #[serde(default)]
     pub clear_mcp: bool,
@@ -123,7 +134,7 @@ pub struct StartWorkerInput {
     /// For a reviewer's revised proposals: the scope of the review you choose for some of them, each with its reason, when fold's suggested_scope from get_proposal_diff does not fit. The other proposals follow the suggestion, and the reviewer follows the scope it gets.
     #[serde(default)]
     pub scopes: Vec<super::reviews::ScopeChoiceInput>,
-    /// The Claude Code model, such as sonnet. Leave it out for the area's model, else the role's model from .fold/config.toml.
+    /// The Claude Code model, such as sonnet, which the worker keeps through its restarts and resumes until a start_worker call names another. Leave it out to keep a resumed lead's earlier model, else for the model of its tasks (a task worker), else the area's model, else the role's model from .fold/config.toml, else fold's default for the role. Task workers whose tasks name different models are refused with task_models_differ.
     #[serde(default)]
     pub model: Option<String>,
     /// What the worker should know beyond its role and its tasks; fold adds it to the worker's first turn.
@@ -240,17 +251,17 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             DEFINE_AREA,
-            "As the main agent, define an area: a part of the project that one area lead owns through one task label. Give it a profile for its kind of work: instructions, a model and MCP servers that its area lead and task workers start with.",
+            "As the main agent, define an area: a part of the project that one area lead owns through one task label. Give it a profile for its kind of work: instructions, a model, an advisor and MCP servers that its area lead and task workers start with.",
             schema_for_type::<DefineAreaInput>(),
         ),
         Tool::new(
             UPDATE_AREA,
-            "As the main agent, change the profile of an area: its instructions, model and MCP servers. The next start of the area's lead or task workers gets the new profile; a running worker keeps what it started with.",
+            "As the main agent, change the profile of an area: its instructions, model, advisor and MCP servers. The next start, restart or resume of the area's lead or task workers gets the new profile; a running worker keeps what it started with.",
             schema_for_type::<UpdateAreaInput>(),
         ),
         Tool::new(
             START_WORKER,
-            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area, the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names. A task worker's or reviewer's start waits in the queue instead by default (pass queue false to be refused; a limit of 0 always refuses a start that leaves queue out) and gives queued with its position, and fold starts it when a place frees and tells you; priority true puts it at the head of the queue, after the resumes fold owes. fold runs the [setup] of main's fold-checks.toml before task workers start: while its result is not there yet, a task worker's start with queue false is refused at once with setup_preflight_pending, and while it failed, with setup_preflight_failed until a human runs the setup again with a pass or lets starts continue; a start that queues waits for that instead. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, and says resumed with its session.",
+            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area, the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names. A task worker's or reviewer's start waits in the queue instead by default (pass queue false to be refused; a limit of 0 always refuses a start that leaves queue out) and gives queued with its position, and fold starts it when a place frees and tells you; priority true puts it at the head of the queue, after the resumes fold owes. fold runs the [setup] of main's fold-checks.toml before task workers start: while its result is not there yet, a task worker's start with queue false is refused at once with setup_preflight_pending, and while it failed, with setup_preflight_failed until a human runs the setup again with a pass or lets starts continue; a start that queues waits for that instead. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, runs it with model (or with its earlier requested model when model is left out), and says resumed with its session. A running worker keeps its model until its next restart.",
             schema_for_type::<StartWorkerInput>(),
         ),
         Tool::new(
@@ -260,7 +271,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             LIST_WORKERS,
-            "List the areas with their leads, models and MCP servers, and the workers that run or failed, each with its role, state, bound tasks or proposals, turns, cost, context size, newest hand-off note (its session, time and length; pass include_handoffs true for the start of its text) and, for a worker that had earlier sessions, the newest three of them and their count. A worker whose turns fail also has last_error, Claude Code's error text, and failed_turns, the turns in a row that reached no model; one that cannot reach the model has a hint for the human. A worker whose last turn ended because Claude Code could not reach the model or reached a usage limit, or whose login the API refused, has waits_for, network, usage_limit or login: fold runs that turn again in its session once the cause has passed (for login, once a person gives the account a working token or switches the account), so do not restart or replace it. stopped_count counts the stopped workers; pass include_stopped true to list them, such as to read a finished worker's sessions, and include_instructions true for each area's instructions. queue lists the worker starts that wait for a place, in the order fold runs them. A reviewer that fixes a member of a serial lane on main, after a conflict or failed integration checks once the lane moved, has lane_fix: each proposal with its lane name, position and held reason.",
+            "List the areas with their leads, models, advisors and MCP servers, and the workers that run or failed, each with its role, state, bound tasks or proposals, turns, cost, context size, newest hand-off note (its session, time and length; pass include_handoffs true for the start of its text) and, for a worker that had earlier sessions, the newest three of them and their count. A worker whose turns fail also has last_error, Claude Code's error text, and failed_turns, the turns in a row that reached no model; one that cannot reach the model has a hint for the human. A worker whose last turn ended because Claude Code could not reach the model or reached a usage limit, or whose login the API refused, has waits_for, network, usage_limit or login: fold runs that turn again in its session once the cause has passed (for login, once a person gives the account a working token or switches the account), so do not restart or replace it. stopped_count counts the stopped workers; pass include_stopped true to list them, such as to read a finished worker's sessions, and include_instructions true for each area's instructions. queue lists the worker starts that wait for a place, in the order fold runs them, each with waiting_for, why it waits now: next (nothing holds it; the next pass starts it), owed_resume (a resume fold owes the stopped worker owed_agent takes the free place first), setup_of_main (the setup preflight of main runs), setup_of_main_failed (it failed and no human let starts continue), role_limit, area_limit, project_paused, drops (its work is taken or has ended, or its start refuses it for a cause of its own such as a task on hold; the next pass drops it), or retry (its last try failed for a cause that passes, or fold cannot read .fold/config.toml; a later pass tries it again). A reviewer that fixes a member of a serial lane on main, after a conflict or failed integration checks once the lane moved, has lane_fix: each proposal with its lane name, position and held reason.",
             schema_for_type::<ListWorkersInput>(),
         ),
         Tool::new(
@@ -280,7 +291,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             WRITE_HANDOFF,
-            "As an area lead, the review lead or the supervised main, store your hand-off note when fold asks for it; fold then starts you again with a fresh context whose first turn holds the note and the current fold state.",
+            "Store your hand-off note when fold asks for it. As an area lead, the review lead or the supervised main, fold then starts you again with a fresh context whose first turn holds the note and the current fold state. As the main agent of the user's own session, fold restarts nothing: the next main session shows the note at its start, and fold keeps a copy in .fold/main-handoff.md.",
             schema_for_type::<WriteHandoffInput>(),
         ),
         Tool::new(
@@ -290,7 +301,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_NEEDS_YOU,
-            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems. Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
+            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, and approved proposals or review batches whose integration fold's own step blocks (integration_blocked, with version, run, blocked: fold_failed or check_dir_setup, and batch for a review batch's own run, where id is the member the run is stored on). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
             schema_for_type::<GetNeedsYouInput>(),
         ),
     ]
@@ -303,12 +314,13 @@ fn area_json(area: &AreaRow) -> Value {
         "lead": area.lead.as_ref().map(AgentName::as_str),
         "instructions": area.profile.instructions,
         "model": area.profile.model,
+        "advisor": area.profile.advisor,
         "mcp": area.profile.mcp,
         "deny_commands": area.profile.deny_commands,
     })
 }
 
-/// A failed worker also names why it failed, and a worker whose turns fail names Claude Code's error.
+/// `model` is the model the worker last ran with, and `requested_model`, only when set, the model of the latest `start_worker` call that named one, which its next start or resume runs with. A failed worker also names why it failed, and a worker whose turns fail names Claude Code's error.
 fn worker_process_json(row: &WorkerProcessRow) -> Value {
     let mut value = json!({
         "name": row.agent.as_str(),
@@ -322,6 +334,9 @@ fn worker_process_json(row: &WorkerProcessRow) -> Value {
         "cost_micro_usd": row.cost_micro_usd,
         "context_tokens": row.context_tokens,
     });
+    if let Some(requested) = &row.requested_model {
+        value["requested_model"] = json!(requested);
+    }
     if let Some(reason) = &row.failed_reason {
         value["failed_reason"] = json!(reason);
     }
@@ -368,9 +383,10 @@ pub async fn define_area(server: &FoldServer, arguments: &JsonObject) -> Result<
     let input: DefineAreaInput = parse(arguments)?;
     let name = AreaName::parse(&input.name)?;
     let label = LabelName::parse(&input.label)?;
-    let profile = AreaProfile::from_request(
+    let profile = AreaProfile::from_request_with_advisor(
         input.instructions,
         input.model,
+        input.advisor,
         input.mcp,
         input.deny_commands,
     )?;
@@ -386,16 +402,20 @@ pub async fn define_area(server: &FoldServer, arguments: &JsonObject) -> Result<
 pub async fn update_area(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let input: UpdateAreaInput = parse(arguments)?;
     let name = AreaName::parse(&input.name)?;
-    let change = AreaProfileChange::from_request(AreaProfileRequest {
-        instructions: input.instructions,
-        model: input.model,
-        mcp: input.mcp,
-        deny_commands: input.deny_commands,
-        clear_instructions: input.clear_instructions,
-        clear_model: input.clear_model,
-        clear_mcp: input.clear_mcp,
-        clear_deny_commands: input.clear_deny_commands,
-    })?;
+    let change = AreaProfileChange::from_request_with_advisor(
+        AreaProfileRequest {
+            instructions: input.instructions,
+            model: input.model,
+            mcp: input.mcp,
+            deny_commands: input.deny_commands,
+            clear_instructions: input.clear_instructions,
+            clear_model: input.clear_model,
+            clear_mcp: input.clear_mcp,
+            clear_deny_commands: input.clear_deny_commands,
+        },
+        input.advisor,
+        input.clear_advisor,
+    )?;
     let actor = server.actor().await?;
     let area = server
         .agents
@@ -441,7 +461,7 @@ pub async fn start_worker(server: &FoldServer, arguments: &JsonObject) -> Result
 
 /// A start or restart that waits for a place: where it waits, and what comes next.
 fn queued_json(queued: &QueuedWorkerStart) -> Value {
-    json!({
+    let mut value = json!({
         "queued": true,
         "position": queued.position,
         "role": queued.role.as_str(),
@@ -449,7 +469,14 @@ fn queued_json(queued: &QueuedWorkerStart) -> Value {
         "name": queued.name.as_ref().map(AgentName::as_str),
         "priority": queued.priority,
         "hint": "fold runs it when a place frees, after the resumes it owes, and sends you a notice when it starts or drops; list_workers shows the queue",
-    })
+    });
+    if queued.merged {
+        value["merged"] = json!(true);
+        value["hint"] = json!(
+            "this start joined the waiting start of the same work, which keeps its place and its starter's notices; list_workers shows the queue"
+        );
+    }
+    value
 }
 
 fn queue_entry_json(entry: &QueueEntry) -> Value {
@@ -464,6 +491,11 @@ fn queue_entry_json(entry: &QueueEntry) -> Value {
         "priority": entry.priority,
         "queued_by": entry.queued_by,
         "queued_at": entry.queued_at,
+        "waiting_for": entry.waiting_for.as_str(),
+        "owed_agent": match &entry.waiting_for {
+            WaitingFor::OwedResume { agent, .. } => Some(agent.as_str()),
+            _ => None,
+        },
     })
 }
 
@@ -846,14 +878,18 @@ pub async fn write_handoff(
 ) -> Result<Value, FoldError> {
     let input: WriteHandoffInput = parse(arguments)?;
     let actor = server.actor().await?;
-    server
+    let session = server.session().await;
+    let stored = server
         .agents
-        .write_handoff(&actor, &input.text)
+        .write_handoff(&actor, &session, &input.text)
         .await
         .map_err(from_agent)?;
     Ok(json!({
         "stored": true,
-        "next": "end your turn; fold starts you again with a fresh context that reads this note",
+        "next": match stored {
+            HandoffStored::MainNote => "ask the user to run /clear; the next main session shows this note at its start, and fold does not restart this session",
+            HandoffStored::Refresh => "end your turn; fold starts you again with a fresh context that reads this note",
+        },
     }))
 }
 
@@ -862,6 +898,21 @@ mod tests {
     use fold_core::Timestamp;
 
     use super::*;
+    use crate::services::agents::NeedsYouKind;
+
+    #[test]
+    fn a_human_review_item_names_a_changed_checks_file_only_when_it_changes() {
+        let since = Timestamp::from_millis(5).unwrap();
+        let mut item = NeedsYouItem::new(NeedsYouKind::HumanReview, since);
+        item.proposal = Some(fold_core::ProposalId::from_number(3).unwrap());
+        assert!(
+            needs_you_json(&item, since)
+                .get("changes_checks_file")
+                .is_none()
+        );
+        item.changes_checks_file = true;
+        assert_eq!(needs_you_json(&item, since)["changes_checks_file"], true);
+    }
 
     #[test]
     fn a_listed_hand_off_note_shows_its_start_and_its_length() {
@@ -880,6 +931,69 @@ mod tests {
         assert!(short.get("text").is_none(), "{short}");
         assert_eq!(short["chars"], HANDOFF_PREVIEW_CHARS + 50);
         assert_eq!(short["session"], "s1");
+    }
+
+    #[test]
+    fn a_blocked_integration_shows_its_version_run_and_reason_and_other_kinds_do_not() {
+        use crate::services::agents::NeedsYouKind;
+        use crate::services::reviews::{BlockedIntegration, BlockedReason, BlockedRun};
+        let item = NeedsYouItem::integration_blocked(BlockedIntegration {
+            proposal: fold_core::ProposalId::from_number(61).unwrap(),
+            task: fold_core::TaskId::from_number(9).unwrap(),
+            version: 4,
+            title: "Migrate the schema".to_owned(),
+            batch: None,
+            blocked: BlockedRun {
+                run: fold_core::CheckRunId::from_number(12).unwrap(),
+                reason: BlockedReason::FoldFailed,
+                since: Timestamp::from_millis(1_000).unwrap(),
+            },
+        });
+        let shown = needs_you_json(&item, Timestamp::from_millis(31_000).unwrap());
+        assert_eq!(shown["kind"], "integration_blocked");
+        assert_eq!(shown["id"], "P-61");
+        assert_eq!(shown["task"], "T-9");
+        assert_eq!(shown["version"], 4);
+        assert_eq!(shown["run"], "cr-12");
+        assert_eq!(shown["blocked"], "fold_failed");
+        assert_eq!(shown["age"], "30s");
+        assert!(
+            shown["line"]
+                .as_str()
+                .unwrap()
+                .starts_with("Migrate the schema: fold could not run"),
+            "{shown}"
+        );
+
+        assert!(shown.get("batch").is_none(), "{shown}");
+        let of_batch = NeedsYouItem::integration_blocked(BlockedIntegration {
+            proposal: fold_core::ProposalId::from_number(62).unwrap(),
+            task: fold_core::TaskId::from_number(10).unwrap(),
+            version: 2,
+            title: "Add the index".to_owned(),
+            batch: Some(fold_core::ReviewBatchId::from_number(3).unwrap()),
+            blocked: BlockedRun {
+                run: fold_core::CheckRunId::from_number(13).unwrap(),
+                reason: BlockedReason::FoldFailed,
+                since: Timestamp::from_millis(1_000).unwrap(),
+            },
+        });
+        let shown = needs_you_json(&of_batch, Timestamp::from_millis(31_000).unwrap());
+        assert_eq!(shown["id"], "P-62");
+        assert_eq!(shown["batch"], "rb-3");
+        assert_eq!(shown["run"], "cr-13");
+        assert!(
+            shown["line"]
+                .as_str()
+                .unwrap()
+                .contains("of the review batch"),
+            "{shown}"
+        );
+        let other = NeedsYouItem::new(NeedsYouKind::Hold, Timestamp::from_millis(1_000).unwrap());
+        let shown = needs_you_json(&other, Timestamp::from_millis(31_000).unwrap());
+        for field in ["version", "batch", "run", "blocked"] {
+            assert!(shown.get(field).is_none(), "{field}: {shown}");
+        }
     }
 }
 
@@ -906,7 +1020,7 @@ pub async fn get_needs_you(
 /// The longest `line` of a Needs you item in the main agent's list.
 const NEEDS_YOU_LINE: usize = 120;
 
-/// One item, compact: its kind, the public id a person answers it by, the agent it is about, its age and one line; a field the item does not have is left out.
+/// One item, compact: its kind, the public id a person answers it by, the agent it is about, the version, batch, run and reason of a blocked integration, its age and one line; a field the item does not have is left out.
 fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("kind".into(), json!(item.kind.as_str()));
@@ -926,7 +1040,22 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     ) {
         object.insert("task".into(), json!(task.to_string()));
     }
+    if let Some(version) = item.version {
+        object.insert("version".into(), json!(version));
+    }
+    if let Some(batch) = item.batch {
+        object.insert("batch".into(), json!(batch.to_string()));
+    }
+    if let Some(run) = item.run {
+        object.insert("run".into(), json!(run.to_string()));
+    }
+    if let Some(blocked) = item.blocked {
+        object.insert("blocked".into(), json!(blocked.as_str()));
+    }
     object.insert("age".into(), json!(age(item.since, now)));
+    if item.changes_checks_file {
+        object.insert("changes_checks_file".into(), json!(true));
+    }
     if let Some(line) = needs_you_line(item) {
         object.insert("line".into(), json!(shorten(&line, NEEDS_YOU_LINE)));
     }

@@ -60,8 +60,10 @@ pub struct PlannedTask {
     pub hold: Option<String>,
     /// Plain steps created with the task, in order, before any worker sees it.
     pub checklist: Vec<PlannedChecklistItem>,
-    /// The user's word, agreed with the plan, that the main agent approves the proposal of this task of Main itself, so fold leaves the task's human review mark off. Only a task with the label of Main and without `human_review` takes it.
+    /// The user's word, agreed with the plan, that the main agent approves the proposal of this task of Main itself, so fold leaves the task's human review mark off, except while the project setting `human_review_all` is on, which marks the task first. Only a task with the label of Main and without `human_review` takes it.
     pub main_approves: bool,
+    /// The task is a feature parent: its acceptance is a whole user flow, so it completes by its children only after a passed flow test.
+    pub feature: bool,
 }
 
 /// Checks plan-local names and review reasons. Edges use the same DAG rules as individual task commands after references resolve.
@@ -399,6 +401,7 @@ mod tests {
             hold: None,
             checklist: Vec::new(),
             main_approves: false,
+            feature: false,
         }
     }
 

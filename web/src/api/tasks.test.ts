@@ -16,6 +16,7 @@ import {
   sendBackTask,
   backToTodo,
   reopenTask,
+  recordFlowTest,
   putOnHold,
   setHumanReview,
   createLabel,
@@ -37,6 +38,7 @@ import {
   sendFeedback,
   setDescription,
   setLabels,
+  setModel,
   setTitle,
   taskMessagesQuery,
   taskQuery,
@@ -144,6 +146,30 @@ describe("writes to a task", () => {
     ]);
   });
 
+  it("sends the model of a new task", async () => {
+    daemon.on(`POST ${P}/tasks`, ok(taskView("T-20"), 201));
+    await createTask("demo", {
+      title: "Fix it",
+      description: "",
+      model: "opus",
+    });
+    expect(bodyOf(`POST ${P}/tasks`)).toEqual({
+      title: "Fix it",
+      description: "",
+      model: "opus",
+    });
+  });
+
+  it("sets or clears the model with one key", async () => {
+    daemon.on(`PATCH ${P}/tasks/T-2`, ok(taskView("T-2")));
+    await setModel("demo", "T-2", { model: "opus" });
+    await setModel("demo", "T-2", { clear_model: true });
+    expect(daemon.made(`PATCH ${P}/tasks/T-2`).map((c) => c.body)).toEqual([
+      { model: "opus" },
+      { clear_model: true },
+    ]);
+  });
+
   it("sends the labels only when the task gets some", async () => {
     daemon.on(`POST ${P}/tasks`, ok(taskView("T-19"), 201));
     await createTask("demo", {
@@ -203,6 +229,43 @@ describe("writes to a task", () => {
     await expect(reopenTask("demo", "T-6")).rejects.toSatisfy(
       (e: unknown) => apiErrorCode(e) === "task_not_done",
     );
+  });
+
+  it("records a flow test with its result and evidence, and answers the parent", async () => {
+    daemon.on(
+      `POST ${P}/tasks/T-4/flow-tests`,
+      ok(taskView("T-4", { feature: true })),
+    );
+    const view = await recordFlowTest("demo", "T-4", {
+      passed: true,
+      evidence: "All steps worked.",
+    });
+    expect(view.feature).toBe(true);
+    expect(bodyOf(`POST ${P}/tasks/T-4/flow-tests`)).toEqual({
+      passed: true,
+      evidence: "All steps worked.",
+    });
+    daemon.on(
+      `POST ${P}/tasks/T-5/flow-tests`,
+      refuse(409, "feature_children_not_done"),
+    );
+    await expect(
+      recordFlowTest("demo", "T-5", { passed: false, evidence: "x" }),
+    ).rejects.toSatisfy(
+      (e: unknown) => apiErrorCode(e) === "feature_children_not_done",
+    );
+  });
+
+  it("reopens a Done code task with the reason and the corrected description as the body", async () => {
+    daemon.on(`POST ${P}/tasks/T-7/reopen`, ok(taskView("T-7")));
+    const body = {
+      defect: "d",
+      how_found: "h",
+      evidence: "e",
+      description: "text",
+    };
+    await reopenTask("demo", "T-7", body);
+    expect(bodyOf(`POST ${P}/tasks/T-7/reopen`)).toEqual(body);
   });
 
   it("changes the title and the description with one patch each", async () => {

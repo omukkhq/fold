@@ -7,7 +7,7 @@ description: Work in a fold project. Use it for tasks, workspaces, proposals, re
 
 fold plans, builds, reviews and integrates the work of this project. Every action goes through the tools of the `fold` MCP server, and the daemon decides what each tool may do. A task has a status that fold calculates from its dependencies, claims, workspaces and proposals. You never set a status.
 
-This skill is the index of fold's workflow and the skill of a session opened by hand. Each role has a skill of its own, so that each agent loads only what its role needs: load the skill of your role before your first fold step. This skill and each role's skill end with the shared rules of every role: rights, messaging, noticing news, mentions, requests, subagents, recovery and the Never list. A role skill holds only the steps of that role; the rarer procedures are in files next to this one.
+This skill is the index of fold's workflow and the skill of a session opened by hand. Each role has a skill of its own, so that each agent loads only what its role needs: load the skill of your role before your first fold step. This skill and each role's skill end with the shared rules of every role.
 
 ## Skills
 
@@ -29,9 +29,12 @@ This skill is the index of fold's workflow and the skill of a session opened by 
 - `DIRECT_CHANGE.md`, next to this file: the steps of a direct change to main, for the main agent.
 - `DRAFT_PLANS.md`, next to this file: draft plans of more than 100 tasks, for the main agent and an area lead.
 - `MAIN_SESSION.md`, next to this file: the hand-off and the takeover of the main session, for the main agent.
+- `SECURITY.md`, next to this file: building, reviewing and planning work at a trust boundary.
+- `AUDIT.md`, next to this file: code reviews and audits of a repository.
+- `FLOW_TEST.md`, next to this file: flow tests, for the main agent.
 - `SHARED.md`, next to this file: the shared rules in full, for every agent.
 
-Each role skill names the files next to this one that its role reads, with when to read each.
+Each role skill holds only its role's steps, and names the files next to this one for its rarer procedures, with when to read each.
 
 ## Sessions opened by hand
 

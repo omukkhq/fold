@@ -15,6 +15,7 @@ pub mod checklists;
 pub mod claims;
 pub mod completions;
 mod dependencies;
+pub mod flow_tests;
 mod hold;
 mod human_review;
 pub mod plans;
@@ -35,7 +36,7 @@ pub use human_review::{
     MarkedProposal, clear_human_review, marked_open_proposals, set_human_review,
 };
 pub use ready::{HeldTodoRow, ReadyRow, ReadySnapshot, held_todo, ready_snapshot};
-pub use recompute::{LoadedFacts, load_facts, write_cache};
+pub use recompute::{LoadedFacts, feature_facts, load_facts, write_cache};
 pub use removal::{
     TaskHistory, delete, delete_edges_touching, delete_linked_items, history, linked_item_owners,
     set_archived,
@@ -61,6 +62,8 @@ pub struct TaskRow {
     pub kind: TaskKind,
     /// `None` while the task is not on hold.
     pub hold: Option<HoldMark>,
+    /// The model the task asks its worker to use; `None` follows the area, role and default model.
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +102,7 @@ struct RawTask {
     hold_reason: Option<String>,
     hold_set_by: Option<String>,
     hold_set_at: Option<i64>,
+    model: Option<String>,
 }
 
 /// The columns of [`RawTask`], followed by the tail of each read: every task row maps the same way.
@@ -109,7 +113,7 @@ macro_rules! select_tasks {
             r#"SELECT number, title, description, created_by, created_at, updated_at, archived_at,
                       human_review AS "human_review: bool", human_reviewer, human_review_reason,
                       human_review_set_by, status, blocked AS "blocked: bool", kind,
-                      hold_reason, hold_set_by, hold_set_at
+                      hold_reason, hold_set_by, hold_set_at, model
                FROM tasks
                "# + $tail
             $(, $arg)*
@@ -146,6 +150,7 @@ impl RawTask {
                 .parse()
                 .map_err(|_| StoreError::Corrupt("tasks.kind"))?,
             hold: hold_mark(self.hold_reason, self.hold_set_by, self.hold_set_at)?,
+            model: self.model,
         })
     }
 }
@@ -311,6 +316,46 @@ pub async fn touch(tx: &mut WriteTx, task: TaskId, now: Timestamp) -> Result<(),
     let result = sqlx::query!(
         "UPDATE tasks SET updated_at = ?2 WHERE number = ?1",
         number,
+        now
+    )
+    .execute(tx.conn())
+    .await?;
+    expect_one(result.rows_affected())
+}
+
+/// Sets the task's model, or clears it with `None`, and stamps `updated_at`. The task must exist.
+pub async fn set_model(
+    tx: &mut WriteTx,
+    task: TaskId,
+    model: Option<&str>,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let number = task.to_db();
+    let now = now.as_millis();
+    let result = sqlx::query!(
+        "UPDATE tasks SET model = ?2, updated_at = ?3 WHERE number = ?1",
+        number,
+        model,
+        now
+    )
+    .execute(tx.conn())
+    .await?;
+    expect_one(result.rows_affected())
+}
+
+/// Marks the task as a feature parent, or clears the mark, and stamps `updated_at`. The task must exist. The caller runs recompute in the same transaction, because the mark changes the container rule.
+pub async fn set_feature(
+    tx: &mut WriteTx,
+    task: TaskId,
+    feature: bool,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let number = task.to_db();
+    let now = now.as_millis();
+    let result = sqlx::query!(
+        "UPDATE tasks SET feature = ?2, updated_at = ?3 WHERE number = ?1",
+        number,
+        feature,
         now
     )
     .execute(tx.conn())

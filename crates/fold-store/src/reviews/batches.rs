@@ -976,6 +976,7 @@ pub struct BatchRequestRow {
     pub batch: ReviewBatchId,
     /// The event actor label of the caller.
     pub actor: String,
+    pub created_at: Timestamp,
 }
 
 /// Writes a queued integration of the batch in the caller's write and returns its row id. The unique index refuses a second waiting request for the same batch.
@@ -1039,7 +1040,7 @@ pub async fn waiting_batch_requests(
     executor: impl SqliteExecutor<'_>,
 ) -> Result<Vec<BatchRequestRow>, StoreError> {
     let rows = sqlx::query!(
-        r#"SELECT q.id AS "id!: i64", b.number AS "batch!: i64", q.actor
+        r#"SELECT q.id AS "id!: i64", b.number AS "batch!: i64", q.actor, q.created_at
            FROM review_batch_requests q JOIN review_batches b ON b.id = q.batch_id
            WHERE q.ended_at IS NULL
            ORDER BY q.id"#
@@ -1053,6 +1054,10 @@ pub async fn waiting_batch_requests(
                 batch: ReviewBatchId::try_from_db(row.batch)
                     .ok_or(StoreError::Corrupt("review_batches.number"))?,
                 actor: row.actor,
+                created_at: crate::columns::time(
+                    row.created_at,
+                    "review_batch_requests.created_at",
+                )?,
             })
         })
         .collect()

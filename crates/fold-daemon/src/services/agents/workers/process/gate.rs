@@ -278,6 +278,8 @@ mod tests {
             finished_at: Some(Timestamp::from_millis(1).unwrap()),
             batch: None,
             changeset: None,
+            cancelled_by: None,
+            cancel_cause: None,
         };
         let text = gate_turn(&run, &["unit".to_owned()]);
         assert!(

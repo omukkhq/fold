@@ -3,10 +3,11 @@ use std::fmt;
 use std::time::Duration;
 
 use fold_core::policy::GateRefusal;
-use fold_core::reviews::ProposalStanding;
 use fold_core::reviews::checks::Stage;
-use fold_core::{HumanName, ProposalId, ReviewBatchId, TaskId, TaskStatus, Timestamp};
+use fold_core::reviews::{ProposalStanding, Verdict};
+use fold_core::{CheckRunId, HumanName, ProposalId, ReviewBatchId, TaskId, TaskStatus, Timestamp};
 use fold_store::StoreError;
+use fold_store::reviews::ProposalState;
 use fold_store::reviews::{self, checks};
 use fold_store::tasks;
 
@@ -33,6 +34,17 @@ impl fmt::Display for QueueItem {
         match self {
             QueueItem::Proposal(proposal) => proposal.fmt(f),
             QueueItem::Batch(batch) => batch.fmt(f),
+        }
+    }
+}
+
+impl QueueItem {
+    /// The turn whose integration `run` checks: its batch, else its proposal; `None` for the run of a direct change.
+    pub(crate) fn of_run(run: &checks::CheckRunRow) -> Option<Self> {
+        match (run.batch, run.proposal) {
+            (Some(batch), _) => Some(Self::Batch(batch)),
+            (None, Some(proposal)) => Some(Self::Proposal(proposal)),
+            (None, None) => None,
         }
     }
 }
@@ -69,7 +81,7 @@ pub enum WaitReason {
     LaneRefresh { lane: String },
     /// A review batch holds it back to integrate with the other members, or the batch is not ready for its turn.
     Batch { batch: ReviewBatchId },
-    /// fold could not run its integration checks on this version and main, where a caller's integrate or a move of main tries again; or their setup failed once in fold's check directory, where a caller's integrate or a clean of the directory tries again.
+    /// fold could not run its integration checks on this version and main, or the run of its review batch on main, where a caller's integrate or a move of main tries again; or their setup failed once in fold's check directory, where a caller's integrate or a clean of the directory tries again.
     FoldFailedChecks,
     /// The author's update or a reviewer's fix runs the checks of the next version.
     NextVersionRun,
@@ -101,6 +113,59 @@ impl WaitReason {
             WaitReason::NotApproved => "not_approved",
         }
     }
+}
+
+/// Why fold's own step holds an approved version out of the automatic integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockedReason {
+    /// fold could not run the integration checks on this version and main.
+    FoldFailed,
+    /// The setup of the integration checks failed the first time for this version in fold's check directory, and no clean of the directory came after.
+    CheckDirSetup,
+}
+
+impl BlockedReason {
+    /// The wire name, the same as `details.reason` of the integrate refusal.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BlockedReason::FoldFailed => "fold_failed",
+            BlockedReason::CheckDirSetup => "check_dir_setup",
+        }
+    }
+}
+
+/// The integration run whose fold-side failure holds a version out of the automatic integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockedRun {
+    pub run: CheckRunId,
+    pub reason: BlockedReason,
+    /// When the run ended.
+    pub since: Timestamp,
+}
+
+impl BlockedRun {
+    pub(super) fn of(run: &checks::CheckRunRow, reason: BlockedReason) -> Self {
+        Self {
+            run: run.id,
+            reason,
+            since: run.finished_at.unwrap_or(run.created_at),
+        }
+    }
+}
+
+/// An approved open proposal, or a submitted review batch, that the automatic integration skips because of [`BlockedRun`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedIntegration {
+    /// The proposal; for a batch, the member the batch's run is stored on, the last one that merged.
+    pub proposal: ProposalId,
+    pub task: TaskId,
+    /// The current version of `proposal`.
+    pub version: u32,
+    /// The title of `proposal`.
+    pub title: String,
+    /// The batch whose own run holds all its members; `None` for a proposal on its own.
+    pub batch: Option<ReviewBatchId>,
+    pub blocked: BlockedRun,
 }
 
 /// Where an approved open proposal stands for the automatic integration: exactly one of a place or a reason.
@@ -194,7 +259,7 @@ fn skip_reason(skip: AutomaticSkip) -> WaitReason {
     match skip {
         AutomaticSkip::Conflicted => WaitReason::Conflict,
         AutomaticSkip::ChecksFailed => WaitReason::ChecksFailed,
-        AutomaticSkip::FoldFailed => WaitReason::FoldFailedChecks,
+        AutomaticSkip::FoldFailed(_) => WaitReason::FoldFailedChecks,
         AutomaticSkip::NextVersionRun => WaitReason::NextVersionRun,
         AutomaticSkip::Gate(refusal) => gate_reason(refusal),
         AutomaticSkip::Held | AutomaticSkip::Missing => WaitReason::NotApproved,
@@ -246,13 +311,7 @@ impl ReviewService {
                 AutomaticTurn::Proposal { proposal, .. } => QueueItem::Proposal(proposal),
             })
             .collect();
-        let integrating = running
-            .as_ref()
-            .and_then(|run| match (run.batch, run.proposal) {
-                (Some(batch), _) => Some(QueueItem::Batch(batch)),
-                (None, Some(proposal)) => Some(QueueItem::Proposal(proposal)),
-                (None, None) => None,
-            });
+        let integrating = running.as_ref().and_then(QueueItem::of_run);
         if let Some(at) = integrating.and_then(|item| order.iter().position(|x| *x == item)) {
             let item = order.remove(at);
             order.insert(0, item);
@@ -292,6 +351,9 @@ impl ReviewService {
                 let standing = match standing {
                     Ok(_) => queued(QueueItem::Proposal(proposal), None, WaitReason::NotApproved),
                     Err(AutomaticSkip::Held) => match holds.by_batch.get(&proposal) {
+                        Some(batch) if holds.blocked.contains_key(batch) => {
+                            QueueStanding::Waits(WaitReason::FoldFailedChecks)
+                        }
                         Some(&batch) => queued(
                             QueueItem::Batch(batch),
                             Some(batch),
@@ -350,6 +412,56 @@ impl ReviewService {
         }
         read.commit().await.map_err(StoreError::from)?;
         Ok(named)
+    }
+}
+
+impl ReviewService {
+    /// The approved open proposals that the automatic integration skips for [`WaitReason::FoldFailedChecks`], in number order, then each submitted review batch whose own `fold_failed` run holds its members, in number order, by the same rule as [`ReviewService::integration_queue`]: each ends when the proposal or the batch integrates, a member's newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run. A read: it writes nothing.
+    pub async fn blocked_integrations(&self) -> Result<Vec<BlockedIntegration>, ReviewError> {
+        // Needs you reads this on every change, and most reads find no approved open proposal, so they stop before the queue's reads.
+        let open =
+            reviews::list_proposals(self.store.read(), Some(ProposalState::Open), None).await?;
+        if !open
+            .iter()
+            .any(|row| row.latest_verdict == Some(Verdict::Approve))
+        {
+            return Ok(Vec::new());
+        }
+        let holds = self.batch_holds().await?;
+        let standings = self
+            .automatic_standings(&HashSet::new(), &holds.held, false)
+            .await?;
+        let mut blocked = Vec::new();
+        for (proposal, standing) in standings {
+            let Err(AutomaticSkip::FoldFailed(run)) = standing else {
+                continue;
+            };
+            let Some(row) = reviews::get_proposal(self.store.read(), proposal).await? else {
+                continue;
+            };
+            blocked.push(BlockedIntegration {
+                proposal,
+                task: row.task,
+                version: row.current_version,
+                title: row.title,
+                batch: None,
+                blocked: run,
+            });
+        }
+        for (&batch, &(proposal, run)) in &holds.blocked {
+            let Some(row) = reviews::get_proposal(self.store.read(), proposal).await? else {
+                continue;
+            };
+            blocked.push(BlockedIntegration {
+                proposal,
+                task: row.task,
+                version: row.current_version,
+                title: row.title,
+                batch: Some(batch),
+                blocked: run,
+            });
+        }
+        Ok(blocked)
     }
 }
 

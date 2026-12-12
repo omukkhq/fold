@@ -1,0 +1,2 @@
+-- The version changes fold-checks.toml against its base: the checks file differs between the base revision's tree and the version's tree. The daemon decides it once, when it makes the version, from the two trees and never from the human review mark. It is a display flag; no gate reads it. A version made before this column reads 0.
+ALTER TABLE proposal_versions ADD COLUMN changes_checks_file INTEGER NOT NULL DEFAULT 0 CONSTRAINT proposal_versions_changes_checks_file_flag CHECK (changes_checks_file IN (0, 1));

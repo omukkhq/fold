@@ -61,6 +61,46 @@ export function updateCard(
   };
 }
 
+/** The card at `index` takes the key `to`, and every edge that names its old key follows in the same edit; the other fields of the card stay. The result holds the refusal text instead of a form when `to` is not a key the daemon accepts or another card already has it. */
+export type RenameResult =
+  | { form: DraftForm; error: null }
+  | { form: null; error: string };
+
+export function renameCard(
+  form: DraftForm,
+  index: number,
+  to: string,
+): RenameResult {
+  const card = form.cards[index];
+  if (!card) return { form, error: null };
+  const from = card.key;
+  if (to === from) return { form, error: null };
+  if (!validKey(to)) {
+    return {
+      form: null,
+      error: draftReasonText("invalid_key", { position: index + 1 }),
+    };
+  }
+  if (form.cards.some((c) => c.key === to)) {
+    return {
+      form: null,
+      error: draftReasonText("duplicate_key", { key: to }),
+    };
+  }
+  const follow = (key: string) => (key === from ? to : key);
+  return {
+    form: {
+      cards: form.cards.map((c, i) => (i === index ? { ...c, key: to } : c)),
+      edges: form.edges.map((e) => ({
+        ...e,
+        dependent: follow(e.dependent),
+        prerequisite: follow(e.prerequisite),
+      })),
+    },
+    error: null,
+  };
+}
+
 /** Card order is the order an approval creates the tasks in. */
 export function moveCard(form: DraftForm, key: string, by: -1 | 1): DraftForm {
   const from = form.cards.findIndex((c) => c.key === key);

@@ -18,4 +18,5 @@ When a person gives a decision that changes a task's scope, values or acceptance
 These files are next to the `fold` skill, in `.claude/skills/fold/`. Read a file when its work comes up, before the first step of that work, and follow it as part of this skill.
 
 - `KINDS.md`: the task kinds. Read it before you work on a task of kind `no_proposal`, which you finish with `report_task(id, note)`, or when a tool refuses with `task_kind_mismatch` or `task_needs_human`.
+- `SECURITY.md`: security at a trust boundary. Read it before you plan code at a trust boundary, as the step Build with the abuse case in mind says, and before you answer a review finding on security.
 - `SHARED.md`: the shared rules in full. Read it before you ask a human or acknowledge a message, and when a request, a subagent or a recovery needs more than the shared rules below say.

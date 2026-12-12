@@ -1,5 +1,7 @@
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +15,24 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 /// The permission bits of a file that does not exist yet, before the umask removes some.
 const NEW_FILE_MODE: u32 = 0o644;
 
+/// The name of the temporary file beside the file `name` that an atomic write fills before it renames it into place: unique for the process and the call, so no two writers share one.
+pub(crate) fn temp_name(name: &[u8]) -> Vec<u8> {
+    let number = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut temp = b".save-".to_vec();
+    temp.extend_from_slice(name);
+    temp.extend_from_slice(format!("-{}-{number}.tmp", std::process::id()).as_bytes());
+    temp
+}
+
+/// The permission bits an atomic write makes its temporary file with: `0o600` while it replaces a file with the mode `existing`, which it gets only once the bytes are written, so the new content is never readable with wider bits; else [`NEW_FILE_MODE`].
+pub(crate) fn temp_mode(existing: Option<u32>) -> u32 {
+    if existing.is_some() {
+        0o600
+    } else {
+        NEW_FILE_MODE
+    }
+}
+
 /// Replaces `path` with `bytes` so a reader sees the old file or the new one and a crash leaves one of them. The bytes go to a new temporary file beside `path`, named for the process and a counter so no two writers share one, are flushed, renamed into place, and the directory entry is flushed. An existing file keeps its permission bits, and its new content is never readable with wider ones; a new one gets `0o644` less the umask, so a strict umask still applies. A failed write removes its temporary file. The parent directory is created when missing.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
@@ -21,18 +41,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let existing = fs::metadata(path)
         .ok()
         .map(|meta| meta.permissions().mode() & 0o7777);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let number = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp: PathBuf = dir.join(format!(".save-{name}-{}-{number}.tmp", std::process::id()));
+    let name = path.file_name().unwrap_or_default();
+    let temp: PathBuf = dir.join(OsStr::from_bytes(&temp_name(name.as_bytes())));
     let written = (|| {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(if existing.is_some() {
-                0o600
-            } else {
-                NEW_FILE_MODE
-            })
+            .mode(temp_mode(existing))
             .open(&temp)?;
         file.write_all(bytes)?;
         if let Some(mode) = existing {

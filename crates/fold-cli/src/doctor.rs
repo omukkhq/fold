@@ -324,6 +324,9 @@ pub(crate) fn collect(
     sections[0]
         .checks
         .push(environment::daemon_claude_verdict(&report, &terminal));
+    sections[0]
+        .checks
+        .push(environment::advisor_verdict(&report));
     sections[0].checks.extend(environment::daemon_env_verdict(
         &report,
         &terminal,
@@ -1104,7 +1107,9 @@ fn project_checks(
     }
     checks.push(claude_files_check(root));
     checks.push(role_prompts_check(&paths));
-    checks.push(models_check(&paths, &facts));
+    let config = project_config(&paths);
+    checks.push(models_check(&config, &facts));
+    checks.extend(human_review_all_check(&config));
     if let Some(stored) = &facts.preflight {
         let main_file = stored
             .main_tree
@@ -1151,6 +1156,8 @@ pub(crate) struct DatabaseFacts {
     pub(crate) git_sync: Option<bool>,
     /// The model of each area profile that names one, as `(area, model)`.
     pub(crate) area_models: Vec<(String, String)>,
+    /// The advisor of each area profile that names one, as `(area, advisor)`.
+    pub(crate) area_advisors: Vec<(String, String)>,
     /// The newest setup preflight of main and main's tree; `None` when the database cannot tell.
     pub(crate) preflight: Option<preflight::PreflightFacts>,
 }
@@ -1202,6 +1209,11 @@ async fn inspect_database(path: &Path, events_now: Option<Timestamp>) -> Databas
         .map(|rows| rows > 0);
     facts.area_models =
         sqlx::query_as("SELECT name, model FROM areas WHERE model IS NOT NULL ORDER BY name")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap_or_default();
+    facts.area_advisors =
+        sqlx::query_as("SELECT name, advisor FROM areas WHERE advisor IS NOT NULL ORDER BY name")
             .fetch_all(&mut conn)
             .await
             .unwrap_or_default();
@@ -1548,24 +1560,50 @@ fn role_prompts_check(paths: &ProjectPaths) -> Check {
     )
 }
 
-/// The models that `.fold/config.toml` gives the roles and that the area profiles name. A configuration that cannot be read adds none: the daemon refuses it with its own error.
-fn models_check(paths: &ProjectPaths, facts: &DatabaseFacts) -> Check {
-    let config = std::fs::read_to_string(paths.config())
+/// `.fold/config.toml` as the daemon reads it. A configuration that cannot be read gives the defaults: the daemon refuses it with its own error.
+fn project_config(paths: &ProjectPaths) -> ProjectConfig {
+    std::fs::read_to_string(paths.config())
         .ok()
         .and_then(|text| ProjectConfig::from_toml(&text).ok())
-        .unwrap_or_default();
-    let models: Vec<(String, String)> = config
-        .roles
-        .iter()
+        .unwrap_or_default()
+}
+
+/// The models and advisors that `.fold/config.toml` gives the roles and that the area profiles name.
+fn models_check(config: &ProjectConfig, facts: &DatabaseFacts) -> Check {
+    let roles = config.roles.iter();
+    let models: Vec<(String, String)> = roles
+        .clone()
         .filter_map(|(role, settings)| Some((format!("roles.{role}"), settings.model.clone()?)))
+        .chain(roles.filter_map(|(role, settings)| {
+            Some((
+                format!("advisor of roles.{role}"),
+                settings.advisor.clone()?,
+            ))
+        }))
         .chain(
             facts
                 .area_models
                 .iter()
                 .map(|(area, model)| (format!("area {area}"), model.clone())),
         )
+        .chain(
+            facts
+                .area_advisors
+                .iter()
+                .map(|(area, advisor)| (format!("advisor of area {area}"), advisor.clone())),
+        )
         .collect();
     environment::model_names_verdict(&models)
+}
+
+/// The setting shows only while it is on, because it is why every new proposal task waits for a human's approval.
+fn human_review_all_check(config: &ProjectConfig) -> Option<Check> {
+    config.review.human_review_all.then(|| {
+        Check::ok(
+            "human review",
+            "human_review_all is on under [review] in .fold/config.toml: fold marks every new proposal task for human review",
+        )
+    })
 }
 
 /// A personal skill with the name of one of fold's skills wins over the project's skill in every session, so each one is a failure; fold never removes the user's files.

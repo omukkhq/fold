@@ -5,8 +5,12 @@ use std::time::Duration;
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::EventActor;
+use crate::agents::AgentName;
 use crate::error::{FoldError, codes};
+use crate::messages::{FIRST_LINE_LEN, first_line};
 use crate::tasks::define_names;
+use crate::text::shorten;
 use crate::tree::FlatEntry;
 
 /// The checks file at the root of a tree. The checks that run on a tree are the ones its own copy of the file names, so a proposal changes its checks together with its code.
@@ -37,6 +41,8 @@ pub const MAX_LANE_GLOBS: usize = 64;
 const MAX_GLOB_CHARS: usize = 500;
 /// The longest `refresh` text of a lane, in characters.
 pub const MAX_REFRESH_CHARS: usize = 1000;
+/// The longest `[preview] url`, in characters.
+pub const MAX_PREVIEW_URL_CHARS: usize = 2000;
 
 define_names!(
     /// When a check runs: before fold makes a proposal version, or on the merged tree before an integration reaches main.
@@ -164,6 +170,21 @@ pub struct ChecksFile {
     pub max_parallel_runs: Option<NonZeroUsize>,
     /// `[runs] build_slot_wait`: how long one command may wait for a build gate slot; `None` is [`BUILD_SLOT_WAIT`].
     pub build_slot_wait: Option<Duration>,
+    /// `[preview]`: the local preview stack on which the main agent tests the whole flow of a feature.
+    pub preview: Option<Preview>,
+}
+
+/// The `[preview]` section: how the main agent starts, seeds and stops a local stack of the newest main, and where it opens it. fold stores the commands and shows them; it never runs them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    /// The command that starts the stack, such as `docker compose up -d`.
+    pub up: String,
+    /// The command that fills the started stack with seed data.
+    pub seed: Option<String>,
+    /// The command that stops the stack.
+    pub down: Option<String>,
+    /// Where the started stack answers, such as `http://localhost:8080`, kept as written.
+    pub url: String,
 }
 
 /// A check of one stage with whether it runs for the changed paths.
@@ -183,6 +204,16 @@ struct RawFile {
     #[serde(default)]
     serial: Vec<RawLane>,
     runs: Option<RawRuns>,
+    preview: Option<RawPreview>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPreview {
+    up: Option<String>,
+    seed: Option<String>,
+    down: Option<String>,
+    url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -319,12 +350,14 @@ impl ChecksFile {
                 })
             })
             .transpose()?;
+        let preview = raw.preview.map(parse_preview).transpose()?;
         Ok(ChecksFile {
             setup,
             checks,
             lanes,
             max_parallel_runs,
             build_slot_wait,
+            preview,
         })
     }
 
@@ -404,6 +437,38 @@ fn parse_stages(raw: Option<RawStage>, at: &str) -> Result<Vec<Stage>, FoldError
         stages.push(stage);
     }
     Ok(stages)
+}
+
+/// The `[preview]` section: `up` and `url` are required, `seed` and `down` are optional, and each command follows the rules of a check's `run`. The URL is one line of 1 to [`MAX_PREVIEW_URL_CHARS`] characters that starts with `http://` or `https://`.
+fn parse_preview(raw: RawPreview) -> Result<Preview, FoldError> {
+    let up = raw.up.ok_or_else(|| {
+        invalid("[preview] up is required: the command that starts the stack".to_owned())
+    })?;
+    let url = raw.url.ok_or_else(|| {
+        invalid("[preview] url is required: where the started stack answers".to_owned())
+    })?;
+    let count = url.chars().count();
+    if count == 0
+        || count > MAX_PREVIEW_URL_CHARS
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !(url.starts_with("http://") || url.starts_with("https://"))
+    {
+        return Err(invalid(format!(
+            "[preview] url is an http:// or https:// address of at most {MAX_PREVIEW_URL_CHARS} characters without spaces, such as \"http://localhost:8080\""
+        )));
+    }
+    Ok(Preview {
+        up: command(up, "[preview] up")?,
+        seed: raw
+            .seed
+            .map(|seed| command(seed, "[preview] seed"))
+            .transpose()?,
+        down: raw
+            .down
+            .map(|down| command(down, "[preview] down"))
+            .transpose()?,
+        url,
+    })
 }
 
 /// The longest `timeout` a check may have, in hours.
@@ -587,6 +652,102 @@ fn files_pattern(pattern: &str, at: &str) -> Result<Regex, FoldError> {
         .size_limit(MAX_PATTERN_BYTES)
         .build()
         .map_err(|_| invalid(format!("{at} is not a valid regular expression")))
+}
+
+/// The raw texts a check run's title is chosen from; the store gathers them in one read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunTitleParts<'a> {
+    /// The titles of the members of the review batch the run checked or will check, in member order; empty for any other run.
+    pub batch_titles: &'a [String],
+    /// The message of the changeset a direct change's run checks.
+    pub changeset_message: Option<&'a str>,
+    /// The title of the proposal the run checks, or of the proposal its passing creates.
+    pub proposal_title: Option<&'a str>,
+    /// The title of the run's task.
+    pub task_title: Option<&'a str>,
+}
+
+/// The separator between the member titles of a batch run.
+const BATCH_TITLE_SEPARATOR: &str = " · ";
+
+/// The title a list of runs shows for a run: the member titles of a review batch joined with ` · `, else the first line of the changeset message of a direct change, else the proposal title, else the task title. A text that is empty after trimming counts as absent, and a result has at most [`FIRST_LINE_LEN`] characters. `None` when no part gives a title.
+pub fn run_title(parts: &RunTitleParts<'_>) -> Option<String> {
+    let members: Vec<&str> = parts
+        .batch_titles
+        .iter()
+        .map(|title| title.trim())
+        .filter(|title| !title.is_empty())
+        .collect();
+    if !members.is_empty() {
+        return Some(shorten(
+            &members.join(BATCH_TITLE_SEPARATOR),
+            FIRST_LINE_LEN,
+        ));
+    }
+    let single = |text: Option<&str>| {
+        let text = text?.trim();
+        (!text.is_empty()).then(|| shorten(text, FIRST_LINE_LEN))
+    };
+    parts
+        .changeset_message
+        .map(first_line)
+        .filter(|line| !line.is_empty())
+        .or_else(|| single(parts.proposal_title))
+        .or_else(|| single(parts.task_title))
+}
+
+/// Why fold cancelled a run when the actor did not cancel the run itself: the run stores it as `cancel_cause` (and `cancel_stopped_worker`) next to `cancelled_by`, `checks.finished` carries it as `cause` (and `stopped_worker`), and the notice to the run's owner names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelCause {
+    /// The actor stopped or parked this worker, or sent its task back, and the run lost its reader.
+    WorkerStop(AgentName),
+    /// The actor paused the project.
+    ProjectPause,
+}
+
+impl CancelCause {
+    /// The `cause` value of `checks.finished`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::WorkerStop(_) => "worker_stop",
+            Self::ProjectPause => "project_pause",
+        }
+    }
+
+    /// The cause and the actor in words, such as `the stop of core-worker-42 by core-lead`.
+    pub fn describe(&self, by: &EventActor) -> String {
+        match self {
+            Self::WorkerStop(agent) => format!("the stop of {agent} by {}", by.as_str()),
+            Self::ProjectPause => format!("the pause of the project by {}", by.as_str()),
+        }
+    }
+
+    /// The keys that `checks.finished` adds for the cause.
+    pub fn event_data(&self) -> serde_json::Value {
+        match self {
+            Self::WorkerStop(agent) => {
+                serde_json::json!({ "cause": self.as_str(), "stopped_worker": agent.as_str() })
+            }
+            Self::ProjectPause => serde_json::json!({ "cause": self.as_str() }),
+        }
+    }
+
+    /// The worker a `worker_stop` names, which the run stores next to the cause text.
+    pub fn stopped_worker(&self) -> Option<&AgentName> {
+        match self {
+            Self::WorkerStop(agent) => Some(agent),
+            Self::ProjectPause => None,
+        }
+    }
+
+    /// The cause that the stored `cause` text and stopped worker name, as [`CancelCause::as_str`] and [`CancelCause::stopped_worker`] write them. `None` for an unknown text, for a `worker_stop` without a valid worker, and for a `project_pause` that names a worker.
+    pub fn parse(cause: &str, stopped_worker: Option<&str>) -> Option<Self> {
+        match (cause, stopped_worker) {
+            ("worker_stop", Some(agent)) => AgentName::parse(agent).ok().map(Self::WorkerStop),
+            ("project_pause", None) => Some(Self::ProjectPause),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -834,6 +995,92 @@ stage = "integration"
             );
         }
         assert!(BUILD_SLOT_WAIT > CHECK_TIMEOUT);
+    }
+
+    #[test]
+    fn a_preview_section_keeps_its_commands_and_url() {
+        let file = ChecksFile::parse(&format!(
+            "{EXAMPLE}\n[preview]\nup = \"docker compose up -d\"\nseed = \"make seed\"\ndown = \"docker compose down\"\nurl = \"http://localhost:8080/app\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            file.preview,
+            Some(Preview {
+                up: "docker compose up -d".to_owned(),
+                seed: Some("make seed".to_owned()),
+                down: Some("docker compose down".to_owned()),
+                url: "http://localhost:8080/app".to_owned(),
+            })
+        );
+        assert_eq!(file.checks.len(), 3);
+        let short = ChecksFile::parse("[preview]\nup = \"up\"\nurl = \"https://dev.local\"\n")
+            .unwrap()
+            .preview
+            .unwrap();
+        assert_eq!((short.seed, short.down), (None, None));
+        assert_eq!(ChecksFile::parse(EXAMPLE).unwrap().preview, None);
+    }
+
+    #[test]
+    fn a_preview_without_up_or_url_or_with_a_bad_value_is_refused() {
+        for (text, part) in [
+            ("[preview]\nup = \"up\"\n", "[preview] url is required"),
+            (
+                "[preview]\nurl = \"http://localhost\"\n",
+                "[preview] up is required",
+            ),
+            ("[preview]\n", "[preview] up is required"),
+            (
+                "[preview]\nup = \"up\"\nurl = \"http://localhost\"\nport = 8080\n",
+                "line 4: unknown field `port`",
+            ),
+            (
+                "[preview]\nup = \" \"\nurl = \"http://localhost\"\n",
+                "[preview] up must not be empty",
+            ),
+            (
+                "[preview]\nup = \"up\"\nseed = \"\"\nurl = \"http://localhost\"\n",
+                "[preview] seed must not be empty",
+            ),
+            (
+                "[preview]\nup = \"up\"\ndown = \"\"\nurl = \"http://localhost\"\n",
+                "[preview] down must not be empty",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"\"\n",
+                "[preview] url is an http://",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"localhost:8080\"\n",
+                "[preview] url is an http://",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"ftp://host\"\n",
+                "[preview] url is an http://",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"http://a b\"\n",
+                "[preview] url is an http://",
+            ),
+            (
+                "[preview]\nup = \"up\"\nurl = \"http://a\\nb\"\n",
+                "[preview] url is an http://",
+            ),
+            ("[preview]\nup = 1\nurl = \"http://a\"\n", "line 2"),
+            ("[[preview]]\nup = \"up\"\nurl = \"http://a\"\n", "line 1"),
+        ] {
+            let message = refusal(text);
+            assert!(message.contains(part), "{text}: {message}");
+        }
+        let long = format!("http://{}", "a".repeat(MAX_PREVIEW_URL_CHARS));
+        assert!(
+            refusal(&format!("[preview]\nup = \"up\"\nurl = \"{long}\"\n"))
+                .contains("at most 2000")
+        );
+        let longest = format!("http://{}", "é".repeat(MAX_PREVIEW_URL_CHARS - 7));
+        let file =
+            ChecksFile::parse(&format!("[preview]\nup = \"up\"\nurl = \"{longest}\"\n")).unwrap();
+        assert_eq!(file.preview.unwrap().url, longest);
     }
 
     #[test]
@@ -1114,5 +1361,153 @@ paths = ["Cargo.lock", "web/bun.lock", "crates/fold-store/migrations/project/*.s
         let file = ChecksFile::parse(&text).unwrap();
         assert_eq!(file.checks[0].name, "m");
         assert_eq!(file.lanes[0].name, "m");
+    }
+
+    fn titles(items: &[&str]) -> Vec<String> {
+        items.iter().map(|title| (*title).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_run_title_prefers_the_batch_then_the_changeset_then_the_proposal_then_the_task() {
+        let members = titles(&["Add queue", "Fix café"]);
+        let all = RunTitleParts {
+            batch_titles: &members,
+            changeset_message: Some("Direct\n\nbody"),
+            proposal_title: Some("Proposal"),
+            task_title: Some("Task"),
+        };
+        assert_eq!(run_title(&all).unwrap(), "Add queue · Fix café");
+        let no_batch = RunTitleParts {
+            batch_titles: &[],
+            ..all
+        };
+        assert_eq!(run_title(&no_batch).unwrap(), "Direct");
+        let no_message = RunTitleParts {
+            changeset_message: None,
+            ..no_batch
+        };
+        assert_eq!(run_title(&no_message).unwrap(), "Proposal");
+        let only_task = RunTitleParts {
+            proposal_title: None,
+            ..no_message
+        };
+        assert_eq!(run_title(&only_task).unwrap(), "Task");
+        assert_eq!(run_title(&RunTitleParts::default()), None);
+    }
+
+    #[test]
+    fn a_changeset_message_gives_its_first_line_and_an_empty_one_falls_through() {
+        let parts = |message| RunTitleParts {
+            changeset_message: Some(message),
+            task_title: Some("Task"),
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&parts("Subject\r\n\r\nbody")).unwrap(), "Subject");
+        assert_eq!(run_title(&parts("\n  \nSecond")).unwrap(), "Second");
+        assert_eq!(run_title(&parts("")).unwrap(), "Task");
+        assert_eq!(run_title(&parts(" \r\n ")).unwrap(), "Task");
+    }
+
+    #[test]
+    fn an_empty_batch_or_empty_titles_fall_through_and_blank_members_are_skipped() {
+        let blank = titles(&["", "  "]);
+        let parts = RunTitleParts {
+            batch_titles: &blank,
+            proposal_title: Some("Proposal"),
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&parts).unwrap(), "Proposal");
+        let some = titles(&["", " one ", "two"]);
+        let parts = RunTitleParts {
+            batch_titles: &some,
+            ..parts
+        };
+        assert_eq!(run_title(&parts).unwrap(), "one · two");
+    }
+
+    #[test]
+    fn a_run_title_is_cut_at_120_characters_never_inside_a_character() {
+        let long = "é".repeat(130);
+        let single = RunTitleParts {
+            proposal_title: Some(&long),
+            ..RunTitleParts::default()
+        };
+        let cut = run_title(&single).unwrap();
+        assert_eq!(cut.chars().count(), 120);
+        assert!(cut.ends_with('…') && cut.starts_with("éé"));
+        let members = titles(&["日本語".repeat(30).as_str(), "日本語".repeat(30).as_str()]);
+        let batch = RunTitleParts {
+            batch_titles: &members,
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&batch).unwrap().chars().count(), 120);
+        let exact = "x".repeat(120);
+        let fits = RunTitleParts {
+            task_title: Some(&exact),
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&fits).unwrap(), exact);
+        let message = format!("{}\nrest", "ü".repeat(200));
+        let direct = RunTitleParts {
+            changeset_message: Some(&message),
+            ..RunTitleParts::default()
+        };
+        assert_eq!(run_title(&direct).unwrap().chars().count(), 120);
+    }
+
+    #[test]
+    fn a_cancel_cause_reads_back_from_the_text_it_writes() {
+        let stop = CancelCause::WorkerStop(AgentName::parse("core-worker-42").unwrap());
+        for cause in [stop, CancelCause::ProjectPause] {
+            assert_eq!(
+                CancelCause::parse(
+                    cause.as_str(),
+                    cause.stopped_worker().map(AgentName::as_str)
+                ),
+                Some(cause)
+            );
+        }
+    }
+
+    #[test]
+    fn a_cancel_cause_describes_the_stop_or_the_pause_with_its_actor() {
+        let lead = EventActor::parse("core-lead").unwrap();
+        let stop = CancelCause::WorkerStop(AgentName::parse("core-worker-42").unwrap());
+        assert_eq!(
+            stop.describe(&lead),
+            "the stop of core-worker-42 by core-lead"
+        );
+        assert_eq!(
+            CancelCause::ProjectPause.describe(&lead),
+            "the pause of the project by core-lead"
+        );
+    }
+
+    #[test]
+    fn a_cancel_cause_parses_the_stored_text_and_worker() {
+        assert_eq!(
+            CancelCause::parse("worker_stop", Some("core-worker-1")),
+            Some(CancelCause::WorkerStop(
+                AgentName::parse("core-worker-1").unwrap()
+            ))
+        );
+        assert_eq!(
+            CancelCause::parse("project_pause", None),
+            Some(CancelCause::ProjectPause)
+        );
+        for (cause, worker) in [
+            ("", None),
+            ("other", None),
+            ("other", Some("core-worker-1")),
+            ("worker_stop", None),
+            ("worker_stop", Some("NOT A NAME")),
+            ("project_pause", Some("core-worker-1")),
+        ] {
+            assert_eq!(
+                CancelCause::parse(cause, worker),
+                None,
+                "{cause} {worker:?}"
+            );
+        }
     }
 }

@@ -33,6 +33,8 @@ export type TaskEvent = Schemas["TaskEvent"];
 export type TaskKind = Schemas["TaskKind"];
 export type TaskReport = Schemas["TaskReport"];
 export type Hold = Schemas["HoldMark"];
+export type ReopenBody = Schemas["ReopenBody"];
+export type TaskReopen = Schemas["TaskReopenView"];
 
 export type TaskDetail = Schemas["TaskView"];
 export type TaskSummary = Schemas["TaskSummary"];
@@ -97,6 +99,7 @@ export async function createTask(
     description: string;
     kind?: TaskKind;
     labels?: readonly string[];
+    model?: string;
   },
 ): Promise<string> {
   const { kind, labels, ...fields } = input;
@@ -148,11 +151,16 @@ export async function backToTodo(slug: string, task: string): Promise<void> {
   );
 }
 
-/** Reverses the completion of a Done human task. Refused with `task_kind_mismatch`, `task_not_done` or `task_closed`. */
-export async function reopenTask(slug: string, task: string): Promise<void> {
+/** Reverses the completion of a Done task. A human task takes no `body`; a Done code task needs all four of its fields. Refused with `task_not_done`, `task_closed`, `task_reopen_reason_missing`, `task_reopen_description_unchanged`, `task_reopen_decision_missing` or `invalid_request`. */
+export async function reopenTask(
+  slug: string,
+  task: string,
+  body?: ReopenBody,
+): Promise<void> {
   await unwrap(
     api.POST("/api/v1/projects/{slug}/tasks/{id}/reopen", {
       params: { path: { slug, id: task } },
+      ...(body === undefined ? {} : { body }),
     }),
   );
 }
@@ -207,6 +215,15 @@ export function setDescription(
 /** Replaces the task's whole label set in one write, so an area changes without a moment with two areas or none. */
 export function setLabels(slug: string, task: string, labels: string[]) {
   return update(slug, task, { labels });
+}
+
+/** Sets the task's model, or clears it: one of the two keys, never both. */
+export function setModel(
+  slug: string,
+  task: string,
+  change: { model: string } | { clear_model: true },
+) {
+  return update(slug, task, change);
 }
 
 export async function listLabels(slug: string): Promise<BoardLabel[]> {
@@ -350,6 +367,20 @@ export function setHumanReview(
     api.PUT("/api/v1/projects/{slug}/tasks/{id}/human-review", {
       params: { path: { slug, id: task } },
       body: { reviewer: mark.reviewer, reason: mark.reason },
+    }),
+  );
+}
+
+/** Records the result of a flow test of a feature parent and answers with the parent. Refused with `task_not_feature_parent`, `feature_children_not_done`, `task_closed` or `invalid_request`. */
+export function recordFlowTest(
+  slug: string,
+  task: string,
+  result: { passed: boolean; evidence: string },
+): Promise<TaskDetail> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/tasks/{id}/flow-tests", {
+      params: { path: { slug, id: task } },
+      body: result,
     }),
   );
 }

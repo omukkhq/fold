@@ -129,6 +129,8 @@ export interface DecisionProps {
   slug: string;
   detail: RequestDetail;
   actions: readonly RequestAction[];
+  /** The signed-in human is the requester; false for a human who decides after an agent requester stopped. */
+  asker: boolean;
   pending: RequestAction | null;
   failure: Failure | null;
   /** The cards of the latest version, which an approval turns into tasks. */
@@ -146,6 +148,7 @@ export function DecisionPanel({
   slug,
   detail,
   actions,
+  asker,
   pending,
   failure,
   cards,
@@ -179,7 +182,7 @@ export function DecisionPanel({
   return (
     <Block title="Your decision" quiet>
       <p className="text-15 text-text">
-        <IdText text={decisionText(r, actions, busy)} />
+        <IdText text={decisionText(r, actions, busy, asker)} />
       </p>
       {olderDraft ? (
         <p className="text-13 text-text-2">{OLDER_DRAFT_NOTE}</p>

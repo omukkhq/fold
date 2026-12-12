@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE check_runs SET state = ?2, reason = ?3, finished_at = ?4,\n                cancelled_by = ?5, cancel_cause = ?6, cancel_stopped_worker = ?7\n         WHERE number = ?1 AND state = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "3710e3daa697306b4c6d96384bd8a26866841a69a9c545e49859b2f59d705d91"
+}

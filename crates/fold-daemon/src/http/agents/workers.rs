@@ -16,7 +16,7 @@ use super::super::Project;
 use super::super::actor::Human;
 use super::super::error::{ApiError, ApiJson, ErrorEnvelope, fold};
 use crate::daemon::AppState;
-use crate::services::agents::{PauseState, ProjectAccount, StartWorker};
+use crate::services::agents::{PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -50,6 +50,98 @@ pub struct WorkerList {
     /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on.
     pub main_supervised: bool,
     pub account: ProjectAccountEntry,
+    /// The task worker and reviewer starts that wait for a place, in the order fold runs them.
+    pub queue: Option<Vec<QueuedStartEntry>>,
+}
+
+/// Why a waiting worker start has not started, as a pass of the queue finds it now:
+/// - `next`: nothing holds it; the next pass starts it.
+/// - `owed_resume`: a resume that fold owes the stopped worker `owed_agent` takes the free place first.
+/// - `setup_of_main`: a task worker start waits while the setup preflight of main runs.
+/// - `setup_of_main_failed`: the newest setup preflight of main failed, and no human let task worker starts continue.
+/// - `role_limit`: the running workers fill the limit of the start's role.
+/// - `area_limit`: the running workers fill the limit of the start's area.
+/// - `project_paused`: the agents of the project are paused.
+/// - `drops`: its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold; the next pass drops it.
+/// - `retry`: its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `.fold/config.toml` that does not parse; a later pass tries it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueWaitReason {
+    Next,
+    OwedResume,
+    SetupOfMain,
+    SetupOfMainFailed,
+    RoleLimit,
+    AreaLimit,
+    ProjectPaused,
+    Drops,
+    Retry,
+}
+
+impl From<&WaitingFor> for QueueWaitReason {
+    fn from(reason: &WaitingFor) -> Self {
+        match reason {
+            WaitingFor::Next => Self::Next,
+            WaitingFor::OwedResume { .. } => Self::OwedResume,
+            WaitingFor::SetupOfMain => Self::SetupOfMain,
+            WaitingFor::SetupOfMainFailed => Self::SetupOfMainFailed,
+            WaitingFor::RoleLimit => Self::RoleLimit,
+            WaitingFor::AreaLimit => Self::AreaLimit,
+            WaitingFor::ProjectPaused => Self::ProjectPaused,
+            WaitingFor::Drops => Self::Drops,
+            WaitingFor::Retry => Self::Retry,
+        }
+    }
+}
+
+/// One worker start that waits for a place: a queued `start_worker`, or the queued `restart_worker` of the stopped worker `name`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct QueuedStartEntry {
+    /// 1 runs first.
+    pub position: usize,
+    pub role: WorkerRole,
+    pub area: Option<String>,
+    /// The agent name the start asked for, or the worker a queued restart starts again.
+    pub name: Option<String>,
+    #[schema(example = json!(["T-12"]))]
+    pub tasks: Vec<String>,
+    #[schema(example = json!(["P-3"]))]
+    pub proposals: Vec<String>,
+    /// The review plan a reviewer starts for.
+    pub plan: Option<String>,
+    /// Whether it goes before every start without priority.
+    pub priority: bool,
+    /// Who queued it: an agent such as `web-lead`, or a human such as `human:tanim`.
+    pub queued_by: String,
+    /// UTC milliseconds of the queueing.
+    #[schema(value_type = i64)]
+    pub queued_at: Timestamp,
+    /// Why it waits now.
+    pub waiting_for: QueueWaitReason,
+    /// The stopped worker whose owed resume goes first, with `waiting_for` `owed_resume`; else null.
+    pub owed_agent: Option<String>,
+}
+
+impl From<QueueEntry> for QueuedStartEntry {
+    fn from(entry: QueueEntry) -> Self {
+        Self {
+            position: entry.position,
+            role: entry.role.into(),
+            area: entry.area.map(|area| area.to_string()),
+            name: entry.name.map(|name| name.to_string()),
+            tasks: entry.tasks.iter().map(ToString::to_string).collect(),
+            proposals: entry.proposals.iter().map(ToString::to_string).collect(),
+            plan: entry.plan.map(|plan| plan.to_string()),
+            priority: entry.priority,
+            queued_by: entry.queued_by,
+            queued_at: entry.queued_at,
+            owed_agent: match &entry.waiting_for {
+                WaitingFor::OwedResume { agent, .. } => Some(agent.to_string()),
+                _ => None,
+            },
+            waiting_for: (&entry.waiting_for).into(),
+        }
+    }
 }
 
 /// The Claude account of the project's workers and the host's accounts it can choose, by name only; a token never leaves the host's data folder.
@@ -151,7 +243,7 @@ pub struct RoleEntry {
     /// The prompt cache time of the role's workers, `1h` or `5m`.
     #[schema(example = "1h")]
     pub cache_ttl: String,
-    /// The model of the role's workers from `[roles.<role>] model`; null when the role sets none and Claude Code picks.
+    /// The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
     #[schema(required = true, example = "sonnet")]
     pub model: Option<String>,
 }
@@ -172,6 +264,10 @@ pub struct AreaEntry {
     /// The model of the area's lead and task workers; null when the role's model applies.
     #[schema(required = true, example = "opus")]
     pub model: Option<String>,
+    /// The advisor model of the area's lead and task workers; left out when the role's advisor applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, example = "fable")]
+    pub advisor: Option<String>,
     /// The MCP servers the area's lead and task workers load; null when the role's servers apply.
     #[schema(required = true, example = json!(["fold", "pencil"]))]
     pub mcp: Option<Vec<String>>,
@@ -275,9 +371,13 @@ pub struct WorkerEntry {
     #[schema(required = true, example = "web")]
     pub area: Option<String>,
     pub state: WorkerProcessState,
-    /// The model Claude Code reported, or the one fold asked for; null for Claude Code's default before the first turn.
+    /// The model Claude Code reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none.
     #[schema(required = true)]
     pub model: Option<String>,
+    /// The model of the latest `start_worker` call that named one, which each later start, restart and resume of the worker runs; left out when the worker follows the model of its tasks, area, role and fold's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, example = "opus")]
+    pub requested_model: Option<String>,
     /// The tasks a task worker is bound to.
     pub tasks: Vec<String>,
     /// The proposals a reviewer is bound to.
@@ -416,6 +516,7 @@ impl WorkerEntry {
             area: row.area.map(|area| area.to_string()),
             state: row.state.into(),
             model: row.model,
+            requested_model: row.requested_model,
             tasks: row.tasks.iter().map(ToString::to_string).collect(),
             proposals: row.proposals.iter().map(ToString::to_string).collect(),
             started_by: row.started_by,
@@ -457,6 +558,7 @@ impl From<AreaRow> for AreaEntry {
             lead: area.lead.map(|lead| lead.to_string()),
             instructions: area.profile.instructions,
             model: area.profile.model,
+            advisor: area.profile.advisor,
             mcp: area.profile.mcp,
             deny_commands: area.profile.deny_commands,
         }
@@ -473,7 +575,7 @@ pub struct StartWorkerBody {
     /// The area of an area lead.
     #[serde(default)]
     pub area: Option<String>,
-    /// The Claude Code model; leave it out for the role's model from `.fold/config.toml`.
+    /// The Claude Code model, which the worker keeps through its restarts and resumes until a start names another; leave it out to keep a resumed lead's earlier model, else for the area's model, else the role's model from `.fold/config.toml`, else fold's default for the role.
     #[serde(default)]
     pub model: Option<String>,
     /// Added to the worker's first turn.
@@ -494,6 +596,9 @@ pub struct DefineAreaBody {
     /// The model of the area's lead and task workers; leave it out for the role's model.
     #[serde(default)]
     pub model: Option<String>,
+    /// The advisor model of the area's lead and task workers, a name without spaces; leave it out for the role's advisor.
+    #[serde(default)]
+    pub advisor: Option<String>,
     /// The MCP servers of the area's lead and task workers, by name; leave it out for the role's servers.
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
@@ -509,6 +614,9 @@ pub struct UpdateAreaBody {
     pub instructions: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// The new advisor model, a name without spaces.
+    #[serde(default)]
+    pub advisor: Option<String>,
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
     /// The new denied commands; they replace the old list.
@@ -520,6 +628,9 @@ pub struct UpdateAreaBody {
     /// True gives the area's workers the role's model again.
     #[serde(default)]
     pub clear_model: bool,
+    /// True gives the area's workers the role's advisor again.
+    #[serde(default)]
+    pub clear_advisor: bool,
     /// True gives the area's workers the role's MCP servers again.
     #[serde(default)]
     pub clear_mcp: bool,
@@ -578,6 +689,14 @@ pub async fn list_workers(project: Project) -> Result<Json<WorkerList>, ApiError
         pause: agents.pause_state().await?.into(),
         main_supervised: config.as_ref().is_some_and(|config| config.main.supervised),
         account: agents.project_account().await.into(),
+        queue: Some(
+            agents
+                .queued_starts()
+                .await?
+                .into_iter()
+                .map(QueuedStartEntry::from)
+                .collect(),
+        ),
     }))
 }
 
@@ -748,9 +867,10 @@ pub async fn define_area(
 ) -> Result<(StatusCode, Json<AreaEntry>), ApiError> {
     let name = fold(AreaName::parse(&body.name))?;
     let label = fold(LabelName::parse(&body.label))?;
-    let profile = fold(AreaProfile::from_request(
+    let profile = fold(AreaProfile::from_request_with_advisor(
         body.instructions,
         body.model,
+        body.advisor,
         body.mcp,
         body.deny_commands,
     ))?;
@@ -789,16 +909,20 @@ pub async fn update_area(
     ApiJson(body): ApiJson<UpdateAreaBody>,
 ) -> Result<Json<AreaEntry>, ApiError> {
     let name = fold(AreaName::parse(&name))?;
-    let change = fold(AreaProfileChange::from_request(AreaProfileRequest {
-        instructions: body.instructions,
-        model: body.model,
-        mcp: body.mcp,
-        deny_commands: body.deny_commands,
-        clear_instructions: body.clear_instructions,
-        clear_model: body.clear_model,
-        clear_mcp: body.clear_mcp,
-        clear_deny_commands: body.clear_deny_commands,
-    }))?;
+    let change = fold(AreaProfileChange::from_request_with_advisor(
+        AreaProfileRequest {
+            instructions: body.instructions,
+            model: body.model,
+            mcp: body.mcp,
+            deny_commands: body.deny_commands,
+            clear_instructions: body.clear_instructions,
+            clear_model: body.clear_model,
+            clear_mcp: body.clear_mcp,
+            clear_deny_commands: body.clear_deny_commands,
+        },
+        body.advisor,
+        body.clear_advisor,
+    ))?;
     let area = project
         .0
         .agents()

@@ -604,6 +604,17 @@ fn the_version_parser_reads_claude_version_output() {
 }
 
 #[test]
+fn only_a_known_version_from_the_advisor_floor_takes_an_advisor() {
+    assert_eq!(MIN_ADVISOR_VERSION.to_string(), "2.1.335");
+    assert!(advisor_supported(Some(ClaudeVersion::new(2, 1, 335))));
+    assert!(advisor_supported(Some(ClaudeVersion::new(2, 1, 337))));
+    assert!(advisor_supported(Some(ClaudeVersion::new(3, 0, 0))));
+    assert!(!advisor_supported(Some(ClaudeVersion::new(2, 1, 334))));
+    assert!(!advisor_supported(Some(MIN_CLAUDE_VERSION)));
+    assert!(!advisor_supported(None));
+}
+
+#[test]
 fn auth_status_reads_only_the_sign_in_state() {
     let status = AuthStatus::parse(
         r#"{"loggedIn": true, "authMethod": "claude.ai", "email": "ana@example.com", "orgName": "Ana's Organization"}"#,

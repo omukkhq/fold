@@ -1,7 +1,8 @@
-import { ApiError, apiErrorCode, apiErrorReason } from "@/api/errors";
+import { apiErrorCode, apiErrorReason } from "@/api/errors";
 import { backToTodo, reopenTask, type TaskDetail } from "@/api/tasks";
 import { failureText } from "@/format/failure";
 import { describeError } from "./errors";
+import { closedText } from "./reopen";
 
 /** The daemon decides who may send the task back; the web repeats no part of that rule. */
 export function canSendBack(task: Pick<TaskDetail, "can_send_back">): boolean {
@@ -53,11 +54,6 @@ export const BACK_TO_TODO: StatusAction = {
   },
 };
 
-function doneParent(error: unknown): string {
-  const parent = error instanceof ApiError ? error.details.parent : undefined;
-  return typeof parent === "string" ? parent : "a task";
-}
-
 export const REOPEN: StatusAction = {
   write: reopenTask,
   title: (task) => `Reopen ${task}?`,
@@ -74,12 +70,6 @@ export const REOPEN: StatusAction = {
       case "task_not_done":
         return "The task is not Done, so there is nothing to reopen.";
     }
-    if (
-      apiErrorCode(error) === "task_closed" &&
-      apiErrorReason(error) === "done_parent"
-    ) {
-      return `This task is a checklist item of ${doneParent(error)}, which is Done, so it cannot be reopened.`;
-    }
-    return sharedRefusal(error);
+    return closedText(error) ?? sharedRefusal(error);
   },
 };

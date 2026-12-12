@@ -6,9 +6,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::common::roles::{give_main_tag, give_review_claim, give_role};
+use crate::daemon_support::command_events_after;
 use crate::proposal_tools_support::{Fixture, human};
 use fold_core::roles::Role;
-use fold_core::{EventFilter, TaskDescription, TaskTitle};
+use fold_core::{TaskDescription, TaskTitle};
 use fold_daemon::mcp::{FoldServer, FooterCounts, FooterPart, FooterSource};
 use fold_daemon::services::agents::SessionContext;
 use fold_daemon::services::events::EventService;
@@ -23,7 +24,7 @@ use serde_json::{Value, json};
 /// The fixed count always puts the unread part on the footer line; real counts can add to it.
 const FOOTER: &str = "fold: ";
 
-const REVIEW_TOOLS: [&str; 22] = [
+const REVIEW_TOOLS: [&str; 23] = [
     "create_proposal",
     "list_proposals",
     "get_proposal",
@@ -44,6 +45,7 @@ const REVIEW_TOOLS: [&str; 22] = [
     "get_check_run",
     "cancel_check_run",
     "list_flaky_checks",
+    "list_check_runs",
     "clean_check_dir",
     "set_review_scope",
 ];
@@ -1243,6 +1245,13 @@ async fn marks(client: &Client) -> Vec<Value> {
     marks
 }
 
+/// A refused command appends no event: nothing but the project's own `git.*` events follows `before`.
+#[cfg(test)]
+async fn assert_nothing_written(fx: &Fixture, before: u64) {
+    let written = command_events_after(&fx.handle.store, before).await;
+    assert!(written.is_empty(), "a refusal wrote {written:?}");
+}
+
 #[tokio::test]
 async fn the_main_agent_clears_marks_with_the_users_words() {
     let fx = Fixture::new().await;
@@ -1276,9 +1285,7 @@ async fn the_main_agent_clears_marks_with_the_users_words() {
         json!({"cleared": [mark("T-1"), mark("T-2"), mark("T-3")], "unmarked": []})
     );
     assert_eq!(marks(&main).await, vec![Value::Null; 3]);
-    let written = events::read_after(fx.handle.store.read(), before, &EventFilter::default(), 100)
-        .await
-        .unwrap();
+    let written = command_events_after(&fx.handle.store, before).await;
     assert_eq!(written.len(), 3, "{written:?}");
     for (event, task) in written.iter().zip(["T-1", "T-2", "T-3"]) {
         assert_eq!(event.event_type.as_str(), "task.human_review_cleared");
@@ -1298,8 +1305,8 @@ async fn the_main_agent_clears_marks_with_the_users_words() {
     .await;
     assert_eq!(again, json!({"cleared": [], "unmarked": ["T-2"]}));
     assert_eq!(
-        events::head_seq(fx.handle.store.read()).await.unwrap(),
-        before + 3
+        command_events_after(&fx.handle.store, before).await,
+        written
     );
 }
 
@@ -1320,10 +1327,7 @@ async fn tagged_worker_clears(role: Role, area: Option<&str>) -> Result<Value, V
     .await;
     assert_footer(&result, "clear_human_review");
     if result.is_error == Some(true) {
-        assert_eq!(
-            events::head_seq(fx.handle.store.read()).await.unwrap(),
-            before
-        );
+        assert_nothing_written(&fx, before).await;
         assert!(marks(&boss).await.iter().all(|mark| !mark.is_null()));
         return Err(body(&result)["error"].clone());
     }
@@ -1371,10 +1375,7 @@ async fn agents_without_the_main_tag_are_refused() {
         assert_eq!(error["code"], "human_required", "{name}: {error}");
         assert_eq!(error["details"]["task"], "T-1", "{name}");
     }
-    assert_eq!(
-        events::head_seq(fx.handle.store.read()).await.unwrap(),
-        before
-    );
+    assert_nothing_written(&fx, before).await;
     assert!(marks(&main).await.iter().all(|mark| !mark.is_null()));
 }
 
@@ -1434,10 +1435,7 @@ async fn words_that_show_nothing_or_are_too_long_and_bad_tasks_are_refused() {
     )
     .await;
     assert_eq!(error["code"], "task_not_found", "{error}");
-    assert_eq!(
-        events::head_seq(fx.handle.store.read()).await.unwrap(),
-        before
-    );
+    assert_nothing_written(&fx, before).await;
     assert!(
         marks(&main).await.iter().all(|mark| !mark.is_null()),
         "one refused task clears no mark"
@@ -1538,6 +1536,33 @@ async fn errors_carry_code_message_and_hint() {
             error["hint"].as_str().unwrap().contains(tool_in_hint),
             "{tool}: {error}"
         );
+    }
+}
+
+/// An agent that holds no run id finds one with `list_check_runs` or `get_proposal`: the run field texts and both refusals (an id that is no run id, a run that does not exist) of `get_check_run` and `cancel_check_run` name both tools.
+#[tokio::test]
+async fn the_run_id_texts_name_list_check_runs_and_get_proposal() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    let tools = frontend.list_all_tools().await.unwrap();
+    for tool in ["get_check_run", "cancel_check_run"] {
+        let listed = tools.iter().find(|listed| listed.name == tool).unwrap();
+        let schema = serde_json::to_value(listed.input_schema.as_ref()).unwrap();
+        let field = schema["properties"]["run"]["description"].as_str().unwrap();
+        assert!(
+            field.contains("from run_checks, list_check_runs, a result message or get_proposal"),
+            "{tool}: {field}"
+        );
+        for (run, code) in [("P-1", "invalid_id"), ("cr-9", "check_run_not_found")] {
+            let error = err(&frontend, tool, json!({"run": run})).await;
+            assert_eq!(error["code"], code, "{tool} {run}");
+            let hint = error["hint"].as_str().unwrap();
+            assert!(
+                hint.contains("list_check_runs") && hint.contains("get_proposal"),
+                "{tool} {run}: {hint}"
+            );
+            assert!(!hint.contains("Checks tab"), "{tool} {run}: {hint}");
+        }
     }
 }
 
@@ -2350,5 +2375,51 @@ async fn only_the_main_agent_cleans_the_check_directory_through_mcp() {
     assert_eq!(
         cleaned,
         json!({"removed": [], "count": 0, "unreadable": [], "unreadable_count": 0})
+    );
+}
+
+#[tokio::test]
+async fn a_version_that_changes_the_checks_file_shows_the_flag_and_reaches_the_main_agent() {
+    use crate::common::intents::Covering as _;
+    let fx = Fixture::new().await;
+    let main = connect(&fx, "main").await;
+    give_main_tag(&fx.handle.store, "main").await;
+    let frontend = fx.agent("frontend").await;
+    fx.workspaces()
+        .create_workspace(&frontend, crate::proposal_tools_support::t(1))
+        .await
+        .unwrap();
+    fx.write(
+        1,
+        "fold-checks.toml",
+        "[[check]]\nname = \"later\"\nrun = \"true\"\nstage = [\"integration\"]\n",
+    );
+    fx.reviews()
+        .create_proposal_covering(
+            &frontend,
+            crate::proposal_tools_support::t(1),
+            "Add checks",
+            None,
+        )
+        .await
+        .unwrap()
+        .detail()
+        .unwrap();
+
+    let proposal = ok(&main, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(proposal["changes_checks_file"], true, "{proposal}");
+    let listed = ok(&main, "list_proposals", json!({})).await;
+    assert_eq!(
+        listed["proposals"][0]["changes_checks_file"], true,
+        "{listed}"
+    );
+    let task = ok(&main, "get_task", json!({"id": "T-1"})).await;
+    assert_eq!(task["proposal"]["changes_checks_file"], true, "{task}");
+    let inbox = ok(&main, "get_inbox", json!({})).await;
+    assert!(
+        inbox
+            .to_string()
+            .contains("v1 of #P-1 (#T-1) changes fold-checks.toml"),
+        "{inbox}"
     );
 }

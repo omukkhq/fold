@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT f.passed AS \"passed!: bool\", f.evidence, a.name AS \"agent?: String\",\n                  f.recorded_by_human AS \"human?: String\", f.created_at\n           FROM flow_tests f\n           JOIN tasks t ON t.id = f.task_id\n           LEFT JOIN agents a ON a.id = f.recorded_by_agent_id\n           WHERE t.number = ?1\n           ORDER BY f.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "passed!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "flow_tests",
+            "name": "passed"
+          }
+        }
+      },
+      {
+        "name": "evidence",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "flow_tests",
+            "name": "evidence"
+          }
+        }
+      },
+      {
+        "name": "agent?: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "human?: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "flow_tests",
+            "name": "recorded_by_human"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "flow_tests",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "ceaf2f1f8ce3b66f344b8b7a51dc6c9f4a0fff6d9e999a2ab9d428bf06856ca2"
+}

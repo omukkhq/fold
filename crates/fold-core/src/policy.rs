@@ -21,8 +21,9 @@ mod workers;
 
 pub use batches::{can_change_batch, can_change_plan, can_plan_reviews, can_review_batch};
 pub use human_review::{
-    CHECKS_FILE_REASON, MAIN_AREA_REASON, MarkChange, can_clear_human_review, can_edit_as_human,
-    can_human_approve, can_set_human_review, checks_file_mark, main_area_mark, main_area_unmark,
+    CHECKS_FILE_REASON, HUMAN_REVIEW_ALL_REASON, MAIN_AREA_REASON, MarkChange,
+    can_clear_human_review, can_edit_as_human, can_human_approve, can_set_human_review,
+    checks_file_mark, human_review_all_mark, main_area_mark, main_area_unmark,
 };
 pub use integrate::{
     CallerFacts, Gate, GateRefusal, GateState, GateStatus, IntegrateInput, ProposalFacts,
@@ -30,15 +31,17 @@ pub use integrate::{
 };
 pub use projects::{
     can_act_on_setup_preflight, can_change_exclude_patterns, can_change_notifications,
-    can_drop_stash, can_enable_git, can_pull, can_record, can_remove_project, can_rename_branch,
-    can_reset_folder, can_reset_project, can_restore_agent_changes, can_settle_agent_changes,
-    can_share_paths, can_stash, can_untrack_fold_skills,
+    can_change_shared_file, can_drop_stash, can_enable_git, can_pull, can_record,
+    can_remove_project, can_rename_branch, can_reset_folder, can_reset_project,
+    can_restore_agent_changes, can_settle_agent_changes, can_share_paths, can_stash,
+    can_untrack_fold_skills, shared_file_path,
 };
 pub use questions::{
     can_answer_ask, can_answer_worker_permission, can_close_ask, can_list_open_asks, can_reopen_ask,
 };
 pub use requests::{
-    can_claim_request, can_create_request, can_read_request, is_drafter, is_requester,
+    RequesterStanding, can_claim_request, can_create_request, can_decide_on_request,
+    can_read_request, is_drafter,
 };
 pub use sessions::{SessionPeer, can_bind_agent, can_name_human};
 pub use shared::{
@@ -52,11 +55,12 @@ pub use tasks::{
 };
 pub use user_words::UserWords;
 pub use workers::{
-    Starter, can_cancel_check_run, can_change_main_directly, can_check_task,
-    can_choose_no_proposal, can_clean_check_dir, can_clear_hold, can_complete_human_task,
-    can_define_area, can_pause_project, can_publish_task_plan, can_reopen_human_task,
-    can_restart_worker, can_return_task_to_todo, can_set_account, can_set_hold,
-    can_set_worker_limits, can_start_worker, can_stop_worker, can_update_area, can_write_handoff,
+    Starter, can_cancel_check_run, can_change_feature_mark, can_change_main_directly,
+    can_check_task, can_choose_no_proposal, can_clean_check_dir, can_clear_hold,
+    can_complete_human_task, can_define_area, can_make_main_copy, can_pause_project,
+    can_publish_task_plan, can_record_flow_test, can_reopen_task, can_restart_worker,
+    can_return_task_to_todo, can_set_account, can_set_hold, can_set_worker_limits,
+    can_start_worker, can_stop_worker, can_update_area, can_write_handoff,
 };
 
 /// The facts behind an agent's rights that its name and tags do not carry, which the services read inside the command's transaction. `role` is the role of the agent's worker process, fixed when fold started it, and `None` for an agent that fold does not supervise.
@@ -94,7 +98,7 @@ impl AgentStanding {
     }
 }
 
-/// The facts of a proposal's task that decide who reviews it. A task in the built-in area Main is the main agent's own preparation work, so no review agent reviews it: a human approves its proposal, and the main agent approves only while the task has no human review mark. fold puts the mark on every task that comes into Main, and only a human or the main agent with the user's words takes it off, so its absence is the user's word for that task; a plan the user agreed to can leave it off with `main_approves`.
+/// The facts of a proposal's task that decide who reviews it. A task in the built-in area Main is the main agent's own preparation work, so no review agent reviews it: a human approves its proposal, and the main agent approves only while the task has no human review mark. fold puts the mark on every task that comes into Main, and only a human or the main agent with the user's words takes it off, so its absence is the user's word for that task; a plan the user agreed to can leave it off with `main_approves`, except while the project setting `human_review_all` is on, which marks the task first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ReviewTask {
     /// The task carries the label of Main.
@@ -323,6 +327,18 @@ pub fn can_take_auto_checkpoint(
 /// Whether `actor` cannot take the claim it lacks itself and must ask for the work, so the hint of a refusal says whom it tells instead of which claim tool it calls. That is every agent but the main agent: only the main agent claims a review itself, and of the agents that build a task only the main agent claims one itself. It is false for a human and the system.
 pub fn tells_instead_of_claims(actor: &Actor, standing: AgentStanding) -> bool {
     matches!(actor, Actor::Agent(_)) && !standing.is_main_agent()
+}
+
+/// The step that gives `actor` the id of a check run, for the hint of a refusal that names a run that does not exist. An agent reads it with MCP tools, a human in the Checks tab of the web app, whose ids `fld checks cancel` takes. The system gets the agent's tools, as it gets the tool text in [`tells_instead_of_claims`]. The standing of an agent does not change the step: every agent calls the same two tools.
+pub fn check_run_id_source(actor: &Actor) -> &'static str {
+    match actor {
+        Actor::Human { .. } => {
+            "find the run and its id in the Checks tab of the web app; `fld checks cancel` takes that id"
+        }
+        Actor::Agent(_) | Actor::System => {
+            "call get_proposal to see the check runs of a proposal, or list_check_runs to find runs by task, proposal, changeset or batch"
+        }
+    }
 }
 
 /// A proposal offers the work done under the implementation claim, so only the worker that holds the claim opens one. `holder` is the claim's worker; a human, the system, another worker and an unclaimed task are refused. `standing` is the acting agent's, which only chooses the hint of a refusal. It returns the admitted agent, which becomes the author.
@@ -674,6 +690,37 @@ mod tests {
             assert!(!standing(false, role).claims_requests(), "{role:?}");
         }
         assert!(!AgentStanding::NO_RIGHTS.claims_requests());
+    }
+
+    #[test]
+    fn an_agent_finds_a_check_run_id_with_the_check_tools() {
+        for worker in ["backend/api", "backend", "review", "main"] {
+            let step = check_run_id_source(&agent(worker, &[]));
+            assert!(step.contains("get_proposal"), "{worker}");
+            assert!(step.contains("list_check_runs"), "{worker}");
+            assert!(
+                step.contains("task, proposal, changeset or batch"),
+                "{worker}"
+            );
+            assert!(!step.contains("Checks tab"), "{worker}");
+        }
+    }
+
+    #[test]
+    fn a_human_finds_a_check_run_id_in_the_checks_tab() {
+        let step = check_run_id_source(&human());
+        assert!(step.contains("Checks tab"));
+        assert!(step.contains("`fld checks cancel`"));
+        assert!(!step.contains("get_proposal"));
+        assert!(!step.contains("list_check_runs"));
+    }
+
+    #[test]
+    fn the_system_gets_the_agent_step_for_a_check_run_id() {
+        assert_eq!(
+            check_run_id_source(&Actor::System),
+            check_run_id_source(&agent("backend/api", &[]))
+        );
     }
 
     #[test]

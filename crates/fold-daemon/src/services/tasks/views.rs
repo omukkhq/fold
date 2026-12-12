@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fold_core::claims::is_stale;
+use fold_core::container::{FlowTestState, flow_test_state};
 use fold_core::events::types;
 use fold_core::reviews::ProposalStanding;
 use fold_core::reviews::checks::{Purpose, Stage};
@@ -18,6 +19,8 @@ use fold_store::reviews::checks::{self, CheckRunRow};
 use fold_store::reviews::{self, ProposalSummary, ReviewEntry};
 use fold_store::tasks::checklists::{self, ItemContent};
 use fold_store::tasks::claims;
+use fold_store::tasks::flow_tests::FlowTestRow;
+use fold_store::tasks::reopens::{self, TaskReopen};
 use fold_store::tasks::reports;
 use fold_store::tasks::{self, BoardSnapshot, EdgeRow, TaskRow};
 use fold_store::workspaces::{self, Checkpoint};
@@ -72,6 +75,8 @@ pub struct TaskProposal {
     pub version: u32,
     /// The integration checks of the current version failed.
     pub checks_failed: bool,
+    /// The current version changes `fold-checks.toml` against its base.
+    pub changes_checks_file: bool,
     /// Newest first.
     pub reviews: Vec<ReviewEntry>,
 }
@@ -206,6 +211,8 @@ pub struct TaskDetail {
     pub integration: Option<TaskIntegration>,
     /// The task worker's reports on a task without a proposal, newest first, at most [`REPORT_LIMIT`]; the first is the open one while the task waits for a lead check.
     pub reports: Vec<ReportView>,
+    /// Every reopen of the task, newest first.
+    pub reopens: Vec<TaskReopen>,
     /// The task's newest [`HISTORY_LIMIT`] events, newest first.
     pub history: Vec<Event>,
     /// The task can be put on hold or get a new hold reason now: it is not archived and no agent has started it (`policy::can_hold_task`). Who may set it is decided by the command.
@@ -214,6 +221,12 @@ pub struct TaskDetail {
     pub send_back_allowed: bool,
     /// The checks of a reopen on the task's state pass now. Who may reopen it is decided by the command.
     pub reopen_allowed: bool,
+    /// The task is a feature parent: it is Done only after a flow test passed.
+    pub feature: bool,
+    /// The flow tests of a feature parent, newest first; empty for any other task.
+    pub flow_tests: Vec<FlowTestRow>,
+    /// See [`BoardCard::flow_test_state`].
+    pub flow_test_state: Option<FlowTestState>,
 }
 
 /// The task graph as `graph` reads it.
@@ -240,6 +253,8 @@ pub struct GraphTask {
     pub hold: Option<HoldMark>,
     /// See [`TaskDetail::held_by`].
     pub held_by: Vec<TaskId>,
+    /// The task is a feature parent.
+    pub feature: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,6 +293,8 @@ pub struct BoardCard {
     pub edits_after_version: Option<bool>,
     /// The check run in progress for the task, as the store holds it; `None` while none goes.
     pub check_run: Option<CardCheckRun>,
+    /// The flow test state of a feature parent by [`flow_test_state`]; `None` for any other task and for a feature parent with a child that is not Done.
+    pub flow_test_state: Option<FlowTestState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,11 +361,18 @@ impl TaskService {
         let items = checklists::items(&mut tx, id).await?;
         let edges = tasks::edges_of(&mut tx, id).await?;
         let claim = claims::unreleased_for_task(&mut *tx, id).await?;
-        let facts = tasks::load_facts(&mut tx, &[id])
+        let loaded = tasks::load_facts(&mut tx, &[id])
             .await?
             .pop()
-            .ok_or_else(|| task_not_found(id))?
-            .facts;
+            .ok_or_else(|| task_not_found(id))?;
+        let feature = loaded.container.feature;
+        let state = flow_test_state(&loaded.container);
+        let facts = loaded.facts;
+        let flow_tests = if feature {
+            tasks::flow_tests::list(&mut tx, id).await?
+        } else {
+            Vec::new()
+        };
         let live = workspaces::live_task_workspace(&mut *tx, id).await?;
         let workspace = live.as_ref().map(|row| row.id);
         let main = workspaces::main_head(&mut *tx).await?;
@@ -414,6 +438,7 @@ impl TaskService {
                 files: summary.files,
                 version: summary.version,
                 checks_failed: summary.checks_failed,
+                changes_checks_file: summary.changes_checks_file,
                 reviews: reviews::review_entries(&mut tx, summary.id).await?,
                 id: summary.id,
             }),
@@ -424,6 +449,7 @@ impl TaskService {
             .into_iter()
             .map(ReportView::from)
             .collect();
+        let reopens = reopens::list_for_task(&mut *tx, id).await?;
         let history = events::newest_for_task(&mut *tx, id, HISTORY_LIMIT).await?;
         let human_review_set_at = match row.human_review {
             Some(_) => {
@@ -540,10 +566,14 @@ impl TaskService {
             proposal,
             integration,
             reports,
+            reopens,
             history,
             hold_allowed,
             send_back_allowed,
             reopen_allowed,
+            feature,
+            flow_tests,
+            flow_test_state: state,
         })
     }
 
@@ -654,8 +684,26 @@ impl TaskService {
                 kind: row.kind,
                 hold: row.hold,
                 held_by: held_by.remove(&row.id).unwrap_or_default(),
+                feature: false,
             })
             .collect();
+        let mut tasks: Vec<GraphTask> = tasks;
+        let ids: Vec<TaskId> = tasks.iter().map(|task| task.id).collect();
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let features: BTreeSet<TaskId> = tasks::load_facts(&mut conn, &ids)
+            .await?
+            .into_iter()
+            .filter(|loaded| loaded.container.feature)
+            .map(|loaded| loaded.task)
+            .collect();
+        for task in &mut tasks {
+            task.feature = features.contains(&task.id);
+        }
         Ok(TaskGraph { tasks, done_count })
     }
 
@@ -671,6 +719,11 @@ impl TaskService {
         let areas = area_labels(&mut conn).await?;
         let mut plans = proposal_plans(&mut conn).await?;
         let mut running = running_by_task(&checks::running_runs(&mut *conn).await?);
+        let mut flow_states: BTreeMap<TaskId, FlowTestState> = tasks::feature_facts(&mut conn)
+            .await?
+            .into_iter()
+            .filter_map(|loaded| Some((loaded.task, flow_test_state(&loaded.container)?)))
+            .collect();
         drop(conn);
         let ids: Vec<TaskId> = snapshot.tasks.iter().map(|row| row.id).collect();
         let stalled = stalled_tasks(self.live.as_ref());
@@ -741,6 +794,7 @@ impl TaskService {
                 proposal,
                 edits_after_version,
                 check_run: running.remove(&row.id),
+                flow_test_state: flow_states.remove(&row.id),
                 activity: {
                     let times = snapshot.activity.get(&row.id);
                     self.activity_of(

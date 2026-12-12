@@ -517,6 +517,45 @@ pub async fn newest_by_agent(
     rows.into_iter().map(EventRecord::into_event).collect()
 }
 
+/// The events of `types` by agent `main`, a worker of it or a human that happened after `after` (any time when `None`), oldest first, at most `limit` (capped at [`MAX_PAGE`]). The actor filter keeps the changes of other agents and fold from filling the page. `created_at` has no index, so the read starts after the newest event at or before `after`, found by `seq` from the newest event backwards, and reads only the events since then.
+pub async fn handoff_changes_after(
+    executor: impl SqliteExecutor<'_>,
+    main: &AgentName,
+    types: &[EventType],
+    after: Option<Timestamp>,
+    limit: usize,
+) -> Result<Vec<Event>, StoreError> {
+    let types = json_list(types.iter(), |t| t.as_str().into());
+    let after = after.map(Timestamp::as_millis);
+    let main = main.as_str();
+    let human = EventActor::HUMAN_PREFIX;
+    let limit = i64::try_from(limit.min(MAX_PAGE)).unwrap_or(MAX_PAGE as i64);
+    let rows = sqlx::query_as!(
+        EventRecord,
+        r#"SELECT seq AS "seq!: i64", type AS event_type, actor, task_id, proposal_id,
+                  workspace_id, revision_id, data, created_at
+           FROM events
+           WHERE seq > CASE WHEN ?1 IS NULL THEN 0 ELSE COALESCE(
+                     (SELECT seq FROM events WHERE created_at <= ?1 ORDER BY seq DESC LIMIT 1), 0)
+                 END
+             AND (?1 IS NULL OR created_at > ?1)
+             AND type IN (SELECT value FROM json_each(?2))
+             AND (actor = ?3
+                  OR substr(actor, 1, length(?3) + 1) = ?3 || '/'
+                  OR substr(actor, 1, length(?4)) = ?4)
+           ORDER BY seq ASC
+           LIMIT ?5"#,
+        after,
+        types,
+        main,
+        human,
+        limit
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter().map(EventRecord::into_event).collect()
+}
+
 /// The `seq` the worker has read up to, or 0 when it never moved its cursor.
 pub async fn cursor(executor: impl SqliteExecutor<'_>, worker_id: i64) -> Result<u64, StoreError> {
     let last = sqlx::query_scalar!(

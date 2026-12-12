@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT seq AS \"seq!: i64\", type AS event_type, actor, task_id, proposal_id,\n                  workspace_id, revision_id, data, created_at\n           FROM events\n           WHERE seq > CASE WHEN ?1 IS NULL THEN 0 ELSE COALESCE(\n                     (SELECT seq FROM events WHERE created_at <= ?1 ORDER BY seq DESC LIMIT 1), 0)\n                 END\n             AND (?1 IS NULL OR created_at > ?1)\n             AND type IN (SELECT value FROM json_each(?2))\n             AND (actor = ?3\n                  OR substr(actor, 1, length(?3) + 1) = ?3 || '/'\n                  OR substr(actor, 1, length(?4)) = ?4)\n           ORDER BY seq ASC\n           LIMIT ?5",
+  "describe": {
+    "columns": [
+      {
+        "name": "seq!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "name": "event_type",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "type"
+          }
+        }
+      },
+      {
+        "name": "actor",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "actor"
+          }
+        }
+      },
+      {
+        "name": "task_id",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "proposal_id",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "proposal_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "revision_id",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "revision_id"
+          }
+        }
+      },
+      {
+        "name": "data",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "data"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "377ec67a2b44a1ac0749702ecdff979efe4e844bb99c068169ead406cabea402"
+}

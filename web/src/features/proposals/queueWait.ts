@@ -46,7 +46,7 @@ export function ordinal(n: number): string {
 }
 
 /** `starts in about 10 min`, or `starts any moment` once the estimate has passed; empty without an estimate. */
-function estimateText(estimate: number | null, now: number): string {
+export function estimateText(estimate: number | null, now: number): string {
   if (estimate === null) {
     return "";
   }

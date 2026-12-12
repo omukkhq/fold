@@ -8,6 +8,7 @@ import {
   reasonText,
   resultOf,
   runReasonLine,
+  startWaitLine,
   waitLine,
 } from "./checkRuns";
 
@@ -245,6 +246,33 @@ describe("waitLine", () => {
   it("is null once the run ended", () => {
     expect(
       waitLine(run({ state: "passed", waiting_for_build_slot_since: 5 })),
+    ).toBeNull();
+  });
+});
+
+describe("startWaitLine", () => {
+  it("names the wait for a build slot and the wait for memory of a running run", () => {
+    expect(
+      startWaitLine(run({ state: "running", waiting_for_build_slot_since: 5 })),
+    ).toBe("Waits for a free build slot on the machine.");
+    expect(
+      startWaitLine(run({ state: "running", waiting_for_memory_since: 5 })),
+    ).toBe("Waits for free memory on the machine before its commands start.");
+  });
+
+  it("is null while the run waits for nothing, and once it ended", () => {
+    expect(startWaitLine(run({ state: "running" }))).toBeNull();
+    expect(
+      startWaitLine(
+        run({
+          state: "running",
+          waiting_for_memory_since: null,
+          waiting_for_build_slot_since: null,
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      startWaitLine(run({ state: "failed", waiting_for_memory_since: 5 })),
     ).toBeNull();
   });
 });

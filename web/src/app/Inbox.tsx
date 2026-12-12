@@ -18,6 +18,7 @@ import {
   Inbox as InboxIcon,
   KeyRound,
   MessagesSquare,
+  OctagonAlert,
   SearchX,
   ShieldAlert,
   Unplug,
@@ -30,6 +31,7 @@ import { useState, type ReactNode } from "react";
 import { needsYouQuery, sessionQuery } from "@/api/queries";
 import type { NeedsYouKind } from "@/api/workers";
 import { Count } from "@/components/badge/Chip";
+import { ChecksFileChip } from "@/features/proposals/ChecksFileChip";
 import { Mono } from "@/components/mono/Mono";
 import { buttonClasses } from "@/components/button/buttonStyles";
 import { CodeText } from "@/components/code/CodeText";
@@ -83,6 +85,7 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   request_draft: InboxIcon,
   human_task: UserRound,
   blocker: Hand,
+  integration_blocked: OctagonAlert,
   human_change: GitMerge,
   head_moved: GitBranch,
   folder_held: FolderClock,
@@ -162,6 +165,12 @@ function NeedLine({
             </>
           ) : null}
           <CodeText text={line.text} />
+          {line.checksFile ? (
+            <>
+              {" "}
+              <ChecksFileChip version={{ changes_checks_file: true }} />
+            </>
+          ) : null}
           {line.task && !line.inline ? (
             <>
               {" on "}
@@ -496,7 +505,18 @@ export function Inbox({ slug }: { slug: string }) {
                           onOpen={close}
                           onFiles={filesOpener(line)}
                           choices={
-                            line.settle ? (
+                            line.runHref !== null ? (
+                              <HrefLink
+                                href={line.runHref}
+                                onClick={close}
+                                className={cn(
+                                  "rounded-s text-13 text-text-2 underline underline-offset-2 hover:text-text",
+                                  focusRing,
+                                )}
+                              >
+                                Open the check run
+                              </HrefLink>
+                            ) : line.settle ? (
                               <AgentChangeChoices
                                 choices={agentChange}
                                 change={line.settle}

@@ -130,6 +130,7 @@ main_agent_required
 worker_start_denied
 worker_stop_denied
 task_outside_area
+task_models_differ
 worker_limit_reached
 worker_exists
 worker_process_not_found
@@ -222,3 +223,9 @@ user_words_required
 task_not_done
 ask_reopen_denied
 ask_still_open
+path_not_shared
+task_reopen_reason_missing
+task_reopen_description_unchanged
+task_reopen_decision_missing
+task_not_feature_parent
+feature_children_not_done

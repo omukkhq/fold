@@ -259,6 +259,12 @@ impl WorkspaceService {
     }
 
     async fn may_share(&self, actor: &Actor) -> Result<(), WorkspaceError> {
+        policy::can_share_paths(&self.starter(actor).await?).map_err(FoldError::from)?;
+        Ok(())
+    }
+
+    /// Who `actor` is for the rights over the shared paths, read from its worker process.
+    pub(super) async fn starter(&self, actor: &Actor) -> Result<Starter, WorkspaceError> {
         let supervised = match actor {
             Actor::Agent(agent) => {
                 let mut conn = self
@@ -273,8 +279,7 @@ impl WorkspaceService {
             }
             Actor::Human { .. } | Actor::System => None,
         };
-        policy::can_share_paths(&Starter::of(actor, supervised)).map_err(FoldError::from)?;
-        Ok(())
+        Ok(Starter::of(actor, supervised))
     }
 }
 

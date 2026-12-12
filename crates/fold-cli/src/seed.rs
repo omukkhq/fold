@@ -24,7 +24,7 @@ use scripts::{API_LEAD, LIMIT_WORKER, PARK_ROUTES, REVIEW_LEAD, ROUTES_WORKER, T
 /// The human the seed acts as; `make seed-dev` sets `FOLD_HUMAN` to the same name.
 const HUMAN: &str = "dev";
 
-/// The project settings of the demo. The review lead integrates each proposal at the step that needs it, so approved proposals stay open for the board; every worker the demo needs runs at once; and the model is one no Claude Code knows, so a daemon that runs `claude` instead of the stub fails each worker before it does any work.
+/// The project settings of the demo. The review lead integrates each proposal at the step that needs it, so approved proposals stay open for the board; every worker the demo needs runs at once; and the model and the advisor are ones no Claude Code knows, so a daemon that runs `claude` instead of the stub fails each worker before it does any work.
 const CONFIG: &str = "
 [integration]
 automatic = false
@@ -35,15 +35,19 @@ reviewer = 6
 
 [roles.area_lead]
 model = \"fold-dev-stub\"
+advisor = \"fold-dev-stub\"
 
 [roles.review_lead]
 model = \"fold-dev-stub\"
+advisor = \"fold-dev-stub\"
 
 [roles.task_worker]
 model = \"fold-dev-stub\"
+advisor = \"fold-dev-stub\"
 
 [roles.reviewer]
 model = \"fold-dev-stub\"
+advisor = \"fold-dev-stub\"
 ";
 
 /// The step of a failed worker that left no `stub.log`, as a worker that runs `claude` instead of the stub does.

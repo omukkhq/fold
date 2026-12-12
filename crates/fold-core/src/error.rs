@@ -146,6 +146,7 @@ define_codes! {
     WORKER_START_DENIED = "worker_start_denied",
     WORKER_STOP_DENIED = "worker_stop_denied",
     TASK_OUTSIDE_AREA = "task_outside_area",
+    TASK_MODELS_DIFFER = "task_models_differ",
     WORKER_LIMIT_REACHED = "worker_limit_reached",
     WORKER_EXISTS = "worker_exists",
     WORKER_PROCESS_NOT_FOUND = "worker_process_not_found",
@@ -238,6 +239,12 @@ define_codes! {
     LINKED_HUMAN_REFUSED = "linked_human_refused",
     USER_WORDS_REQUIRED = "user_words_required",
     TASK_NOT_DONE = "task_not_done",
+    PATH_NOT_SHARED = "path_not_shared",
+    TASK_REOPEN_REASON_MISSING = "task_reopen_reason_missing",
+    TASK_REOPEN_DESCRIPTION_UNCHANGED = "task_reopen_description_unchanged",
+    TASK_REOPEN_DECISION_MISSING = "task_reopen_decision_missing",
+    TASK_NOT_FEATURE_PARENT = "task_not_feature_parent",
+    FEATURE_CHILDREN_NOT_DONE = "feature_children_not_done",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

@@ -832,3 +832,37 @@ async fn a_human_edit_of_a_version_without_an_intent_needs_one() {
         Some("Adds the check a human asked for.")
     );
 }
+
+#[tokio::test]
+async fn a_human_edit_stores_whether_its_version_changes_the_checks_file() {
+    let fx = Fixture::new().await;
+    let checks = "[[check]]\nname = \"later\"\nrun = \"true\"\nstage = [\"integration\"]\n";
+    std::fs::write(
+        fx.project
+            .paths()
+            .root()
+            .join(".fold/ws/t-1/fold-checks.toml"),
+        checks,
+    )
+    .unwrap();
+    fx.reviews
+        .update_proposal_covering(&agent("frontend"), p(1), None)
+        .await
+        .unwrap()
+        .detail()
+        .unwrap();
+    let edited = format!("{checks}# checked by a human\n");
+    let edit = fx
+        .edit(&human("tanim"), 2, "fold-checks.toml", &edited)
+        .await
+        .unwrap();
+    assert_eq!(edit.version, 3);
+    let flags: Vec<bool> = edit
+        .detail
+        .versions
+        .iter()
+        .map(|version| version.changes_checks_file)
+        .collect();
+    assert_eq!(flags, [false, true, true]);
+    assert!(edit.detail.summary.changes_checks_file);
+}

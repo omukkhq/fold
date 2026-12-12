@@ -13,8 +13,8 @@ use super::error::from_workspace;
 use super::{FoldServer, parse};
 use crate::services::reviews::checks::SetupState;
 use crate::services::workspaces::{
-    ChangesView, CheckoutChanges, RevisionSummary, StateRef, StateSummary, WorkspaceChanges,
-    WorkspaceRef,
+    ChangesView, CheckoutChanges, RevisionSummary, SharedFileChange, StateRef, StateSummary,
+    TextEdit, WorkspaceChanges, WorkspaceRef,
 };
 
 pub const GET_REPOSITORY_STATE: &str = "get_repository_state";
@@ -34,6 +34,9 @@ pub const OPEN_MAIN_WORKSPACE: &str = "open_main_workspace";
 pub const ADD_EXCLUDE_PATTERNS: &str = "add_exclude_patterns";
 pub const SETTLE_AGENT_CHANGES: &str = "settle_agent_changes";
 pub const SHARE_PATHS: &str = "share_paths";
+pub const CHANGE_SHARED_FILE: &str = "change_shared_file";
+pub const CREATE_MAIN_COPY: &str = "create_main_copy";
+pub const REMOVE_MAIN_COPY: &str = "remove_main_copy";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -168,6 +171,39 @@ pub struct SharePathsInput {
     pub paths: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct ChangeSharedFileInput {
+    /// The shared file, relative to the project folder, such as design/notes.md: a path from share_paths or a file in a shared folder. A file that does not exist yet is made when its folder exists inside a shared folder.
+    pub path: String,
+    /// The whole new text of the file. Give content or edits, never both.
+    #[serde(default)]
+    pub content: Option<String>,
+    /// Exact replacements in the file's text, made in order. Each old_text occurs once in the text as the edits before it left it. Give edits or content, never both.
+    #[serde(default)]
+    pub edits: Option<Vec<TextEditInput>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct TextEditInput {
+    /// The text to replace. It occurs exactly once; add text around it when it does not.
+    pub old_text: String,
+    /// The text that takes its place; empty removes old_text.
+    pub new_text: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct CreateMainCopyInput {}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct RemoveMainCopyInput {
+    /// The name of the copy that create_main_copy gave, such as r812-1; never a path.
+    pub copy: String,
+}
+
 pub fn tools() -> Vec<Tool> {
     vec![
         Tool::new(
@@ -249,6 +285,21 @@ pub fn tools() -> Vec<Tool> {
             SHARE_PATHS,
             "Main agent only, when the user asks. Share ignored files or folders of the project folder, such as design files, with every workspace through read-only links: each workspace gets a link to the project folder's copy at its next create or sync, and workers read it but never change it. A shared path must be in the project folder and left out by .gitignore, .foldignore or .fold/exclude; fold never shares one the user did not choose, because many ignored files are secrets.",
             schema_for_type::<SharePathsInput>(),
+        ),
+        Tool::new(
+            CHANGE_SHARED_FILE,
+            "Only the main agent, the session with the main tag: any other session, also one opened by hand, gets main_agent_required, and a human changes a shared file by hand in the project folder. Change a shared text file in the project folder, with its whole new content or with exact replacements, and nothing else: no approval of a diff is needed because main never tracks a shared file. The path must be a shared path (see share_paths) or a file in a shared folder, with no symbolic link on the way, and the text at most 1 MiB. Every workspace sees the new content at once through its read-only link, so no sync is needed. fold does not report the change as a worker's change. The result names the path, the sizes and the number of edits, never the content.",
+            schema_for_type::<ChangeSharedFileInput>(),
+        ),
+        Tool::new(
+            CREATE_MAIN_COPY,
+            "Main agent only. Make a throwaway copy of the newest main for a flow test: the tracked files of main's head at that moment and a real copy of each shared path of the project (see share_paths), in a new folder outside the project folder, so the [preview] commands run there while other proposals integrate and never write into the project folder. No other ignored file, such as installed dependencies, is copied. A later integration never changes the copy. The result gives copy (the name, <revision>-<n> such as r812-1), path (absolute), revision and holds, the line that names the shared paths copied. A shared path that cannot be read is workspace_io with the path, and no copy is left. Put the revision in the record_flow_test evidence. Copies older than 24 hours are removed at the next create and when fold opens the project.",
+            schema_for_type::<CreateMainCopyInput>(),
+        ),
+        Tool::new(
+            REMOVE_MAIN_COPY,
+            "Main agent only. Remove a copy of main that create_main_copy made, after the [preview] down command ran in it. A name that is no copy name is invalid_id; a copy that is not there is workspace_not_found; a removal that fails, such as of files a container owns, is workspace_io with the path.",
+            schema_for_type::<RemoveMainCopyInput>(),
         ),
     ]
 }
@@ -751,6 +802,66 @@ pub async fn call(
                 .await
                 .map_err(from_workspace)?;
             json!({"file": ".fold/shared", "added": added})
+        }
+        CHANGE_SHARED_FILE => {
+            let input: ChangeSharedFileInput = parse(arguments)?;
+            let actor = server.actor().await?;
+            let change = match (input.content, input.edits) {
+                (Some(content), None) => SharedFileChange::Content(content),
+                (None, Some(edits)) => SharedFileChange::Edits(
+                    edits
+                        .into_iter()
+                        .map(|edit| TextEdit {
+                            old_text: edit.old_text,
+                            new_text: edit.new_text,
+                        })
+                        .collect(),
+                ),
+                _ => {
+                    return Err(FoldError::new(
+                        codes::INVALID_REQUEST,
+                        "give content or edits, not both and not neither",
+                    )
+                    .with_details([("reason", json!("content_xor_edits"))])
+                    .with_hint("give the whole text as content, or a list of edits"));
+                }
+            };
+            let changed = server
+                .workspaces
+                .change_shared_file(&actor, &input.path, change)
+                .await
+                .map_err(from_workspace)?;
+            json!({
+                "path": changed.path,
+                "size_before": changed.size_before,
+                "size_after": changed.size_after,
+                "edits": changed.edits,
+            })
+        }
+        CREATE_MAIN_COPY => {
+            let _: CreateMainCopyInput = parse(arguments)?;
+            let actor = server.actor().await?;
+            let made = server
+                .workspaces
+                .create_main_copy(&actor)
+                .await
+                .map_err(from_workspace)?;
+            json!({
+                "copy": made.copy.to_string(),
+                "path": made.path.to_string_lossy(),
+                "revision": made.copy.revision.to_string(),
+                "holds": made.holds,
+            })
+        }
+        REMOVE_MAIN_COPY => {
+            let input: RemoveMainCopyInput = parse(arguments)?;
+            let actor = server.actor().await?;
+            server
+                .workspaces
+                .remove_main_copy(&actor, &input.copy)
+                .await
+                .map_err(from_workspace)?;
+            json!({"copy": input.copy, "removed": true})
         }
         _ => return Ok(None),
     };

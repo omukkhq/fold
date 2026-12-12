@@ -9,7 +9,7 @@ pub enum FolderKeep {
     Parked,
     /// Its last turn ended for a cause outside it, and fold owes it a re-run.
     Waiting,
-    /// fold owes the worker a resume: requested changes, a conflict, failed checks, a send-back or a new version to review.
+    /// fold owes the worker a resume: for a task worker requested changes, failed checks or a send-back, for a reviewer a new version to review or the conflict of a proposal it approved.
     OwedResume,
     /// A message waits for the worker, which fold starts again to answer it.
     OwedMessage,

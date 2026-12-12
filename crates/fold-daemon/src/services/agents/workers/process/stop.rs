@@ -21,6 +21,7 @@ use crate::services::agents::workers::code_of;
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::reviews::{HeldBatch, held_open_batches, tell_batch_holder};
+use crate::services::tasks::notify_ended_requester_in_tx;
 
 /// How long a stop waits for the exit after SIGKILL.
 const KILL_WAIT: Duration = Duration::from_secs(10);
@@ -121,6 +122,8 @@ impl Supervisor {
                                 let event = NewEvent::new(types::WORKER_STOPPED, actor.clone())?
                                     .data(stopped_data(&row, None, true))?;
                                 buffer.append(tx, &event, now).await?;
+                                notify_ended_requester_in_tx(tx, &mut buffer, &row.agent, now)
+                                    .await?;
                             }
                             ended
                         }
@@ -397,6 +400,7 @@ impl Supervisor {
                 buffer
                     .append(tx, &stopped_event(row, None, park_ended)?, now)
                     .await?;
+                notify_ended_requester_in_tx(tx, &mut buffer, &row.agent, now).await?;
                 Ok::<_, AgentError>(())
             })
             .await?;

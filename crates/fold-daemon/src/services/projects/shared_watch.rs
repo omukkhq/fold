@@ -34,11 +34,14 @@ pub(crate) struct SharedWatch {
 }
 
 impl SharedWatch {
-    /// Reads the shared files again and records each change whose time falls in a confined worker's tool call as that worker's, in the worker's one open change, with `shared.changed` for the paths it adds, so Needs you names them. A change no call covers is a person's or the main agent's, and only moves what fold noted. A failure is logged and changes nothing.
+    /// Reads the shared files again and records each change whose time falls in a confined worker's tool call as that worker's, in the worker's one open change, with `shared.changed` for the paths it adds, so Needs you names them. A change no call covers is a person's or the main agent's, and only moves what fold noted; so is a file a fold tool wrote and left at the size and time it still has ([`super::ToolWrites`]), whatever calls are open. A failure is logged and changes nothing.
     pub(crate) async fn look(&mut self, context: &RemoteContext) {
         let paths = context.paths.clone();
+        let tool_windows = context.tool_windows.clone();
         let previous = self.seen.take();
         let looked = tokio::task::spawn_blocking(move || {
+            // Held for the whole read, so a tool's write is either finished and noted or not started.
+            let written = tool_windows.writes.exclusive();
             let root = paths.root();
             let shared = read_shared(&paths.fold_dir()).unwrap_or_default();
             let listed_at = std::fs::metadata(paths.fold_dir().join(fold_vcs::shared::SHARED))
@@ -60,7 +63,8 @@ impl SharedWatch {
                     Some(old) if old.stamp == stamp => old.clone(),
                     Some(old) => {
                         let hash = file_hash(&root.join(&path));
-                        if hash.is_none() || old.hash.is_none() || hash != old.hash {
+                        let rewritten = hash.is_none() || old.hash.is_none() || hash != old.hash;
+                        if rewritten && !written.covers(&path, stamp) {
                             changed.push((path.clone(), stamp_time(stamp)));
                         }
                         Seen { stamp, hash }
@@ -68,7 +72,10 @@ impl SharedWatch {
                     // A file fold has not noted yet, below a path shared earlier or one shared since the last look, changed when its time is later than the list's last change.
                     None => {
                         let at = stamp_time(stamp);
-                        if previous.is_some() && listed_at.is_some_and(|listed| at > listed) {
+                        if previous.is_some()
+                            && listed_at.is_some_and(|listed| at > listed)
+                            && !written.covers(&path, stamp)
+                        {
                             changed.push((path.clone(), at));
                         }
                         let hash = (stamp.size <= HASHED_AT_ONCE)

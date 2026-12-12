@@ -19,6 +19,9 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(session_start))
         .routes(routes!(main_role))
+        .routes(routes!(main_handoff_due))
+        .routes(routes!(main_handoff_text))
+        .routes(routes!(main_handoff_request))
         .routes(routes!(stop))
         .routes(routes!(stop_delivered))
         .routes(routes!(edit))
@@ -39,7 +42,7 @@ pub struct SessionStartHook {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SessionStartContext {
-    /// The text for the session's context, at most 1500 characters.
+    /// The text for the session's context, at most 1500 characters. For the interactive main agent the full text of its newest hand-off note follows, with its time (UTC) and session, and the whole text has at most 10,000 characters. Every source of the session gets it.
     pub context: String,
 }
 
@@ -166,6 +169,145 @@ pub async fn main_role(
     Ok(Json(MainRole {
         lost: lost_at.is_some(),
         lost_at,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MainHandoffHook {
+    /// The session's canonical working directory.
+    pub cwd: String,
+    /// `FOLD_AGENT` of the session.
+    pub agent: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MainHandoffDue {
+    /// The main agent owes a new hand-off note: after its newest note, or with no note, it or a human changed the plan or a decision. `false` for an agent that is not the main agent.
+    pub due: bool,
+    /// UTC milliseconds when the newest note was stored; `null` without a note and for an agent that is not the main agent.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub newest_note_at: Option<fold_core::Timestamp>,
+}
+
+/// Whether the main agent owes a new hand-off note. It reads the plan and decision changes of main or of a human after its newest note. The Stop hook asks it at the end of a turn. Socket only. A process under a worker names only that worker's own agent.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hooks/main-handoff-due",
+    operation_id = "hook_main_handoff_due",
+    request_body = MainHandoffHook,
+    responses(
+        (status = 200, description = "Whether a new main hand-off note is due", body = MainHandoffDue),
+        (status = 400, description = "The body or the agent name is not valid", body = ErrorEnvelope),
+        (status = 403, description = "`worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as", body = ErrorEnvelope),
+        (status = 404, description = "Not on the socket, or no registered project holds `cwd`", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn main_handoff_due(
+    _socket: SocketOnly,
+    State(state): State<AppState>,
+    peer: Option<Extension<SocketPeer>>,
+    ApiJson(request): ApiJson<MainHandoffHook>,
+) -> Result<Json<MainHandoffDue>, ApiError> {
+    let agent = AgentName::parse(&request.agent).map_err(FoldError::from)?;
+    let handle = projects::open_for_dir(&state, Path::new(&request.cwd)).await?;
+    peers::require_peer_agent(&state.projects, pid(peer), &handle.slug, &agent).await?;
+    let status = handle.agents().main_handoff_status(&agent).await?;
+    Ok(Json(MainHandoffDue {
+        due: status.due,
+        newest_note_at: status.newest_note_at,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MainHandoffText {
+    /// The newest note with its time (UTC) and session before it, as the session-start context shows it. `null` for an agent that is not the main agent and for a main agent without a note.
+    #[schema(required = true)]
+    pub text: Option<String>,
+    /// UTC milliseconds when the note was stored; `null` when `text` is `null`.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub at: Option<fold_core::Timestamp>,
+    /// The session that wrote the note; `null` when `text` is `null`.
+    #[schema(required = true)]
+    pub session: Option<String>,
+}
+
+/// The newest hand-off note of the main agent, for the hook that shows it after a compaction. The text is the note's own: it goes into no log. Socket only. A process under a worker names only that worker's own agent.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hooks/main-handoff-text",
+    operation_id = "hook_main_handoff_text",
+    request_body = MainHandoffHook,
+    responses(
+        (status = 200, description = "The newest main hand-off note", body = MainHandoffText),
+        (status = 400, description = "The body or the agent name is not valid", body = ErrorEnvelope),
+        (status = 403, description = "`worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as", body = ErrorEnvelope),
+        (status = 404, description = "Not on the socket, or no registered project holds `cwd`", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn main_handoff_text(
+    _socket: SocketOnly,
+    State(state): State<AppState>,
+    peer: Option<Extension<SocketPeer>>,
+    ApiJson(request): ApiJson<MainHandoffHook>,
+) -> Result<Json<MainHandoffText>, ApiError> {
+    let agent = AgentName::parse(&request.agent).map_err(FoldError::from)?;
+    let handle = projects::open_for_dir(&state, Path::new(&request.cwd)).await?;
+    peers::require_peer_agent(&state.projects, pid(peer), &handle.slug, &agent).await?;
+    let note = handle.agents().main_handoff_text(&agent).await?;
+    Ok(Json(match note {
+        Some(note) => MainHandoffText {
+            text: Some(note.render()),
+            at: Some(note.at),
+            session: Some(note.session),
+        },
+        None => MainHandoffText {
+            text: None,
+            at: None,
+            session: None,
+        },
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MainHandoffRequested {
+    /// How the request ended: `written` (a new note was stored), `session_ended` (the old session ended without one), `timed_out` (60 s passed without one), `no_live_session` (no interactive main session is live, nobody was asked) or `unreachable` (a main session is live but fold has no inbox socket to post to, nobody was asked).
+    pub outcome: String,
+    /// How long the call waited, in milliseconds by the daemon's clock.
+    pub waited_ms: u64,
+}
+
+/// Before a takeover: asks the live interactive main session to write its hand-off note, then waits up to 60 seconds by the daemon's clock for a new note or for that session to end, and answers. It posts the notice to the session's inbox, so a main session without an inbox socket is not asked. The takeover itself stays as it is: `fld claude` and `fld new` start it after this call. Socket only. A process under a worker names only that worker's own agent.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hooks/main-handoff-request",
+    operation_id = "hook_main_handoff_request",
+    request_body = MainHandoffHook,
+    responses(
+        (status = 200, description = "How the request ended", body = MainHandoffRequested),
+        (status = 400, description = "The body or the agent name is not valid", body = ErrorEnvelope),
+        (status = 403, description = "`worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as", body = ErrorEnvelope),
+        (status = 404, description = "Not on the socket, or no registered project holds `cwd`", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn main_handoff_request(
+    _socket: SocketOnly,
+    State(state): State<AppState>,
+    peer: Option<Extension<SocketPeer>>,
+    ApiJson(request): ApiJson<MainHandoffHook>,
+) -> Result<Json<MainHandoffRequested>, ApiError> {
+    let agent = AgentName::parse(&request.agent).map_err(FoldError::from)?;
+    let handle = projects::open_for_dir(&state, Path::new(&request.cwd)).await?;
+    peers::require_peer_agent(&state.projects, pid(peer), &handle.slug, &agent).await?;
+    let asked = handle.agents().ask_main_handoff(&agent).await?;
+    Ok(Json(MainHandoffRequested {
+        outcome: asked.outcome.as_str().to_owned(),
+        waited_ms: asked.waited_ms,
     }))
 }
 

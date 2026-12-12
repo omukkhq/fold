@@ -58,9 +58,11 @@ INSERT INTO task_plan_tasks (plan_id, task_number, key, created_at) VALUES (1, 2
 INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, kind) VALUES (3, 3, 'three', 'ana', 0, 0, 'human');
 INSERT INTO completions (task_id, kind, created_at) VALUES (3, 'human', 0);
 INSERT INTO task_reopens (task_id, completion_id, reopened_by_human, created_at) VALUES (3, (SELECT id FROM completions WHERE task_id = 3), 'ana', 0);
+INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, feature) VALUES (4, 4, 'four', 'ana', 0, 0, 1);
+INSERT INTO flow_tests (task_id, passed, evidence, recorded_by_human, created_at) VALUES (4, 1, 'the flow works', 'ana', 0);
 ";
 
-const APPEND_ONLY: [&str; 33] = [
+const APPEND_ONLY: [&str; 34] = [
     "completions",
     "revisions",
     "changesets",
@@ -94,6 +96,7 @@ const APPEND_ONLY: [&str; 33] = [
     "folder_stash_drops",
     "task_plan_tasks",
     "task_reopens",
+    "flow_tests",
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
@@ -156,6 +159,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "events",
         "folder_stash_conflicts",
         "folder_stash_drops",
+        "flow_tests",
         "folder_stashes",
         "folder_unstash_conflicts",
         "folder_unstashes",

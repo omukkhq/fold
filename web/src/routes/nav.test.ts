@@ -9,6 +9,7 @@ describe("NAV_ENTRIES", () => {
       "Requests",
       "Messages",
       "Agents",
+      "Checks",
       "Repository",
       "Activity",
       "Settings",
@@ -37,6 +38,8 @@ describe("activeNav", () => {
     ["/p/demo/requests/RQ-4", "requests"],
     ["/p/demo/agents", "agents"],
     ["/p/demo/messages", "messages"],
+    ["/p/demo/checks", "checks"],
+    ["/p/demo/runs/cr-5", "checks"],
     ["/p/demo/repository", "repository"],
     ["/p/demo/settings", "settings"],
   ])("%s selects %s", (path, id) => {
@@ -63,6 +66,7 @@ describe("switchProjectPath", () => {
     ["/p/demo/t/T-12", "/p/ledger/board"],
     ["/p/demo/plans/billing-v2", "/p/ledger/board"],
     ["/p/demo/batches/rb-3", "/p/ledger/proposals"],
+    ["/p/demo/runs/cr-5", "/p/ledger/checks"],
     ["/p/demo/diff", "/p/ledger/board"],
     ["/p/demo", "/p/ledger/board"],
   ])("%s goes to %s", (path, target) => {

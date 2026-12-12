@@ -17,6 +17,7 @@ pub mod import;
 pub mod index;
 pub mod integrate;
 pub mod materialise;
+pub mod nofollow;
 pub mod objects;
 pub mod paths;
 pub mod platform;

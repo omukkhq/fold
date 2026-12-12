@@ -12,7 +12,7 @@ use thiserror::Error;
 use tokio::sync::{OwnedMutexGuard, RwLock};
 
 use super::events::EventBus;
-use super::projects::{Lease, ProjectError, load_config};
+use super::projects::{Lease, ProjectError, ToolWindows, load_config};
 use super::tasks::TaskError;
 use crate::live::LiveState;
 use crate::projects::ProjectHandle;
@@ -36,10 +36,12 @@ mod human_change;
 mod human_edit;
 mod integration;
 mod lifecycle;
+mod main_copies;
 mod reconcile;
 mod repository;
 mod review_fix;
 mod shared;
+mod shared_file;
 mod stalls;
 mod sync;
 mod sync_task;
@@ -54,7 +56,7 @@ pub use changes::{ChangesView, CheckoutChanges, WorkspaceChanges, WorkspaceEntry
 pub(crate) use changesets::ProposalSnapshot;
 pub use changesets::RecordedChanges;
 pub use checkpoints::{CheckpointView, Restored};
-pub use checks::UnreadablePath;
+pub use checks::{ChecksInput, UnreadablePath};
 pub use cleanup::{ClosedDirectory, DirectoryRemoval, follow_closed_workspaces};
 pub(crate) use compare::CARRY_CACHE_ENTRIES;
 pub use compare::{
@@ -70,6 +72,8 @@ pub use lifecycle::{
     Abandoned, ArchiveReason, CreatedWorkspace, WorkspaceDetails, WorkspaceRef, WorkspaceView,
     abandon_live_in_tx, archive_in_tx,
 };
+pub(crate) use main_copies::remove_project_copies;
+pub use main_copies::{MAIN_COPIES_DIR, MAIN_COPY_LIFETIME_MS, MainCopies, MainCopy, MainCopyName};
 pub use reconcile::{Reconciled, Reconciliation};
 pub(crate) use repository::file_path;
 pub use repository::{
@@ -78,6 +82,7 @@ pub use repository::{
 };
 pub(crate) use review_fix::ReviewFixTree;
 pub use shared::{LISTED_UNSEEN, SharedFileKind, SharedFileState, SharedState};
+pub use shared_file::{SharedFileChange, SharedFileChanged, TextEdit};
 pub use stalls::{check_stalls, follow_stall_turns};
 pub use sync::Synced;
 pub use sync_task::{SyncTaskCreated, SyncWorkspace, short_commit};
@@ -141,6 +146,10 @@ pub struct WorkspaceService {
     carries: Arc<CarryCache>,
     /// The project's merged batches (`ProjectHandle::batch_merges`), so a batch's file list and each of its file reads share one merge.
     batch_merges: Arc<BatchMergeCache>,
+    /// The project's tool windows (`ProjectHandle::tool_windows`), whose list of written files [`WorkspaceService::change_shared_file`] keeps out of the detection of a worker's changes.
+    tool_windows: Arc<ToolWindows>,
+    /// The project's copies of main (`ProjectHandle::main_copies`) with the lock that every make, removal and cleanup of them takes.
+    main_copies: Arc<MainCopies>,
 }
 
 impl std::fmt::Debug for WorkspaceService {
@@ -172,6 +181,8 @@ impl WorkspaceService {
             live: None,
             carries: Arc::new(CarryCache::default()),
             batch_merges: Arc::new(BatchMergeCache::default()),
+            tool_windows: Arc::default(),
+            main_copies: Arc::default(),
         }
     }
 
@@ -190,6 +201,8 @@ impl WorkspaceService {
         .with_live(handle.live.clone())
         .with_carries(handle.carries.clone())
         .with_batch_merges(handle.batch_merges.clone())
+        .with_tool_windows(handle.tool_windows.clone())
+        .with_main_copies(handle.main_copies.clone())
     }
 
     /// Reads the claim lease from the service's project `config.toml` on every command that takes a claim; an invalid file fails that command with `invalid_config`.
@@ -227,6 +240,20 @@ impl WorkspaceService {
     #[must_use]
     pub fn with_batch_merges(mut self, batch_merges: Arc<BatchMergeCache>) -> Self {
         self.batch_merges = batch_merges;
+        self
+    }
+
+    /// Shares the project's tool windows, so the files this service writes in the project folder are no change of a worker.
+    #[must_use]
+    pub fn with_tool_windows(mut self, tool_windows: Arc<ToolWindows>) -> Self {
+        self.tool_windows = tool_windows;
+        self
+    }
+
+    /// Shares the project's copies of main, so every session's makes, removals and cleanups take one lock.
+    #[must_use]
+    pub fn with_main_copies(mut self, main_copies: Arc<MainCopies>) -> Self {
+        self.main_copies = main_copies;
         self
     }
 

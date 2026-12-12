@@ -41,7 +41,8 @@ pub use questions::{
 };
 pub use start_queue::{
     DropReason, NewQueuedStart, QueueEnd, QueuedStartRow, drop_queued_start, insert_queued_start,
-    last_queued_starts_by_area, mark_queued_start_started, queued_start, waiting_starts,
+    last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start, queued_start,
+    waiting_starts,
 };
 pub use tool_schemas::{record_tool_schema_hashes, tool_schema_hashes};
 pub use turns::{CostSlot, CostTotals, cost_groups, cost_slots, cost_totals};
@@ -51,8 +52,8 @@ pub use workers::{
     find_worker_process, hold_worker, insert_area, insert_worker_process, label_id, list_areas,
     list_worker_processes, mark_session_lost, mark_worker_working, proposals_without_verdict,
     record_exit, record_turn, restart_worker_process, review_lead, reviewers_of_proposal,
-    running_counts, set_area_lead, set_area_profile, set_worker_context, set_worker_pid,
-    set_worker_state, task_workers_of_task, tasks_awaiting_proposal, worker_held,
+    running_counts, set_area_lead, set_area_profile, set_requested_model, set_worker_context,
+    set_worker_pid, set_worker_state, task_workers_of_task, tasks_awaiting_proposal, worker_held,
 };
 pub use workers::{EndedWorker, ended_short_lived_workers};
 pub use workers::{

@@ -248,6 +248,12 @@ describe("eventLine", () => {
         reason: "worker_busy",
       }),
     ).toBe("dropped a review fix of v3 of P-4");
+    expect(line("proposal.lane_refresh_ended", { version: 3 })).toBe(
+      "ended the lane refresh hold of v3 of P-4",
+    );
+    expect(line("proposal.lane_refresh_ended")).toBe(
+      "ended the lane refresh hold of P-4",
+    );
     expect(
       line("review.scope_chosen", { scope: "full", version: 3, reason: "API" }),
     ).toBe("chose a full review of P-4 v3");
@@ -359,6 +365,13 @@ describe("eventLine", () => {
       "reported T-12 finished for a lead check",
     );
     expect(line("task.sent_back")).toBe("sent T-12 back to its task worker");
+    expect(line("flow_test.recorded", { result: "passed" })).toBe(
+      "recorded a passed flow test of T-12",
+    );
+    expect(line("flow_test.recorded", { result: "failed" })).toBe(
+      "recorded a failed flow test of T-12",
+    );
+    expect(line("flow_test.recorded")).toBe("recorded a flow test of T-12");
     expect(line("task.hold_set")).toBe("put T-12 on hold");
     expect(line("task.hold_cleared")).toBe("took T-12 off hold");
     expect(
@@ -841,6 +854,17 @@ describe("eventLine", () => {
     );
     expect(eventLine(event("shared.paths_changed")).text).toBe(
       "changed the shared paths",
+    );
+  });
+
+  it("names the shared file a person or the main agent changed", () => {
+    expect(
+      eventLine(
+        event("shared.file_changed", { data: { path: "design/home.pen" } }),
+      ).text,
+    ).toBe("changed the shared file design/home.pen");
+    expect(eventLine(event("shared.file_changed")).text).toBe(
+      "changed a shared file",
     );
   });
 

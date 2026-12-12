@@ -293,6 +293,9 @@ pub struct ProposalSummary {
     pub human_approval: HumanApprovalState,
     /// `human_approval` is `approved` only because a human approval of an earlier version is kept on a conflict-only version, one that only resolves an integration conflict onto a newer main: no human approved the current version itself.
     pub human_approval_kept: bool,
+    /// The current version changes `fold-checks.toml` against its base. It comes from the version's changed files, so it holds with or without a human review mark. Always sent; false for a version made before fold stored the flag.
+    #[schema(required = false)]
+    pub changes_checks_file: bool,
     /// A request to integrate the current version waits in the integration queue; it ends when fold integrates, refuses or sends the proposal back.
     pub integration_queued: bool,
     /// The worker that holds the review claim.
@@ -328,6 +331,7 @@ impl From<service::ProposalSummary> for ProposalSummary {
             latest_verdict: summary.latest_verdict.map(ReviewVerdict::from),
             human_approval: summary.human_approval.into(),
             human_approval_kept: summary.human_approval_kept,
+            changes_checks_file: summary.changes_checks_file,
             integration_queued: summary.integration_queued,
             review_claim: summary.review_claim.map(|worker| worker.to_string()),
             human_review: summary.human_review.map(HumanReviewMark::from),
@@ -362,13 +366,13 @@ impl From<LanePlace> for ProposalLane {
     }
 }
 
-/// Why an open proposal is `conflicted` on its current version, as its newest handoff to a fixer stored it.
+/// Why an open proposal is `conflicted` on its current version, from its newest handoff, with the agent that acts on that handoff now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConflictedReason {
     /// The merge with main conflicted; `conflict` on the proposal detail holds the report.
     MergeConflict {
-        /// The reviewer agent that fixes it; null when the review lead got the conflict to start a reviewer for it.
+        /// The agent that fixes it now: the review claim holder when it approved the version or took the claim after the handoff, and fold did not find its session gone; null when the review lead acts, to start a reviewer for it.
         #[schema(required = true, example = "reviewer")]
         fixer: Option<String>,
     },
@@ -379,7 +383,7 @@ pub enum ConflictedReason {
         /// The lane's `refresh` text from main's `fold-checks.toml`.
         #[schema(example = "regenerate the migration on the current head")]
         refresh: String,
-        /// The reviewer agent that redoes it; null when the review lead got the refresh to start a reviewer for it.
+        /// The agent that redoes it now, chosen as for `merge_conflict`; null when the review lead acts, to start a reviewer for it.
         #[schema(required = true, example = "reviewer")]
         fixer: Option<String>,
     },
@@ -390,7 +394,7 @@ pub enum ConflictedReason {
         /// The failed integration check run.
         #[schema(example = "cr-4")]
         run: String,
-        /// The reviewer agent that fixes it; null when the review lead got the failure to start a reviewer for it.
+        /// The agent that fixes it now, chosen as for `merge_conflict`; null when the review lead acts, to start a reviewer for it.
         #[schema(required = true, example = "reviewer")]
         fixer: Option<String>,
     },
@@ -656,6 +660,9 @@ pub struct ProposalVersion {
     pub review_again: bool,
     /// The reviewer that holds the review claim made this version by fixing the one before it in its review checkout. It starts without approvals like every version.
     pub reviewer_fix: bool,
+    /// This version changes `fold-checks.toml` against its base. Always sent; false for a version made before fold stored the flag.
+    #[schema(required = false)]
+    pub changes_checks_file: bool,
 }
 
 /// How the change of a proposal version works in the code, so a human understands and judges it without reading every line: the summary and the parts of the diff always, and the contracts, the decisions and what it does not change when they apply. A section without entries does not show. Every file the version changes belongs to exactly one part.
@@ -796,6 +803,7 @@ impl From<service::VersionView> for ProposalVersion {
             created_at: version.created_at.as_millis(),
             review_again: version.review_again,
             reviewer_fix: version.fixed_in_checkout.is_some(),
+            changes_checks_file: version.changes_checks_file,
         }
     }
 }

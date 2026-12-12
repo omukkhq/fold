@@ -21,6 +21,7 @@ import type { BoardCard } from "@/api/board";
 import type { ChipTone } from "@/components/badge/chips";
 import { planWaitLabel } from "@/features/proposals/planWait";
 import type { QueueWaitState } from "@/features/proposals/queueWait";
+import { flowTestLabel } from "@/features/task/flowTest";
 import type { WorkerActivity } from "@/live/workerActivity";
 import { attentionChipText, hasKind } from "./attention";
 import {
@@ -73,6 +74,19 @@ export function heldChip(
     return null;
   }
   return { tone: "neutral", icon: CirclePause, text: `Held through ${ids}` };
+}
+
+/**
+ * The flow test state of a feature parent, from the daemon's `flow_test_state`, as a chip of its own beside the one
+ * chip `cardChip` picks. Gold only for `ready` on a task that is not Done; a Done task keeps `failed` and `passed`.
+ */
+export function flowTestChip(
+  card: Pick<BoardCard, "flow_test_state" | "status">,
+): CardChip | null {
+  const label = flowTestLabel(card.flow_test_state, card.status);
+  return label === null
+    ? null
+    : { tone: label.tone, icon: ClipboardCheck, text: label.text };
 }
 
 /** The words of a slot wait on the card, which leave out the slot's role so the narrow chip keeps one line; the details panel names it. */

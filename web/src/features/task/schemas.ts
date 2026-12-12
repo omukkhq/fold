@@ -2,6 +2,7 @@ import { z } from "zod";
 import { MAX_TEXT_CHARS, charCount } from "@/format/text";
 import { LABEL_NAMES } from "@/components/label/labelColors";
 import { parseTypedTaskId } from "@/format/ids";
+import { modelField } from "./model";
 
 /** The daemon's limit on one text body, counted in characters as it counts them. */
 function textLimit(noun: string): [(value: string) => boolean, string] {
@@ -42,6 +43,8 @@ export const newTaskSchema = z.object({
   /** An area name, or empty to let the main agent choose. */
   area: z.string(),
   labels: z.array(z.string()),
+  /** A model name, or empty to follow the area, the role and the default. */
+  model: modelField,
 });
 export type NewTaskForm = z.infer<typeof newTaskSchema>;
 
@@ -134,3 +137,23 @@ export const feedbackSchema = z.object({
     .refine(...textLimit("feedback")),
 });
 export type FeedbackForm = z.infer<typeof feedbackSchema>;
+
+function reopenReason(message: string) {
+  return z
+    .string()
+    .trim()
+    .min(1, message)
+    .refine(...textLimit("text"));
+}
+
+/** The four texts of the reopen of a Done code task; the daemon checks the new Decisions line. */
+export const reopenSchema = z.object({
+  defect: reopenReason("Say what was wrong with the integrated work."),
+  how_found: reopenReason("Say how the defect was found."),
+  evidence: reopenReason("Give the evidence, such as a failing test."),
+  description: z
+    .string()
+    .refine((value) => value.trim() !== "", "Write the corrected description.")
+    .refine(...textLimit("description")),
+});
+export type ReopenForm = z.infer<typeof reopenSchema>;

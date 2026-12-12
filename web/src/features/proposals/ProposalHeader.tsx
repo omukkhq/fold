@@ -11,6 +11,7 @@ import { laneText } from "./laneState";
 import { planWait } from "./planWait";
 import { reviewPill, versionText } from "./present";
 import { queueWait } from "./queueWait";
+import { ChecksFileChip } from "./ChecksFileChip";
 import { ReviewPill } from "./ReviewPill";
 
 /** The proposal's title with its one state chip and three facts: the author, the task and the version. The base, the size and the review claim are on the About card. */
@@ -71,6 +72,7 @@ export function ProposalHeader({
           })}
           large
         />
+        <ChecksFileChip version={proposal.selected} />
       </div>
       <p className="text-14 text-text-2">
         <PersonName name={summary.author} /> · for{" "}

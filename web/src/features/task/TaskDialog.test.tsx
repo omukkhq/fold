@@ -298,6 +298,7 @@ function registerDaemon(): void {
       title: string;
       description?: string;
       labels?: string[];
+      model?: string;
     };
     const id = `T-${String(nextTask++)}`;
     tasks.set(
@@ -306,6 +307,7 @@ function registerDaemon(): void {
         title: body.title,
         description: body.description ?? "",
         labels: labels.filter((l) => body.labels?.includes(l.name)),
+        ...(body.model === undefined ? {} : { model: body.model }),
       }),
     );
     return ok(view(id), 201);
@@ -315,9 +317,13 @@ function registerDaemon(): void {
       title?: string;
       description?: string;
       labels?: string[];
+      model?: string;
+      clear_model?: boolean;
     };
     const id = call.params.id ?? "";
     const change: Partial<TaskDetail> = {};
+    if (body.model !== undefined) change.model = body.model;
+    if (body.clear_model) delete tasks.get(id)?.model;
     if (body.title !== undefined) change.title = body.title;
     if (body.description !== undefined) change.description = body.description;
     if (body.labels !== undefined) {
@@ -2229,5 +2235,123 @@ describe("archiving from the dialog head", () => {
       expect(screen.queryByRole("dialog", { name: "Archive T-2?" })).toBeNull();
     });
     expect(daemon.made(`POST ${P}/demo/tasks/T-2/archive`)).toHaveLength(0);
+  }, 15_000);
+});
+
+describe("a task's model", () => {
+  it("shows no model for a task without one and sets it with one write", async () => {
+    const { dialog } = await openTask();
+    expect(within(dialog).queryByRole("region", { name: "Model" })).toBeNull();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Set model" }),
+    );
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: "Model" }, WAIT),
+      "  opus ",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save model" }));
+    expect(
+      screen
+        .getByRole("button", { name: "Saving model…" })
+        .getAttribute("aria-busy"),
+    ).toBe("true");
+    const group = await waitFor(() => region(dialog, "Model"), WAIT);
+    expect(within(group).getByText("opus")).toBeTruthy();
+    expect(daemon.made(`PATCH ${P}/demo/tasks/T-2`)[0]?.body).toEqual({
+      model: "opus",
+    });
+  }, 15_000);
+
+  it("shows the model the task has, changes it and clears it", async () => {
+    tasks.set("T-3", taskView("T-3", { title: "Pick a model", model: "opus" }));
+    const { dialog } = await openTask("T-3", "Pick a model");
+    const group = region(dialog, "Model");
+    expect(within(group).getByText("opus")).toBeTruthy();
+    await userEvent.click(
+      within(group).getByRole("button", { name: "Change" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Clear model" }, WAIT),
+    );
+    await waitFor(() => {
+      expect(
+        within(dialog).queryByRole("region", { name: "Model" }),
+      ).toBeNull();
+    }, WAIT);
+    expect(daemon.made(`PATCH ${P}/demo/tasks/T-3`)[0]?.body).toEqual({
+      clear_model: true,
+    });
+  }, 15_000);
+
+  it("refuses a name with a space in the form without a write", async () => {
+    const { dialog } = await openTask();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Set model" }),
+    );
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: "Model" }, WAIT),
+      "opus 4",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save model" }));
+    expect(await screen.findByText("A model name has no spaces.")).toBeTruthy();
+    expect(daemon.made(`PATCH ${P}/demo/tasks/T-2`)).toHaveLength(0);
+  }, 15_000);
+
+  it("shows a refusal of the daemon by its code", async () => {
+    daemon.on(`PATCH ${P}/:slug/tasks/:id`, () =>
+      refuse(400, "invalid_request"),
+    );
+    const { dialog } = await openTask();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Set model" }),
+    );
+    await userEvent.type(
+      await screen.findByRole("textbox", { name: "Model" }, WAIT),
+      "opus",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Save model" }));
+    expect(
+      await screen.findByText(/refused this model name/, {}, WAIT),
+    ).toBeTruthy();
+  }, 15_000);
+
+  it("sends the model of a new task, trimmed, and leaves it out when empty", async () => {
+    setup("/p/demo/t/new");
+    const dialog = await screen.findByRole("dialog", {}, WAIT);
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Title" }),
+      "With a model",
+    );
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Model" }),
+      " sonnet ",
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Create task" }),
+    );
+    await screen.findByRole("heading", { name: "With a model" }, WAIT);
+    expect(daemon.made(`POST ${P}/demo/tasks`)[0]?.body).toMatchObject({
+      model: "sonnet",
+    });
+  }, 15_000);
+
+  it("shows a refused model of a new task and keeps the form", async () => {
+    daemon.on(`POST ${P}/:slug/tasks`, () => refuse(400, "invalid_request"));
+    setup("/p/demo/t/new");
+    const dialog = await screen.findByRole("dialog", {}, WAIT);
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Title" }),
+      "Bad model",
+    );
+    await userEvent.type(
+      within(dialog).getByRole("textbox", { name: "Model" }),
+      "x",
+    );
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Create task" }),
+    );
+    expect(
+      await within(dialog).findByText(/refused this model name/, {}, WAIT),
+    ).toBeTruthy();
   }, 15_000);
 });
