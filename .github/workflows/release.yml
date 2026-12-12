@@ -1,8 +1,9 @@
 name: Release
 
+# A check-vX tag, such as check-v0.11.1 on the head of dev, runs the build jobs alone: every platform compiles, links and passes its smoke test, and nothing is uploaded or released. Push one before the release pull request is merged.
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'check-v*']
 
 permissions:
   contents: read
@@ -26,7 +27,7 @@ jobs:
       - name: Check that the tag names the workspace version
         run: |
           version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1; }
+          [ "v$version" = "${GITHUB_REF_NAME#check-}" ] || { echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1; }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.0
@@ -71,9 +72,11 @@ jobs:
       - run: make release RELEASE_TRIPLE=${{ matrix.target }} RELEASE_ASSET="$ASSET" WEB_BUILT=1
       - name: Check that fld reports the tag version
         run: |
+          tag=${GITHUB_REF_NAME#check-}
           got=$("dist/$ASSET" --version)
-          [ "$got" = "fld ${GITHUB_REF_NAME#v}" ] || { echo "::error::dist/$ASSET reports '$got' for tag $GITHUB_REF_NAME"; exit 1; }
+          [ "$got" = "fld ${tag#v}" ] || { echo "::error::dist/$ASSET reports '$got' for tag $GITHUB_REF_NAME"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !startsWith(github.ref_name, 'check-') }}
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -82,7 +85,7 @@ jobs:
   # A platform whose build fails is left out of the release; the run stays red, and the release goes out with the binaries that built.
   release:
     needs: [web, build]
-    if: ${{ !cancelled() && needs.web.result == 'success' }}
+    if: ${{ !cancelled() && needs.web.result == 'success' && !startsWith(github.ref_name, 'check-') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write

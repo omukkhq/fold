@@ -103,12 +103,14 @@ cp target/release/fld ~/.local/bin/fld
 
 `make release` builds the static release binary for x86_64 Linux into `dist/fld-x86_64-linux`, with a `SHA256SUMS` file. It builds for the `x86_64-unknown-linux-musl` target with link-time optimisation, makes sure that the binary has no shared libraries and no program interpreter, and runs a smoke test. It needs a musl C compiler for the bundled SQLite and zstd: install it with `sudo apt install musl-tools`. rustup installs the musl target from `rust-toolchain.toml`.
 
-`rust-toolchain.toml` lists only the x86_64 musl target. To build another release target, name it in `RELEASE_TRIPLE`: `make release` adds that target with rustup, and names the binary after it, `dist/fld-<arch>-linux` or `dist/fld-<arch>-macos`. For example, on an aarch64 Linux machine this builds `dist/fld-aarch64-linux`:
+`rust-toolchain.toml` lists the three release targets, so rustup installs them. `make clippy-targets` runs clippy for the macOS and ARM64 Linux targets on any Linux machine, without their C toolchains, and `fold-checks.toml` runs it on every Rust change. To build another release target, name it in `RELEASE_TRIPLE`: `make release` adds that target with rustup, and names the binary after it, `dist/fld-<arch>-linux` or `dist/fld-<arch>-macos`. For example, on an aarch64 Linux machine this builds `dist/fld-aarch64-linux`:
 
 ```bash
 make release RELEASE_TRIPLE=aarch64-unknown-linux-musl
 ```
 
 On an Apple silicon Mac, use `aarch64-apple-darwin`. The release CI does the same for each platform when a version tag is pushed.
+
+Before the release pull request is merged, push a check tag on the head of `dev`, such as `check-v0.11.1` for version 0.11.1: the release CI then builds, links and smoke-tests the binary of every platform, and uploads and releases nothing. Merge only when that run is green, then push the version tag on the merge commit.
 
 To change only the web interface, run `bun run build` in `web/`, then `fld serve --web-dir web/dist`. The daemon then serves that folder, so you do not build a new binary.

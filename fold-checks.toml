@@ -16,6 +16,14 @@ run = "scripts/build-gate.sh make test-fast test-default-features"
 files = '^crates/|\.rs$|(^|/)Cargo\.(toml|lock)$|^\.sqlx/|^\.cargo/|^\.config/|^rust-toolchain\.toml$|^clippy\.toml$|^Makefile$|^fold-checks\.toml$|^scripts/build-gate\.sh$'
 timeout = "45m"
 
+# The release builds for macOS and ARM64 Linux run only at a release; clippy for their targets finds a compile error of those platforms here first.
+[[check]]
+name = "rust-platforms"
+run = "scripts/build-gate.sh make clippy-targets"
+files = '^crates/|\.rs$|(^|/)Cargo\.(toml|lock)$|^\.cargo/|^\.config/|^rust-toolchain\.toml$|^clippy\.toml$|^Makefile$|^fold-checks\.toml$|^scripts/build-gate\.sh$|^scripts/clippy-targets\.sh$'
+stage = ["proposal", "integration"]
+timeout = "30m"
+
 [[check]]
 name = "api"
 run = "scripts/build-gate.sh make check-api"
