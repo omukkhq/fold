@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use fold_core::events::types;
 use fold_core::{WorkerState, codes};
-use fold_daemon::services::agents::QUEUE_PASS_EVERY;
+use fold_daemon::services::agents::{QUEUE_PASS_EVERY, follow_queued_starts};
 use fold_daemon::services::events::BusMessage;
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
@@ -834,6 +834,7 @@ async fn each_queued_start_shows_why_it_waits_as_a_pass_finds_it() {
             .await;
         assert_eq!(queued["queued"], true, "{queued}");
     }
+    quiet_pump(&harness, 2).await;
     assert_eq!(
         waiting_for(&harness).await,
         [json!("role_limit"), json!("role_limit")],
@@ -1158,6 +1159,19 @@ async fn next_queue_changed(live: &mut Receiver<BusMessage>) -> Value {
     .expect("a worker.queue_changed")
 }
 
+/// Replaces the project's queue pump with a new one and returns, with the live events after its pass at the open, once that pass has told of `count` waiting starts. The old pump can owe a pass for an event it has not read yet, and that pass would run behind a state change of the test. The new pump subscribed after every event so far, so it owes none: no pass runs until the test moves the clock, runs a pass itself or commits an event that moves the queue.
+async fn quiet_pump(harness: &Harness, count: usize) -> Receiver<BusMessage> {
+    harness.handle.stop_queued_starts().await;
+    let mut live = harness.handle.bus.subscribe();
+    tokio::spawn(follow_queued_starts(
+        harness.handle.agents(),
+        harness.handle.bus.clone(),
+        harness.handle.bus.subscribe(),
+    ));
+    while next_queue_changed(&mut live).await != json!({"count": count}) {}
+    live
+}
+
 /// Every live `worker.queue_changed` that `live` holds now.
 fn queue_changes_sent(live: &mut Receiver<BusMessage>) -> Vec<Value> {
     let mut sent = Vec::new();
@@ -1191,16 +1205,11 @@ async fn a_hand_raised_limit_starts_the_waiting_start_at_the_next_timer_pass() {
     two_areas(&mut harness).await;
     start(&harness, WEB_LEAD, "T-1").await;
     start(&harness, API_LEAD, "T-5").await;
-    let mut live = harness.handle.bus.subscribe();
     let queued = harness
         .call(WEB_LEAD, "start_worker", task_worker("T-2", true))
         .await;
     assert_eq!(queued["queued"], true, "{queued}");
-    assert_eq!(
-        next_queue_changed(&mut live).await,
-        json!({"count": 1}),
-        "the pump's pass after the queued start"
-    );
+    let mut live = quiet_pump(&harness, 1).await;
     assert_eq!(waiting_for(&harness).await, [json!("role_limit")]);
 
     write_config(&harness, "[workers]\ntask_worker = 3\n");
@@ -1228,15 +1237,10 @@ async fn a_start_whose_try_failed_for_a_passing_cause_shows_retry_and_starts_onc
     two_areas(&mut harness).await;
     start(&harness, WEB_LEAD, "T-1").await;
     start(&harness, API_LEAD, "T-5").await;
-    let mut live = harness.handle.bus.subscribe();
     harness
         .call(WEB_LEAD, "start_worker", task_worker("T-2", true))
         .await;
-    assert_eq!(
-        next_queue_changed(&mut live).await,
-        json!({"count": 1}),
-        "the pump's pass after the queued start"
-    );
+    let mut live = quiet_pump(&harness, 1).await;
 
     write_config(&harness, "[workers]\ntask_worker = -1\n");
     next_timer_pass(&harness);
@@ -1279,6 +1283,7 @@ async fn a_queued_start_for_a_task_on_hold_shows_drops_and_drops_at_the_next_pas
             .call(WEB_LEAD, "start_worker", task_worker(task, true))
             .await;
     }
+    quiet_pump(&harness, 2).await;
     harness
         .call(
             MAIN,
@@ -1416,7 +1421,6 @@ async fn an_owed_resume_and_a_queued_start_of_each_area(fake: &FakeClaude) -> Ha
         WorkerState::Stopped,
         "the other web task worker holds the only place"
     );
-    let mut live = harness.handle.bus.subscribe();
     for (lead, task) in [(WEB_LEAD, "T-3"), (API_LEAD, "T-4")] {
         let queued = harness
             .call(lead, "start_worker", task_worker(task, true))
@@ -1428,11 +1432,7 @@ async fn an_owed_resume_and_a_queued_start_of_each_area(fake: &FakeClaude) -> Ha
             .advance(Duration::from_millis(1))
             .unwrap();
     }
-    tokio::time::timeout(WAIT, async {
-        while next_queue_changed(&mut live).await != json!({"count": 2}) {}
-    })
-    .await
-    .expect("the pump's pass after both queued starts");
+    quiet_pump(&harness, 2).await;
     harness
 }
 
@@ -1482,7 +1482,6 @@ async fn an_owed_resume_of_one_area_holds_only_that_area_and_one_of_the_role_hol
 async fn a_queued_restart_of_the_owed_worker_starts_behind_a_start_that_its_owed_resume_holds() {
     let fake = FakeClaude::new("result");
     let harness = an_owed_resume_and_a_queued_start_of_each_area(&fake).await;
-    let mut live = harness.handle.bus.subscribe();
     let queued = harness
         .call(
             WEB_LEAD,
@@ -1491,11 +1490,7 @@ async fn a_queued_restart_of_the_owed_worker_starts_behind_a_start_that_its_owed
         )
         .await;
     assert_eq!(queued["queued"], true, "{queued}");
-    tokio::time::timeout(WAIT, async {
-        while next_queue_changed(&mut live).await != json!({"count": 3}) {}
-    })
-    .await
-    .expect("the pump's pass after the queued restart");
+    let mut live = quiet_pump(&harness, 3).await;
     let owed = json!({"tasks": ["T-3"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER});
     let owed_api =
         json!({"tasks": ["T-4"], "waiting_for": "owed_resume", "owed_agent": TASK_WORKER});
@@ -1577,7 +1572,6 @@ async fn a_queued_restart_behind_a_start_that_the_setup_of_main_holds_starts_in_
         .await;
     start(&harness, WEB_LEAD, "T-2").await;
     start(&harness, API_LEAD, "T-5").await;
-    let mut live = harness.handle.bus.subscribe();
     harness
         .call(WEB_LEAD, "start_worker", task_worker("T-3", true))
         .await;
@@ -1594,11 +1588,7 @@ async fn a_queued_restart_behind_a_start_that_the_setup_of_main_holds_starts_in_
         )
         .await;
     assert_eq!(queued["queued"], true, "{queued}");
-    tokio::time::timeout(WAIT, async {
-        while next_queue_changed(&mut live).await != json!({"count": 2}) {}
-    })
-    .await
-    .expect("the pump's pass after the queued restart");
+    let mut live = quiet_pump(&harness, 2).await;
 
     a_failed_setup_of_main(&harness).await;
     let held = json!({"tasks": ["T-3"], "waiting_for": "setup_of_main_failed", "owed_agent": null});
