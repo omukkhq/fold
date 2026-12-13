@@ -2379,10 +2379,28 @@ fn watch_names() -> Vec<String> {
     .collect()
 }
 
+/// The user docs as one text: `README.md`, then every `docs/*.md` in name order. The README keeps the short text and `docs/` holds the long text, so a test that looks for a phrase reads both.
+#[cfg(test)]
+fn user_docs() -> String {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("docs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .collect();
+    files.sort();
+    files.insert(0, root.join("README.md"));
+    files
+        .iter()
+        .map(|file| std::fs::read_to_string(file).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 #[test]
 fn the_reference_and_the_readme_describe_how_fold_follows_workspace_changes() {
     use fold_core::events::types;
-    let readme = include_str!("../../../README.md");
+    let readme = user_docs();
     let mut needles = vec![
         "rescan_seconds".to_owned(),
         "debounce_ms".to_owned(),
@@ -2406,14 +2424,14 @@ fn the_reference_and_the_readme_describe_how_fold_follows_workspace_changes() {
         "fs.inotify.max_queued_events",
         "fs.inotify.max_user_instances",
     ] {
-        assert!(readme.contains(needle), "README.md lacks {needle}");
+        assert!(readme.contains(needle), "README.md and docs/ lack {needle}");
     }
 }
 
 #[test]
 fn the_watch_numbers_of_the_reference_and_the_readme_are_the_code_defaults() {
     use fold_daemon::live::{DEFAULT_WATCH_GAP, DEFAULT_WATCH_GROUP};
-    let readme = include_str!("../../../README.md");
+    let readme = user_docs();
     let watch = fold_vcs::watch::WatchConfig::default();
     let rescan = fold_core::config::ProjectConfig::default().rescan_seconds;
     let limit = watch.overflow_limit;
@@ -2440,7 +2458,10 @@ fn the_watch_numbers_of_the_reference_and_the_readme_are_the_code_defaults() {
         format!("fold scans it every {timer} seconds"),
         format!("watches the workspace again {pause} minutes later"),
     ] {
-        assert!(readme.contains(&needle), "README.md lacks {needle}");
+        assert!(
+            readme.contains(&needle),
+            "README.md and docs/ lack {needle}"
+        );
     }
 }
 
@@ -2865,8 +2886,8 @@ fn the_skill_points_to_the_reference_and_it_has_no_imports_or_design_documents()
 /// Who decides a request draft: the requester, its deputy, and once an agent requester has stopped, the main agent and a named human. No text keeps the older rule that only the requester decides.
 #[test]
 fn the_templates_describe_who_decides_a_draft_of_a_stopped_requester() {
-    let readme = include_str!("../../../README.md");
-    for text in SKILL_TEXTS.into_iter().chain([readme]) {
+    let readme = user_docs();
+    for text in SKILL_TEXTS.into_iter().chain([readme.as_str()]) {
         assert!(!text.contains("Only the requester decides"));
         assert!(!text.contains("Only the requester approves"));
     }
@@ -2998,7 +3019,7 @@ fn the_templates_describe_the_checks_file_flag_the_review_setting_and_a_blocked_
             .contains("With `details.reason` `fold_failed` from `integrate_proposal`")
     );
     assert!(role_skill(Role::ReviewLead).contains("you and the main agent get the same message"));
-    let readme = include_str!("../../../README.md");
+    let readme = user_docs();
     assert!(readme.contains("`human_review_all = true` under `[review]`"));
     assert!(readme.contains("whose integration checks fold could not run"));
 }
@@ -3055,13 +3076,13 @@ fn the_templates_teach_change_shared_file_and_send_the_main_agent_to_no_hand_edi
     ] {
         assert!(errors.contains(&format!("`{reason}`")), "{reason}");
     }
-    let readme = include_str!("../../../README.md");
+    let readme = user_docs();
     assert!(readme.contains(
         "or the main agent changes a shared text file with its tool `change_shared_file`"
     ));
     for (name, text) in skill_files().into_iter().chain([
         ("REFERENCE.md", REFERENCE),
-        ("README.md", readme),
+        ("README.md and docs/", readme.as_str()),
         ("agents_section.md", AGENTS_SECTION),
     ]) {
         for old in [
@@ -3084,8 +3105,8 @@ fn the_templates_teach_change_shared_file_and_send_the_main_agent_to_no_hand_edi
 /// The live log of a running command, as the web app reads it.
 #[test]
 fn the_reference_and_the_readme_describe_the_live_log_of_a_running_check() {
-    let readme = include_str!("../../../README.md");
-    for text in [REFERENCE, readme] {
+    let readme = user_docs();
+    for text in [REFERENCE, readme.as_str()] {
         assert!(text.contains("at most once every 5 seconds"));
         assert!(text.contains("Following the end"));
         assert!(text.contains("Refresh"));
