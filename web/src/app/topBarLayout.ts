@@ -5,6 +5,9 @@ export const WIDE_ONLY = "max-wide:hidden";
 
 export const NARROW_ONLY = "wide:hidden";
 
+/** Below `wide` the Go to ID slot, the only item of the row that grows, is hidden, so this spacer takes the free room and keeps Inbox, New task and the menu button at the right edge. It has no minimum width, so the project switcher still shrinks first. */
+export const NARROW_SPACER = `min-w-0 flex-1 ${NARROW_ONLY}`;
+
 /** The longest slug that fits the switcher's width limit in the title face; a longer one is cut. */
 export const SWITCHER_FIT = 10;
 

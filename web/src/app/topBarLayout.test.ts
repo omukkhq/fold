@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   GO_TO_ID_MIN,
   NARROW_ONLY,
+  NARROW_SPACER,
   SWITCHER_FIT,
   WIDE_ONLY,
   menuAlert,
@@ -17,6 +18,12 @@ describe("the top bar layout", () => {
     expect(WIDE_ONLY).toBe("max-wide:hidden");
     expect(NARROW_ONLY).toBe("wide:hidden");
     expect(themeCss).toMatch(/--breakpoint-wide:\s*90rem;/);
+  });
+
+  it("grows a spacer below the wide breakpoint only, so the right group keeps the edge and the switcher shrinks first", () => {
+    expect(NARROW_SPACER.split(" ").sort()).toEqual(
+      ["flex-1", "min-w-0", NARROW_ONLY].sort(),
+    );
   });
 });
 
