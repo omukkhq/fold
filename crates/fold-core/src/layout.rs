@@ -280,6 +280,9 @@ pub fn is_fold_skill_file(path: &[u8]) -> bool {
 /// The parent of every workspace directory relative to the project root.
 pub const WS_DIR: &str = ".fold/ws";
 
+/// The file, relative to the project root, that tells a new main session what happened after the newest hand-off note of the main session before it.
+pub const MAIN_SINCE_NOTE_FILE: &str = ".fold/main-since-note.md";
+
 /// The parent of fold's own check directory relative to the project root.
 pub const CHECKS_DIR: &str = ".fold/checks";
 

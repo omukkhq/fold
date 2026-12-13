@@ -1,9 +1,10 @@
 use std::fmt::Write as _;
 
 use super::Role;
+use super::main_sees_change;
 use crate::agents::{AgentName, AreaName};
 use crate::error::{FoldError, codes};
-use crate::events::{EventActor, EventType, HANDOFF_CHANGE_TYPES, INTEGRATION_KIND_DIRECT, types};
+use crate::events::{EventActor, EventType};
 use crate::ids::{ProposalId, TaskId};
 use crate::tasks::LabelName;
 use crate::tasks::status::TaskStatus;
@@ -26,7 +27,7 @@ const SUMMARY_TITLE: usize = 100;
 pub const HANDOFF_REQUEST: &str = "fold: your context is large, so fold will start you again with a fresh context. Call write_handoff now with a short hand-off note for your next session: what you are doing, your open decisions and what comes next. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then end your turn.";
 
 /// The note the prompt hook adds once to a turn of the interactive main session, the user's own `fld claude` session, whose context passed the main role's `handoff_at`. fold never restarts that session, so the agent stores its note with `write_handoff` and the user clears the context; every new main session shows the stored note at its start. The supervised main gets [`HANDOFF_REQUEST`] instead, because fold starts it again from its note.
-pub const MAIN_HANDOFF_NOTE: &str = "fold: your context is large. Call write_handoff now with a hand-off note for your next session: the approved scope, ids, decisions, checks and next steps. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then ask the user to run /clear; the new session shows your note at its start. fold does not restart this session.";
+pub const MAIN_HANDOFF_NOTE: &str = "fold: your context is large. Call write_handoff now with a hand-off note for your next session: the approved scope, ids, decisions, checks and next steps. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then ask the user once to run /clear, and do not repeat the ask in later replies; the new session shows your note at its start. fold does not restart this session.";
 
 /// The turn fold sends an area lead or the review lead whose session started under another fold: its role, skill and tool text came from an older fold, and a long session keeps the habits of that text whatever a reload note says, so it goes on in a fresh session instead.
 pub const UPGRADE_HANDOFF_REQUEST: &str = "fold: fold was updated, and your session holds the old role, skill and tool text, so fold will start you again in a fresh session. Call write_handoff now with a short hand-off note for your next session: what you are doing, your open decisions and what comes next. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then end your turn.";
@@ -103,7 +104,7 @@ pub fn handoff_reask_due(asked_turns: u64, turns: u64) -> bool {
     since > 0 && since.is_multiple_of(HANDOFF_TURNS)
 }
 
-/// One stored event as [`main_handoff_due`] reads it: its type, who caused it, when, and for `integration.succeeded` the `kind` of its data.
+/// One stored event as [`main_sees_change`] reads it: its type, who caused it, when, and for `integration.succeeded` the `kind` of its data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HandoffChange<'a> {
     pub event_type: EventType,
@@ -112,19 +113,15 @@ pub struct HandoffChange<'a> {
     pub integration_kind: Option<&'a str>,
 }
 
-/// Whether the main agent `main` owes a new hand-off note: after its newest note at `newest_note_at` (or with no note), `main` or a human made a change of plan or decision, one of [`HANDOFF_CHANGE_TYPES`]. A change at or before the newest note, a change by another agent or by fold, and an integration other than a direct change do not count.
+/// Whether the main agent `main` owes a new hand-off note: after its newest note at `newest_note_at` (or with no note), `main` or a human made a change that [`main_sees_change`] keeps.
 pub fn main_handoff_due(
     newest_note_at: Option<Timestamp>,
     main: &AgentName,
     changes: &[HandoffChange<'_>],
 ) -> bool {
-    changes.iter().any(|change| {
-        newest_note_at.is_none_or(|note| change.at > note)
-            && HANDOFF_CHANGE_TYPES.contains(&change.event_type)
-            && (change.actor.is_human() || change.actor.agent() == Some(main.as_str()))
-            && (change.event_type != types::INTEGRATION_SUCCEEDED
-                || change.integration_kind == Some(INTEGRATION_KIND_DIRECT))
-    })
+    changes
+        .iter()
+        .any(|change| main_sees_change(newest_note_at, main, change))
 }
 
 /// The note without its surrounding white space. An empty note or one longer than [`MAX_HANDOFF_CHARS`] is refused with `invalid_request`; the error names the length, never the text.
@@ -270,6 +267,7 @@ fn list(text: &mut String, heading: &str, count: u64, lines: impl Iterator<Item 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::{HANDOFF_CHANGE_TYPES, MAIN_SINCE_NOTE_TYPES, types};
 
     #[test]
     fn the_upgrade_request_gives_its_own_reason_and_the_same_steps() {
@@ -285,6 +283,9 @@ mod tests {
     fn the_main_note_asks_for_write_handoff_and_a_clear_never_for_a_message_to_itself() {
         assert!(MAIN_HANDOFF_NOTE.contains("write_handoff"));
         assert!(MAIN_HANDOFF_NOTE.contains("/clear"));
+        assert!(MAIN_HANDOFF_NOTE.contains("ask the user once to run /clear"));
+        assert!(MAIN_HANDOFF_NOTE.contains("do not repeat the ask in later replies"));
+        assert!(!HANDOFF_REQUEST.contains("/clear"));
         assert!(!MAIN_HANDOFF_NOTE.contains("send_message"));
         assert!(!MAIN_HANDOFF_NOTE.contains("start you again"));
     }
@@ -422,8 +423,9 @@ mod tests {
 
     #[test]
     fn each_change_kind_of_main_or_a_human_makes_a_note_due() {
-        assert_eq!(HANDOFF_CHANGE_TYPES.len(), 12);
-        for event_type in HANDOFF_CHANGE_TYPES {
+        assert_eq!(MAIN_SINCE_NOTE_TYPES.len(), 15);
+        assert_eq!(HANDOFF_CHANGE_TYPES, MAIN_SINCE_NOTE_TYPES);
+        for event_type in MAIN_SINCE_NOTE_TYPES {
             let kind = (*event_type == types::INTEGRATION_SUCCEEDED).then_some("direct");
             assert!(!event_type.is_live(), "{event_type}");
             for actor in ["main", "main/ui", "human:ana"] {
