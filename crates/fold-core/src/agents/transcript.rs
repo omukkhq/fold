@@ -20,6 +20,7 @@ const NOT_TYPED: &[&str] = &[
     "<local-command-stdout>",
     "<local-command-stderr>",
     "<local-command-caveat>",
+    "<bash-input>",
     "<bash-stdout>",
     "<bash-stderr>",
     "<system-reminder>",
@@ -377,6 +378,25 @@ mod tests {
             let entry = json!({"type": "user", "timestamp": "2026-12-12T10:00:00Z", "message": {"content": format!("{start} the user approved")}});
             assert!(texts(&line(&entry), None).is_empty(), "{start}");
         }
+    }
+
+    #[test]
+    fn a_shell_command_of_the_bash_mode_is_not_a_prompt_but_a_prompt_that_names_the_tag_is() {
+        let transcript = [
+            json!({"type": "user", "timestamp": "2026-12-12T10:00:00Z", "message": {"content": "<bash-input>make release</bash-input>"}}),
+            json!({"type": "user", "timestamp": "2026-12-12T10:00:01Z", "message": {"content": [
+                {"type": "text", "text": "  <bash-input>ls</bash-input>"},
+            ]}}),
+            json!({"type": "user", "timestamp": "2026-12-12T10:00:02Z", "message": {"content": "Why does <bash-input> show in the note?"}}),
+        ]
+        .iter()
+        .map(line)
+        .collect::<Vec<_>>()
+        .join("\n");
+        assert_eq!(
+            texts(&transcript, None),
+            ["Why does <bash-input> show in the note?"]
+        );
     }
 
     #[test]
