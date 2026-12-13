@@ -26,6 +26,7 @@ mod counters;
 mod dependencies;
 mod events;
 mod flow_tests_schema;
+mod folder_runs;
 mod folder_stashes_schema;
 mod gc;
 mod handoffs_schema;

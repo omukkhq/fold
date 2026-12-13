@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO failed_cleanups (folder, kind, tree_hash, outcome, exit_code, log, failed_at)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\n         ON CONFLICT (folder) WHERE ended_at IS NULL DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "177105134b04769d3f5a9bf9ecb6a4b1797f68ae48348762fbb9eaa7caf0e583"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO folder_runs_due (folder, kind, phase, tree_hash, due_at) VALUES (?1, ?2, ?3, ?4, ?5)\n         ON CONFLICT (folder, phase) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "3f52203291f06d29c96e6bb13de21dd705aa330ddb81afafea3d4c714efd8c60"
+}

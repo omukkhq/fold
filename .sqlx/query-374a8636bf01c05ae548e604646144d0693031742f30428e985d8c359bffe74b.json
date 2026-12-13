@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT folder, kind, tree_hash, outcome, exit_code AS \"exit_code?: i32\", log, failed_at, ended_at\n           FROM failed_cleanups WHERE ended_at IS NULL ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "folder",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "failed_cleanups",
+            "name": "folder"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "failed_cleanups",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "tree_hash",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "failed_cleanups",
+            "name": "tree_hash"
+          }
+        }
+      },
+      {
+        "name": "outcome",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "failed_cleanups",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "name": "exit_code?: i32",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "failed_cleanups",
+            "name": "exit_code"
+          }
+        }
+      },
+      {
+        "name": "log",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "failed_cleanups",
+            "name": "log"
+          }
+        }
+      },
+      {
+        "name": "failed_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "failed_cleanups",
+            "name": "failed_at"
+          }
+        }
+      },
+      {
+        "name": "ended_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "failed_cleanups",
+            "name": "ended_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "374a8636bf01c05ae548e604646144d0693031742f30428e985d8c359bffe74b"
+}

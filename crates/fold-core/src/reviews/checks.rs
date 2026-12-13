@@ -159,10 +159,63 @@ impl Lane {
     }
 }
 
-/// A parsed and checked `fold-checks.toml`. `setup` runs before the checks of every run, in the directory where they run.
+define_names!(
+    /// The kind of folder fold makes: a check folder where checks run, a task workspace, or a review checkout. `[setup]` and `[cleanup]` name the kinds they run in with `for`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum FolderKind {
+        Check = "check",
+        Workspace = "workspace",
+        Review = "review",
+    }
+);
+
+define_names!(
+    /// The two commands of a folder's life: `setup` when fold makes it and `cleanup` when it ends.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum FolderPhase {
+        Setup = "setup",
+        Cleanup = "cleanup",
+    }
+);
+
+/// The keys of `[setup]` besides `run`: where the command runs, which changes it is for, and how long it may take. A file without `[setup]` has the default.
+#[derive(Debug, Clone)]
+pub struct SetupScope {
+    /// The folder kinds the setup runs in, in the order the file lists them; never empty. All three kinds when `for` is absent.
+    pub folders: Vec<FolderKind>,
+    /// `files`: the setup runs only for trees whose change touches a matching path, searched anywhere in the path as a check's `files` is.
+    pub files: Option<Regex>,
+    /// `timeout`; `None` is [`CHECK_TIMEOUT`].
+    pub timeout: Option<Duration>,
+}
+
+impl Default for SetupScope {
+    fn default() -> Self {
+        Self {
+            folders: FolderKind::ALL.to_vec(),
+            files: None,
+            timeout: None,
+        }
+    }
+}
+
+/// The `[cleanup]` section: the command that ends what a folder's setup or its agents started, such as containers and servers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cleanup {
+    pub run: String,
+    /// The folder kinds the cleanup runs for, in the order the file lists them; never empty. All three kinds when `for` is absent.
+    pub folders: Vec<FolderKind>,
+    /// `timeout`; `None` is [`CHECK_TIMEOUT`].
+    pub timeout: Option<Duration>,
+}
+
+/// A parsed and checked `fold-checks.toml`. `setup` runs before the checks of every run, in the directory where they run, as `setup_scope` limits.
 #[derive(Debug, Clone, Default)]
 pub struct ChecksFile {
     pub setup: Option<String>,
+    /// The other keys of `[setup]`; the default when the file has no `[setup]`.
+    pub setup_scope: SetupScope,
+    pub cleanup: Option<Cleanup>,
     pub checks: Vec<Check>,
     /// The `[[serial]]` lanes in file order.
     pub lanes: Vec<Lane>,
@@ -199,6 +252,7 @@ pub struct Planned<'a> {
 #[serde(deny_unknown_fields)]
 struct RawFile {
     setup: Option<RawSetup>,
+    cleanup: Option<RawCleanup>,
     #[serde(default)]
     check: Vec<RawCheck>,
     #[serde(default)]
@@ -235,6 +289,19 @@ struct RawLane {
 #[serde(deny_unknown_fields)]
 struct RawSetup {
     run: String,
+    #[serde(rename = "for")]
+    folders: Option<toml::Spanned<Vec<String>>>,
+    files: Option<toml::Spanned<String>>,
+    timeout: Option<toml::Spanned<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCleanup {
+    run: String,
+    #[serde(rename = "for")]
+    folders: Option<toml::Spanned<Vec<String>>>,
+    timeout: Option<toml::Spanned<String>>,
 }
 
 /// `stage` as the file writes it: one name or a list of names.
@@ -273,9 +340,42 @@ impl ChecksFile {
                 None => invalid(error.message().to_owned()),
             }
         })?;
-        let setup = raw
-            .setup
-            .map(|setup| command(setup.run, "[setup] run"))
+        let (setup, setup_scope) = match raw.setup {
+            None => (None, SetupScope::default()),
+            Some(setup) => {
+                let run = command(setup.run, "[setup] run")?;
+                let scope = SetupScope {
+                    folders: parse_folders(setup.folders, text, "[setup]")?,
+                    files: setup
+                        .files
+                        .map(|value| {
+                            let at = format!(
+                                "line {}: [setup] files",
+                                line_of(text, value.span().start)
+                            );
+                            files_pattern(value.get_ref(), &at)
+                        })
+                        .transpose()?,
+                    timeout: setup
+                        .timeout
+                        .map(|value| timeout_value(&value, text, "[setup]"))
+                        .transpose()?,
+                };
+                (Some(run), scope)
+            }
+        };
+        let cleanup = raw
+            .cleanup
+            .map(|cleanup| {
+                Ok::<_, FoldError>(Cleanup {
+                    run: command(cleanup.run, "[cleanup] run")?,
+                    folders: parse_folders(cleanup.folders, text, "[cleanup]")?,
+                    timeout: cleanup
+                        .timeout
+                        .map(|value| timeout_value(&value, text, "[cleanup]"))
+                        .transpose()?,
+                })
+            })
             .transpose()?;
         if raw.check.len() > MAX_CHECKS {
             return Err(invalid(format!("at most {MAX_CHECKS} checks are allowed")));
@@ -296,14 +396,7 @@ impl ChecksFile {
             let stages = parse_stages(check.stage, &format!("{at} ({name})"))?;
             let timeout = check
                 .timeout
-                .map(|value| {
-                    parse_timeout(value.get_ref()).ok_or_else(|| {
-                        invalid(format!(
-                            "line {}: {at} ({name}) timeout is a whole number and s, m or h, such as \"90s\", \"10m\" or \"2h\", from 1s to {MAX_TIMEOUT_HOURS}h",
-                            line_of(text, value.span().start)
-                        ))
-                    })
-                })
+                .map(|value| timeout_value(&value, text, &format!("{at} ({name})")))
                 .transpose()?;
             let max_parallel = check
                 .max_parallel
@@ -353,6 +446,8 @@ impl ChecksFile {
         let preview = raw.preview.map(parse_preview).transpose()?;
         Ok(ChecksFile {
             setup,
+            setup_scope,
+            cleanup,
             checks,
             lanes,
             max_parallel_runs,
@@ -437,6 +532,54 @@ fn parse_stages(raw: Option<RawStage>, at: &str) -> Result<Vec<Stage>, FoldError
         stages.push(stage);
     }
     Ok(stages)
+}
+
+/// A `for` value: one or more distinct folder kinds, all three when absent. `at` names the section.
+fn parse_folders(
+    raw: Option<toml::Spanned<Vec<String>>>,
+    text: &str,
+    at: &str,
+) -> Result<Vec<FolderKind>, FoldError> {
+    let Some(raw) = raw else {
+        return Ok(FolderKind::ALL.to_vec());
+    };
+    let line = line_of(text, raw.span().start);
+    let names = raw.into_inner();
+    if names.is_empty() {
+        return Err(invalid(format!(
+            "line {line}: {at} for must not be empty; list check, workspace or review"
+        )));
+    }
+    let mut kinds = Vec::with_capacity(names.len());
+    for name in &names {
+        let kind = FolderKind::parse(name).ok_or_else(|| {
+            invalid(format!(
+                "line {line}: {at} for lists check, workspace or review, not {name:?}"
+            ))
+        })?;
+        if kinds.contains(&kind) {
+            return Err(invalid(format!(
+                "line {line}: {at} for lists {} twice",
+                kind.as_str()
+            )));
+        }
+        kinds.push(kind);
+    }
+    Ok(kinds)
+}
+
+/// A `timeout` value read with [`parse_timeout`]; the error names the line and `at`, the section or check the key belongs to.
+fn timeout_value(
+    value: &toml::Spanned<String>,
+    text: &str,
+    at: &str,
+) -> Result<Duration, FoldError> {
+    parse_timeout(value.get_ref()).ok_or_else(|| {
+        invalid(format!(
+            "line {}: {at} timeout is a whole number and s, m or h, such as \"90s\", \"10m\" or \"2h\", from 1s to {MAX_TIMEOUT_HOURS}h",
+            line_of(text, value.span().start)
+        ))
+    })
 }
 
 /// The `[preview]` section: `up` and `url` are required, `seed` and `down` are optional, and each command follows the rules of a check's `run`. The URL is one line of 1 to [`MAX_PREVIEW_URL_CHARS`] characters that starts with `http://` or `https://`.
@@ -829,6 +972,126 @@ stage = "integration"
         )
         .unwrap();
         assert!(only.has_stage(Stage::Proposal) && only.has_stage(Stage::Integration));
+    }
+
+    fn refused(text: &str) -> String {
+        let error = ChecksFile::parse(text).unwrap_err();
+        assert_eq!(error.code(), codes::CHECKS_FILE_INVALID, "{text}");
+        error.message().to_owned()
+    }
+
+    #[test]
+    fn a_setup_with_only_run_is_for_every_folder_kind() {
+        let file = ChecksFile::parse("[setup]\nrun = \"bun install\"\n").unwrap();
+        assert_eq!(file.setup.as_deref(), Some("bun install"));
+        assert_eq!(file.setup_scope.folders, FolderKind::ALL);
+        assert!(file.setup_scope.files.is_none() && file.setup_scope.timeout.is_none());
+        assert!(file.cleanup.is_none());
+        let none = ChecksFile::parse("").unwrap();
+        assert!(none.setup.is_none());
+        assert_eq!(none.setup_scope.folders, FolderKind::ALL);
+    }
+
+    #[test]
+    fn a_setup_takes_for_files_and_timeout() {
+        let file = ChecksFile::parse(
+            "[setup]\nrun = \"x\"\nfor = [\"review\", \"check\"]\nfiles = \"^web/\"\ntimeout = \"5m\"\n",
+        )
+        .unwrap();
+        let scope = &file.setup_scope;
+        assert_eq!(scope.folders, [FolderKind::Review, FolderKind::Check]);
+        let files = scope.files.as_ref().unwrap();
+        assert!(files.is_match("web/src/a.ts") && !files.is_match("crates/a.rs"));
+        assert_eq!(scope.timeout, Some(Duration::from_secs(300)));
+    }
+
+    #[test]
+    fn a_cleanup_takes_run_for_and_timeout() {
+        let plain = ChecksFile::parse("[cleanup]\nrun = \"docker compose down\"\n").unwrap();
+        assert_eq!(
+            plain.cleanup,
+            Some(Cleanup {
+                run: "docker compose down".to_owned(),
+                folders: FolderKind::ALL.to_vec(),
+                timeout: None,
+            })
+        );
+        assert!(plain.setup.is_none());
+        let full =
+            ChecksFile::parse("[cleanup]\nrun = \"x\"\nfor = [\"workspace\"]\ntimeout = \"90s\"\n")
+                .unwrap();
+        let cleanup = full.cleanup.unwrap();
+        assert_eq!(cleanup.folders, [FolderKind::Workspace]);
+        assert_eq!(cleanup.timeout, Some(Duration::from_secs(90)));
+    }
+
+    #[test]
+    fn a_bad_for_names_its_line_and_section() {
+        for section in ["setup", "cleanup"] {
+            for (value, part) in [
+                ("[]", "must not be empty"),
+                ("[\"later\"]", "check, workspace or review, not \"later\""),
+                ("[\"check\", \"review\", \"check\"]", "check twice"),
+            ] {
+                let message = refused(&format!("# c\n[{section}]\nrun = \"x\"\nfor = {value}\n"));
+                assert!(
+                    message.contains(&format!("line 4: [{section}] for")) && message.contains(part),
+                    "{message}"
+                );
+            }
+            let message = refused(&format!("[{section}]\nrun = \"x\"\nfor = \"check\"\n"));
+            assert!(message.contains("line 3"), "{message}");
+            let message = refused(&format!("[{section}]\nrun = \"x\"\nfor = [3]\n"));
+            assert!(message.contains("line 3"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_bad_timeout_or_files_of_a_setup_or_cleanup_names_its_line() {
+        for section in ["setup", "cleanup"] {
+            for bad in ["\"0s\"", "\"25h\"", "\"10\"", "\"x\"", "\"\""] {
+                let message = refused(&format!("[{section}]\nrun = \"x\"\n\ntimeout = {bad}\n"));
+                assert!(
+                    message.contains(&format!("line 4: [{section}] timeout is a whole number")),
+                    "{message}"
+                );
+            }
+            let message = refused(&format!("[{section}]\nrun = \"x\"\ntimeout = 90\n"));
+            assert!(message.contains("line 3"), "{message}");
+            let message = refused(&format!("[{section}]\nrun = \" \"\n"));
+            assert!(
+                message.contains(&format!("[{section}] run must not be empty")),
+                "{message}"
+            );
+        }
+        let message = refused("[setup]\nrun = \"x\"\nfiles = \"(\"\n");
+        assert!(
+            message.contains("line 3: [setup] files is not a valid regular expression"),
+            "{message}"
+        );
+        let long = "a".repeat(MAX_PATTERN_CHARS + 1);
+        let message = refused(&format!("[setup]\nrun = \"x\"\nfiles = \"{long}\"\n"));
+        assert!(
+            message.contains("line 3: [setup] files must be at most"),
+            "{message}"
+        );
+        let message = refused("[setup]\nrun = \"x\"\nfiles = 3\n");
+        assert!(message.contains("line 3"), "{message}");
+    }
+
+    #[test]
+    fn a_cleanup_has_no_files_and_unknown_keys_are_refused() {
+        let message = refused("[cleanup]\nrun = \"x\"\nfiles = \"^a\"\n");
+        assert!(
+            message.contains("line 3") && message.contains("files"),
+            "{message}"
+        );
+        let message = refused("[setup]\nrun = \"x\"\nonly = true\n");
+        assert!(message.contains("line 3"), "{message}");
+        let message = refused("[cleanup]\n");
+        assert!(message.contains("run"), "{message}");
+        let message = refused("[cleanup]\nrun = \"x\"\n[cleanup]\nrun = \"y\"\n");
+        assert!(message.contains("line"), "{message}");
     }
 
     #[test]

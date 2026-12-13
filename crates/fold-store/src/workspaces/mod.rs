@@ -4,6 +4,7 @@ mod checkpoints;
 mod columns;
 mod commits;
 mod conflicts;
+mod folder_runs;
 mod gc;
 mod human_changes;
 mod lifecycle;
@@ -30,6 +31,10 @@ pub use commits::{
     merged_commits, set_checkout, uncommitted_revisions,
 };
 pub use conflicts::{ConflictRow, clear_conflict, list_conflicts, set_conflicts};
+pub use folder_runs::{
+    DueRun, FailedCleanup, end_failed_cleanup, finish_due, list_due, mark_due,
+    open_failed_cleanups, record_failed_cleanup,
+};
 pub use gc::{
     ClosedWorkspace, OwnerHold, closed_checkpoints_due, closed_directories, closed_directories_due,
     gc_roots, mark_directory_removed, recorded_trees, removed_directories_at,

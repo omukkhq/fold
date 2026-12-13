@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT folder, kind, phase, tree_hash, due_at FROM folder_runs_due ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "folder",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "folder_runs_due",
+            "name": "folder"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "folder_runs_due",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "phase",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "folder_runs_due",
+            "name": "phase"
+          }
+        }
+      },
+      {
+        "name": "tree_hash",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "folder_runs_due",
+            "name": "tree_hash"
+          }
+        }
+      },
+      {
+        "name": "due_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "folder_runs_due",
+            "name": "due_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "be99986487d41d44fcd6c85a376d967015af0c513d075505c25d368fe14e5675"
+}
