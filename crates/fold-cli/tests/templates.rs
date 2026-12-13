@@ -1388,9 +1388,8 @@ fn the_main_skill_states_the_rules_of_the_main_prompt() {
         "`- <date, UTC>: <decision>. By: <who gave it>.",
         "call `list_open_asks` and find every open ask this answers",
         "call `write_handoff`, then ask the user to run `/clear`",
-        "Update your hand-off with write_handoff",
         "posts the old session a notice to call `write_handoff` and waits up to 60 seconds",
-        "Before clearing context, call `write_handoff` with your hand-off note",
+        "When fold asks for a hand-off note, call `write_handoff` with the approved scope, ids, decisions, checks and next steps, then go on with your work",
         "replies to the asker in that thread with the user's own words, quoted, then calls `mark_answered`",
     ] {
         assert!(reading.contains(step), "{step}");
@@ -3453,4 +3452,46 @@ fn the_reference_and_the_errors_describe_the_copy_of_main() {
     ] {
         assert!(row(code).contains(step), "{code}: {step}");
     }
+}
+
+/// The Stop hook asks for no hand-off note: the next main session reads what happened after the note from the since-the-note file, and `write_handoff` tells the interactive main to go on with its work.
+#[test]
+fn the_texts_describe_the_since_the_note_file_and_no_stop_hook_ask() {
+    let docs = user_docs();
+    let texts = skill_files().into_iter().chain([
+        ("REFERENCE.md", REFERENCE),
+        ("README.md and docs/", docs.as_str()),
+    ]);
+    for (name, text) in texts {
+        for old in [
+            "Update your hand-off with write_handoff",
+            "at the end of a turn that changed the plan",
+            "**At the end of a turn.**",
+            "owes a new hand-off note",
+        ] {
+            assert!(!text.contains(old), "{name} says `{old}`");
+        }
+    }
+    let next = fold_daemon::mcp::agents::MAIN_NOTE_NEXT;
+    assert!(REFERENCE.contains(&format!("`next` is: \"{next}\"")));
+    let reading = role_reading(Role::Main);
+    for rule in [
+        "fold asks for a note only when your context is large and before a takeover; the Stop hook never asks for one",
+        "`next`: go on with your work; the next main session shows the note at its start, and fold does not restart this session. Only when fold asked for the note because your context is large, ask the user once to run `/clear`, and do not repeat the ask.",
+        "the session start writes `.fold/main-since-note.md` with mode 0600",
+        "\"fold: after this note, <n> fold changes and <m> messages of the user in session <id>. Read .fold/main-since-note.md before you act.\"",
+        "a resume or a compaction under the same session id gets neither",
+        "The Stop hook continues your turn once when messages from others are unread. It ignores a message that you sent to yourself and, for the main agent, a message marked `no_reply`, which waits in its digest. It never asks for a hand-off note.",
+    ] {
+        assert!(reading.contains(rule), "{rule}");
+    }
+    for rule in [
+        "\"end your turn; fold starts you again with a fresh context that reads this note\"",
+        "writes `.fold/main-since-note.md` with mode 0600, never through a symbolic link at that path",
+        "the last 32 MiB of that session's transcript",
+        "the Stop hook continues a turn only for unread messages from others and never asks for a note",
+    ] {
+        assert!(REFERENCE.contains(rule), "{rule}");
+    }
+    assert!(docs.contains("A new main session also gets `.fold/main-since-note.md`"));
 }

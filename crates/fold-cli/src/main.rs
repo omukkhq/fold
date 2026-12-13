@@ -19,6 +19,7 @@ mod service;
 mod shared_project;
 mod shell_env;
 mod shell_targets;
+mod since_note;
 mod status;
 mod token;
 
