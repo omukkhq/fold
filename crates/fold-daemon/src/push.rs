@@ -1,11 +1,11 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read as _};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ use fold_core::{
 use fold_store::reviews;
 use fold_store::tasks::{claims, requests};
 use fold_store::{Store, StoreError, agents, events, tasks};
+use fold_vcs::atomic::write_atomic_private;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
@@ -1196,41 +1197,16 @@ fn private_folders(dir: &Path, with_parent: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes `bytes` as `dir/name` through a temporary file of mode 0600 and a rename, after [`private_dir`], so a reader never sees half a file and a secret is never in a file anyone else can read.
+/// Writes `bytes` as `dir/name` through [`write_atomic_private`], after [`private_dir`], so a reader never sees half a file and a secret is never in a file anyone else can read.
 pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     private_dir(dir)?;
-    write_in_private(dir, name, bytes)
+    write_atomic_private(&dir.join(name), bytes)
 }
 
 /// [`write_private`] after [`private_folder`], which leaves the parent of `dir` as it is.
 pub(crate) fn write_private_here(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     private_folder(dir)?;
-    write_in_private(dir, name, bytes)
-}
-
-/// Writes `bytes` as `dir/name` through a temporary file of mode 0600 and a rename into an existing folder, whose own mode it leaves as it is.
-pub(crate) fn write_in_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    static TEMP: AtomicU64 = AtomicU64::new(0);
-    let temp = dir.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&temp, dir.join(name)))
-        .and_then(|()| std::fs::File::open(dir)?.sync_all());
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    written
+    write_atomic_private(&dir.join(name), bytes)
 }
 
 /// The bytes of the regular file at `path`, read without following a symlink in its place; `None` when there is no file.
@@ -1313,7 +1289,7 @@ fn remove_target(dir: &Path, agent: &AgentName, socket: &Path) -> io::Result<()>
     }
 }
 
-/// Removes every entry of `dir` whose name starts with `.` and ends with `.tmp`, which covers the `.<name>.<pid>.<n>.tmp` files of private writes that stopped before their rename.
+/// Removes every entry of `dir` whose name starts with `.` and ends with `.tmp`, which covers the `.save-<name>-<pid>-<n>.tmp` files of private writes that stopped before their rename.
 pub(crate) fn remove_temporary(dir: &Path) -> io::Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,

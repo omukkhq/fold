@@ -12,7 +12,7 @@ use fold_store::tasks;
 
 use super::takeover::clock_time;
 use super::{AgentError, AgentService, SessionContext};
-use crate::push::write_in_private;
+use fold_vcs::atomic::write_atomic_private;
 
 /// The file in `.fold/` that holds a copy of the newest main hand-off note, in the text the session-start context shows, so a hook can show the note while the daemon is down.
 pub const MAIN_NOTE_FILE: &str = "main-handoff.md";
@@ -175,7 +175,7 @@ impl AgentService {
         };
         let text = note.render();
         let written = tokio::task::spawn_blocking(move || {
-            write_in_private(&dir, MAIN_NOTE_FILE, text.as_bytes())
+            write_atomic_private(&dir.join(MAIN_NOTE_FILE), text.as_bytes())
         })
         .await;
         if !matches!(written, Ok(Ok(()))) {

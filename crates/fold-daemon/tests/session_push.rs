@@ -1304,10 +1304,16 @@ async fn the_kept_files_stay_private_and_a_cut_short_write_leaves_nothing() {
     let dir = files_dir(&fixture);
     std::fs::create_dir_all(&dir).unwrap();
     set_mode(&dir, 0o755);
-    let stale = dir.join(".backend.1.0.tmp");
-    std::fs::write(&stale, "{}").unwrap();
+    // The temporary names of the shared private write and of an older daemon's write.
+    let stale = [
+        dir.join(".save-backend.json-1-0.tmp"),
+        dir.join(".backend.1.0.tmp"),
+    ];
+    for file in &stale {
+        std::fs::write(file, "{}").unwrap();
+    }
     assert_eq!(fixture.agents.restore_push_targets().await.unwrap(), 0);
-    assert!(!stale.exists());
+    assert!(stale.iter().all(|file| !file.exists()));
 
     let _backend = fixture.inbox("backend", "backend.sock").await;
     assert_eq!(mode_of(&dir), 0o700);
