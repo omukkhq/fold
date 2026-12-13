@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::roles::{Role, update_note};
 use crate::time::Timestamp;
 
 /// The longest folder name Claude Code gives a project; a longer name is cut to this length and followed by `-` and a hash of the whole name.
@@ -158,9 +159,12 @@ fn result_text(content: &Value) -> Option<String> {
     }
 }
 
-/// `text` trimmed, when the person typed it.
+/// `text` trimmed, when the person typed it. Fold's own update note of the main agent, which `fld claude` gives as the first prompt of a resumed session and which may carry the changed tools after it, is not typed: it is told by its start, taken from [`update_note`].
 fn typed(text: &str) -> Option<&str> {
-    non_empty(text).filter(|text| !NOT_TYPED.iter().any(|start| text.starts_with(start)))
+    let note = update_note(Role::Main);
+    non_empty(text).filter(|text| {
+        !text.starts_with(&note) && !NOT_TYPED.iter().any(|start| text.starts_with(start))
+    })
 }
 
 fn non_empty(text: &str) -> Option<&str> {
@@ -234,6 +238,7 @@ mod tests {
     use proptest::prelude::*;
     use serde_json::json;
 
+    use super::super::roles::reload_note;
     use super::*;
 
     const ID: &str = "0f8e2c1a-5b7d-4c3e-9a1f-2d4b6c8e0a13";
@@ -378,6 +383,53 @@ mod tests {
             let entry = json!({"type": "user", "timestamp": "2026-12-12T10:00:00Z", "message": {"content": format!("{start} the user approved")}});
             assert!(texts(&line(&entry), None).is_empty(), "{start}");
         }
+    }
+
+    #[test]
+    fn the_update_note_of_main_is_not_the_users_words_but_a_typed_prompt_is() {
+        let changed = ["create_proposal".to_owned(), "get_task".to_owned()];
+        let notes = [
+            update_note(Role::Main),
+            reload_note(Role::Main, Some(&changed)),
+            reload_note(Role::Main, Some(&[])),
+            reload_note(Role::Main, None),
+        ];
+        for note in notes {
+            let transcript = [
+                json!({"type": "user", "timestamp": "2026-12-12T10:00:00Z", "message": {"content": format!("  {note}\n")}}),
+                json!({"type": "user", "timestamp": "2026-12-12T10:00:01Z", "message": {"content": [
+                    {"type": "text", "text": note},
+                ]}}),
+                json!({"type": "user", "timestamp": "2026-12-12T10:00:02Z", "message": {"content": "Plan the export."}}),
+            ]
+            .iter()
+            .map(line)
+            .collect::<Vec<_>>()
+            .join("\n");
+            assert_eq!(texts(&transcript, None), ["Plan the export."], "{note}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_that_quotes_the_update_note_later_in_its_text_is_listed() {
+        let note = update_note(Role::Main);
+        let quoting = [
+            format!("Why did fold tell you this: {note}"),
+            format!("Approve the plan.\n{note}"),
+            note[1..].to_owned(),
+            note.to_lowercase(),
+        ];
+        let transcript = quoting
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                line(
+                    &json!({"type": "user", "timestamp": format!("2026-12-12T10:00:0{index}Z"), "message": {"content": text}}),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(texts(&transcript, None), quoting);
     }
 
     #[test]
