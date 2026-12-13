@@ -1,8 +1,6 @@
 use std::ffi::OsString;
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use fold_core::layout::MAIN_SINCE_NOTE_FILE;
 use fold_core::roles::{SinceNote, SinceNoteChange, since_note_text};
@@ -100,7 +98,7 @@ pub(crate) fn write_since_note(
             text.file
         ),
     };
-    if write_private(&path, file.as_bytes()).is_err() {
+    if fold_vcs::atomic::write_atomic_private(&path, file.as_bytes()).is_err() {
         let _ = remove(&path);
         return Err(codes::INTERNAL_ERROR);
     }
@@ -114,36 +112,6 @@ fn remove(path: &Path) -> Result<(), &'static str> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(codes::INTERNAL_ERROR),
     }
-}
-
-/// Replaces `path` with `bytes` in a file of mode 0600 (less the umask), so a reader sees the old file or the new one. The bytes go to a new file beside `path` that `create_new` makes, which never opens a link, and the rename replaces whatever entry is at `path`, a symbolic link too, without writing through it.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    static TEMP: AtomicU64 = AtomicU64::new(0);
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let temp = dir.join(format!(
-        ".{name}.{}.{}.tmp",
-        std::process::id(),
-        TEMP.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&temp, path))
-        .and_then(|()| fold_vcs::platform::sync_dir(dir));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    written
 }
 
 /// The text of the last `limit` bytes of the file at `path`, without the line that the cut starts inside; a byte sequence that is not UTF-8 becomes U+FFFD. `None` when the file cannot be read.
