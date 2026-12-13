@@ -146,7 +146,8 @@ async fn unread_messages_keep_the_turn_going_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_hand_off_questions_of_an_agent_with_a_main_record_reach_the_daemon() {
+async fn the_hooks_of_an_agent_with_a_main_record_reach_the_daemon_and_stop_blocks_once_for_unread()
+{
     let host = Host::new().await;
     let (daemon, socket, handle) = start(&host).await;
     let record = fold_core::ProjectPaths::new(&host.root)
@@ -155,7 +156,7 @@ async fn the_hand_off_questions_of_an_agent_with_a_main_record_reach_the_daemon(
     std::fs::write(&record, "11111111-1111-4111-8111-111111111111\n").unwrap();
     let input = stop_input(&host.root, false);
 
-    // frontend is not the main agent, so the daemon says no note is due and has none to give; an empty stderr shows that each route took the path and the body.
+    // Without unread messages the Stop hook lets the turn end, and frontend, which is not the main agent, has no note to give; an empty stderr shows that each route took the path and the body.
     let output = hook(&host, Some(&socket), Some("frontend"), &input).await;
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(text(&output.stderr), "");
@@ -172,12 +173,16 @@ async fn the_hand_off_questions_of_an_agent_with_a_main_record_reach_the_daemon(
     assert_eq!(text(&output.stderr), "");
     assert_eq!(text(&output.stdout), "");
 
-    // The unread block of an agent with a record stays as it is.
+    // The Stop hook of an agent with a record blocks once for a message from another agent, and the stop that the block caused ends the turn.
     send_to_frontend(&daemon, &handle).await;
     let output = hook(&host, Some(&socket), Some("frontend"), &input).await;
     assert_eq!(text(&output.stderr), "");
     let answer: serde_json::Value = serde_json::from_str(text(&output.stdout)).unwrap();
     assert_eq!(answer["decision"], "block");
+    let continued = stop_input(&host.root, true);
+    let output = hook(&host, Some(&socket), Some("frontend"), &continued).await;
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
     daemon.shutdown().await;
 }
 

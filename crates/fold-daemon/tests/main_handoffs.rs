@@ -4,10 +4,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use fold_core::{AgentName, codes};
+use fold_core::events::{EventActor, NewEvent, types};
+use fold_core::roles::Role;
+use fold_core::{AgentName, Clock as _, codes};
+use fold_daemon::mcp::agents::MAIN_NOTE_NEXT;
+use fold_daemon::services::agents::MAX_SINCE_NOTE_CHANGES;
+use fold_store::events::MAX_PAGE;
 use serde_json::{Value, json};
 
 use crate::common::acceptance::Harness;
+use crate::common::roles::give_role;
 
 const MAIN: &str = "frontend";
 const OTHER: &str = "backend";
@@ -23,10 +29,52 @@ async fn hook(harness: &Harness, path: &str, agent: &str) -> (StatusCode, Value)
     harness.socket(Method::POST, path, Some(&body)).await
 }
 
-async fn due(harness: &Harness, agent: &str) -> Value {
-    let (status, answer) = hook(harness, "/api/v1/hooks/main-handoff-due", agent).await;
+async fn session_start(harness: &Harness, agent: &str) -> Value {
+    let (status, answer) = hook(harness, "/api/v1/hooks/session-start", agent).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     answer
+}
+
+/// The `(type, item, title)` of each change of the `since_note` field.
+fn listed(answer: &Value) -> Vec<(String, String, Value)> {
+    answer["since_note"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| {
+            (
+                change["type"].as_str().unwrap().to_owned(),
+                change["item"].as_str().unwrap_or_default().to_owned(),
+                change["title"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// Appends `count` events of `event_type` by `actor` with `data`, as the commands store them.
+async fn append(
+    harness: &Harness,
+    event_type: fold_core::events::EventType,
+    actor: &str,
+    data: Value,
+    count: usize,
+) {
+    let now = harness.project.clock().now();
+    let event = NewEvent::new(event_type, EventActor::parse(actor).unwrap())
+        .unwrap()
+        .data(data)
+        .unwrap();
+    harness
+        .handle
+        .store
+        .write(async |tx| {
+            for _ in 0..count {
+                fold_store::events::append(tx, &event, now).await?;
+            }
+            Ok::<_, fold_store::StoreError>(())
+        })
+        .await
+        .unwrap();
 }
 
 async fn context(harness: &Harness, agent: &str) -> String {
@@ -180,47 +228,180 @@ async fn the_text_route_answers_null_for_a_main_without_a_note_and_for_another_a
 }
 
 #[tokio::test]
-async fn a_note_is_due_after_a_plan_change_by_main_and_not_after_one_by_another_agent() {
+async fn main_session_start_lists_the_changes_of_main_and_humans_after_its_newest_note() {
     let harness = main_harness().await;
-    assert_eq!(
-        due(&harness, MAIN).await,
-        json!({"due": false, "newest_note_at": null})
-    );
-
-    tick(&harness);
-    harness.create_task(MAIN, "Plan the first step").await;
-    assert_eq!(due(&harness, MAIN).await["due"], true, "no note yet");
-    assert_eq!(
-        due(&harness, OTHER).await["due"],
-        false,
-        "not the main agent"
-    );
-
+    give_role(&harness.handle.store, "lead", Role::AreaLead, None).await;
+    let early = harness.create_task(MAIN, "Before the note").await;
     tick(&harness);
     harness
         .call(MAIN, "write_handoff", json!({"text": "plan"}))
         .await;
-    let after_note = due(&harness, MAIN).await;
-    assert_eq!(after_note["due"], false);
-    assert!(after_note["newest_note_at"].is_i64(), "{after_note}");
-
-    tick(&harness);
-    harness.create_task(OTHER, "A task of another agent").await;
+    let note_at = harness.project.clock().now().as_millis();
+    let empty = session_start(&harness, MAIN).await;
     assert_eq!(
-        due(&harness, MAIN).await["due"],
-        false,
-        "another agent's change"
+        empty["since_note"],
+        json!({"note_at": note_at, "changes": [], "more": 0})
     );
 
     tick(&harness);
-    harness.create_task(MAIN, "Plan the next step").await;
-    assert_eq!(due(&harness, MAIN).await["due"], true);
-
+    let created = harness.create_task(MAIN, "Export the data").await;
+    tick(&harness);
+    harness.create_task(OTHER, "A task of another agent").await;
     tick(&harness);
     harness
-        .call(MAIN, "write_handoff", json!({"text": "plan two"}))
+        .call(
+            MAIN,
+            "set_hold",
+            json!({"id": early, "reason": "Wait for the app review"}),
+        )
         .await;
-    assert_eq!(due(&harness, MAIN).await["due"], false);
+    tick(&harness);
+    harness.call(MAIN, "clear_hold", json!({"id": early})).await;
+    tick(&harness);
+    let request = harness
+        .call(MAIN, "create_request", json!({"body": "Add a CSV export."}))
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    harness
+        .call(
+            MAIN,
+            "claim_request",
+            json!({"id": request, "kind": "feature", "title": "CSV export"}),
+        )
+        .await;
+    harness
+        .call(
+            MAIN,
+            "submit_request_draft",
+            json!({"id": request, "cards": [{"key": "c1", "title": "Write the CSV", "description": "Do it.\n\n**Acceptance**: a test shows it."}]}),
+        )
+        .await;
+    let approved = harness
+        .call(
+            MAIN,
+            "approve_request_draft",
+            json!({"id": request, "expected_version": 1}),
+        )
+        .await;
+    let card = approved["tasks"][0].as_str().unwrap().to_owned();
+
+    let answer = session_start(&harness, MAIN).await;
+    assert_eq!(answer["since_note"]["note_at"], note_at);
+    assert_eq!(answer["since_note"]["more"], 0);
+    let changes = listed(&answer);
+    let position = |event_type: &str, item: &str| {
+        changes
+            .iter()
+            .position(|(kind, id, _)| kind == event_type && id == item)
+            .unwrap_or_else(|| panic!("{event_type} {item} in {changes:?}"))
+    };
+    let created_at = position("task.created", &created);
+    let held = position("task.hold_set", &early);
+    let cleared = position("task.hold_cleared", &early);
+    let request_approved = position("request.approved", &request);
+    position("task.created", &card);
+    assert!(created_at < held && held < cleared && cleared < request_approved);
+    assert_eq!(changes[created_at].2, json!("Export the data"));
+    assert_eq!(changes[cleared].2, json!("Before the note"));
+    assert_eq!(
+        changes[request_approved].2,
+        Value::Null,
+        "a request has no title"
+    );
+    assert!(
+        !changes
+            .iter()
+            .any(|(kind, item, _)| kind == "task.created" && item == &early),
+        "the task created before the note is left out: {changes:?}"
+    );
+    assert!(
+        changes
+            .iter()
+            .all(|(_, _, title)| title != &json!("A task of another agent")),
+        "another agent's change is left out: {changes:?}"
+    );
+    let first = &answer["since_note"]["changes"][0];
+    assert_eq!(first["actor"], MAIN);
+    assert!(first["at"].as_i64().unwrap() > note_at);
+
+    for agent in [OTHER, "lead"] {
+        let answer = session_start(&harness, agent).await;
+        assert!(answer.get("since_note").is_none(), "{agent}: {answer}");
+    }
+}
+
+#[tokio::test]
+async fn main_without_a_note_gets_every_change_and_the_list_stops_at_200_with_the_count_of_more() {
+    let harness = main_harness().await;
+    let answer = session_start(&harness, MAIN).await;
+    assert_eq!(
+        answer["since_note"],
+        json!({"note_at": null, "changes": [], "more": 0})
+    );
+
+    append(
+        &harness,
+        types::TASK_UPDATED,
+        MAIN,
+        json!({}),
+        MAX_SINCE_NOTE_CHANGES + 1,
+    )
+    .await;
+    let answer = session_start(&harness, MAIN).await;
+    assert_eq!(listed(&answer).len(), MAX_SINCE_NOTE_CHANGES);
+    assert_eq!(answer["since_note"]["more"], 1);
+
+    // A full first page goes on by seq, and still leaves out other agents and an integration that is not direct.
+    append(&harness, types::TASK_UPDATED, OTHER, json!({}), 50).await;
+    append(
+        &harness,
+        types::INTEGRATION_SUCCEEDED,
+        MAIN,
+        json!({"kind": "proposal"}),
+        MAX_PAGE,
+    )
+    .await;
+    append(&harness, types::TASK_UPDATED, "human:ana", json!({}), 10).await;
+    append(
+        &harness,
+        types::INTEGRATION_SUCCEEDED,
+        MAIN,
+        json!({"kind": "direct", "changeset": "C-7"}),
+        1,
+    )
+    .await;
+    let answer = session_start(&harness, MAIN).await;
+    let changes = listed(&answer);
+    assert_eq!(changes.len(), MAX_SINCE_NOTE_CHANGES);
+    assert_eq!(
+        answer["since_note"]["more"],
+        1 + 10 + 1,
+        "{}",
+        answer["since_note"]["more"]
+    );
+    assert!(changes.iter().all(|(kind, _, _)| kind == "task.updated"));
+}
+
+#[tokio::test]
+async fn the_removed_hand_off_due_route_answers_404() {
+    let harness = main_harness().await;
+    let (status, _) = hook(&harness, "/api/v1/hooks/main-handoff-due", MAIN).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_note_of_the_interactive_main_says_go_on_and_clear_only_after_fold_asked_for_it() {
+    let harness = main_harness().await;
+    let stored = harness
+        .call(MAIN, "write_handoff", json!({"text": "plan"}))
+        .await;
+    assert_eq!(stored, json!({"stored": true, "next": MAIN_NOTE_NEXT}));
+    assert!(MAIN_NOTE_NEXT.starts_with("go on with your work"));
+    assert!(MAIN_NOTE_NEXT.contains(
+        "Only when fold asked for this note because your context is large, ask the user once to run /clear"
+    ));
 }
 
 #[tokio::test]

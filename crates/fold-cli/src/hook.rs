@@ -338,26 +338,13 @@ fn stop(
     carried: &mut Option<Carried>,
 ) -> Result<Option<Value>, String> {
     let mut config = None;
-    let (decision, delivered) = stop_answer(
-        &input()?,
-        agent,
-        shared_project::caller_uid(),
-        |body| {
+    let (decision, delivered) =
+        stop_answer(&input()?, agent, shared_project::caller_uid(), |body| {
             let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
             let answer = exchange(running.clone(), ANSWER_TIMEOUT, "/api/v1/hooks/stop", body);
             config = Some(running);
             answer
-        },
-        |body| {
-            let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
-            exchange(
-                running,
-                ANSWER_TIMEOUT,
-                "/api/v1/hooks/main-handoff-due",
-                body,
-            )
-        },
-    )?;
+        })?;
     if let (Some(body), Some(config)) = (delivered, config) {
         *carried = Some(Carried { config, body });
     }
@@ -367,16 +354,12 @@ fn stop(
 /// The command name of the Stop hook in the lines it writes to stderr.
 const STOP_HOOK: &str = "stop";
 
-/// The Stop hook's reason when the main agent owes a new hand-off note.
-const HANDOFF_STOP_REASON: &str = "fold: the plan or a decision changed after your newest hand-off note. Update your hand-off with write_handoff, then end your turn.";
-
-/// The Stop hook's decision for the user `caller_uid`, with the body that marks the messages of its reason delivered once the decision is written. `send` asks the caller's own daemon for unread messages; `ask_due` asks it whether the main agent owes a new hand-off note, only for an agent with a main session record. A block carries the reason of each that applies; a failure of one question still lets the other block, and fails the hook only when nothing blocks. In a project that another user owns neither is called and the turn ends.
+/// The Stop hook's decision for the user `caller_uid`, with the body that marks the messages of its reason delivered once the decision is written. `send` asks the caller's own daemon for unread messages. In a project that another user owns it is not called and the turn ends.
 fn stop_answer(
     input: &Value,
     agent: &str,
     caller_uid: u32,
     send: impl FnOnce(&Value) -> Result<Value, String>,
-    ask_due: impl FnOnce(&Value) -> Result<Value, String>,
 ) -> Result<(Option<Value>, Option<Value>), String> {
     // A Stop hook keeps the turn going only through a block decision; Claude Code then sets `stop_hook_active` on the next stop, so each stop blocks at most once.
     if input["stop_hook_active"].as_bool() == Some(true) {
@@ -387,38 +370,13 @@ fn stop_answer(
         return Ok((None, None));
     }
     let body = json!({"cwd": cwd, "agent": agent});
-    let unread = send(&body).and_then(|answer| unread_reason(&answer, &cwd, agent));
-    let down = unread
-        .as_ref()
-        .is_err_and(|code| code == codes::DAEMON_UNREACHABLE || code == codes::RUNTIME_DIR_MISSING);
-    let due = !down
-        && main_record(input, agent).is_some()
-        && match ask_due(&body) {
-            Ok(answer) => answer["due"].as_bool() == Some(true),
-            Err(code) => {
-                let _ = report_failure(STOP_HOOK, &code);
-                false
-            }
-        };
-    let (reason, delivered) = match unread {
-        Ok(Some((reason, delivered))) => (Some(reason), delivered),
-        Ok(None) => (None, None),
-        Err(code) if !due => return Err(code),
-        Err(code) => {
-            let _ = report_failure(STOP_HOOK, &code);
-            (None, None)
-        }
-    };
-    let reasons: Vec<&str> = reason
-        .as_deref()
-        .into_iter()
-        .chain(due.then_some(HANDOFF_STOP_REASON))
-        .collect();
-    if reasons.is_empty() {
+    let Some((reason, delivered)) =
+        send(&body).and_then(|answer| unread_reason(&answer, &cwd, agent))?
+    else {
         return Ok((None, None));
-    }
+    };
     Ok((
-        Some(json!({"decision": "block", "reason": reasons.join("\n\n")})),
+        Some(json!({"decision": "block", "reason": reason})),
         delivered,
     ))
 }
@@ -1454,7 +1412,7 @@ mod tests {
             assert_eq!(recorded_session(root), OLD_SESSION);
 
             assert_eq!(
-                stop_answer(&input, "main", other, never_sent, never_sent).unwrap(),
+                stop_answer(&input, "main", other, never_sent).unwrap(),
                 (None, None)
             );
             assert_eq!(compact_text(&input, "main", other, never_sent), Ok(None));
@@ -1511,22 +1469,11 @@ mod tests {
             "a session start moves no record"
         );
 
-        let mut asked_due = None;
-        let (decision, delivered) = stop_answer(
-            &input,
-            "main",
-            me(),
-            |body| {
-                sent.push(body.clone());
-                Ok(json!({"unread": 2, "reason": "2 unread", "messages": ["m-1", "m-2"]}))
-            },
-            |body| {
-                asked_due = Some(body.clone());
-                Ok(json!({"due": false, "newest_note_at": null}))
-            },
-        )
+        let (decision, delivered) = stop_answer(&input, "main", me(), |body| {
+            sent.push(body.clone());
+            Ok(json!({"unread": 2, "reason": "2 unread", "messages": ["m-1", "m-2"]}))
+        })
         .unwrap();
-        assert_eq!(asked_due, Some(json!({"cwd": cwd, "agent": "main"})));
         assert_eq!(
             decision,
             Some(json!({"decision": "block", "reason": "2 unread"}))
@@ -1768,11 +1715,6 @@ mod tests {
         )
         .unwrap();
         assert!(main_record(&input, "main").is_none());
-        assert_eq!(
-            stop_answer(&input, "main", me(), |_| unread(0), never_sent),
-            Ok((None, None)),
-            "the supervised main is never asked for the interactive main's note"
-        );
         assert_eq!(compact_text(&input, "main", me(), never_sent), Ok(None));
     }
 
@@ -2446,76 +2388,44 @@ mod tests {
         Ok(json!({"unread": count, "reason": format!("{count} unread"), "messages": ["m-1"]}))
     }
 
-    fn due(due: bool) -> Result<Value, String> {
-        Ok(json!({"due": due, "newest_note_at": null}))
-    }
-
     #[test]
-    fn the_stop_hook_blocks_once_for_a_due_hand_off_of_the_main_session() {
+    fn the_stop_hook_blocks_once_for_unread_messages_and_asks_nothing_else() {
         let (_dir, root) = owned_project(0o755);
         let cwd = root.to_str().unwrap();
         let input = json!({"cwd": cwd, "session_id": OLD_SESSION});
-        let reason = |answer: (Option<Value>, Option<Value>)| {
-            answer.0.map(|decision| {
-                assert_eq!(decision["decision"], "block");
-                decision["reason"].as_str().unwrap().to_owned()
-            })
-        };
 
-        let blocked = stop_answer(&input, "main", me(), |_| unread(0), |_| due(true)).unwrap();
-        assert_eq!(blocked.1, None);
-        assert_eq!(reason(blocked).as_deref(), Some(HANDOFF_STOP_REASON));
-        assert!(HANDOFF_STOP_REASON.contains("Update your hand-off with write_handoff"));
+        let mut asked = Vec::new();
+        let blocked = stop_answer(&input, "main", me(), |body| {
+            asked.push(body.clone());
+            unread(1)
+        })
+        .unwrap();
         assert_eq!(
-            stop_answer(&input, "main", me(), |_| unread(0), |_| due(false)),
+            blocked,
+            (
+                Some(json!({"decision": "block", "reason": "1 unread"})),
+                Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1"]}))
+            )
+        );
+        assert_eq!(
+            asked,
+            [json!({"cwd": cwd, "agent": "main"})],
+            "one question"
+        );
+        assert_eq!(
+            stop_answer(&input, "main", me(), |_| unread(0)),
             Ok((None, None))
         );
-        // Both reasons in one block, and the messages still become delivered.
-        let both = stop_answer(&input, "main", me(), |_| unread(1), |_| due(true)).unwrap();
-        assert!(both.1.is_some());
         assert_eq!(
-            reason(both).as_deref(),
-            Some(format!("1 unread\n\n{HANDOFF_STOP_REASON}").as_str())
-        );
-        // A failed question of one kind keeps the other's block.
-        let unread_failed = stop_answer(
-            &input,
-            "main",
-            me(),
-            |_| Err(codes::INTERNAL_ERROR.to_owned()),
-            |_| due(true),
-        )
-        .unwrap();
-        assert_eq!(reason(unread_failed).as_deref(), Some(HANDOFF_STOP_REASON));
-        let due_failed = stop_answer(
-            &input,
-            "main",
-            me(),
-            |_| unread(1),
-            |_| Err(codes::INTERNAL_ERROR.to_owned()),
-        )
-        .unwrap();
-        assert_eq!(reason(due_failed).as_deref(), Some("1 unread"));
-        assert_eq!(
-            stop_answer(
-                &input,
-                "main",
-                me(),
-                |_| Err(codes::DAEMON_UNREACHABLE.to_owned()),
-                never_sent
-            ),
-            Err(codes::DAEMON_UNREACHABLE.to_owned()),
-            "a daemon that is down is asked once"
+            stop_answer(&input, "main", me(), |_| Err(
+                codes::DAEMON_UNREACHABLE.to_owned()
+            )),
+            Err(codes::DAEMON_UNREACHABLE.to_owned())
         );
         // The stop that the block caused ends the turn.
         let again = json!({"cwd": cwd, "session_id": OLD_SESSION, "stop_hook_active": true});
         assert_eq!(
-            stop_answer(&again, "main", me(), never_sent, never_sent),
-            Ok((None, None))
-        );
-        // An agent without a main session record is never asked about a hand-off.
-        assert_eq!(
-            stop_answer(&input, "frontend", me(), |_| unread(0), never_sent),
+            stop_answer(&again, "main", me(), never_sent),
             Ok((None, None))
         );
     }

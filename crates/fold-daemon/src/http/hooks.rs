@@ -11,7 +11,7 @@ use utoipa_axum::routes;
 use super::SocketOnly;
 use super::error::{ApiError, ApiJson, ErrorEnvelope};
 use crate::daemon::AppState;
-use crate::services::agents::peers;
+use crate::services::agents::{ChangesAfterNote, peers};
 use crate::services::projects;
 use crate::socket::SocketPeer;
 
@@ -19,7 +19,6 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(session_start))
         .routes(routes!(main_role))
-        .routes(routes!(main_handoff_due))
         .routes(routes!(main_handoff_text))
         .routes(routes!(main_handoff_request))
         .routes(routes!(stop))
@@ -44,6 +43,59 @@ pub struct SessionStartHook {
 pub struct SessionStartContext {
     /// The text for the session's context, at most 1500 characters. For the interactive main agent the full text of its newest hand-off note follows, with its time (UTC) and session, and the whole text has at most 10,000 characters. Every source of the session gets it.
     pub context: String,
+    /// Only for the interactive main agent, not for the supervised main, a session that a newer main session took over or any other agent: the fold changes after its newest hand-off note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since_note: Option<SinceNote>,
+}
+
+/// The fold changes of main, a worker of main or a human after the main agent's newest hand-off note, of the types the next main session sees. `integration.succeeded` counts only for a direct change.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SinceNote {
+    /// UTC milliseconds when the newest note was stored; `null` without a note, and then the changes count from the start of the project.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub note_at: Option<fold_core::Timestamp>,
+    /// The first 200 changes after the note, oldest first.
+    pub changes: Vec<SinceNoteChange>,
+    /// How many more changes follow those in `changes`.
+    pub more: u64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SinceNoteChange {
+    /// UTC milliseconds of the change.
+    #[schema(value_type = i64)]
+    pub at: fold_core::Timestamp,
+    /// Who made the change, such as `main`, `main/ui` or `human:ana`.
+    pub actor: String,
+    /// The event type, such as `task.created`.
+    #[serde(rename = "type")]
+    pub event_type: String,
+    /// The public id of the item the change is about: a task such as `T-12`, a request such as `RQ-3`, a changeset such as `C-40`, an area such as `web`, or for a recorded human change its revision such as `r17`.
+    #[schema(required = true)]
+    pub item: Option<String>,
+    /// The task's current title; `null` for an item without a title.
+    #[schema(required = true)]
+    pub title: Option<String>,
+}
+
+impl From<ChangesAfterNote> for SinceNote {
+    fn from(found: ChangesAfterNote) -> Self {
+        Self {
+            note_at: found.note_at,
+            changes: found
+                .changes
+                .into_iter()
+                .map(|change| SinceNoteChange {
+                    at: change.at,
+                    actor: change.actor.to_string(),
+                    event_type: change.event_type.as_str().to_owned(),
+                    item: change.item,
+                    title: change.title,
+                })
+                .collect(),
+            more: found.more,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -109,11 +161,14 @@ pub async fn session_start(
         (Some(socket), Some(token)) => Some((PathBuf::from(socket), token)),
         _ => None,
     };
-    let context = handle
+    let answer = handle
         .agents()
         .session_start(&handle.slug, &agent, &handle.tasks, push)
         .await?;
-    Ok(Json(SessionStartContext { context }))
+    Ok(Json(SessionStartContext {
+        context: answer.context,
+        since_note: answer.changes_after_note.map(SinceNote::from),
+    }))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -178,46 +233,6 @@ pub struct MainHandoffHook {
     pub cwd: String,
     /// `FOLD_AGENT` of the session.
     pub agent: String,
-}
-
-#[derive(Debug, Serialize, ToSchema)]
-pub struct MainHandoffDue {
-    /// The main agent owes a new hand-off note: after its newest note, or with no note, it or a human changed the plan or a decision. `false` for an agent that is not the main agent.
-    pub due: bool,
-    /// UTC milliseconds when the newest note was stored; `null` without a note and for an agent that is not the main agent.
-    #[schema(value_type = Option<i64>, required = true)]
-    pub newest_note_at: Option<fold_core::Timestamp>,
-}
-
-/// Whether the main agent owes a new hand-off note. It reads the plan and decision changes of main or of a human after its newest note. The Stop hook asks it at the end of a turn. Socket only. A process under a worker names only that worker's own agent.
-#[utoipa::path(
-    post,
-    path = "/api/v1/hooks/main-handoff-due",
-    operation_id = "hook_main_handoff_due",
-    request_body = MainHandoffHook,
-    responses(
-        (status = 200, description = "Whether a new main hand-off note is due", body = MainHandoffDue),
-        (status = 400, description = "The body or the agent name is not valid", body = ErrorEnvelope),
-        (status = 403, description = "`worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as", body = ErrorEnvelope),
-        (status = 404, description = "Not on the socket, or no registered project holds `cwd`", body = ErrorEnvelope),
-        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
-        (status = 500, description = "Internal error", body = ErrorEnvelope),
-    )
-)]
-pub async fn main_handoff_due(
-    _socket: SocketOnly,
-    State(state): State<AppState>,
-    peer: Option<Extension<SocketPeer>>,
-    ApiJson(request): ApiJson<MainHandoffHook>,
-) -> Result<Json<MainHandoffDue>, ApiError> {
-    let agent = AgentName::parse(&request.agent).map_err(FoldError::from)?;
-    let handle = projects::open_for_dir(&state, Path::new(&request.cwd)).await?;
-    peers::require_peer_agent(&state.projects, pid(peer), &handle.slug, &agent).await?;
-    let status = handle.agents().main_handoff_status(&agent).await?;
-    Ok(Json(MainHandoffDue {
-        due: status.due,
-        newest_note_at: status.newest_note_at,
-    }))
 }
 
 #[derive(Debug, Serialize, ToSchema)]

@@ -1146,7 +1146,8 @@ async fn a_session_that_started_before_its_agent_existed_gets_notices_once_the_a
             Some((inbox.path.clone(), TOKEN)),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .context;
     assert!(
         context.contains("not registered in this project yet"),
         "{context}"

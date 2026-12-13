@@ -221,9 +221,6 @@ pub const MAIN_SINCE_NOTE_TYPES: &[EventType] = &[
     types::FLOW_TEST_RECORDED,
 ];
 
-/// The name the daemon's hand-off due rule still uses for [`MAIN_SINCE_NOTE_TYPES`].
-pub const HANDOFF_CHANGE_TYPES: &[EventType] = MAIN_SINCE_NOTE_TYPES;
-
 /// The `kind` in the data of an `integration.succeeded` event of a direct change from the main workspace.
 pub const INTEGRATION_KIND_DIRECT: &str = "direct";
 

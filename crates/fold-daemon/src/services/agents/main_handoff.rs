@@ -1,11 +1,14 @@
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::time::Duration;
 
-use fold_core::events::HANDOFF_CHANGE_TYPES;
+use fold_core::events::{Event, EventActor, EventFilter, EventType, MAIN_SINCE_NOTE_TYPES};
 use fold_core::push::Notice;
-use fold_core::roles::{HandoffChange, main_handoff_due};
-use fold_core::{AgentName, FoldError, Timestamp, codes};
+use fold_core::roles::{HandoffChange, main_sees_change};
+use fold_core::{AgentName, FoldError, TaskId, Timestamp, codes};
 use fold_store::agents::{self, HandoffRow};
 use fold_store::events::{self, MAX_PAGE};
+use fold_store::tasks;
 
 use super::takeover::clock_time;
 use super::{AgentError, AgentService, SessionContext};
@@ -66,11 +69,30 @@ impl MainNote {
     }
 }
 
-/// Whether the main agent owes a note, and when its newest one was stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MainHandoffDue {
-    pub due: bool,
-    pub newest_note_at: Option<Timestamp>,
+/// How many fold changes after the note the session-start answer of the main agent lists; it counts the rest.
+pub const MAX_SINCE_NOTE_CHANGES: usize = 200;
+
+/// One fold change after the main agent's newest note, as its session-start answer lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteChange {
+    pub at: Timestamp,
+    pub actor: EventActor,
+    pub event_type: EventType,
+    /// The public id of the item the change is about: the task, else the request, the changeset or the area of the event's data, else the revision.
+    pub item: Option<String>,
+    /// The current title of the task the change is about; `None` for an item without a title.
+    pub title: Option<String>,
+}
+
+/// The fold changes that [`main_sees_change`] keeps after the main agent's newest note, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangesAfterNote {
+    /// When the newest note was stored; `None` without a note, and then the changes count from the start of the project.
+    pub note_at: Option<Timestamp>,
+    /// At most [`MAX_SINCE_NOTE_CHANGES`].
+    pub changes: Vec<NoteChange>,
+    /// How many more changes follow those listed.
+    pub more: u64,
 }
 
 /// How a takeover's request for the old main session's note ended.
@@ -188,41 +210,67 @@ impl AgentService {
         self.newest_note(agent).await
     }
 
-    /// Whether the main agent `agent` owes a new note, by [`main_handoff_due`] over the plan and decision changes of main or a human since its newest note. Any other agent owes none.
-    pub async fn main_handoff_status(
+    /// The changes of main or a human after the note at `note_at` that [`main_sees_change`] keeps, oldest first: the first [`MAX_SINCE_NOTE_CHANGES`] with their items and task titles, and the count of the rest. The first page comes from the actor filter of [`events::handoff_changes_after`]; when it is full, the rest is read by `seq`, so the count is exact.
+    pub(super) async fn changes_after_note(
         &self,
-        agent: &AgentName,
-    ) -> Result<MainHandoffDue, AgentError> {
-        if !agents::standing(self.store.read(), agent)
-            .await?
-            .is_main_agent()
-        {
-            return Ok(MainHandoffDue {
-                due: false,
-                newest_note_at: None,
-            });
-        }
-        let newest = self.newest_note(agent).await?.map(|note| note.at);
-        let found = events::handoff_changes_after(
+        main: &AgentName,
+        note_at: Option<Timestamp>,
+    ) -> Result<ChangesAfterNote, AgentError> {
+        let mut kept: Vec<Event> = Vec::new();
+        let mut more: u64 = 0;
+        let mut page = events::handoff_changes_after(
             self.store.read(),
-            agent,
-            HANDOFF_CHANGE_TYPES,
-            newest,
+            main,
+            MAIN_SINCE_NOTE_TYPES,
+            note_at,
             MAX_PAGE,
         )
         .await?;
-        let changes: Vec<HandoffChange<'_>> = found
-            .iter()
-            .map(|event| HandoffChange {
-                event_type: event.event_type,
-                actor: &event.actor,
+        let filter = EventFilter {
+            types: MAIN_SINCE_NOTE_TYPES.to_vec(),
+            ..EventFilter::default()
+        };
+        loop {
+            let full = page.len() >= MAX_PAGE;
+            let last = page.last().map(|event| event.seq);
+            for event in page {
+                if !main_sees_change(note_at, main, &handoff_change(&event)) {
+                    continue;
+                }
+                if kept.len() < MAX_SINCE_NOTE_CHANGES {
+                    kept.push(event);
+                } else {
+                    more += 1;
+                }
+            }
+            let Some(last) = last.filter(|_| full) else {
+                break;
+            };
+            page = events::read_after(self.store.read(), last, &filter, MAX_PAGE).await?;
+        }
+        let mut titles: HashMap<TaskId, Option<String>> = HashMap::new();
+        for task in kept.iter().filter_map(|event| event.task) {
+            if let Entry::Vacant(entry) = titles.entry(task) {
+                let row = tasks::get_by_number(self.store.read(), task).await?;
+                entry.insert(row.map(|row| row.title.as_str().to_owned()));
+            }
+        }
+        let changes = kept
+            .into_iter()
+            .map(|event| NoteChange {
+                title: event
+                    .task
+                    .and_then(|task| titles.get(&task).cloned().flatten()),
+                item: change_item(&event),
                 at: event.created_at,
-                integration_kind: event.data.get("kind").and_then(|kind| kind.as_str()),
+                actor: event.actor,
+                event_type: event.event_type,
             })
             .collect();
-        Ok(MainHandoffDue {
-            due: main_handoff_due(newest, agent, &changes),
-            newest_note_at: newest,
+        Ok(ChangesAfterNote {
+            note_at,
+            changes,
+            more,
         })
     }
 
@@ -275,4 +323,24 @@ impl AgentService {
         let elapsed = self.clock.now().duration_since(started).unwrap_or_default();
         u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
     }
+}
+
+fn handoff_change(event: &Event) -> HandoffChange<'_> {
+    HandoffChange {
+        event_type: event.event_type,
+        actor: &event.actor,
+        at: event.created_at,
+        integration_kind: event.data.get("kind").and_then(|kind| kind.as_str()),
+    }
+}
+
+fn change_item(event: &Event) -> Option<String> {
+    if let Some(task) = event.task {
+        return Some(task.to_string());
+    }
+    ["request", "changeset", "area"]
+        .into_iter()
+        .find_map(|key| event.data.get(key).and_then(|value| value.as_str()))
+        .map(str::to_owned)
+        .or_else(|| event.revision.map(|revision| revision.to_string()))
 }

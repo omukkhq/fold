@@ -425,7 +425,6 @@ async fn a_hook_from_a_workers_process_tree_names_only_the_workers_own_agent() {
         "/api/v1/hooks/stop/delivered",
         "/api/v1/hooks/session-start",
         "/api/v1/hooks/main-role",
-        "/api/v1/hooks/main-handoff-due",
         "/api/v1/hooks/main-handoff-text",
         "/api/v1/hooks/main-handoff-request",
         "/api/v1/hooks/edit",
