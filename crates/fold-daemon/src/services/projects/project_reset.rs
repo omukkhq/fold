@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use fold_core::{Actor, FoldError, ProjectPaths, RevisionId, Timestamp, codes, policy};
 use fold_vcs::atomic::write_atomic;
 use fold_vcs::git::Git;
+use fold_vcs::platform::sync_dir;
 use fold_vcs::shared::SHARED;
 use serde_json::json;
 
@@ -338,10 +339,6 @@ fn write_journal(fold_dir: &Path, backup: &str, phase: &str) -> io::Result<()> {
         &fold_dir.join(JOURNAL),
         format!("{backup}\n{phase}\n").as_bytes(),
     )
-}
-
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    fs::File::open(dir)?.sync_all()
 }
 
 /// Makes the backup folder, writes the journal and renames every entry of `.fold/` that is not [`kept`] into it, then marks the journal's phase as making the new project. Each rename stays inside `.fold/`, so it is one atomic step of the file system and nothing is copied or deleted. Returns the moved and the kept names. Blocking.
