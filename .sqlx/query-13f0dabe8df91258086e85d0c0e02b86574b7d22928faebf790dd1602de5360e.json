@@ -1,0 +1,93 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.number AS \"proposal!: i64\", v.version AS \"version!: i64\", r.verdict,\n                  w.name AS \"worker?: String\", r.reviewer_human,\n                  EXISTS (\n                      SELECT 1 FROM agent_tags a\n                      WHERE a.agent_id = w.agent_id AND a.tag = 'main'\n                  ) AS \"holds_main!: bool\",\n                  (SELECT wp.role FROM worker_processes wp WHERE wp.agent_id = w.agent_id) AS \"role?: String\"\n           FROM json_each(?1) j\n           JOIN proposals p ON p.number = json_extract(j.value, '$.p')\n           JOIN proposal_versions v ON v.proposal_id = p.id AND v.version = json_extract(j.value, '$.v')\n           JOIN reviews r ON r.version_id = v.id\n           LEFT JOIN workers w ON w.id = r.reviewer_worker_id\n           WHERE r.kept_from_review_id IS NULL\n              OR NOT EXISTS (SELECT 1 FROM review_again_requests q WHERE q.version_id = r.version_id)\n           ORDER BY p.number, v.version, r.created_at, r.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "proposal!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposal_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "verdict",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "reviews",
+            "name": "verdict"
+          }
+        }
+      },
+      {
+        "name": "worker?: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "reviewer_human",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "reviews",
+            "name": "reviewer_human"
+          }
+        }
+      },
+      {
+        "name": "holds_main!: bool",
+        "ordinal": 5,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "role?: String",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "role"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      false
+    ]
+  },
+  "hash": "13f0dabe8df91258086e85d0c0e02b86574b7d22928faebf790dd1602de5360e"
+}

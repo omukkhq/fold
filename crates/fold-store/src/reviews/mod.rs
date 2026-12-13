@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use fold_core::object::ObjectHash;
 use fold_core::policy::AgentStanding;
 use fold_core::reviews::{Approver, HumanReviewMark, ProposalIntent, ReviewFact, Side, Verdict};
@@ -32,8 +34,8 @@ pub use claims::{
 pub use human_edits::{keep_approvals, request_review_again};
 pub use integrations::{
     IntegrationFacts, IntegrationSubject, NewIntegration, clear_conflicted, conflict_report,
-    human_approval_kept, insert_conflicted, insert_refused, insert_succeeded, integration_facts,
-    mark_checks_failed, mark_conflicted,
+    human_approval_kept, human_approvals_kept, insert_conflicted, insert_refused, insert_succeeded,
+    integration_facts, mark_checks_failed, mark_conflicted,
 };
 pub use scopes::{ScopeChoiceRow, insert_review_scope, insert_scope_choice, latest_scope_choice};
 pub use summaries::{
@@ -885,42 +887,107 @@ pub async fn review_facts(
     rows.into_iter()
         .zip(1_u64..)
         .map(|(row, seq)| {
-            let reviewer = actor(
+            review_fact(
+                &row.verdict,
                 row.worker.as_deref(),
                 row.reviewer_human.as_deref(),
-                "reviews",
-            )?;
-            let approver = match row.reviewer_human.as_deref() {
-                Some(human) => Approver::Human(
-                    HumanName::parse(human).map_err(|_| StoreError::Corrupt("reviews"))?,
-                ),
-                None => {
-                    let role = row
-                        .role
-                        .as_deref()
-                        .map(|role| {
-                            Role::parse(role).ok_or(StoreError::Corrupt("worker_processes.role"))
-                        })
-                        .transpose()?;
-                    let standing = AgentStanding {
-                        holds_main: row.holds_main,
-                        role,
-                    };
-                    if standing.acts_on_reviews() {
-                        Approver::DecidingAgent
-                    } else {
-                        Approver::OtherAgent
-                    }
-                }
-            };
-            Ok(ReviewFact {
-                verdict: parse_verdict(&row.verdict)?,
-                reviewer,
-                approver,
+                row.holds_main,
+                row.role.as_deref(),
                 seq,
-            })
+            )
         })
         .collect()
+}
+
+/// The reviews of each `(proposal, version)` of `targets`, each list as [`review_facts`] gives it: `seq` counts from 1 inside one version. Every target has an entry, empty when the version has no reviews or does not exist. The targets go to SQLite as one JSON value, so a list of any length is one query, with no bound parameter for each.
+pub async fn review_facts_of(
+    executor: impl SqliteExecutor<'_>,
+    targets: &[(ProposalId, u32)],
+) -> Result<HashMap<(ProposalId, u32), Vec<ReviewFact>>, StoreError> {
+    let mut facts: HashMap<(ProposalId, u32), Vec<ReviewFact>> =
+        targets.iter().map(|target| (*target, Vec::new())).collect();
+    if facts.is_empty() {
+        return Ok(facts);
+    }
+    // The distinct targets: a repeated one would read its reviews twice.
+    let wanted = serde_json::Value::from(
+        facts
+            .keys()
+            .map(|(proposal, version)| serde_json::json!({"p": proposal.to_db(), "v": version}))
+            .collect::<Vec<_>>(),
+    )
+    .to_string();
+    let rows = sqlx::query!(
+        r#"SELECT p.number AS "proposal!: i64", v.version AS "version!: i64", r.verdict,
+                  w.name AS "worker?: String", r.reviewer_human,
+                  EXISTS (
+                      SELECT 1 FROM agent_tags a
+                      WHERE a.agent_id = w.agent_id AND a.tag = 'main'
+                  ) AS "holds_main!: bool",
+                  (SELECT wp.role FROM worker_processes wp WHERE wp.agent_id = w.agent_id) AS "role?: String"
+           FROM json_each(?1) j
+           JOIN proposals p ON p.number = json_extract(j.value, '$.p')
+           JOIN proposal_versions v ON v.proposal_id = p.id AND v.version = json_extract(j.value, '$.v')
+           JOIN reviews r ON r.version_id = v.id
+           LEFT JOIN workers w ON w.id = r.reviewer_worker_id
+           WHERE r.kept_from_review_id IS NULL
+              OR NOT EXISTS (SELECT 1 FROM review_again_requests q WHERE q.version_id = r.version_id)
+           ORDER BY p.number, v.version, r.created_at, r.id"#,
+        wanted
+    )
+    .fetch_all(executor)
+    .await?;
+    for row in rows {
+        let proposal =
+            ProposalId::try_from_db(row.proposal).ok_or(StoreError::Corrupt("proposals.number"))?;
+        let version = u32::try_from(row.version)
+            .map_err(|_| StoreError::Corrupt("proposal_versions.version"))?;
+        let list = facts.entry((proposal, version)).or_default();
+        let seq = u64::try_from(list.len()).unwrap_or(u64::MAX) + 1;
+        list.push(review_fact(
+            &row.verdict,
+            row.worker.as_deref(),
+            row.reviewer_human.as_deref(),
+            row.holds_main,
+            row.role.as_deref(),
+            seq,
+        )?);
+    }
+    Ok(facts)
+}
+
+/// One review as the facts the rules read: its verdict, writer and the weight of its approver.
+fn review_fact(
+    verdict: &str,
+    worker: Option<&str>,
+    reviewer_human: Option<&str>,
+    holds_main: bool,
+    role: Option<&str>,
+    seq: u64,
+) -> Result<ReviewFact, StoreError> {
+    let reviewer = actor(worker, reviewer_human, "reviews")?;
+    let approver = match reviewer_human {
+        Some(human) => {
+            Approver::Human(HumanName::parse(human).map_err(|_| StoreError::Corrupt("reviews"))?)
+        }
+        None => {
+            let role = role
+                .map(|role| Role::parse(role).ok_or(StoreError::Corrupt("worker_processes.role")))
+                .transpose()?;
+            let standing = AgentStanding { holds_main, role };
+            if standing.acts_on_reviews() {
+                Approver::DecidingAgent
+            } else {
+                Approver::OtherAgent
+            }
+        }
+    };
+    Ok(ReviewFact {
+        verdict: parse_verdict(verdict)?,
+        reviewer,
+        approver,
+        seq,
+    })
 }
 
 /// The comments of the proposal in number order, only those on `version` when it is given.

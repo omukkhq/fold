@@ -702,6 +702,28 @@ pub async fn list_unstopped_worker_processes(
     with_bindings(conn, raw).await
 }
 
+/// How many `stopped` worker processes [`list_current_worker_processes`] adds to the unstopped ones.
+pub const RECENTLY_STOPPED_WORKERS: i64 = 5;
+
+/// The worker processes the screens show, in start order: every one that is not `stopped` (the running rows and the `failed` ones) and the [`RECENTLY_STOPPED_WORKERS`] `stopped` ones that stopped last, the newest `stopped_at` first and the higher id first on a tie. Every row is a row of [`list_worker_processes`], so the read costs the running rows and a few more, however long the history is.
+pub async fn list_current_worker_processes(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<WorkerProcessRow>, StoreError> {
+    let raw = select_processes!(
+        "WHERE w.id IN (
+             SELECT id FROM worker_processes WHERE state IN ('starting', 'working', 'idle', 'stopping', 'failed')
+             UNION
+             SELECT id FROM (
+                 SELECT id FROM worker_processes WHERE state = 'stopped' ORDER BY stopped_at DESC, id DESC LIMIT ?
+             )
+         ) ORDER BY w.id",
+        RECENTLY_STOPPED_WORKERS
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    with_bindings(conn, raw).await
+}
+
 /// Every worker process of `role` in start order, ended ones included.
 pub async fn list_worker_processes_of_role(
     conn: &mut SqliteConnection,

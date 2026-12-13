@@ -11,6 +11,7 @@ mod agents_schema;
 mod ask_closures_schema;
 mod ask_notices;
 mod batch_integration_schema;
+mod bounded_reads;
 mod changesets;
 mod check_runs_cancel_schema;
 mod check_runs_direct_schema;
