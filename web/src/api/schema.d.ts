@@ -38,23 +38,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/hooks/main-handoff-due": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Whether the main agent owes a new hand-off note. It reads the plan and decision changes of main or of a human after its newest note. The Stop hook asks it at the end of a turn. Socket only. A process under a worker names only that worker's own agent. */
-        post: operations["hook_main_handoff_due"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/hooks/main-handoff-request": {
         parameters: {
             query?: never;
@@ -4769,15 +4752,6 @@ export interface components {
             /** @example ws-9 */
             workspace: string;
         };
-        MainHandoffDue: {
-            /** @description The main agent owes a new hand-off note: after its newest note, or with no note, it or a human changed the plan or a decision. `false` for an agent that is not the main agent. */
-            due: boolean;
-            /**
-             * Format: int64
-             * @description UTC milliseconds when the newest note was stored; `null` without a note and for an agent that is not the main agent.
-             */
-            newest_note_at: number | null;
-        };
         MainHandoffHook: {
             /** @description `FOLD_AGENT` of the session. */
             agent: string;
@@ -6792,6 +6766,7 @@ export interface components {
         SessionStartContext: {
             /** @description The text for the session's context, at most 1500 characters. For the interactive main agent the full text of its newest hand-off note follows, with its time (UTC) and session, and the whole text has at most 10,000 characters. Every source of the session gets it. */
             context: string;
+            since_note?: components["schemas"]["SinceNote"] | null;
         };
         /** @description Not `Debug`: `token` must never reach a log line. */
         SessionStartHook: {
@@ -6961,6 +6936,36 @@ export interface components {
          * @enum {string}
          */
         ShellProblemKind: "no_shell" | "failed" | "timed_out" | "no_claude";
+        /** @description The fold changes of main, a worker of main or a human after the main agent's newest hand-off note, of the types the next main session sees. `integration.succeeded` counts only for a direct change. */
+        SinceNote: {
+            /** @description The first 200 changes after the note, oldest first. */
+            changes: components["schemas"]["SinceNoteChange"][];
+            /**
+             * Format: int64
+             * @description How many more changes follow those in `changes`.
+             */
+            more: number;
+            /**
+             * Format: int64
+             * @description UTC milliseconds when the newest note was stored; `null` without a note, and then the changes count from the start of the project.
+             */
+            note_at: number | null;
+        };
+        SinceNoteChange: {
+            /** @description Who made the change, such as `main`, `main/ui` or `human:ana`. */
+            actor: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the change.
+             */
+            at: number;
+            /** @description The public id of the item the change is about: a task such as `T-12`, a request such as `RQ-3`, a changeset such as `C-40`, an area such as `web`, or for a recorded human change its revision such as `r17`. */
+            item: string | null;
+            /** @description The task's current title; `null` for an item without a title. */
+            title: string | null;
+            /** @description The event type, such as `task.created`. */
+            type: string;
+        };
         /** @description The newest durable sequence number and every live workspace, sent after a replay so a client starts from current state. */
         Snapshot: {
             /**
@@ -8227,84 +8232,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditDecision"];
-                };
-            };
-            /** @description The body or the agent name is not valid */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Not on the socket, or no registered project holds `cwd` */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Internal error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description The project failed to open */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-        };
-    };
-    hook_main_handoff_due: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MainHandoffHook"];
-            };
-        };
-        responses: {
-            /** @description Whether a new main hand-off note is due */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MainHandoffDue"];
                 };
             };
             /** @description The body or the agent name is not valid */

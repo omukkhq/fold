@@ -266,6 +266,12 @@ impl DirHandle {
     pub(crate) fn create_file(&self, name: &[u8], mode: u32) -> io::Result<File> {
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mode = rustix::fs::RawMode::try_from(mode).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the file mode does not fit the platform's mode type",
+            )
+        })?;
         let fd = rustix::fs::openat(&self.0, name, flags, Mode::from_raw_mode(mode))?;
         Ok(File::from(fd))
     }

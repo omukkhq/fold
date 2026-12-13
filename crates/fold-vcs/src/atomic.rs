@@ -63,6 +63,34 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     sync_dir(dir)
 }
 
+/// Replaces `path` with `bytes` in a file of mode `0o600` less the umask, for a secret that no other user may read, so a reader sees the old file or the new one. The bytes go to a temporary file beside `path` that `create_new` makes with that mode, which never opens a link; it is flushed and renamed over whatever entry is at `path`, a symbolic link too, which is replaced and never written through, and the directory entry is flushed. Nothing reads the entry at `path` first. A failure before the rename removes the temporary file and leaves the old entry as it was. The parent directory must exist: a missing one is never made, so the caller decides its mode. A path without a file name is `InvalidInput`.
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let Some(name) = path.file_name() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path names no file",
+        ));
+    };
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    let dir = dir.unwrap_or_else(|| Path::new("."));
+    let temp: PathBuf = dir.join(OsStr::from_bytes(&temp_name(name.as_bytes())));
+    let written = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+    sync_dir(dir)
+}
+
 /// An exclusive lock on the sibling `<name>.lock` file of a file that more than one process rewrites. The lock is held until the value drops, and the kernel releases it when the process ends. Take it before reading the file and keep it until the rewrite is written, so no rewrite starts from text another rewrite is about to replace.
 #[derive(Debug)]
 pub struct EditLock {
@@ -131,6 +159,84 @@ mod tests {
         assert!(write_atomic(&path, b"x").is_err());
         let names: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(names.len(), 1);
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_private_write_makes_mode_0600_also_over_a_file_with_a_wider_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret.json");
+        write_atomic_private(&path, b"one").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        assert_eq!(mode(&path), 0o600 & !umask());
+        for bits in [0o644, 0o666, 0o604] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(bits)).unwrap();
+            write_atomic_private(&path, b"two").unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"two");
+            assert_eq!(mode(&path), 0o600 & !umask());
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_private_write_replaces_a_link_at_the_path_and_never_writes_through_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret.json");
+        let target = dir.path().join("target");
+        fs::write(&target, "the target").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        write_atomic_private(&path, b"secret").unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(mode(&path), 0o600 & !umask());
+        assert_eq!(fs::read(&path).unwrap(), b"secret");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "the target");
+        assert_eq!(mode(&target), 0o644);
+
+        // A link to a missing file is replaced, and its target is never made.
+        let missing = dir.path().join("missing");
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&missing, &path).unwrap();
+        write_atomic_private(&path, b"secret").unwrap();
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_file());
+        assert!(fs::symlink_metadata(&missing).is_err());
+    }
+
+    #[test]
+    fn a_failed_private_write_leaves_no_temporary_file_and_the_old_entry_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        // A name that fits, whose temporary name is longer than a file name may be: the open of the temporary file fails.
+        let path = dir.path().join("n".repeat(240));
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(write_atomic_private(&path, b"new").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+        assert_eq!(mode(&path), 0o640);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        // A folder at the path: the temporary file is written, the rename fails and removes it.
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside"), "x").unwrap();
+        assert!(write_atomic_private(&folder, b"new").is_err());
+        assert_eq!(fs::read_to_string(folder.join("inside")).unwrap(), "x");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_private_write_never_makes_a_missing_folder_and_needs_a_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let error = write_atomic_private(&missing.join("secret"), b"x").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(fs::symlink_metadata(&missing).is_err());
+        let error = write_atomic_private(&dir.path().join(".."), b"x").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

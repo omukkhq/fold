@@ -22,7 +22,7 @@ use crate::init::project_root_at_or_above;
 use crate::mcp::{MESSAGING_SOCKET_ENV, MESSAGING_TOKEN_ENV};
 use crate::serve::{self, Dirs};
 use crate::shared_project::{self, SharedError, SharedProject};
-use crate::{claude, output};
+use crate::{claude, output, since_note};
 
 /// How long `fld hook session-start` waits for a daemon it starts.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,7 +43,7 @@ pub struct HookArgs {
 enum HookCommand {
     /// Claude Code SessionStart hook: give the session its fold context, starting the daemon when needed; the main agent's session that fld claude starts gets the stored hand-off note from .fold/main-handoff.md when the daemon is not reachable
     SessionStart(HookOptions),
-    /// Claude Code Stop hook: keep the turn going once while the agent has unread fold messages from others, where a message it sent to itself does not count, or, in the main agent's session that fld claude starts, while it owes a new hand-off note
+    /// Claude Code Stop hook: keep the turn going once while the agent has unread fold messages from others, where a message it sent to itself does not count
     Stop(HookOptions),
     /// Claude Code PreToolUse hook for the file tools: refuse an edit of the project folder outside the workspaces in .fold/ws/, and an edit of a review checkout other than the session's own; for a worker in its start folder, also a shell command that would run in the project folder outside the workspaces
     PreToolUse(HookOptions),
@@ -62,7 +62,7 @@ struct HookOptions {
     socket: Option<PathBuf>,
 }
 
-/// A hook never fails the session: every failure writes one line naming its code to stderr, and the exit code stays 0. A failed hook writes nothing to stdout, except that the session-start and prompt hooks still give their answer when only the question about the main role failed, the Stop hook still blocks when only one of its questions failed, and the session-start and pre-compact hooks of the main agent give the stored hand-off note when the daemon is not reachable.
+/// A hook never fails the session: every failure writes one line naming its code to stderr, and the exit code stays 0. A failed hook writes nothing to stdout, except that the session-start and prompt hooks still give their answer when only the question about the main role failed, and the session-start and pre-compact hooks of the main agent give the stored hand-off note when the daemon is not reachable.
 pub fn run(args: &HookArgs, out: &mut impl Write) {
     let Some(agent) = std::env::var_os(claude_files::AGENT_ENV)
         .filter(|name| !name.is_empty())
@@ -157,6 +157,7 @@ fn session_start(options: &HookOptions, agent: &str) -> Result<Option<Value>, St
         agent,
         shared_project::caller_uid(),
         messaging(MESSAGING_SOCKET_ENV).as_deref(),
+        |name| std::env::var_os(name),
         |body| ask_main_role(options, body),
         |body| {
             let dirs = Dirs::from_env();
@@ -170,12 +171,13 @@ fn session_start(options: &HookOptions, agent: &str) -> Result<Option<Value>, St
     )
 }
 
-/// The SessionStart answer for the user `caller_uid` in the window whose Claude Code inbox socket is `inbox`. `ask` posts the question of [`main_role_lost_at`] to a running daemon, and `send` posts the session-start body to the caller's own daemon, which it may start. In a project that another user owns neither is called, and the session gets only the line of [`owner_line`]. When `send` cannot reach the daemon, an agent with a main session record gets the note of [`stored_note`] after [`UNREACHABLE_LINE`], and the failure still goes to stderr.
+/// The SessionStart answer for the user `caller_uid` in the window whose Claude Code inbox socket is `inbox`. `ask` posts the question of [`main_role_lost_at`] to a running daemon, and `send` posts the session-start body to the caller's own daemon, which it may start. In a project that another user owns neither is called, and the session gets only the line of [`owner_line`]. When `send` cannot reach the daemon, an agent with a main session record gets the note of [`stored_note`] after [`UNREACHABLE_LINE`], and the failure still goes to stderr. When the daemon's answer has `since_note` and the session took the place of another main session, the hook writes the since-the-note file from that session's transcript, which it finds in Claude Code's folder by the environment `var`, and the file's line follows the context (see [`with_line`]); a failure of the file goes to stderr as a code, and the context stays.
 fn session_answer(
     input: &Value,
     agent: &str,
     caller_uid: u32,
     inbox: Option<&str>,
+    var: impl Fn(&str) -> Option<OsString>,
     ask: impl FnOnce(&Value) -> Result<Value, String>,
     send: impl FnOnce(&Value) -> Result<Value, String>,
 ) -> Result<Option<Value>, String> {
@@ -213,7 +215,25 @@ fn session_answer(
         Err(code) => return Err(code),
     };
     let context = answer["context"].as_str().ok_or(codes::INTERNAL_ERROR)?;
-    Ok(Some(session_context(context)))
+    let line = main_record(input, agent).and_then(|(paths, agent, id)| {
+        let previous = since_note::previous_session(&paths, &agent, &id, input["source"].as_str())?;
+        since_note::write_since_note(&paths, &previous, &answer, var).unwrap_or_else(|code| {
+            let _ = report_failure(SESSION_START_HOOK, code);
+            None
+        })
+    });
+    Ok(Some(session_context(&with_line(context, line.as_deref()))))
+}
+
+/// `context` with `line` after a blank line. The context is cut so the whole text stays within [`MAX_HOOK_TEXT`], and the line is never cut.
+fn with_line(context: &str, line: Option<&str>) -> String {
+    match line {
+        None => context.to_owned(),
+        Some(line) => {
+            let room = MAX_HOOK_TEXT.saturating_sub(line.chars().count() + 2);
+            format!("{}\n\n{line}", fold_core::text::shorten(context, room))
+        }
+    }
 }
 
 /// Claude Code keeps at most 10,000 characters of a hook's text; fold's hook texts stay below that with the line end and the JSON around them.
@@ -338,26 +358,13 @@ fn stop(
     carried: &mut Option<Carried>,
 ) -> Result<Option<Value>, String> {
     let mut config = None;
-    let (decision, delivered) = stop_answer(
-        &input()?,
-        agent,
-        shared_project::caller_uid(),
-        |body| {
+    let (decision, delivered) =
+        stop_answer(&input()?, agent, shared_project::caller_uid(), |body| {
             let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
             let answer = exchange(running.clone(), ANSWER_TIMEOUT, "/api/v1/hooks/stop", body);
             config = Some(running);
             answer
-        },
-        |body| {
-            let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
-            exchange(
-                running,
-                ANSWER_TIMEOUT,
-                "/api/v1/hooks/main-handoff-due",
-                body,
-            )
-        },
-    )?;
+        })?;
     if let (Some(body), Some(config)) = (delivered, config) {
         *carried = Some(Carried { config, body });
     }
@@ -367,16 +374,12 @@ fn stop(
 /// The command name of the Stop hook in the lines it writes to stderr.
 const STOP_HOOK: &str = "stop";
 
-/// The Stop hook's reason when the main agent owes a new hand-off note.
-const HANDOFF_STOP_REASON: &str = "fold: the plan or a decision changed after your newest hand-off note. Update your hand-off with write_handoff, then end your turn.";
-
-/// The Stop hook's decision for the user `caller_uid`, with the body that marks the messages of its reason delivered once the decision is written. `send` asks the caller's own daemon for unread messages; `ask_due` asks it whether the main agent owes a new hand-off note, only for an agent with a main session record. A block carries the reason of each that applies; a failure of one question still lets the other block, and fails the hook only when nothing blocks. In a project that another user owns neither is called and the turn ends.
+/// The Stop hook's decision for the user `caller_uid`, with the body that marks the messages of its reason delivered once the decision is written. `send` asks the caller's own daemon for unread messages. In a project that another user owns it is not called and the turn ends.
 fn stop_answer(
     input: &Value,
     agent: &str,
     caller_uid: u32,
     send: impl FnOnce(&Value) -> Result<Value, String>,
-    ask_due: impl FnOnce(&Value) -> Result<Value, String>,
 ) -> Result<(Option<Value>, Option<Value>), String> {
     // A Stop hook keeps the turn going only through a block decision; Claude Code then sets `stop_hook_active` on the next stop, so each stop blocks at most once.
     if input["stop_hook_active"].as_bool() == Some(true) {
@@ -387,38 +390,13 @@ fn stop_answer(
         return Ok((None, None));
     }
     let body = json!({"cwd": cwd, "agent": agent});
-    let unread = send(&body).and_then(|answer| unread_reason(&answer, &cwd, agent));
-    let down = unread
-        .as_ref()
-        .is_err_and(|code| code == codes::DAEMON_UNREACHABLE || code == codes::RUNTIME_DIR_MISSING);
-    let due = !down
-        && main_record(input, agent).is_some()
-        && match ask_due(&body) {
-            Ok(answer) => answer["due"].as_bool() == Some(true),
-            Err(code) => {
-                let _ = report_failure(STOP_HOOK, &code);
-                false
-            }
-        };
-    let (reason, delivered) = match unread {
-        Ok(Some((reason, delivered))) => (Some(reason), delivered),
-        Ok(None) => (None, None),
-        Err(code) if !due => return Err(code),
-        Err(code) => {
-            let _ = report_failure(STOP_HOOK, &code);
-            (None, None)
-        }
-    };
-    let reasons: Vec<&str> = reason
-        .as_deref()
-        .into_iter()
-        .chain(due.then_some(HANDOFF_STOP_REASON))
-        .collect();
-    if reasons.is_empty() {
+    let Some((reason, delivered)) =
+        send(&body).and_then(|answer| unread_reason(&answer, &cwd, agent))?
+    else {
         return Ok((None, None));
-    }
+    };
     Ok((
-        Some(json!({"decision": "block", "reason": reasons.join("\n\n")})),
+        Some(json!({"decision": "block", "reason": reason})),
         delivered,
     ))
 }
@@ -710,15 +688,7 @@ struct EntryUsage {
 
 /// The newest model call of the session's own thread in the transcript at `path` that used any context. `None` when the file cannot be read or holds no such entry.
 fn transcript_context(path: &Path) -> Option<ModelCall> {
-    use std::io::{Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
-    let start = length.saturating_sub(TRANSCRIPT_TAIL);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut tail = Vec::new();
-    file.take(TRANSCRIPT_TAIL).read_to_end(&mut tail).ok()?;
-    let text = String::from_utf8_lossy(&tail);
-    // A tail that starts inside a line loses that line's start, which then does not parse and is skipped.
+    let text = since_note::transcript_tail(path, TRANSCRIPT_TAIL)?;
     text.lines().rev().find_map(|line| {
         let entry: TranscriptEntry = serde_json::from_str(line).ok()?;
         if entry.kind != "assistant" || entry.sidechain {
@@ -1445,16 +1415,23 @@ mod tests {
             );
             let inside = root.join(".fold/ws/review-p-1/src");
             let input = json!({"cwd": inside.to_str().unwrap(), "session_id": NEW_SESSION, "source": "clear"});
-            let started =
-                session_answer(&input, "main", other, Some(INBOX), never_sent, never_sent)
-                    .unwrap()
-                    .unwrap();
+            let started = session_answer(
+                &input,
+                "main",
+                other,
+                Some(INBOX),
+                no_env,
+                never_sent,
+                never_sent,
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(started, session_context(&line));
             // The owner's session record stays as the owner's session left it.
             assert_eq!(recorded_session(root), OLD_SESSION);
 
             assert_eq!(
-                stop_answer(&input, "main", other, never_sent, never_sent).unwrap(),
+                stop_answer(&input, "main", other, never_sent).unwrap(),
                 (None, None)
             );
             assert_eq!(compact_text(&input, "main", other, never_sent), Ok(None));
@@ -1498,7 +1475,7 @@ mod tests {
         let input = json!({"cwd": cwd, "session_id": NEW_SESSION, "source": "clear"});
 
         let mut sent = Vec::new();
-        let started = session_answer(&input, "main", me(), None, never_sent, |body| {
+        let started = session_answer(&input, "main", me(), None, no_env, never_sent, |body| {
             sent.push(body.clone());
             Ok(json!({"context": "fold project app"}))
         })
@@ -1511,22 +1488,11 @@ mod tests {
             "a session start moves no record"
         );
 
-        let mut asked_due = None;
-        let (decision, delivered) = stop_answer(
-            &input,
-            "main",
-            me(),
-            |body| {
-                sent.push(body.clone());
-                Ok(json!({"unread": 2, "reason": "2 unread", "messages": ["m-1", "m-2"]}))
-            },
-            |body| {
-                asked_due = Some(body.clone());
-                Ok(json!({"due": false, "newest_note_at": null}))
-            },
-        )
+        let (decision, delivered) = stop_answer(&input, "main", me(), |body| {
+            sent.push(body.clone());
+            Ok(json!({"unread": 2, "reason": "2 unread", "messages": ["m-1", "m-2"]}))
+        })
         .unwrap();
-        assert_eq!(asked_due, Some(json!({"cwd": cwd, "agent": "main"})));
         assert_eq!(
             decision,
             Some(json!({"decision": "block", "reason": "2 unread"}))
@@ -1631,6 +1597,7 @@ mod tests {
                     agent,
                     me(),
                     inbox,
+                    no_env,
                     |body| {
                         asked = Some(body.clone());
                         answer
@@ -1768,11 +1735,6 @@ mod tests {
         )
         .unwrap();
         assert!(main_record(&input, "main").is_none());
-        assert_eq!(
-            stop_answer(&input, "main", me(), |_| unread(0), never_sent),
-            Ok((None, None)),
-            "the supervised main is never asked for the interactive main's note"
-        );
         assert_eq!(compact_text(&input, "main", me(), never_sent), Ok(None));
     }
 
@@ -2446,76 +2408,44 @@ mod tests {
         Ok(json!({"unread": count, "reason": format!("{count} unread"), "messages": ["m-1"]}))
     }
 
-    fn due(due: bool) -> Result<Value, String> {
-        Ok(json!({"due": due, "newest_note_at": null}))
-    }
-
     #[test]
-    fn the_stop_hook_blocks_once_for_a_due_hand_off_of_the_main_session() {
+    fn the_stop_hook_blocks_once_for_unread_messages_and_asks_nothing_else() {
         let (_dir, root) = owned_project(0o755);
         let cwd = root.to_str().unwrap();
         let input = json!({"cwd": cwd, "session_id": OLD_SESSION});
-        let reason = |answer: (Option<Value>, Option<Value>)| {
-            answer.0.map(|decision| {
-                assert_eq!(decision["decision"], "block");
-                decision["reason"].as_str().unwrap().to_owned()
-            })
-        };
 
-        let blocked = stop_answer(&input, "main", me(), |_| unread(0), |_| due(true)).unwrap();
-        assert_eq!(blocked.1, None);
-        assert_eq!(reason(blocked).as_deref(), Some(HANDOFF_STOP_REASON));
-        assert!(HANDOFF_STOP_REASON.contains("Update your hand-off with write_handoff"));
+        let mut asked = Vec::new();
+        let blocked = stop_answer(&input, "main", me(), |body| {
+            asked.push(body.clone());
+            unread(1)
+        })
+        .unwrap();
         assert_eq!(
-            stop_answer(&input, "main", me(), |_| unread(0), |_| due(false)),
+            blocked,
+            (
+                Some(json!({"decision": "block", "reason": "1 unread"})),
+                Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1"]}))
+            )
+        );
+        assert_eq!(
+            asked,
+            [json!({"cwd": cwd, "agent": "main"})],
+            "one question"
+        );
+        assert_eq!(
+            stop_answer(&input, "main", me(), |_| unread(0)),
             Ok((None, None))
         );
-        // Both reasons in one block, and the messages still become delivered.
-        let both = stop_answer(&input, "main", me(), |_| unread(1), |_| due(true)).unwrap();
-        assert!(both.1.is_some());
         assert_eq!(
-            reason(both).as_deref(),
-            Some(format!("1 unread\n\n{HANDOFF_STOP_REASON}").as_str())
-        );
-        // A failed question of one kind keeps the other's block.
-        let unread_failed = stop_answer(
-            &input,
-            "main",
-            me(),
-            |_| Err(codes::INTERNAL_ERROR.to_owned()),
-            |_| due(true),
-        )
-        .unwrap();
-        assert_eq!(reason(unread_failed).as_deref(), Some(HANDOFF_STOP_REASON));
-        let due_failed = stop_answer(
-            &input,
-            "main",
-            me(),
-            |_| unread(1),
-            |_| Err(codes::INTERNAL_ERROR.to_owned()),
-        )
-        .unwrap();
-        assert_eq!(reason(due_failed).as_deref(), Some("1 unread"));
-        assert_eq!(
-            stop_answer(
-                &input,
-                "main",
-                me(),
-                |_| Err(codes::DAEMON_UNREACHABLE.to_owned()),
-                never_sent
-            ),
-            Err(codes::DAEMON_UNREACHABLE.to_owned()),
-            "a daemon that is down is asked once"
+            stop_answer(&input, "main", me(), |_| Err(
+                codes::DAEMON_UNREACHABLE.to_owned()
+            )),
+            Err(codes::DAEMON_UNREACHABLE.to_owned())
         );
         // The stop that the block caused ends the turn.
         let again = json!({"cwd": cwd, "session_id": OLD_SESSION, "stop_hook_active": true});
         assert_eq!(
-            stop_answer(&again, "main", me(), never_sent, never_sent),
-            Ok((None, None))
-        );
-        // An agent without a main session record is never asked about a hand-off.
-        assert_eq!(
-            stop_answer(&input, "frontend", me(), |_| unread(0), never_sent),
+            stop_answer(&again, "main", me(), never_sent),
             Ok((None, None))
         );
     }
@@ -2577,7 +2507,7 @@ mod tests {
         let input = json!({"cwd": cwd, "session_id": NEW_SESSION, "source": "startup"});
         let down = |_: &Value| Err(codes::DAEMON_UNREACHABLE.to_owned());
         let start = |agent: &str, send: &dyn Fn(&Value) -> Result<Value, String>| {
-            session_answer(&input, agent, me(), None, never_sent, send)
+            session_answer(&input, agent, me(), None, no_env, never_sent, send)
         };
 
         assert_eq!(
@@ -2627,5 +2557,110 @@ mod tests {
         std::fs::write(&elsewhere, NOTE_BLOCK).unwrap();
         symlink(&elsewhere, &file).unwrap();
         assert!(start("main", &down).is_err(), "a link is not followed");
+    }
+
+    /// A session start with a test Claude Code folder at `claude` and the daemon's answer `answer`.
+    fn start_with(input: &Value, claude: &Path, answer: &Value) -> Result<Option<Value>, String> {
+        let claude = claude.to_owned();
+        session_answer(
+            input,
+            "main",
+            me(),
+            None,
+            move |name| (name == "CLAUDE_CONFIG_DIR").then(|| claude.clone().into_os_string()),
+            |_| Ok(json!({"lost": false})),
+            |_| Ok(answer.clone()),
+        )
+    }
+
+    fn context_of(started: &Option<Value>) -> &str {
+        started.as_ref().unwrap()["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_new_main_session_gets_the_since_the_note_file_of_the_session_before_it() {
+        let (dir, root) = owned_project(0o755);
+        let claude_dir = dir.path().join("claude-home");
+        let transcript =
+            fold_daemon::services::agents::claude::transcript_path(&claude_dir, &root, OLD_SESSION)
+                .unwrap();
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(
+            &transcript,
+            [
+                json!({"type": "user", "timestamp": "2026-12-12T09:00:00Z", "message": {"content": "Before the note."}}),
+                json!({"type": "user", "timestamp": "2026-12-12T11:00:00Z", "message": {"content": "Ship the export."}}),
+            ]
+            .map(|line| line.to_string())
+            .join("\n"),
+        )
+        .unwrap();
+        let file = root.join(fold_core::layout::MAIN_SINCE_NOTE_FILE);
+        let answer = json!({"context": "fold project app", "since_note": {
+            "note_at": 1_797_069_600_000_i64,
+            "changes": [{"at": 1_797_069_660_000_i64, "actor": "human:ana", "type": "task.hold_set", "item": "T-9", "title": "Pay"}],
+            "more": 0,
+        }});
+        let line = format!(
+            "fold: after this note, 1 fold change and 1 message of the user in session {OLD_SESSION}. Read .fold/main-since-note.md before you act."
+        );
+
+        // `/clear`: the record still names the session before.
+        let cleared = json!({"cwd": root, "session_id": NEW_SESSION, "source": "clear"});
+        let started = start_with(&cleared, &claude_dir, &answer).unwrap();
+        assert_eq!(context_of(&started), format!("fold project app\n\n{line}"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("- 2026-12-12T10:01:00.000Z human:ana task.hold_set T-9 Pay\n"));
+        assert!(text.contains("> Ship the export.\n"));
+        assert!(!text.contains("Before the note."));
+        std::fs::remove_file(&file).unwrap();
+
+        // A resume or a compaction under the recorded id gets no file and no line.
+        for source in ["resume", "compact"] {
+            let same = json!({"cwd": root, "session_id": OLD_SESSION, "source": source});
+            let started = start_with(&same, &claude_dir, &answer).unwrap();
+            assert_eq!(context_of(&started), "fold project app", "{source}");
+            assert!(!file.exists(), "{source}");
+        }
+        // An answer without `since_note`, as for the supervised main or a window that lost the role.
+        let plain = json!({"context": "fold project app"});
+        let started = start_with(&cleared, &claude_dir, &plain).unwrap();
+        assert_eq!(context_of(&started), "fold project app");
+        assert!(!file.exists());
+
+        // `fld new`: the record names the new session already, and the marker the one before it.
+        let paths = ProjectPaths::new(&root);
+        let main = AgentName::parse("main").unwrap();
+        std::fs::write(paths.main_session(&main), format!("{NEW_SESSION}\n")).unwrap();
+        std::fs::write(
+            paths.main_session(&main).with_extension("replaces"),
+            format!("{NEW_SESSION} {OLD_SESSION}\n"),
+        )
+        .unwrap();
+        let new = json!({"cwd": root, "session_id": NEW_SESSION, "source": "startup"});
+        let started = start_with(&new, &claude_dir, &answer).unwrap();
+        assert!(context_of(&started).ends_with(&line));
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("> Ship the export.\n")
+        );
+
+        // A context at the limit is cut, never the line.
+        std::fs::write(paths.main_session(&main), format!("{OLD_SESSION}\n")).unwrap();
+        let mut long = answer.clone();
+        long["context"] = json!("x".repeat(10_000));
+        let started = start_with(&cleared, &claude_dir, &long).unwrap();
+        let context = context_of(&started);
+        assert_eq!(context.chars().count(), MAX_HOOK_TEXT);
+        assert!(context.ends_with(&format!("…\n\n{line}")));
+
+        // A file that cannot be written gives the context alone.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("inner")).unwrap();
+        let started = start_with(&cleared, &claude_dir, &answer).unwrap();
+        assert_eq!(context_of(&started), "fold project app");
     }
 }

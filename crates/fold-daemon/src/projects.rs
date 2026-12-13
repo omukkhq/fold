@@ -459,6 +459,11 @@ impl ProjectHandle {
         );
     }
 
+    /// Ends the queue pump at once, without closing the project. The queued starts then run only when a caller runs a pass ([`AgentService::pass_queue`]), so a test can change the state a pass reads without a pass owed to an earlier event running behind it.
+    pub async fn stop_queued_starts(&self) {
+        self.queued_starts.stopped(Duration::ZERO).await;
+    }
+
     /// Asks the project's cleanup task to remove every closed workspace directory that is due, such as those a stopped daemon left. It returns at once; the removal runs in the background.
     pub fn remove_closed_directories(&self) {
         self.cleanup_due.notify_one();

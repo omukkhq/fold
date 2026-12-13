@@ -11,6 +11,7 @@ mod message_start;
 mod model;
 mod owed;
 mod profile;
+mod since_note;
 mod update;
 
 pub use answers::{
@@ -22,7 +23,7 @@ pub use handoff::{
     HANDOFF_REQUEST, HANDOFF_TURNS, HandoffAt, HandoffChange, MAIN_HANDOFF_NOTE, MAX_HANDOFF_CHARS,
     RefreshFacts, SUMMARY_ITEMS, SummaryProposal, SummaryTask, UPGRADE_HANDOFF_REQUEST,
     check_handoff, default_handoff_percent, handoff_due, handoff_overdue, handoff_reask_due,
-    main_handoff_due, refresh_turn,
+    refresh_turn,
 };
 pub use message_start::{BoundTask, MessageStart, MessageStartFacts, message_start};
 pub use model::{
@@ -36,6 +37,10 @@ pub use owed::{
 pub use profile::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, FieldChange, MAX_AREA_INSTRUCTIONS_CHARS,
     MAX_DENY_RULE_CHARS, area_prompt, check_deny_rules, merged_deny_rules,
+};
+pub use since_note::{
+    MAX_SINCE_NOTE_MESSAGE_CHARS, MAX_SINCE_NOTE_MESSAGES_CHARS, SinceNote, SinceNoteChange,
+    SinceNoteText, main_sees_change, since_note_text,
 };
 pub use update::{needs_update_note, reload_note, session_fingerprint, update_note};
 
@@ -860,7 +865,7 @@ mod tests {
                 .replace(include_str!("roles/practices.md"), "")
                 .split_whitespace()
                 .count()
-                < 2737,
+                < 2765,
             "the prompt stays in context every turn"
         );
     }
@@ -1092,7 +1097,7 @@ mod tests {
     fn the_main_prompt_plans_features_tests_their_flow_reopens_and_hands_off() {
         let main = main_prompt();
         for wanted in [
-            "When fold asks for a hand-off note, call `write_handoff` with the open decisions, the plan state and what waits, in at most 8,000 characters, then follow the `next` step it returns. Never send yourself a message as a hand-off.",
+            "When fold asks for a hand-off note, call `write_handoff` with the open decisions, the plan state and what waits, in at most 8,000 characters, then follow the `next` step it returns. Never send yourself a message as a hand-off. Ask the user to run `/clear` only when fold's note asks for it, and only once; never tell the user about a note you write for another reason.",
             "give each feature a parent task with `feature` true whose acceptance is the whole user flow, with its work as children. Put the local preview stack, the `[preview]` section of `fold-checks.toml`, early in the plan.",
             "When fold says a feature is ready to test, give the test to a Claude Code subagent, not a fold worker: it starts the stack from `[preview]`, tests the whole user flow once in a browser, and reports. Record its result with `record_flow_test`.",
             "After a failed test, create fix tasks under the parent, or reopen the task at fault with the user's words",

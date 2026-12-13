@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup build fmt dev dev-daemon dev-web seed-dev dev-sign-in fmt-check-rust fmt-check-web fmt-check web-install web-build check-web-sources check-inner-allow clippy test test-fast test-default-features test-web coverage coverage-rust coverage-web check-rust check-web check acceptance clean clean-keep-cargo gen-api check-api gen-languages release release-tools bench bench-smoke
+.PHONY: help setup build fmt dev dev-daemon dev-web seed-dev dev-sign-in fmt-check-rust fmt-check-web fmt-check web-install web-build check-web-sources check-inner-allow clippy clippy-targets test test-fast test-default-features test-web coverage coverage-rust coverage-web check-rust check-web check acceptance clean clean-keep-cargo gen-api check-api gen-languages release release-tools bench bench-smoke
 
 help: ## List the targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-18s %s\n", $$1, $$2}'
@@ -78,6 +78,11 @@ check-inner-allow: ## Fail when a Rust file under crates/ has an inner allow att
 
 clippy: check-inner-allow ## Run clippy with warnings denied, after the inner allow check
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+CLIPPY_TARGETS := aarch64-apple-darwin aarch64-unknown-linux-musl
+
+clippy-targets: ## Run clippy for the other release targets (macOS and ARM64 Linux) on this machine, without their C toolchains
+	scripts/clippy-targets.sh $(CLIPPY_TARGETS)
 
 test: test-default-features ## Run every Rust test
 	cargo nextest run --workspace --all-features

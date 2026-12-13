@@ -365,8 +365,40 @@ fn start(
         return Ok(Start::Resume(id));
     }
     let id = new_id()?;
+    let replaced = recorded(paths, agent).filter(|old| *old != id);
     write_record(&paths.main_session(agent), &id).map_err(ClaudeError::Record)?;
+    note_replaced(paths, agent, &id, replaced.as_deref());
     Ok(Start::New(id))
+}
+
+/// The marker of the session that the new session in the record replaced: `<new id> <old id>`, next to the record. Its `.` keeps it apart from the session records, as no agent name holds one.
+fn replaced_marker(paths: &ProjectPaths, agent: &AgentName) -> PathBuf {
+    paths.main_session(agent).with_extension("replaces")
+}
+
+/// Keeps `old`, the session that the record named before `id`, for the session start of `id`, which reads what happened in `old` after its note. A marker that cannot be written costs the new session only that file.
+fn note_replaced(paths: &ProjectPaths, agent: &AgentName, id: &str, old: Option<&str>) {
+    let marker = replaced_marker(paths, agent);
+    match old {
+        Some(old) => {
+            let _ = fold_vcs::atomic::write_atomic(&marker, format!("{id} {old}\n").as_bytes());
+        }
+        None => {
+            let _ = std::fs::remove_file(&marker);
+        }
+    }
+}
+
+/// The session that the start of `fld claude` or `fld new` replaced with `id`, taken once: the marker goes when it names `id`, so no later start of `id` reads it again.
+pub(crate) fn take_replaced(paths: &ProjectPaths, agent: &AgentName, id: &str) -> Option<String> {
+    let marker = replaced_marker(paths, agent);
+    let text = std::fs::read_to_string(&marker).ok()?;
+    let (new, old) = text.trim().split_once(' ')?;
+    if new != id {
+        return None;
+    }
+    let _ = std::fs::remove_file(&marker);
+    is_session_id(old).then(|| old.to_owned())
 }
 
 /// The reload note for the session of `start`, by `previous`, what the fingerprint record says it last loaded; a new session gets none. A session the record does not name is one that a fold without the record started, or one the user changed to inside Claude Code with its own `/resume`; both load the skill again.
@@ -1035,6 +1067,33 @@ mod tests {
             Err(ClaudeError::Runtime(io::Error::other("x")))
         });
         assert!(matches!(failed, Err(ClaudeError::Runtime(_))));
+    }
+
+    #[test]
+    fn a_new_session_keeps_the_session_that_the_record_named_before_it() {
+        let project = tempfile::tempdir().unwrap();
+        let paths = ProjectPaths::new(project.path());
+        std::fs::create_dir_all(paths.fold_dir()).unwrap();
+        let main = AgentName::parse("main").unwrap();
+        let other = "11111111-2222-4333-8444-555555555555";
+        let third = "33333333-2222-4333-8444-555555555555";
+        let fresh = |id: &'static str| move || Ok::<_, ClaudeError>(id.to_owned());
+
+        // The first session replaces none.
+        start(&paths, &main, Session::New, None, fresh(ID)).unwrap();
+        assert_eq!(take_replaced(&paths, &main, ID), None);
+        // `fld new`, and `fld claude` without the old transcript, replace the recorded one.
+        start(&paths, &main, Session::New, None, fresh(other)).unwrap();
+        assert_eq!(take_replaced(&paths, &main, third), None, "another id");
+        assert_eq!(take_replaced(&paths, &main, other).as_deref(), Some(ID));
+        assert_eq!(take_replaced(&paths, &main, other), None, "taken once");
+        start(&paths, &main, Session::Continue, None, fresh(third)).unwrap();
+        // A start that records no other session clears an old marker.
+        start(&paths, &main, Session::New, None, fresh(third)).unwrap();
+        assert_eq!(take_replaced(&paths, &main, third), None);
+        std::fs::write(paths.main_session(&main), "not an id\n").unwrap();
+        start(&paths, &main, Session::New, None, fresh(other)).unwrap();
+        assert_eq!(take_replaced(&paths, &main, other), None);
     }
 
     #[test]

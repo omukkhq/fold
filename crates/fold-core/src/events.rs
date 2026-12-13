@@ -202,15 +202,18 @@ define_event_types! {
     FLOW_TEST_RECORDED = "flow_test.recorded",
 }
 
-/// The event types by which main or a human changes the plan or a decision. A new hand-off note of the main agent is due once one of them follows its newest note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.
-pub const HANDOFF_CHANGE_TYPES: &[EventType] = &[
+/// The event types by which main or a human changes the plan or a decision, which the next main session sees when they follow the newest hand-off note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.
+pub const MAIN_SINCE_NOTE_TYPES: &[EventType] = &[
     types::TASK_CREATED,
     types::TASK_ARCHIVED,
     types::TASK_UPDATED,
     types::REQUEST_APPROVED,
+    types::REQUEST_CLOSED,
     types::INTEGRATION_SUCCEEDED,
     types::HUMAN_CHANGE_RECORDED,
+    types::TASK_HOLD_SET,
     types::TASK_HOLD_CLEARED,
+    types::TASK_HUMAN_REVIEW_SET,
     types::TASK_HUMAN_REVIEW_CLEARED,
     types::AREA_DEFINED,
     types::AREA_UPDATED,

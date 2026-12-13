@@ -351,14 +351,13 @@ mod tests {
         let (_dir, root, _) = fixture();
         fs::create_dir(root.join("folder")).unwrap();
         let fifo = root.join("fifo");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
         for name in ["folder", "fifo"] {
             for call in [
                 write_file(&root, &rel(name), b"y").map(|_| ()),

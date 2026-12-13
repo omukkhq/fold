@@ -9,7 +9,7 @@ use fold_store::agents::{self, ClaimKind};
 use fold_store::messages;
 use fold_store::tasks::requests;
 
-use super::main_handoff::MainNote;
+use super::main_handoff::{ChangesAfterNote, MainNote};
 use super::overview::OverviewFilter;
 use super::{AgentError, AgentService, taken_over_notice};
 use crate::services::tasks::TaskService;
@@ -53,6 +53,14 @@ pub struct SessionFacts {
     pub note: Option<MainNote>,
 }
 
+/// The session-start answer: the context text, and for the interactive main agent the fold changes after its newest note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStart {
+    pub context: String,
+    /// `None` for every agent but the interactive main agent, and for a main session that a newer one took over.
+    pub changes_after_note: Option<ChangesAfterNote>,
+}
+
 impl AgentService {
     /// The text the session-start hook adds to a new Claude Code session of `agent`: who it is, its unread messages, for the main agent and an area lead the requests that wait for a drafter, its claims with the minutes left on each lease at the clock's time, and the top ready tasks. A request made while the orchestrator was not running reaches it this way, because fold keeps no push for a session that is not open. Nothing is written.
     pub async fn session_context(
@@ -61,6 +69,16 @@ impl AgentService {
         agent: &AgentName,
         tasks: &TaskService,
     ) -> Result<String, AgentError> {
+        Ok(self.session_answer(project, agent, tasks).await?.context)
+    }
+
+    /// [`AgentService::session_context`] with, for the interactive main agent, the changes after its newest note from [`AgentService::changes_after_note`].
+    async fn session_answer(
+        &self,
+        project: &str,
+        agent: &AgentName,
+        tasks: &TaskService,
+    ) -> Result<SessionStart, AgentError> {
         let ready = tasks
             .ready()
             .await?
@@ -79,13 +97,19 @@ impl AgentService {
             note: None,
         };
         let Some(row) = agents::find_agent(self.store.read(), agent).await? else {
-            return Ok(render(&facts));
+            return Ok(SessionStart {
+                context: render(&facts),
+                changes_after_note: None,
+            });
         };
         facts.registered = true;
         facts.unread = messages::unread_count(self.store.read(), row.id).await?;
         let standing = agents::standing(self.store.read(), agent).await?;
+        let mut changes_after_note = None;
         if standing.holds_main && standing.role.is_none() {
             facts.note = self.newest_note(agent).await?;
+            let note_at = facts.note.as_ref().map(|note| note.at);
+            changes_after_note = Some(self.changes_after_note(agent, note_at).await?);
         }
         if standing.claims_requests() {
             let own = Requester::Agent(agent.clone());
@@ -119,7 +143,10 @@ impl AgentService {
             }
         }
         facts.claims.sort_by_key(|claim| claim.task);
-        Ok(render(&facts))
+        Ok(SessionStart {
+            context: render(&facts),
+            changes_after_note,
+        })
     }
 }
 
@@ -209,17 +236,20 @@ pub fn render(facts: &SessionFacts) -> String {
 }
 
 impl AgentService {
-    /// The session-start hook: stores the session's inbox socket when the hook sent one, then builds [`AgentService::session_context`]. A process whose main session a newer session took over gets no target and [`taken_over_notice`] as its context. For an agent the project does not know yet the socket only waits in memory, because the adapter registers the agent only when it connects, and that registration takes it.
+    /// The session-start hook: stores the session's inbox socket when the hook sent one, then builds [`AgentService::session_context`] and, for the interactive main agent, the changes after its newest note. A process whose main session a newer session took over gets no target, [`taken_over_notice`] as its context and no changes. For an agent the project does not know yet the socket only waits in memory, because the adapter registers the agent only when it connects, and that registration takes it.
     pub async fn session_start(
         &self,
         project: &str,
         agent: &AgentName,
         tasks: &TaskService,
         push: Option<(PathBuf, &str)>,
-    ) -> Result<String, AgentError> {
+    ) -> Result<SessionStart, AgentError> {
         if let Some((socket, token)) = push {
             if let Some(at) = self.main_role_lost_at(agent, &socket).await? {
-                return Ok(taken_over_notice(at));
+                return Ok(SessionStart {
+                    context: taken_over_notice(at),
+                    changes_after_note: None,
+                });
             }
             match self.register_push_target(agent, socket, token).await {
                 Ok(()) => {}
@@ -227,6 +257,6 @@ impl AgentService {
                 Err(error) => return Err(error),
             }
         }
-        self.session_context(project, agent, tasks).await
+        self.session_answer(project, agent, tasks).await
     }
 }

@@ -81,11 +81,16 @@ async fn acceptance_90_main_writes_a_note_and_the_next_sessions_read_it() {
             .contains("hand-off note"),
         "a main agent without a note gets only the usual lines: {before}"
     );
+    assert_eq!(
+        before["since_note"],
+        json!({"note_at": null, "changes": [], "more": 0}),
+        "the interactive main gets the changes field: {before}"
+    );
 
     host.clock.advance(Duration::from_secs(5)).unwrap();
     let stored = tool(&old, "write_handoff", json!({"text": OLD_NOTE})).await;
     assert_eq!(stored["stored"], true);
-    assert!(stored["next"].as_str().unwrap().contains("/clear"));
+    assert_eq!(stored["next"], fold_daemon::mcp::agents::MAIN_NOTE_NEXT);
 
     // The file copy is the note with its time and session, mode 0600.
     let file = host.root.join(".fold").join("main-handoff.md");
@@ -155,6 +160,10 @@ async fn acceptance_90_main_writes_a_note_and_the_next_sessions_read_it() {
         .to_owned();
     assert!(context.contains(NEW_NOTE), "{context}");
     assert!(!context.contains(OLD_NOTE), "{context}");
+
+    // The old window, which the new session took over, gets the notice and no changes.
+    let taken_over = session_start_hook(&host, "main", &old_socket).await;
+    assert!(taken_over.get("since_note").is_none(), "{taken_over}");
     new.cancel().await.unwrap();
     host.daemon.shutdown().await;
 }

@@ -41,6 +41,9 @@ pub const STOP_WORKER: &str = "stop_worker";
 pub const LIST_WORKERS: &str = "list_workers";
 pub const SET_WORKER_LIMITS: &str = "set_worker_limits";
 pub const WRITE_HANDOFF: &str = "write_handoff";
+
+/// The `next` of a stored note of the interactive main agent. fold asks that session for a note only once its context is large; a note it writes at any other time needs no `/clear`.
+pub const MAIN_NOTE_NEXT: &str = "go on with your work; the next main session shows this note at its start, and fold does not restart this session. Only when fold asked for this note because your context is large, ask the user once to run /clear, and do not repeat the ask";
 pub const PAUSE_PROJECT: &str = "pause_project";
 pub const RESUME_PROJECT: &str = "resume_project";
 pub const RESTART_WORKER: &str = "restart_worker";
@@ -887,7 +890,7 @@ pub async fn write_handoff(
     Ok(json!({
         "stored": true,
         "next": match stored {
-            HandoffStored::MainNote => "ask the user to run /clear; the next main session shows this note at its start, and fold does not restart this session",
+            HandoffStored::MainNote => MAIN_NOTE_NEXT,
             HandoffStored::Refresh => "end your turn; fold starts you again with a fresh context that reads this note",
         },
     }))

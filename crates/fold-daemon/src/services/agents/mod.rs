@@ -40,14 +40,14 @@ mod workers;
 
 pub use context::{
     CONTEXT_READY_TASKS, ContextClaim, MAX_MAIN_SESSION_CONTEXT, MAX_SESSION_CONTEXT, SessionFacts,
-    render as render_session_context,
+    SessionStart, render as render_session_context,
 };
 pub use cost::{ProjectCost, cost_totals};
 pub use fold_core::worker_folders::{FolderDecision, FolderKeep};
 pub use folders::{WorkerFolder, collect_worker_folders};
 pub use main_handoff::{
-    HandoffAsk, HandoffAskOutcome, HandoffStored, MAIN_HANDOFF_WAIT, MAIN_NOTE_FILE,
-    MainHandoffDue, MainNote,
+    ChangesAfterNote, HandoffAsk, HandoffAskOutcome, HandoffStored, MAIN_HANDOFF_WAIT,
+    MAIN_NOTE_FILE, MAX_SINCE_NOTE_CHANGES, MainNote, NoteChange,
 };
 pub use needs_you::{
     MAIN_APPROVAL_REASON, NeedsYouAction, NeedsYouGroup, NeedsYouItem, NeedsYouKind, Screen,

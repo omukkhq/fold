@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use super::Role;
 use crate::agents::{AgentName, AreaName};
 use crate::error::{FoldError, codes};
-use crate::events::{EventActor, EventType, HANDOFF_CHANGE_TYPES, INTEGRATION_KIND_DIRECT, types};
+use crate::events::{EventActor, EventType};
 use crate::ids::{ProposalId, TaskId};
 use crate::tasks::LabelName;
 use crate::tasks::status::TaskStatus;
@@ -26,7 +26,7 @@ const SUMMARY_TITLE: usize = 100;
 pub const HANDOFF_REQUEST: &str = "fold: your context is large, so fold will start you again with a fresh context. Call write_handoff now with a short hand-off note for your next session: what you are doing, your open decisions and what comes next. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then end your turn.";
 
 /// The note the prompt hook adds once to a turn of the interactive main session, the user's own `fld claude` session, whose context passed the main role's `handoff_at`. fold never restarts that session, so the agent stores its note with `write_handoff` and the user clears the context; every new main session shows the stored note at its start. The supervised main gets [`HANDOFF_REQUEST`] instead, because fold starts it again from its note.
-pub const MAIN_HANDOFF_NOTE: &str = "fold: your context is large. Call write_handoff now with a hand-off note for your next session: the approved scope, ids, decisions, checks and next steps. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then ask the user to run /clear; the new session shows your note at its start. fold does not restart this session.";
+pub const MAIN_HANDOFF_NOTE: &str = "fold: your context is large. Call write_handoff now with a hand-off note for your next session: the approved scope, ids, decisions, checks and next steps. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then ask the user once to run /clear, and do not repeat the ask in later replies; the new session shows your note at its start. fold does not restart this session.";
 
 /// The turn fold sends an area lead or the review lead whose session started under another fold: its role, skill and tool text came from an older fold, and a long session keeps the habits of that text whatever a reload note says, so it goes on in a fresh session instead.
 pub const UPGRADE_HANDOFF_REQUEST: &str = "fold: fold was updated, and your session holds the old role, skill and tool text, so fold will start you again in a fresh session. Call write_handoff now with a short hand-off note for your next session: what you are doing, your open decisions and what comes next. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then end your turn.";
@@ -103,28 +103,13 @@ pub fn handoff_reask_due(asked_turns: u64, turns: u64) -> bool {
     since > 0 && since.is_multiple_of(HANDOFF_TURNS)
 }
 
-/// One stored event as [`main_handoff_due`] reads it: its type, who caused it, when, and for `integration.succeeded` the `kind` of its data.
+/// One stored event as [`super::main_sees_change`] reads it: its type, who caused it, when, and for `integration.succeeded` the `kind` of its data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HandoffChange<'a> {
     pub event_type: EventType,
     pub actor: &'a EventActor,
     pub at: Timestamp,
     pub integration_kind: Option<&'a str>,
-}
-
-/// Whether the main agent `main` owes a new hand-off note: after its newest note at `newest_note_at` (or with no note), `main` or a human made a change of plan or decision, one of [`HANDOFF_CHANGE_TYPES`]. A change at or before the newest note, a change by another agent or by fold, and an integration other than a direct change do not count.
-pub fn main_handoff_due(
-    newest_note_at: Option<Timestamp>,
-    main: &AgentName,
-    changes: &[HandoffChange<'_>],
-) -> bool {
-    changes.iter().any(|change| {
-        newest_note_at.is_none_or(|note| change.at > note)
-            && HANDOFF_CHANGE_TYPES.contains(&change.event_type)
-            && (change.actor.is_human() || change.actor.agent() == Some(main.as_str()))
-            && (change.event_type != types::INTEGRATION_SUCCEEDED
-                || change.integration_kind == Some(INTEGRATION_KIND_DIRECT))
-    })
 }
 
 /// The note without its surrounding white space. An empty note or one longer than [`MAX_HANDOFF_CHARS`] is refused with `invalid_request`; the error names the length, never the text.
@@ -285,6 +270,9 @@ mod tests {
     fn the_main_note_asks_for_write_handoff_and_a_clear_never_for_a_message_to_itself() {
         assert!(MAIN_HANDOFF_NOTE.contains("write_handoff"));
         assert!(MAIN_HANDOFF_NOTE.contains("/clear"));
+        assert!(MAIN_HANDOFF_NOTE.contains("ask the user once to run /clear"));
+        assert!(MAIN_HANDOFF_NOTE.contains("do not repeat the ask in later replies"));
+        assert!(!HANDOFF_REQUEST.contains("/clear"));
         assert!(!MAIN_HANDOFF_NOTE.contains("send_message"));
         assert!(!MAIN_HANDOFF_NOTE.contains("start you again"));
     }
@@ -397,115 +385,6 @@ mod tests {
             serde_json::json!(MAX_HANDOFF_CHARS + 1)
         );
         assert!(check_handoff(&"é".repeat(MAX_HANDOFF_CHARS)).is_ok());
-    }
-
-    fn at(millis: i64) -> Timestamp {
-        Timestamp::from_millis(millis).unwrap()
-    }
-
-    fn due(
-        note: Option<i64>,
-        event_type: EventType,
-        actor: &str,
-        millis: i64,
-        kind: Option<&str>,
-    ) -> bool {
-        let actor = EventActor::parse(actor).unwrap();
-        let change = HandoffChange {
-            event_type,
-            actor: &actor,
-            at: at(millis),
-            integration_kind: kind,
-        };
-        main_handoff_due(note.map(at), &AgentName::parse("main").unwrap(), &[change])
-    }
-
-    #[test]
-    fn each_change_kind_of_main_or_a_human_makes_a_note_due() {
-        assert_eq!(HANDOFF_CHANGE_TYPES.len(), 12);
-        for event_type in HANDOFF_CHANGE_TYPES {
-            let kind = (*event_type == types::INTEGRATION_SUCCEEDED).then_some("direct");
-            assert!(!event_type.is_live(), "{event_type}");
-            for actor in ["main", "main/ui", "human:ana"] {
-                assert!(
-                    due(Some(10), *event_type, actor, 11, kind),
-                    "{event_type} {actor}"
-                );
-                assert!(
-                    due(None, *event_type, actor, 11, kind),
-                    "{event_type} {actor}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_flow_test_of_main_or_a_human_makes_a_note_due_and_one_of_another_agent_does_not() {
-        for actor in ["main", "human:ana"] {
-            assert!(
-                due(Some(10), types::FLOW_TEST_RECORDED, actor, 11, None),
-                "{actor}"
-            );
-        }
-        for actor in ["backend", "daemon-lead", "fold"] {
-            assert!(
-                !due(Some(10), types::FLOW_TEST_RECORDED, actor, 11, None),
-                "{actor}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_change_by_another_agent_or_fold_or_an_other_type_or_before_the_note_does_not_count() {
-        for actor in ["backend", "mainframe", "fold"] {
-            assert!(!due(None, types::TASK_CREATED, actor, 11, None), "{actor}");
-        }
-        assert!(
-            !due(Some(10), types::TASK_CREATED, "main", 10, None),
-            "at the note"
-        );
-        assert!(!due(Some(10), types::TASK_CREATED, "human:ana", 9, None));
-        assert!(!due(None, types::MESSAGE_SENT, "main", 11, None));
-        assert!(!due(None, types::CLAIM_ACQUIRED, "human:ana", 11, None));
-        assert!(!main_handoff_due(
-            None,
-            &AgentName::parse("main").unwrap(),
-            &[]
-        ));
-    }
-
-    #[test]
-    fn only_a_direct_integration_counts() {
-        let kinds = [Some("proposal"), Some("record"), Some("pull"), None];
-        for kind in kinds {
-            assert!(
-                !due(None, types::INTEGRATION_SUCCEEDED, "main", 11, kind),
-                "{kind:?}"
-            );
-        }
-        assert!(due(
-            None,
-            types::INTEGRATION_SUCCEEDED,
-            "main",
-            11,
-            Some("direct")
-        ));
-    }
-
-    #[test]
-    fn one_late_change_among_old_and_foreign_ones_makes_a_note_due() {
-        let main = AgentName::parse("main").unwrap();
-        let human = EventActor::parse("human:ana").unwrap();
-        let other = EventActor::parse("backend").unwrap();
-        let change = |actor, at_millis| HandoffChange {
-            event_type: types::TASK_UPDATED,
-            actor,
-            at: at(at_millis),
-            integration_kind: None,
-        };
-        let changes = [change(&human, 5), change(&other, 20), change(&human, 21)];
-        assert!(main_handoff_due(Some(at(10)), &main, &changes));
-        assert!(!main_handoff_due(Some(at(21)), &main, &changes));
     }
 
     #[test]
