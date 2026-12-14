@@ -62,6 +62,7 @@ import {
   AgentChangeDialog,
   useAgentChangeChoices,
 } from "./AgentChangeChoices";
+import { CleanupFailed } from "./CleanupFailed";
 import { HrefLink } from "./HrefLink";
 import { SetupPreflight } from "./SetupPreflight";
 import { SharedChangeDismiss, SharedFilesDialog } from "./SharedChangeDismiss";
@@ -531,6 +532,11 @@ export function Inbox({ slug }: { slug: string }) {
                                 key={line.since}
                                 slug={slug}
                                 setup={line.setup}
+                              />
+                            ) : line.cleanup !== null ? (
+                              <CleanupFailed
+                                slug={slug}
+                                cleanup={line.cleanup}
                               />
                             ) : line.actions.includes("pause") ? (
                               <LimitActions

@@ -613,6 +613,63 @@ describe("needsYouGroups", () => {
     expect(allLines(groups)[0]?.setup).toBeNull();
   });
 
+  it("shows a failed cleanup in Project after the setup preflight, with its folder detail under a line that opens the repository", () => {
+    const groups = needsYouGroups("demo", [
+      needsItem({
+        kind: "cleanup_failed",
+        screen: "repository",
+        title: "The [cleanup] of fold-checks.toml failed in ws-12 (exit 4)",
+        code: "workspace_cleanup_failed",
+        folder: "ws-12",
+        paths: ["fold-checks.toml"],
+        log: "error: db is up",
+        reason: "Stop the services, then run `fld gc`",
+      }),
+      needsItem({ kind: "setup_preflight_failed", log: "x" }),
+    ]);
+    expect(groups.map((g) => g.title)).toEqual(["Project"]);
+    expect(lineKinds(groups)).toEqual([
+      "setup_preflight_failed",
+      "cleanup_failed",
+    ]);
+    expect(allLines(groups)[1]).toMatchObject({
+      key: "cleanup_failed:ws-12",
+      text: "A cleanup failed. Services may still run",
+      title: "The [cleanup] of fold-checks.toml failed in ws-12 (exit 4)",
+      href: "/p/demo/repository",
+      wholeTitle: true,
+      setup: null,
+      cleanup: {
+        timedOut: false,
+        folder: { kind: "workspace", id: "ws-12" },
+        log: "error: db is up",
+        paths: ["fold-checks.toml"],
+        reason: "Stop the services, then run `fld gc`",
+      },
+    });
+  });
+
+  it("words a timed-out cleanup of the check folder, and keeps an item without folder and code", () => {
+    const lines = allLines(
+      needsYouGroups("demo", [
+        needsItem({
+          kind: "cleanup_failed",
+          code: "workspace_cleanup_timed_out",
+          folder: "checks",
+        }),
+        needsItem({ kind: "cleanup_failed" }),
+      ]),
+    );
+    expect(lines.map((line) => line.text)).toEqual([
+      "A cleanup ran out of time. Services may still run",
+      "A cleanup failed. Services may still run",
+    ]);
+    expect(lines[0]?.cleanup?.folder).toEqual({ kind: "checks" });
+    expect(lines[1]?.cleanup?.folder).toBeNull();
+    expect(lines[1]?.key).toBe("cleanup_failed:1");
+    expect(lines[1]?.cleanup?.log).toBeNull();
+  });
+
   it("puts an unstash conflict, then main's checks file, after the holds", () => {
     const groups = needsYouGroups("demo", [
       needsItem({ kind: "checks_file_invalid_on_main", paths: ["a.toml"] }),

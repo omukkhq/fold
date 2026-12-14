@@ -4,6 +4,11 @@ import { messagesHref } from "@/features/messages/search";
 import { changesChecksFile } from "@/features/proposals/checksFile";
 import { asksText } from "@/features/workers/permission";
 import { agentsText, type AgentChange } from "./agentChanges";
+import {
+  cleanupHeadline,
+  cleanupView,
+  type CleanupView,
+} from "./cleanupFailedModel";
 import { setupView, type SetupView } from "./setupPreflightModel";
 import { codeData, codeParts } from "@/format/codeText";
 import { idHref, projectPath, withQuery } from "@/routes/paths";
@@ -36,6 +41,8 @@ export interface NeedsYouLine {
   settle: AgentChange | null;
   /** The log end and the actions of a failed setup preflight, shown under the line; null for every other line. */
   setup: SetupView | null;
+  /** The folder, log end and next step of a failed cleanup, shown under the line; null for every other line. */
+  cleanup: CleanupView | null;
   /** The files of a line about a worker's tool call, shown in the path face on the second line in place of `title`; null for every other line. */
   files: FilesSummary | null;
   /** How many items of changed shared files the line's Dismiss ends, which is every one of them; null for every other line. */
@@ -331,6 +338,7 @@ function lineOf(
     dismiss: null,
     restart: null,
     setup: null,
+    cleanup: null,
     actions: item.actions.map((entry) => entry.action),
     switchTo: switchTargets(item.actions),
     wholeTitle: false,
@@ -441,6 +449,22 @@ function lineOf(
         key: item.kind,
         setup: setupView(item),
       };
+    case "cleanup_failed": {
+      const cleanup = cleanupView(item);
+      return {
+        ...base,
+        person: null,
+        chip: null,
+        task: null,
+        title: titleText(item.title),
+        text: cleanupHeadline(cleanup.timedOut),
+        href: projectPath(slug, "repository"),
+        // One folder has one such item, so its key stays with the folder when the lines around it move.
+        key: `${item.kind}:${item.folder ?? String(index)}`,
+        wholeTitle: true,
+        cleanup,
+      };
+    }
     case "worker_unreachable":
       return {
         ...base,

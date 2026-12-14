@@ -347,6 +347,92 @@ describe("Inbox, Needs you", () => {
     expect(within(project).queryByRole("status")).toBeNull();
   });
 
+  it("shows a failed cleanup with its folder, file, log end and what to do, without a button, and drops it without a reload when the stream says the cleanup passed", async () => {
+    const failed = needsItem({
+      kind: "cleanup_failed",
+      screen: "repository",
+      title: "The [cleanup] of fold-checks.toml ran out of time in ws-12",
+      code: "workspace_cleanup_timed_out",
+      folder: "ws-12",
+      paths: ["fold-checks.toml"],
+      log: "stopping the database",
+      reason: "Stop the services by hand, then run `fld gc`",
+    });
+    let listed = [failed];
+    const { client, calls } = await renderInbox([], "tanim", "demo", {
+      "GET /api/v1/projects/demo/needs-you": () => ({
+        body: { items: listed },
+      }),
+    });
+    const inbox = await openInbox();
+    const project = await within(inbox).findByRole("region", {
+      name: "Project",
+    });
+    expect(project.textContent).toContain(
+      "A cleanup ran out of time. Services may still run",
+    );
+    expect(project.textContent).toContain("ran out of time in ws-12");
+    expect(project.textContent).toContain("stopping the database");
+    expect(within(project).getByText("fold-checks.toml").tagName).toBe("SPAN");
+    expect(within(project).getByText("fld gc").tagName).toBe("CODE");
+    expect(within(project).queryByRole("button")).toBeNull();
+    const links = within(project).getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/p/demo/repository",
+      "/p/demo/diff?to=ws-12",
+    ]);
+    const before = calls.filter((call) =>
+      call.path.endsWith("/needs-you"),
+    ).length;
+    listed = [];
+    const frame: unknown = { kind: "needs_you_changed", project: "demo" };
+    if (!isEventEnvelope(frame)) throw new Error("not a frame");
+    act(() => {
+      applyEvent(client, "demo", frame);
+    });
+    expect(await screen.findByText("Nothing waits for you.")).toBeTruthy();
+    expect(screen.queryByText(/A cleanup ran out of time/)).toBeNull();
+    expect(
+      calls.filter((call) => call.path.endsWith("/needs-you")).length,
+    ).toBe(before + 1);
+  });
+
+  it("shows a failed cleanup of the check folder without a code or a log", async () => {
+    await renderInbox(
+      [
+        needsItem({
+          kind: "cleanup_failed",
+          screen: "repository",
+          folder: "checks",
+        }),
+      ],
+      "tanim",
+    );
+    const inbox = await openInbox();
+    const project = within(inbox).getByRole("region", { name: "Project" });
+    expect(project.textContent).toContain(
+      "A cleanup failed. Services may still run",
+    );
+    expect(project.textContent).toContain("Check folder of main:");
+    expect(within(project).getByText(".fold/checks/main").tagName).toBe("SPAN");
+    expect(project.textContent).toContain("The cleanup wrote no output.");
+    expect(within(project).getAllByRole("link")).toHaveLength(1);
+  });
+
+  it("shows a failed cleanup without a folder", async () => {
+    await renderInbox(
+      [needsItem({ kind: "cleanup_failed", screen: "repository" })],
+      "tanim",
+    );
+    const inbox = await openInbox();
+    const project = within(inbox).getByRole("region", { name: "Project" });
+    expect(project.textContent).toContain(
+      "A cleanup failed. Services may still run",
+    );
+    expect(project.textContent).not.toContain("Check folder of main");
+    expect(project.textContent).not.toContain("Workspace:");
+  });
+
   it("shows a stalled worker with its whole restart command and Restart worker", async () => {
     await renderInbox(
       [
