@@ -264,7 +264,7 @@ fn cursor_refusal(code: &'static str, before: ProposalId, why: &str) -> ReviewEr
         .into()
 }
 
-/// The cursor of the first read, the only one that the store can refuse: each later read starts after a row that the first returned.
+/// The cursor that the store read refused: the store refuses only a named cursor.
 fn named_cursor(filter: &ProposalFilter) -> Result<ProposalId, ReviewError> {
     filter
         .before
@@ -272,7 +272,7 @@ fn named_cursor(filter: &ProposalFilter) -> Result<ProposalId, ReviewError> {
         .map_err(ReviewError::from)
 }
 
-/// The rows of one page of [`ProposalFilter::open_and_page`] in number order, with the `before` of the next page. The first page holds every open proposal and the newest ended ones; a later page holds the ended proposals that ended before the cursor proposal, in the order of [`reviews::list_ended_proposals_page`]. A proposal that ends after the first page is newer than every cursor, so it never comes again, and a client that joins the pages sees each proposal once. The ended proposals come from the keyset read, `size + 1` at a time, so the read holds the page and one row that tells whether an older page follows; the store read has no state filter, so a state filter keeps reading pages from the place the last one ended until it holds that many rows of the state or the ended proposals run out. An ended proposal holds no review claim, so `unclaimed_at` only narrows the open proposals.
+/// The rows of one page of [`ProposalFilter::open_and_page`] in number order, with the `before` of the next page. The first page holds every open proposal and the newest ended ones; a later page holds the ended proposals that ended before the cursor proposal, in the order of [`reviews::list_ended_proposals_page`]. A proposal that ends after the first page is newer than every cursor, so it never comes again, and a client that joins the pages sees each proposal once. The ended proposals come from one keyset read of `size + 1` rows, filtered by the state in the store, so the read holds the page and one row that tells whether an older page follows, however few rows of the state are among the ended ones. An ended proposal holds no review claim, so `unclaimed_at` only narrows the open proposals.
 async fn page_of_proposals(
     conn: &mut SqliteConnection,
     filter: &ProposalFilter,
@@ -283,21 +283,18 @@ async fn page_of_proposals(
     if filter.before.is_none() && matches!(filter.state, None | Some(ProposalState::Open)) {
         rows = reviews::list_proposals(&mut *conn, Some(ProposalState::Open), unclaimed_at).await?;
     }
-    let wanted = |row: &ProposalRow| match filter.state {
-        None => true,
-        Some(state) => row.state == state,
-    };
     let keep = usize::try_from(size).unwrap_or(usize::MAX);
     // An open filter takes no ended row, but the store read still refuses its cursor.
-    let read = if filter.state == Some(ProposalState::Open) {
-        0
-    } else {
-        size.saturating_add(1)
+    let (ended_state, read) = match filter.state {
+        None => (None, size.saturating_add(1)),
+        Some(ProposalState::Open) => (None, 0),
+        Some(ProposalState::Integrated) => (Some(RetiredState::Integrated), size.saturating_add(1)),
+        Some(ProposalState::Closed) => (Some(RetiredState::Closed), size.saturating_add(1)),
     };
-    let mut ended: Vec<ProposalRow> = Vec::new();
-    let mut cursor = filter.before;
-    loop {
-        let page = match reviews::list_ended_proposals_page(&mut *conn, read, cursor).await? {
+    let mut ended =
+        match reviews::list_ended_proposals_page_in(&mut *conn, ended_state, read, filter.before)
+            .await?
+        {
             EndedProposalsPage::Page(page) => page,
             EndedProposalsPage::CursorMissing => {
                 return Err(cursor_refusal(
@@ -314,13 +311,6 @@ async fn page_of_proposals(
                 ));
             }
         };
-        let exhausted = page.len() <= keep;
-        cursor = page.last().map(|row| row.id);
-        ended.extend(page.into_iter().filter(&wanted));
-        if exhausted || ended.len() > keep {
-            break;
-        }
-    }
     let next_before = if ended.len() > keep {
         ended.truncate(keep);
         ended.last().map(|row| row.id)

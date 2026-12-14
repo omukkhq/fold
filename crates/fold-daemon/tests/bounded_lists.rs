@@ -263,9 +263,9 @@ async fn an_open_filter_still_refuses_a_bad_cursor() {
     }
 }
 
-/// A closed filter reads pages of the ended proposals until it holds the page of closed ones; the dated and the undated ones keep their order.
+/// A closed filter pages the closed proposals only; the dated and the undated ones keep their order.
 #[tokio::test]
-async fn a_closed_filter_keeps_reading_pages_until_it_holds_the_size() {
+async fn a_closed_filter_pages_the_closed_proposals_in_order() {
     let fx = with_history().await;
     let router = || socket_router(fx.state.clone());
     let (status, first) = get(router(), &format!("{BASE}/proposals?state=closed&limit=10")).await;
@@ -285,6 +285,48 @@ async fn a_closed_filter_keeps_reading_pages_until_it_holds_the_size() {
     .await;
     assert_eq!(ids(&last), ["P-3", "P-7"]);
     assert_eq!(last.get("next_cursor"), None);
+}
+
+/// Few closed proposals among many integrated ones page as they did when the route read pages of every ended proposal until it held enough of the state. Each request page is one store read of that state: `P-6`, an integrated proposal that no read can map, lies between the closed ones, and a read of the other state would fail on it.
+#[tokio::test]
+async fn few_closed_among_many_integrated_page_with_one_store_read_each() {
+    let fx = with_history().await;
+    fold_store::testing::execute(
+        fx.project.store(),
+        "UPDATE proposals SET state = 'integrated', close_reason = NULL
+         WHERE number >= 3 AND state = 'closed' AND number NOT IN (3, 5, 7, 31, 61);
+         UPDATE proposals SET updated_at = 9000000000000000000 WHERE number = 6",
+    )
+    .await;
+    let router = || socket_router(fx.state.clone());
+    let page = |query: &'static str| {
+        let router = router();
+        async move { get(router, &format!("{BASE}/proposals?state=closed&{query}")).await }
+    };
+    let (status, first) = page("limit=2").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(ids(&first), ["P-5", "P-61"]);
+    assert_eq!(first["next_cursor"], "P-61");
+    let (status, second) = page("limit=2&cursor=P-61").await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(ids(&second), ["P-7", "P-31"]);
+    assert_eq!(second["next_cursor"], "P-7");
+    let (status, third) = page("limit=2&cursor=P-7").await;
+    assert_eq!(status, StatusCode::OK, "{third}");
+    assert_eq!(ids(&third), ["P-3"], "the undated one comes last");
+    assert_eq!(third.get("next_cursor"), None);
+    let (status, whole) = page("limit=50").await;
+    assert_eq!(status, StatusCode::OK, "{whole}");
+    assert_eq!(ids(&whole), ["P-3", "P-5", "P-7", "P-31", "P-61"]);
+    assert_eq!(whole.get("next_cursor"), None);
+    for state in ["closed", "integrated"] {
+        let (status, body) = get(
+            router(),
+            &format!("{BASE}/proposals?state={state}&cursor=P-1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{state}: {body}");
+    }
 }
 
 /// A row outside the page that the full reads cannot map would fail them; the bounded reads never touch it.
