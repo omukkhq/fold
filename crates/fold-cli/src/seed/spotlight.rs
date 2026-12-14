@@ -15,7 +15,10 @@ use super::scripts::{
     call, insert, one_part, one_turn, proposal_of, reviewer, start, workspace, write,
 };
 use super::stub::script::Script;
-use super::{HUMAN, SeedError, blocking, create_project, daemon_socket, no_failed_worker, route};
+use super::{
+    HUMAN, SeedError, all_proposals, blocking, create_project, daemon_socket, no_failed_worker,
+    route,
+};
 use crate::output;
 use crate::serve::{self, Dirs};
 
@@ -421,10 +424,7 @@ struct Progress {
 }
 
 impl Progress {
-    fn of(proposals: &Value) -> Progress {
-        let listed = proposals["proposals"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice);
+    fn of(listed: &[Value]) -> Progress {
         let open: Vec<&Value> = listed
             .iter()
             .filter(|proposal| proposal["state"] == "open")
@@ -463,7 +463,7 @@ async fn settle(
     loop {
         no_failed_worker(main, root).await?;
         stop_reviewers(main).await?;
-        let progress = Progress::of(&route(human, slug, Method::GET, "/proposals", None).await?);
+        let progress = Progress::of(&all_proposals(human, slug).await?);
         if progress.done(&fates) && only_idle_leads(main).await? {
             break;
         }
@@ -549,10 +549,7 @@ async fn counts(
         .await?;
     let agents = main.call("list_agents", json!({})).await?;
     let board = route(human, slug, Method::GET, "/board", None).await?;
-    let proposals = route(human, slug, Method::GET, "/proposals", None).await?;
-    let listed = proposals["proposals"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
+    let listed = all_proposals(human, slug).await?;
     let with_mark = listed
         .iter()
         .filter(|proposal| !proposal["human_review"].is_null())
@@ -756,22 +753,46 @@ mod tests {
         let fates = [Fate::Integrated, Fate::Marked, Fate::Unreviewed, Fate::Idle];
         let proposal =
             |state: &str, verdict: Value| json!({"state": state, "latest_verdict": verdict});
-        let listed = |items: Vec<Value>| json!({"proposals": items});
-        let done = listed(vec![
+        let done = [
             proposal("integrated", json!("approve")),
             proposal("open", json!("approve")),
             proposal("open", Value::Null),
-        ]);
+        ];
         assert!(Progress::of(&done).done(&fates));
-        let waiting = listed(vec![
+        let waiting = [
             proposal("open", json!("approve")),
             proposal("open", json!("approve")),
             proposal("open", Value::Null),
-        ]);
+        ];
         assert!(!Progress::of(&waiting).done(&fates));
-        let missing = listed(vec![proposal("integrated", json!("approve"))]);
+        let missing = [proposal("integrated", json!("approve"))];
         assert!(!Progress::of(&missing).done(&fates));
-        assert!(!Progress::of(&json!({})).done(&fates));
+        assert!(!Progress::of(&[]).done(&fates));
+    }
+
+    #[tokio::test]
+    async fn the_build_is_done_only_with_the_ended_proposals_of_every_page() {
+        let fates = [Fate::Integrated, Fate::Integrated, Fate::Marked];
+        let proposal =
+            |state: &str, verdict: Value| json!({"state": state, "latest_verdict": verdict});
+        let first = json!({
+            "proposals": [proposal("open", json!("approve")), proposal("integrated", json!("approve"))],
+            "next_cursor": "P-2",
+        });
+        let older = json!({"proposals": [proposal("integrated", json!("approve"))]});
+        let listed = crate::seed::read_pages(|cursor| {
+            let page = if cursor.is_some() {
+                older.clone()
+            } else {
+                first.clone()
+            };
+            async move { Ok(page) }
+        })
+        .await
+        .unwrap();
+        assert!(Progress::of(&listed).done(&fates));
+        let first_page = first["proposals"].as_array().unwrap();
+        assert!(!Progress::of(first_page).done(&fates));
     }
 
     #[test]

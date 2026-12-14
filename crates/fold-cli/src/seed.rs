@@ -672,7 +672,7 @@ impl Seeder {
         let columns = board["columns"]
             .as_array()
             .ok_or(SeedError::Unexpected { tool: "get_board" })?;
-        let proposals = self.route(Method::GET, "/proposals", None).await?;
+        let proposals = all_proposals(&self.human, &self.slug).await?;
         let workers = self
             .main
             .call("list_workers", json!({"include_stopped": true}))
@@ -697,7 +697,7 @@ impl Seeder {
             sign_in,
             sign_in_until,
             tasks: self.tasks,
-            proposals: length(&proposals["proposals"]),
+            proposals: proposals.len(),
             workers: length(&workers["workers"]),
             columns: columns
                 .iter()
@@ -760,6 +760,42 @@ async fn route(
     Ok(response.body)
 }
 
+/// How many ended proposals one page of `GET /proposals` holds at most.
+const PROPOSAL_PAGE: u32 = 200;
+
+/// Every proposal of the project. The first page holds every open proposal and the newest ended ones; each `next_cursor` reads the ended ones before, until it is absent.
+async fn all_proposals(human: &DaemonClient, slug: &str) -> Result<Vec<Value>, SeedError> {
+    read_pages(|cursor| async move {
+        let suffix = match cursor {
+            Some(cursor) => format!("/proposals?limit={PROPOSAL_PAGE}&cursor={cursor}"),
+            None => format!("/proposals?limit={PROPOSAL_PAGE}"),
+        };
+        route(human, slug, Method::GET, &suffix, None).await
+    })
+    .await
+}
+
+/// The `proposals` of each page that `fetch` returns for the cursor of the page before, in order, until a page has no `next_cursor`.
+async fn read_pages<F, Fut>(mut fetch: F) -> Result<Vec<Value>, SeedError>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Result<Value, SeedError>>,
+{
+    let mut proposals = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = fetch(cursor).await?;
+        let listed = page["proposals"].as_array().ok_or(SeedError::Unexpected {
+            tool: "list_proposals",
+        })?;
+        proposals.extend(listed.iter().cloned());
+        match page["next_cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => return Ok(proposals),
+        }
+    }
+}
+
 /// A worker whose turn ended and which has one behind it.
 fn done(worker: &Value) -> bool {
     worker["state"] == "idle" && worker["turns"].as_u64().is_some_and(|turns| turns >= 1)
@@ -799,6 +835,49 @@ async fn blocking(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn page(ids: &[u32], next: Option<&str>) -> Value {
+        let proposals: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({"id": format!("P-{id}")}))
+            .collect();
+        match next {
+            Some(next) => json!({"proposals": proposals, "next_cursor": next}),
+            None => json!({"proposals": proposals}),
+        }
+    }
+
+    #[tokio::test]
+    async fn every_page_of_the_proposals_is_read_until_the_cursor_is_absent() {
+        let pages = [
+            ("", page(&[7, 8, 9], Some("P-7"))),
+            ("P-7", page(&[4, 5, 6], Some("P-4"))),
+            ("P-4", page(&[1, 2, 3], None)),
+        ];
+        let asked = std::sync::Mutex::new(Vec::new());
+        let all = read_pages(|cursor| {
+            let cursor = cursor.unwrap_or_default();
+            asked.lock().unwrap().push(cursor.clone());
+            let page = pages
+                .iter()
+                .find(|(from, _)| *from == cursor)
+                .unwrap()
+                .1
+                .clone();
+            async move { Ok(page) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(all.len(), 9);
+        assert_eq!(all[8]["id"], "P-3");
+        assert_eq!(*asked.lock().unwrap(), ["", "P-7", "P-4"]);
+    }
+
+    #[tokio::test]
+    async fn a_page_without_a_proposals_list_is_an_unexpected_answer() {
+        let result = read_pages(|_| async { Ok(json!({})) }).await;
+        assert!(matches!(result, Err(SeedError::Unexpected { .. })));
+    }
 
     #[test]
     fn lines_are_replaced_and_inserted_by_their_one_based_number() {
