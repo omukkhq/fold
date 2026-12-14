@@ -2,7 +2,7 @@
 
 use fold_core::{AgentName, ProposalId};
 use fold_store::agents;
-use fold_store::reviews::{self, EndedProposalsPage, ProposalState};
+use fold_store::reviews::{self, EndedProposalsPage, ProposalState, RetiredState};
 use fold_store::{Store, StoreError};
 use sqlx::Row;
 
@@ -247,6 +247,205 @@ async fn the_page_reads_walk_the_ended_proposals_index() {
         assert!(plan.contains("proposals_ended_closed_at"), "{plan}");
         assert!(!plan.contains("SCAN p"), "{plan}");
         assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+    }
+}
+
+/// The integrated proposals of [`seed`] in the order of the page, and the closed ones.
+const INTEGRATED: [u32; 5] = [3, 7, 10, 1, 6];
+const CLOSED: [u32; 3] = [8, 2, 4];
+
+const STATES: [(RetiredState, &[u32]); 2] = [
+    (RetiredState::Integrated, &INTEGRATED),
+    (RetiredState::Closed, &CLOSED),
+];
+
+async fn page_in(
+    store: &Store,
+    state: Option<RetiredState>,
+    limit: u32,
+    cursor: Option<u32>,
+) -> EndedProposalsPage {
+    let mut conn = store.read().acquire().await.unwrap();
+    reviews::list_ended_proposals_page_in(&mut conn, state, limit, cursor.map(id))
+        .await
+        .unwrap()
+}
+
+async fn numbers_in(
+    store: &Store,
+    state: RetiredState,
+    limit: u32,
+    cursor: Option<u32>,
+) -> Vec<u32> {
+    match page_in(store, Some(state), limit, cursor).await {
+        EndedProposalsPage::Page(rows) => {
+            assert!(
+                rows.iter().all(|row| row.state.as_str() == state.as_str()),
+                "a row of the other state"
+            );
+            rows.iter().map(|row| row.id.number()).collect()
+        }
+        other => panic!("not a page: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn no_filter_gives_the_unfiltered_page() {
+    let (_dir, _paths, store) = open().await;
+    seed(&store).await;
+    for (limit, cursor) in [(50, None), (3, None), (50, Some(10)), (2, Some(6))] {
+        assert_eq!(
+            page_in(&store, None, limit, cursor).await,
+            page(&store, limit, cursor).await
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_filtered_page_holds_only_its_state_in_the_order_of_the_page() {
+    let (_dir, _paths, store) = open().await;
+    seed(&store).await;
+    for (state, expected) in STATES {
+        assert_eq!(numbers_in(&store, state, 50, None).await, expected);
+        assert_eq!(numbers_in(&store, state, 2, None).await, expected[..2]);
+        assert_eq!(
+            numbers_in(&store, state, 3, None).await,
+            expected[..3.min(expected.len())]
+        );
+    }
+}
+
+#[tokio::test]
+async fn filtered_pages_joined_give_every_proposal_of_the_state_once_in_order() {
+    let (_dir, _paths, store) = open().await;
+    seed(&store).await;
+    for (state, expected) in STATES {
+        for size in [1, 2, 3, 4, 5, 8, 50] {
+            let mut seen = Vec::new();
+            let mut cursor = None;
+            loop {
+                let next = numbers_in(&store, state, size, cursor).await;
+                let Some(last) = next.last() else { break };
+                cursor = Some(*last);
+                seen.extend(next);
+            }
+            assert_eq!(seen, expected, "{state:?} in pages of {size}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_filtered_page_after_a_cursor_of_either_state_starts_strictly_after_it() {
+    let (_dir, _paths, store) = open().await;
+    seed(&store).await;
+    let integrated = RetiredState::Integrated;
+    let closed = RetiredState::Closed;
+    // Cursor of the same state, inside a tie of closed_at and at the undated rows.
+    assert_eq!(numbers_in(&store, integrated, 50, Some(10)).await, [1, 6]);
+    assert_eq!(
+        numbers_in(&store, integrated, 50, Some(6)).await,
+        Vec::<u32>::new()
+    );
+    assert_eq!(numbers_in(&store, closed, 50, Some(2)).await, [4]);
+    // A closed cursor places an integrated page by its (closed_at, number): P-8 is (300, 8).
+    assert_eq!(
+        numbers_in(&store, integrated, 50, Some(8)).await,
+        INTEGRATED
+    );
+    // P-2 is (100, 2): P-10 of the same closed_at sorts before it, P-1 after.
+    assert_eq!(numbers_in(&store, integrated, 50, Some(2)).await, [1, 6]);
+    // The undated closed P-4 has no integrated row after it.
+    assert_eq!(
+        numbers_in(&store, integrated, 50, Some(4)).await,
+        Vec::<u32>::new()
+    );
+    // An integrated cursor places a closed page: P-3 is (300, 3), so P-8 (300, 8) is before it.
+    assert_eq!(numbers_in(&store, closed, 50, Some(3)).await, [2, 4]);
+    assert_eq!(numbers_in(&store, closed, 50, Some(7)).await, [2, 4]);
+    // The undated integrated P-6 leaves the undated closed rows below it.
+    assert_eq!(numbers_in(&store, closed, 50, Some(6)).await, [4]);
+    assert_eq!(numbers_in(&store, closed, 50, Some(1)).await, [4]);
+    assert_eq!(numbers_in(&store, closed, 1, Some(10)).await, [2]);
+}
+
+#[tokio::test]
+async fn a_filtered_cursor_on_an_open_or_missing_proposal_is_reported_before_the_limit() {
+    let (_dir, _paths, store) = open().await;
+    seed(&store).await;
+    for (state, _) in STATES {
+        for limit in [0, 5] {
+            assert_eq!(
+                page_in(&store, Some(state), limit, Some(5)).await,
+                EndedProposalsPage::CursorOpen
+            );
+            assert_eq!(
+                page_in(&store, Some(state), limit, Some(77)).await,
+                EndedProposalsPage::CursorMissing
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_filtered_page_of_limit_zero_or_an_empty_project_is_empty() {
+    let (_dir, _paths, store) = open().await;
+    for (state, _) in STATES {
+        assert_eq!(numbers_in(&store, state, 10, None).await, Vec::<u32>::new());
+        assert_eq!(
+            page_in(&store, Some(state), 10, Some(1)).await,
+            EndedProposalsPage::CursorMissing
+        );
+    }
+    seed(&store).await;
+    for (state, _) in STATES {
+        assert_eq!(numbers_in(&store, state, 0, None).await, Vec::<u32>::new());
+        assert_eq!(
+            numbers_in(&store, state, 0, Some(3)).await,
+            Vec::<u32>::new()
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_filtered_page_reads_walk_the_state_index() {
+    let (_dir, _paths, store) = open().await;
+    seed(&store).await;
+    let joins = "FROM proposals p JOIN tasks t ON t.id = p.task_id JOIN workers w ON w.id = p.author_worker_id";
+    for state in ["integrated", "closed"] {
+        let first = plan(
+            &store,
+            &format!(
+                "SELECT p.number {joins} WHERE p.state = '{state}' AND p.closed_at IS NOT NULL
+                 ORDER BY p.closed_at DESC, p.number DESC LIMIT 50"
+            ),
+        )
+        .await;
+        let dated = plan(
+            &store,
+            &format!(
+                "SELECT p.number {joins} WHERE p.state = '{state}' AND (p.closed_at, p.number) < (200, 7)
+                 ORDER BY p.closed_at DESC, p.number DESC LIMIT 3"
+            ),
+        )
+        .await;
+        let undated = plan(
+            &store,
+            &format!(
+                "SELECT p.number {joins} WHERE p.state = '{state}' AND p.closed_at IS NULL AND p.number < 6
+                 ORDER BY p.number DESC LIMIT 3"
+            ),
+        )
+        .await;
+        println!("{state} first: {first}\n{state} dated: {dated}\n{state} undated: {undated}");
+        for plan in [&first, &dated, &undated] {
+            assert!(
+                plan.contains(&format!("proposals_{state}_closed_at")),
+                "{plan}"
+            );
+            assert!(!plan.contains("proposals_ended_closed_at"), "{plan}");
+            assert!(!plan.contains("SCAN p"), "{plan}");
+            assert!(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "{plan}");
+        }
     }
 }
 
