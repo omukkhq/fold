@@ -4,21 +4,22 @@ use std::time::Instant;
 use serde_json::json;
 
 use super::fixture::{Sizes, append_line, path_of, prepend_line};
+use super::routes::Client;
 use super::session::Session;
 use super::{BenchResult, fail};
 
-/// The three `fld mcp` sessions of the integration target. `review` is the main agent, so it approves and integrates.
+/// Who acts in the integration target: the main agent builds both proposals, and a signed-in human integrates them, which approves each in the same action, since no agent approves or integrates its own work.
 pub struct Agents<'a> {
-    pub frontend: &'a Session,
-    pub backend: &'a Session,
-    pub review: &'a Session,
+    pub main: &'a Session,
+    pub human: &'a mut Client,
+    pub slug: &'a str,
 }
 
-/// Times the `integrate_proposal` tool call for a proposal whose base is one revision behind main.
+/// Times a human's integration (`POST /proposals/{id}/integrate`, the same integration procedure as the `integrate_proposal` tool) of a proposal whose base is one revision behind main.
 ///
 /// Per sample, two task workspaces start from the same head and change the same files at different ends (a line at the top, a line at the bottom). The first proposal integrates on the fast path and is not timed; the second needs the merge.
 pub async fn measure(
-    agents: &Agents<'_>,
+    agents: &mut Agents<'_>,
     root: &Path,
     sizes: Sizes,
     samples: usize,
@@ -26,15 +27,15 @@ pub async fn measure(
     let mut timings = Vec::new();
     for sample in 0..samples {
         let first_task = agents
-            .frontend
+            .main
             .create_task(&format!("bench integration {sample} a"))
             .await?;
         let second_task = agents
-            .backend
+            .main
             .create_task(&format!("bench integration {sample} b"))
             .await?;
-        let (_, first_path) = agents.frontend.create_workspace(&first_task).await?;
-        let (_, second_path) = agents.backend.create_workspace(&second_task).await?;
+        let (_, first_path) = agents.main.create_workspace(&first_task).await?;
+        let (_, second_path) = agents.main.create_workspace(&second_task).await?;
         let first_directory = root.join(first_path);
         let second_directory = root.join(second_path);
         for index in 0..sizes.proposal_files {
@@ -45,20 +46,11 @@ pub async fn measure(
         let files: Vec<String> = (0..sizes.proposal_files)
             .map(|index| path_of(index, sizes.directories))
             .collect();
-        let first = propose(agents.frontend, &first_task, "first", &files).await?;
-        let second = propose(agents.backend, &second_task, "second", &files).await?;
-        for proposal in [&first, &second] {
-            agents
-                .review
-                .call(
-                    "submit_review",
-                    json!({ "id": proposal, "version": 1, "verdict": "approve", "body": "approved" }),
-                )
-                .await?;
-        }
-        integrate(agents.review, &first).await?;
+        let first = propose(agents.main, &first_task, "first", &files).await?;
+        let second = propose(agents.main, &second_task, "second", &files).await?;
+        integrate(agents, &first).await?;
         let start = Instant::now();
-        integrate(agents.review, &second).await?;
+        integrate(agents, &second).await?;
         timings.push(start.elapsed().as_secs_f64());
         for directory in [first_directory, second_directory] {
             std::fs::remove_dir_all(directory)?;
@@ -90,9 +82,14 @@ async fn propose(
     }
 }
 
-async fn integrate(session: &Session, proposal: &str) -> BenchResult<()> {
-    let outcome = session
-        .call("integrate_proposal", json!({ "id": proposal }))
+async fn integrate(agents: &mut Agents<'_>, proposal: &str) -> BenchResult<()> {
+    let outcome = agents
+        .human
+        .post(
+            agents.slug,
+            &format!("/proposals/{proposal}/integrate"),
+            &json!({ "expected_version": 1 }),
+        )
         .await?;
     if outcome["result"] != "succeeded" {
         return fail(format!("{proposal} did not integrate: {outcome}"));

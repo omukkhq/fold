@@ -16,6 +16,7 @@ use tokio::process::Command;
 use tower::ServiceExt;
 
 const BASE: &str = "/api/v1/projects/demo";
+const SPOTLIGHT: &str = "/api/v1/projects/spotlight";
 
 /// A private host with a daemon in this process, so the board can be read through the router without a port.
 #[cfg(test)]
@@ -73,9 +74,31 @@ impl Host {
     }
 
     async fn seed(&self) -> Output {
+        self.dev(&["seed", "--dir"], &self.project(), &[]).await
+    }
+
+    fn spotlight_project(&self) -> PathBuf {
+        self.dir.path().join("spotlight")
+    }
+
+    /// `fld dev spotlight` with every count divided by `divide`.
+    async fn spotlight(&self, divide: u32) -> Output {
+        let divide = divide.to_string();
+        self.dev(
+            &["spotlight", "--dir"],
+            &self.spotlight_project(),
+            &["--divide", &divide],
+        )
+        .await
+    }
+
+    /// `fld dev <command> <dir> <rest> --socket <this daemon's socket>` as the human `dev`.
+    async fn dev(&self, command: &[&str], dir: &Path, rest: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_fld"))
-            .args(["dev", "seed", "--dir"])
-            .arg(self.project())
+            .arg("dev")
+            .args(command)
+            .arg(dir)
+            .args(rest)
             .arg("--socket")
             .arg(self.daemon.socket_path())
             .current_dir(self.dir.path())
@@ -94,10 +117,14 @@ impl Host {
     }
 
     async fn get(&self, path: &str) -> Value {
+        self.get_at(BASE, path).await
+    }
+
+    async fn get_at(&self, base: &str, path: &str) -> Value {
         let state: AppState = self.daemon.state().clone();
         let request = Request::builder()
             .method(Method::GET)
-            .uri(format!("{BASE}{path}"))
+            .uri(format!("{base}{path}"))
             .header("x-fold-human", "dev")
             .body(Body::empty())
             .unwrap();
@@ -313,5 +340,65 @@ async fn a_second_run_fails_with_seed_exists_and_changes_nothing() {
     assert_eq!(stored_board(host.get("/board").await), board);
     assert_eq!(host.get("/proposals").await, proposals);
     assert!(Path::new(&host.project()).exists());
+    host.stop().await;
+}
+
+/// The spotlight fixture divided by 200: 10 tasks with work and one without, a proposal for 9 of them, one of those waiting for a reviewer and one with the human review mark, approved and waiting for the human; the others integrated. Every worker ends stopped, and a second run changes nothing.
+#[tokio::test]
+async fn the_spotlight_fixture_reaches_its_counts_and_a_second_run_fails_with_seed_exists() {
+    let host = Host::new().await;
+    let output = host.spotlight(200).await;
+    let (stdout, stderr) = text(&output);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    let root = host.spotlight_project().canonicalize().unwrap();
+    assert!(
+        stdout.starts_with(&format!("built project spotlight at {}\n", root.display())),
+        "{stdout}"
+    );
+    // 9 task workers, 8 reviewers, 4 area leads and the review lead; the main agent is an agent without a worker.
+    for line in [
+        "workers: 22",
+        "agents: 23",
+        "tasks: 11",
+        "proposals: 9",
+        "proposals_open: 2",
+        "proposals_with_human_review_mark: 1",
+        "proposals_without_human_review_mark: 8",
+    ] {
+        assert!(
+            stdout.lines().any(|shown| shown == line),
+            "{line} in {stdout}"
+        );
+    }
+    assert!(
+        stdout.lines().any(|line| line.starts_with("events: ")),
+        "{stdout}"
+    );
+
+    let proposals = host.get_at(SPOTLIGHT, "/proposals").await;
+    let listed = proposals["proposals"].as_array().unwrap();
+    let open: Vec<&Value> = listed.iter().filter(|p| p["state"] == "open").collect();
+    assert_eq!(listed.len(), 9);
+    assert_eq!(open.len(), 2);
+    let marked: Vec<&&Value> = open
+        .iter()
+        .filter(|p| !p["human_review"].is_null())
+        .collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0]["latest_verdict"], "approve");
+    let workers = host.get_at(SPOTLIGHT, "/workers").await;
+    let workers = workers["workers"].as_array().unwrap();
+    assert_eq!(workers.len(), 22);
+    assert!(
+        workers.iter().all(|worker| worker["state"] == "stopped"),
+        "{workers:?}"
+    );
+
+    let again = host.spotlight(200).await;
+    let (stdout, stderr) = text(&again);
+    assert!(!again.status.success());
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("seed_exists"), "{stderr}");
+    assert_eq!(host.get_at(SPOTLIGHT, "/proposals").await, proposals);
     host.stop().await;
 }

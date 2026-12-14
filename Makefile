@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup build fmt dev dev-daemon dev-web seed-dev dev-sign-in fmt-check-rust fmt-check-web fmt-check web-install web-build check-web-sources check-inner-allow clippy clippy-targets test test-fast test-default-features test-web coverage coverage-rust coverage-web check-rust check-web check acceptance clean clean-keep-cargo gen-api check-api gen-languages release release-tools bench bench-smoke
+.PHONY: help setup build fmt dev dev-daemon dev-web seed-dev dev-sign-in fmt-check-rust fmt-check-web fmt-check web-install web-build check-web-sources check-inner-allow clippy clippy-targets test test-fast test-default-features test-web coverage coverage-rust coverage-web check-rust check-web check acceptance clean clean-keep-cargo gen-api check-api gen-languages release release-tools bench bench-smoke bench-large seed-spotlight
 
 help: ## List the targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-18s %s\n", $$1, $$2}'
@@ -41,6 +41,12 @@ dev-daemon: ## Run the daemon on 127.0.0.1:7420, rebuilt on every change; its da
 seed-dev: ## Development only: build a throwaway demo project in .dev/projects/demo through the running dev daemon
 	XDG_DATA_HOME=$(DEV_DIR)/data XDG_CONFIG_HOME=$(DEV_DIR)/config XDG_RUNTIME_DIR=$(DEV_DIR)/runtime FOLD_HUMAN=dev \
 		cargo run -p fold-cli --features dev-seed -- dev seed --socket $(DEV_DIR)/runtime/fold/fold.sock
+
+SPOTLIGHT_DIR := $(DEV_DIR)/projects/spotlight
+
+seed-spotlight: ## Development only: build the large fixture into target/dev/projects/spotlight through the running dev daemon, which keeps it open; DIVIDE=<n> divides its counts
+	XDG_DATA_HOME=$(DEV_DIR)/data XDG_CONFIG_HOME=$(DEV_DIR)/config XDG_RUNTIME_DIR=$(DEV_DIR)/runtime FOLD_HUMAN=dev \
+		cargo run -p fold-cli --features dev-seed -- dev spotlight --dir $(SPOTLIGHT_DIR) --divide $(or $(DIVIDE),1) --socket $(DEV_DIR)/runtime/fold/fold.sock
 
 dev-sign-in: ## Development only: print a one-time link that signs the human dev in to the running dev daemon; change its port to 5173 to sign in on the Vite dev server
 	XDG_DATA_HOME=$(DEV_DIR)/data XDG_CONFIG_HOME=$(DEV_DIR)/config XDG_RUNTIME_DIR=$(DEV_DIR)/runtime FOLD_HUMAN=dev \
@@ -111,11 +117,15 @@ check-rust: fmt-check-rust sqlx-check clippy test ## Run rustfmt, clippy and the
 acceptance: ## Run only the acceptance tests
 	cargo nextest run --workspace --all-features -E 'test(/^acceptance_/)'
 
+# The bench's fld has the dev commands, which build the large fixture through stub workers; a project without .fold/dev-stub runs as in any build.
 bench: ## Measure the five runtime targets against a real daemon; FOLD_BENCH_DIR=<dir> picks the disk
-	cargo bench -p fold-cli --bench budgets
+	cargo bench -p fold-cli --features dev-seed --bench budgets
 
-bench-smoke: ## Run the whole bench harness on a fixture 100 times smaller
-	FOLD_BENCH_SIZE=smoke cargo bench -p fold-cli --bench budgets
+bench-smoke: ## Run the whole bench harness, the large fixture and its route timings included, on fixtures 100 times smaller
+	FOLD_BENCH_SIZE=smoke cargo bench -p fold-cli --features dev-seed --bench budgets
+
+bench-large: ## Build the large fixture (about 2,000 tasks and 3,500 ended workers) against a real daemon and time its five slow routes alone and with 8 clients
+	FOLD_BENCH_SIZE=large cargo bench -p fold-cli --features dev-seed --bench budgets
 
 SQLX_DIR := target/sqlx
 SQLX_DB_URL := sqlite:$(CURDIR)/$(SQLX_DIR)/prepare.db

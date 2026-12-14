@@ -10,10 +10,10 @@ use tokio::net::TcpStream;
 use super::host::Host;
 use super::{BenchResult, fail};
 
-/// The `fold_session` pair of a new session of the human `bench`, from a token that `fld token create` makes, as a browser holds it after a sign-in.
-async fn session_cookie(host: &Host) -> BenchResult<String> {
+/// The `fold_session` pair of a new session of `human`, from a token that `fld token create` makes, as a browser holds it after a sign-in.
+pub async fn session_cookie(host: &Host, human: &str) -> BenchResult<String> {
     let token = host
-        .run(&["token", "create", "bench"], host.path(), &[])
+        .run(&["token", "create", human], host.path(), &[])
         .await?;
     let stream = TcpStream::connect(("127.0.0.1", host.port)).await?;
     let (mut sender, connection) =
@@ -46,7 +46,7 @@ pub struct EventStream {
 impl EventStream {
     /// Signs in first, because every `/api` route over TCP needs a session.
     pub async fn open(host: &Host, slug: &str) -> BenchResult<Self> {
-        let cookie = session_cookie(host).await?;
+        let cookie = session_cookie(host, "bench").await?;
         let port = host.port;
         let stream = TcpStream::connect(("127.0.0.1", port)).await?;
         let (mut sender, connection) =

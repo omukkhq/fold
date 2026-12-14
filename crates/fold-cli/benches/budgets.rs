@@ -8,22 +8,33 @@ use fold_core::codes;
 use fold_core::layout::ProjectPaths;
 use serde_json::json;
 use support::daemon::{Daemon, resident_memory};
-use support::events::EventStream;
+use support::events::{EventStream, session_cookie};
 use support::fixture::{self, Sizes};
 use support::host::{self, Host};
 use support::report::{Report, utc_date};
 use support::session::Session;
 use support::targets::Target;
-use support::{BenchResult, fail, integration};
+use support::{BenchResult, fail, integration, routes};
 
 /// Each timing target runs this many times; the reported value is the median.
 const SAMPLES: usize = 5;
 const SIZE_VARIABLE: &str = "FOLD_BENCH_SIZE";
 const VISIBILITY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Reads of each route alone, after one untimed read.
+const ROUTE_SAMPLES: usize = 20;
+/// Reads of each client in the concurrent timing of a route.
+const ROUTE_ROUNDS: usize = 5;
+/// The human that signs in to read the routes: the fixture names them as the reviewer of its marked tasks.
+const ROUTE_HUMAN: &str = "dev";
+
 struct Mode {
     sizes: Sizes,
     idle_seconds: u64,
+    /// Whether the run measures the five runtime targets.
+    targets: bool,
+    /// The divisor of the large fixture's counts, when the run builds it and times its routes.
+    spotlight: Option<u32>,
 }
 
 fn main() -> ExitCode {
@@ -46,13 +57,23 @@ fn mode() -> BenchResult<Mode> {
         None | Some("full") => Ok(Mode {
             sizes: Sizes::FULL,
             idle_seconds: 30,
+            targets: true,
+            spotlight: None,
+        }),
+        Some("large") => Ok(Mode {
+            sizes: Sizes::FULL,
+            idle_seconds: 30,
+            targets: false,
+            spotlight: Some(1),
         }),
         Some("smoke") => Ok(Mode {
             sizes: Sizes::smoke(),
             idle_seconds: 3,
+            targets: true,
+            spotlight: Some(100),
         }),
         Some(other) => fail(format!(
-            "{}: {SIZE_VARIABLE} must be full or smoke; got {other:?}",
+            "{}: {SIZE_VARIABLE} must be full, large or smoke; got {other:?}",
             codes::INVALID_CONFIG
         )),
     }
@@ -60,6 +81,12 @@ fn mode() -> BenchResult<Mode> {
 
 async fn run() -> BenchResult<()> {
     let mode = mode()?;
+    if mode.spotlight.is_some() && !cfg!(feature = "dev-seed") {
+        return fail(format!(
+            "{}: the large fixture needs fld's dev commands; run the bench with --features dev-seed, as make bench-smoke and make bench-large do",
+            codes::INVALID_CONFIG
+        ));
+    }
     let host = Host::new()?;
     let folder = host.path().display().to_string();
     let measured = measure(&host, &mode).await;
@@ -75,7 +102,7 @@ async fn run() -> BenchResult<()> {
     };
 
     let table = report.table();
-    emit(&format!("{table}{} targets\n", report.entries().len()));
+    emit(&format!("{table}{} rows\n", report.entries().len()));
     write_results(&report)
 }
 
@@ -99,6 +126,104 @@ async fn measure_with_daemon(
     mode: &Mode,
     report: &mut Report,
 ) -> BenchResult<()> {
+    if mode.targets {
+        measure_targets(host, daemon, mode, report).await?;
+    }
+    if let Some(divide) = mode.spotlight {
+        measure_spotlight(host, divide, report).await?;
+    }
+    Ok(())
+}
+
+/// Builds the large fixture through `fld dev spotlight`, records its build time and counts, then times each of its slow routes alone and with `CLIENTS` readers at once.
+async fn measure_spotlight(host: &Host, divide: u32, report: &mut Report) -> BenchResult<()> {
+    let root = host.path().join("spotlight");
+    let (Some(dir), divide) = (root.to_str(), divide.to_string()) else {
+        return fail("the bench folder's path is not UTF-8");
+    };
+    let start = Instant::now();
+    let output = host
+        .run(
+            &["dev", "spotlight", "--dir", dir, "--divide", &divide],
+            host.path(),
+            &[("FOLD_HUMAN", ROUTE_HUMAN)],
+        )
+        .await?;
+    report.record_named(
+        "spotlight_build".to_owned(),
+        start.elapsed().as_secs_f64(),
+        "s",
+    );
+    let mut slug = None;
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix("built project ") {
+            slug = rest.split_whitespace().next().map(str::to_owned);
+        } else if let Some((name, count)) = line.split_once(": ")
+            && name != "build_seconds"
+            && let Ok(count) = count.parse::<f64>()
+        {
+            report.record_named(format!("spotlight_{name}"), count, "count");
+        }
+    }
+    let Some(slug) = slug else {
+        return fail(format!("fld dev spotlight named no project: {output}"));
+    };
+
+    let cookie = session_cookie(host, ROUTE_HUMAN).await?;
+    let mut client = routes::Client::connect(host, &cookie).await?;
+    for (name, suffix) in routes::ROUTES {
+        let spread = routes::alone(&mut client, &slug, suffix, ROUTE_SAMPLES).await?;
+        record_spread(report, name, "alone", spread);
+    }
+    for (name, suffix) in routes::ROUTES {
+        let spread = routes::concurrent(host, &cookie, &slug, suffix, ROUTE_ROUNDS).await?;
+        record_spread(
+            report,
+            name,
+            &format!("{}_clients", routes::CLIENTS),
+            spread,
+        );
+    }
+    Ok(())
+}
+
+/// Fails unless fold reaches `agent` by no way at all: a bench session has no supervised process, and it must never report the inbox of the Claude Code session that runs the bench (see `host::CLAUDE_INBOX_ENV`), whether posts to it work (`socket`) or fail (`failing`).
+async fn no_session_inbox(human: &mut routes::Client, slug: &str, agent: &str) -> BenchResult<()> {
+    let agents = human.get(slug, "/agents").await?;
+    let Some(entry) = agents["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["name"] == agent)
+    else {
+        return fail(format!("/agents of {slug} has no agent {agent}"));
+    };
+    if entry["notices"] != "unreachable" {
+        return fail(format!(
+            "fold reaches {agent} through {}; a bench session must have no inbox, so check that the bench clears {:?}",
+            entry["notices"],
+            host::CLAUDE_INBOX_ENV
+        ));
+    }
+    Ok(())
+}
+
+fn record_spread(report: &mut Report, route: &str, how: &str, spread: routes::Spread) {
+    for (stat, value) in [
+        ("median", spread.median),
+        ("p95", spread.p95),
+        ("max", spread.max),
+    ] {
+        report.record_named(format!("route_{route}_{how}_{stat}"), value, "s");
+    }
+}
+
+async fn measure_targets(
+    host: &Host,
+    daemon: &Daemon,
+    mode: &Mode,
+    report: &mut Report,
+) -> BenchResult<()> {
     let sizes = mode.sizes;
 
     let idle_root = host.path().join("idle");
@@ -111,31 +236,30 @@ async fn measure_with_daemon(
     fixture::write_repository(&root, sizes.files, sizes.directories)?;
     init_project(host, &root).await?;
 
-    let frontend = Session::open(host, &root, "frontend").await?;
-    let backend = Session::open(host, &root, "backend").await?;
-    let review = Session::open_main(host, &root, "review").await?;
-
-    let agents = integration::Agents {
-        frontend: &frontend,
-        backend: &backend,
-        review: &review,
-    };
-    let measured = measure_project(host, &agents, &root, sizes, report).await;
-    for session in [frontend, backend, review] {
-        session.close().await;
-    }
+    let main = Session::open_main(host, &root, "main").await?;
+    let measured = measure_project(host, &main, &root, sizes, report).await;
+    main.close().await;
     measured
 }
 
+/// Only a lead or the main agent claims a task, so the main agent makes every workspace and proposal, and a human approves them.
 async fn measure_project(
     host: &Host,
-    agents: &integration::Agents<'_>,
+    main: &Session,
     root: &Path,
     sizes: Sizes,
     report: &mut Report,
 ) -> BenchResult<()> {
-    measure_workspace(host, agents.frontend, root, sizes, report).await?;
-    let timings = integration::measure(agents, root, sizes, SAMPLES).await?;
+    measure_workspace(host, main, root, sizes, report).await?;
+    let cookie = session_cookie(host, "bench").await?;
+    let mut human = routes::Client::connect(host, &cookie).await?;
+    no_session_inbox(&mut human, "big", "main").await?;
+    let mut agents = integration::Agents {
+        main,
+        human: &mut human,
+        slug: "big",
+    };
+    let timings = integration::measure(&mut agents, root, sizes, SAMPLES).await?;
     report.record(Target::Integration, median(timings));
     Ok(())
 }
@@ -143,7 +267,7 @@ async fn measure_project(
 /// The folder's files become `r1`, as `fld init` makes a folder the project.
 async fn init_project(host: &Host, root: &Path) -> BenchResult<()> {
     host.run(&["init"], root, &[]).await?;
-    // Automatic integration would integrate a proposal as soon as the main agent approves it, before the bench's own `integrate_proposal` call.
+    // The bench integrates each proposal itself and times that, so automatic integration must not take it first.
     let config = ProjectPaths::new(&root.canonicalize()?).config();
     let mut text = std::fs::read_to_string(&config)?;
     text.push_str("\n[integration]\nautomatic = false\n");
@@ -151,14 +275,16 @@ async fn init_project(host: &Host, root: &Path) -> BenchResult<()> {
     Ok(())
 }
 
-/// Three sessions with three active workspaces of about 100 files each and no edits.
+/// Three sessions and three active workspaces of about 100 files each with no edits. Only a lead or the main agent claims a task, so the main agent's session makes the three workspaces.
 async fn idle_memory(host: &Host, daemon: &Daemon, root: &Path, seconds: u64) -> BenchResult<u64> {
-    let mut sessions = Vec::new();
-    for name in ["frontend", "backend", "review"] {
-        let session = Session::open(host, root, name).await?;
-        let task = session.create_task(&format!("idle {name}")).await?;
-        session.create_workspace(&task).await?;
-        sessions.push(session);
+    let main = Session::open_main(host, root, "main").await?;
+    for name in ["frontend", "backend", "main"] {
+        let task = main.create_task(&format!("idle {name}")).await?;
+        main.create_workspace(&task).await?;
+    }
+    let mut sessions = vec![main];
+    for name in ["frontend", "backend"] {
+        sessions.push(Session::open(host, root, name).await?);
     }
     let pid = daemon.pid()?;
     let mut system = sysinfo::System::new();

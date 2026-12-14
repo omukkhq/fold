@@ -7,6 +7,12 @@ use tokio::process::Command;
 
 use super::{BenchResult, fail};
 
+/// The variables through which Claude Code gives a session's inbox to `fld mcp`. A bench started from a Claude Code session would pass them on, and the bench daemon would then post its main agent's notices into that session.
+pub const CLAUDE_INBOX_ENV: [&str; 2] = [
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+];
+
 /// Where the run keeps its daemon data, config and runtime folders. `FOLD_BENCH_DIR` picks the disk; `close` removes the folder at the end of the run.
 pub struct Host {
     dir: TempDir,
@@ -65,6 +71,8 @@ impl Host {
             .env("XDG_RUNTIME_DIR", self.runtime_base())
             .env_remove("FOLD_AGENT")
             .env_remove("FOLD_HUMAN")
+            .env_remove(CLAUDE_INBOX_ENV[0])
+            .env_remove(CLAUDE_INBOX_ENV[1])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

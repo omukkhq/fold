@@ -26,6 +26,15 @@ impl Report {
         });
     }
 
+    /// A row that is not one of the five targets, such as a route timing or a count of the large fixture.
+    pub fn record_named(&mut self, target: String, value: f64, unit: &str) {
+        self.entries.push(Entry {
+            target,
+            value,
+            unit: unit.to_owned(),
+        });
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
@@ -36,11 +45,11 @@ impl Report {
 
     pub fn table(&self) -> String {
         let mut text = String::new();
-        let _ = writeln!(text, "{:<20} {:>16} {:>6}", "target", "value", "unit");
+        let _ = writeln!(text, "{:<36} {:>16} {:>6}", "target", "value", "unit");
         for entry in &self.entries {
             let _ = writeln!(
                 text,
-                "{:<20} {:>16} {:>6}",
+                "{:<36} {:>16} {:>6}",
                 entry.target,
                 number(entry.value),
                 entry.unit
