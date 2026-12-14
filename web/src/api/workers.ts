@@ -24,9 +24,13 @@ export type ProjectAccount = Schemas["ProjectAccountEntry"];
 export type SetupPreflightAnswer = Schemas["SetupPreflightAnswer"];
 
 /** The areas in name order and every worker fold runs or ran, in start order. */
-export function listWorkers(slug: string): Promise<WorkerList> {
+export function listWorkers(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<WorkerList> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/workers", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -84,9 +88,11 @@ export function restartWorker(
 /** The open permission questions, oldest first. */
 export async function listWorkerQuestions(
   slug: string,
+  signal?: AbortSignal,
 ): Promise<WorkerQuestion[]> {
   const { items } = await unwrap(
     api.GET("/api/v1/projects/{slug}/worker-questions", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -108,9 +114,13 @@ export function answerWorkerQuestion(
 }
 
 /** Every item that waits for a human, oldest first. */
-export async function listNeedsYou(slug: string): Promise<NeedsYouItem[]> {
+export async function listNeedsYou(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<NeedsYouItem[]> {
   const { items } = await unwrap(
     api.GET("/api/v1/projects/{slug}/needs-you", {
+      signal,
       params: { path: { slug } },
     }),
   );

@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use clap::Args;
 use fold_cli::daemon_client::{ClientConfig, ClientError, DaemonClient, Response};
 use fold_daemon::http::projects::{
-    GcAction, GcCounts, GcWorker, GcWorkerReason, GcWorkspace, GcWorkspaceReason,
+    GcAction, GcCleanup, GcCleanupResult, GcCounts, GcWorker, GcWorkerReason, GcWorkspace,
+    GcWorkspaceReason,
 };
 use fold_daemon::services::projects::{ProjectError, slug_for_dir_on_host};
 use hyper::Method;
@@ -156,6 +157,9 @@ fn print_counts(
     for worker in &counts.workers {
         output::line(out, &worker_line(worker, dry_run))?;
     }
+    for cleanup in &counts.cleanups {
+        output::line(out, &cleanup_line(cleanup))?;
+    }
     Ok(())
 }
 
@@ -223,6 +227,20 @@ fn worker_line(worker: &GcWorker, dry_run: bool) -> String {
         worker.bytes,
         action(worker.action, dry_run)
     )
+}
+
+/// One cleanup the run ran, or would run, as `cleanup ws-12: failed, workspace_cleanup_failed, exit code 2`; the code and the exit code only when the daemon gave them.
+fn cleanup_line(cleanup: &GcCleanup) -> String {
+    let result = match cleanup.result {
+        GcCleanupResult::Passed => "passed",
+        GcCleanupResult::Failed => "failed",
+        GcCleanupResult::TimedOut => "timed out",
+        GcCleanupResult::WouldRun => "would run",
+    };
+    let mut parts = vec![result.to_owned()];
+    parts.extend(cleanup.code.clone());
+    parts.extend(cleanup.exit_code.map(|code| format!("exit code {code}")));
+    format!("cleanup {}: {}", cleanup.folder, parts.join(", "))
 }
 
 #[cfg(test)]
@@ -350,6 +368,56 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("reviewer-3, 372 bytes: removed, "), "{text}");
+    }
+
+    #[test]
+    fn cleanups_print_after_the_folders_in_the_daemons_order() {
+        let mut ran = report(0);
+        ran["cleanups"] = json!([
+            {"folder": "checks", "result": "passed", "exit_code": 0},
+            {"folder": "ws-9", "result": "failed", "code": "workspace_cleanup_failed", "exit_code": 2},
+            {"folder": "ws-10", "result": "timed_out", "code": "workspace_cleanup_timed_out"},
+            {"folder": "ws-10", "result": "failed", "code": "workspace_cleanup_failed"},
+            {"folder": "ws-3", "result": "passed", "exit_code": 0},
+        ]);
+        let counts = interpret(response(200, ran)).unwrap();
+        let mut out = Vec::new();
+        print_counts(&mut out, "demo", false, &counts).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[15..],
+            [
+                "cleanup checks: passed, exit code 0",
+                "cleanup ws-9: failed, workspace_cleanup_failed, exit code 2",
+                "cleanup ws-10: timed out, workspace_cleanup_timed_out",
+                "cleanup ws-10: failed, workspace_cleanup_failed",
+                "cleanup ws-3: passed, exit code 0",
+            ]
+        );
+        let mut planned = report(0);
+        planned["dry_run"] = json!(true);
+        planned["cleanups"] = json!([
+            {"folder": "checks", "result": "would_run"},
+            {"folder": "ws-12", "result": "would_run"},
+        ]);
+        let counts = interpret(response(200, planned)).unwrap();
+        let mut out = Vec::new();
+        print_counts(&mut out, "demo", true, &counts).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[15..],
+            ["cleanup checks: would run", "cleanup ws-12: would run"]
+        );
+        let mut none = report(0);
+        none["cleanups"] = json!([]);
+        let counts = interpret(response(200, none)).unwrap();
+        let mut out = Vec::new();
+        print_counts(&mut out, "demo", false, &counts).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 15);
+        assert!(!text.contains("cleanup"), "{text}");
     }
 
     fn args(socket: Option<&Path>) -> GcArgs {

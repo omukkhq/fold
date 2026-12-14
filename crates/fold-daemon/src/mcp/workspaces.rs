@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::error::from_workspace;
 use super::{FoldServer, parse};
-use crate::services::reviews::checks::SetupState;
+use crate::services::reviews::checks::SetupOutcome;
 use crate::services::workspaces::{
     ChangesView, CheckoutChanges, RevisionSummary, SharedFileChange, StateRef, StateSummary,
     TextEdit, WorkspaceChanges, WorkspaceRef,
@@ -223,7 +223,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CREATE_WORKSPACE,
-            "Create the task workspace for a task: a copy of main under .fold/ws/ where you make your changes. It claims the task for your worker, unless your worker holds the claim already, and moves it to In Progress; the claim follows the rules of claim_task, so a worker that fold started gets worker_claim_denied for a task its lead did not give it. A workspace left by a worker that released the task is adopted instead, with its files as they are, and adopted is true. setup running means fold runs the [setup] of fold-checks.toml in the new folder in the background and sends you a message from fold at its end (passed, or the end of the failed log); a check run of the folder waits for it. setup none means there is no setup to run.",
+            "Create the task workspace for a task: a copy of main under .fold/ws/ where you make your changes. It claims the task for your worker, unless your worker holds the claim already, and moves it to In Progress; the claim follows the rules of claim_task, so a worker that fold started gets worker_claim_denied for a task its lead did not give it. A workspace left by a worker that released the task is adopted instead, with its files as they are, and adopted is true. The call waits for the [setup] of fold-checks.toml in the new folder, when its for holds the folder's kind: setup is passed, failed, timed_out or none (no setup to run); a failure does not refuse the call, and setup_failure gives its code (workspace_setup_failed or workspace_setup_timed_out), exit_code, the end of its log and a hint. When the workspace closes, fold runs the [cleanup] of its newest recorded tree before it removes the folder.",
             schema_for_type::<CreateWorkspaceInput>(),
         ),
         Tool::new(
@@ -248,7 +248,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             RESTORE_CHECKPOINT,
-            "Put the files and the base revision of a checkpoint back into your workspace. A safety checkpoint of the current files is taken first, so the restore can be undone.",
+            "Put the files and the base revision of a checkpoint back into your workspace. A safety checkpoint of the current files is taken first, so the restore can be undone. When the restore writes a path that the files pattern of the [setup] of fold-checks.toml matches, the call runs the setup again and waits for it: setup is passed, failed, timed_out or none, and setup_failure gives the code, exit_code, end of the log and hint of a failure.",
             schema_for_type::<RestoreCheckpointInput>(),
         ),
         Tool::new(
@@ -258,7 +258,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             SYNC_WORKSPACE,
-            "Merge the current main into your workspace. A checkpoint is taken first; a conflicting text file gets conflict markers, and any other conflict keeps your version with main's side beside it as <path>.fold-main.",
+            "Merge the current main into your workspace. A checkpoint is taken first; a conflicting text file gets conflict markers, and any other conflict keeps your version with main's side beside it as <path>.fold-main. When main's changes touch a path that the files pattern of the [setup] of fold-checks.toml matches, the call runs the setup again and waits for it; a setup without files does not run. setup is passed, failed, timed_out or none, and setup_failure gives the code, exit_code, end of the log and hint of a failure.",
             schema_for_type::<SyncWorkspaceInput>(),
         ),
         Tool::new(
@@ -542,6 +542,25 @@ pub async fn compare_revisions(
     }))
 }
 
+/// Adds what the `[setup]` of a folder did to a tool's `result`: `setup` (`passed`, `failed`, `timed_out` or `none`) and, after a failure or a timeout, `setup_failure` with the stable `code`, the `exit_code`, the end of the `log` and the `hint`.
+pub(crate) fn setup_fields(result: &mut Value, setup: &SetupOutcome) {
+    result["setup"] = json!(setup.as_str());
+    if let SetupOutcome::Failed {
+        code,
+        exit_code,
+        log,
+        hint,
+    } = setup
+    {
+        result["setup_failure"] = json!({
+            "code": code,
+            "exit_code": exit_code,
+            "log": log,
+            "hint": hint,
+        });
+    }
+}
+
 /// Runs one workspace tool for the session's agent, as its worker. `None` when `tool` is not a workspace tool.
 pub async fn call(
     server: &FoldServer,
@@ -559,18 +578,19 @@ pub async fn call(
                     .workspaces
                     .create_workspace(&actor, task)
                     .await
-                    .map(|created| (created, SetupState::None)),
+                    .map(|created| (created, SetupOutcome::None)),
             }
             .map_err(from_workspace)?;
             let view = created.workspace;
-            json!({
+            let mut result = json!({
                 "workspace": view.id.to_string(),
                 "path": view.path,
                 "base": view.base.to_string(),
                 "task": view.task.map(|task| task.to_string()),
                 "adopted": created.adopted,
-                "setup": setup.as_str(),
-            })
+            });
+            setup_fields(&mut result, &setup);
+            result
         }
         GET_WORKSPACE => {
             let input: GetWorkspaceInput = parse(arguments)?;
@@ -666,16 +686,22 @@ pub async fn call(
             let input: RestoreCheckpointInput = parse(arguments)?;
             let checkpoint = id::<CheckpointId>(&input.ck, "ck", "ck-88")?;
             let actor = server.actor().await?;
-            let restored = server
-                .workspaces
-                .restore_checkpoint(&actor, checkpoint)
-                .await
-                .map_err(from_workspace)?;
-            json!({
+            let (restored, setup) = match &server.reviews {
+                Some(reviews) => reviews.restore_checkpoint(&actor, checkpoint).await,
+                None => server
+                    .workspaces
+                    .restore_checkpoint(&actor, checkpoint)
+                    .await
+                    .map(|restored| (restored, SetupOutcome::None)),
+            }
+            .map_err(from_workspace)?;
+            let mut result = json!({
                 "restored": restored.restored.to_string(),
                 "safety": restored.safety.to_string(),
                 "base": restored.base.to_string(),
-            })
+            });
+            setup_fields(&mut result, &setup);
+            result
         }
         RECORD_CHANGES => {
             let input: RecordChangesInput = parse(arguments)?;
@@ -699,16 +725,22 @@ pub async fn call(
             let input: SyncWorkspaceInput = parse(arguments)?;
             let workspace = id::<WorkspaceId>(&input.ws, "ws", "ws-9")?;
             let actor = server.actor().await?;
-            let synced = server
-                .workspaces
-                .sync_workspace(&actor, workspace)
-                .await
-                .map_err(from_workspace)?;
-            json!({
+            let (synced, setup) = match &server.reviews {
+                Some(reviews) => reviews.sync_workspace(&actor, workspace).await,
+                None => server
+                    .workspaces
+                    .sync_workspace(&actor, workspace)
+                    .await
+                    .map(|synced| (synced, SetupOutcome::None)),
+            }
+            .map_err(from_workspace)?;
+            let mut result = json!({
                 "base": synced.base.to_string(),
                 "conflicted": synced.conflicted,
                 "checkpoint": synced.checkpoint.map(|id| id.to_string()),
-            })
+            });
+            setup_fields(&mut result, &setup);
+            result
         }
         ABANDON_WORKSPACE => {
             let input: AbandonWorkspaceInput = parse(arguments)?;

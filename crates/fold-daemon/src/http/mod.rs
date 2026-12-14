@@ -89,7 +89,12 @@ pub fn router(state: AppState) -> Router {
                         || assets::path_class(request.uri().path()),
                         MatchedPath::as_str,
                     );
-                    tracing::info_span!("request", method = %request.method(), route)
+                    tracing::info_span!(
+                        "request",
+                        method = %request.method(),
+                        route,
+                        slug = tracing::field::Empty
+                    )
                 })
                 .on_request(())
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
@@ -148,6 +153,9 @@ impl FromRequestParts<AppState> for Project {
             .iter()
             .find_map(|(name, value)| (name == "slug").then_some(value))
             .ok_or_else(ApiError::not_found)?;
-        Ok(Self(crate::services::projects::handle(state, slug).await?))
+        let handle = crate::services::projects::handle(state, slug).await?;
+        // The request span names the project, so a slow statement or a slow pool acquire that sqlx logs inside it carries the slug. Only a slug of an open project reaches it.
+        tracing::Span::current().record("slug", handle.slug.as_str());
+        Ok(Self(handle))
     }
 }

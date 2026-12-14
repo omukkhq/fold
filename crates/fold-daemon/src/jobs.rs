@@ -6,7 +6,7 @@ use std::time::Duration;
 use fold_core::checkpoint_policy::quiet_checkpoint_due;
 use fold_core::events::{Event, EventType, types};
 use fold_core::reviews::checks::Purpose;
-use fold_core::{Actor, LiveEvent, NewEvent, Timestamp, WorkspaceId, codes};
+use fold_core::{Actor, NewEvent, Timestamp, WorkspaceId, codes};
 use fold_store::{StoreError, workspaces};
 use fold_vcs::git::Git;
 use fold_vcs::paths::RepoPath;
@@ -761,7 +761,7 @@ async fn needs_you_clock(
         match looked {
             Ok((appeared, next)) => {
                 if appeared {
-                    publish_needs_you_changed(&handle);
+                    handle.bus.publish_needs_you_changed(&handle.slug);
                 }
                 seen_until = now;
                 due = next;
@@ -779,19 +779,6 @@ async fn needs_you_clock(
         }
     }
     handle.slug.clone()
-}
-
-fn publish_needs_you_changed(handle: &ProjectHandle) {
-    match LiveEvent::new(
-        types::NEEDS_YOU_CHANGED,
-        None,
-        json!({ "project": handle.slug }),
-    ) {
-        Ok(event) => handle.bus.publish_live(event),
-        Err(error) => {
-            tracing::error!(project = %handle.slug, %error, "the needs_you.changed event could not be made");
-        }
-    }
 }
 
 /// One run after each event of a kind that can make a proposal ready, rather than one run for a burst: a run that is already past a proposal does not see an approval that lands on it during the run. Returns the project's slug once its project closes or the job stops. The listener holds the handle and so its bus, whose channel never closes, so a closed project ends it through [`EventBus::closing`].

@@ -30,9 +30,13 @@ function base(slug: string, id: string) {
 }
 
 /** Every request of the project, newest first; the screen filters them, so the list follows the event stream as one cache entry. */
-export async function listRequests(slug: string): Promise<RequestSummary[]> {
+export async function listRequests(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<RequestSummary[]> {
   const { items } = await unwrap(
     api.GET("/api/v1/projects/{slug}/requests", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -43,10 +47,12 @@ export async function listRequests(slug: string): Promise<RequestSummary[]> {
 export async function getRequest(
   slug: string,
   id: string,
+  signal?: AbortSignal,
 ): Promise<RequestDetail | null> {
   try {
     return await unwrap(
       api.GET("/api/v1/projects/{slug}/requests/{id}", {
+        signal,
         params: base(slug, id),
       }),
     );
@@ -155,9 +161,11 @@ export async function closeRequest(
 export async function getThread(
   slug: string,
   thread: string,
+  signal?: AbortSignal,
 ): Promise<RequestThread> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/threads/{id}", {
+      signal,
       params: { path: { slug, id: thread } },
     }),
   );

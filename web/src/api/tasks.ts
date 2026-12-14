@@ -61,18 +61,27 @@ export function feedbackTo(to: FeedbackRecipient): string[] | undefined {
   }
 }
 
-export function getTask(slug: string, task: string): Promise<TaskDetail> {
+export function getTask(
+  slug: string,
+  task: string,
+  signal?: AbortSignal,
+): Promise<TaskDetail> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/tasks/{id}", {
+      signal,
       params: { path: { slug, id: task } },
     }),
   );
 }
 
 /** Every task that is not archived, in number order. */
-export async function listTasks(slug: string): Promise<TaskSummary[]> {
+export async function listTasks(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<TaskSummary[]> {
   const { tasks } = await unwrap(
     api.GET("/api/v1/projects/{slug}/tasks", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -83,9 +92,11 @@ export async function listTasks(slug: string): Promise<TaskSummary[]> {
 export function getTaskReaders(
   slug: string,
   task: string,
+  signal?: AbortSignal,
 ): Promise<TaskReaders> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/tasks/{id}/readers", {
+      signal,
       params: { path: { slug, id: task } },
     }),
   );
@@ -226,9 +237,13 @@ export function setModel(
   return update(slug, task, change);
 }
 
-export async function listLabels(slug: string): Promise<BoardLabel[]> {
+export async function listLabels(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<BoardLabel[]> {
   const { labels } = await unwrap(
     api.GET("/api/v1/projects/{slug}/labels", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -413,10 +428,12 @@ const MESSAGE_PAGES = 5;
 export async function getTaskMessages(
   slug: string,
   task: string,
+  signal?: AbortSignal,
 ): Promise<Pages<TaskThread>> {
   return readPages(async (before) => {
     const page = await unwrap(
       api.GET("/api/v1/projects/{slug}/messages", {
+        signal,
         params: {
           path: { slug },
           query: { task, mine: true, before, limit: MESSAGE_PAGE_SIZE },
@@ -445,7 +462,7 @@ export async function sendFeedback(
 export const taskQuery = (slug: string, task: string) =>
   queryOptions({
     queryKey: keys.task(slug, task),
-    queryFn: () => getTask(slug, task),
+    queryFn: ({ signal }) => getTask(slug, task, signal),
     staleTime: Infinity,
   });
 
@@ -453,7 +470,7 @@ export const taskQuery = (slug: string, task: string) =>
 export const taskListQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.taskList(slug),
-    queryFn: () => listTasks(slug),
+    queryFn: ({ signal }) => listTasks(slug, signal),
     staleTime: Infinity,
   });
 
@@ -461,14 +478,14 @@ export const taskListQuery = (slug: string) =>
 export const taskMessagesQuery = (slug: string, task: string) =>
   queryOptions({
     queryKey: keys.taskMessages(slug, task),
-    queryFn: () => getTaskMessages(slug, task),
+    queryFn: ({ signal }) => getTaskMessages(slug, task, signal),
     staleTime: Infinity,
   });
 
 export const labelsQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.labels(slug),
-    queryFn: () => listLabels(slug),
+    queryFn: ({ signal }) => listLabels(slug, signal),
     staleTime: Infinity,
   });
 
@@ -476,6 +493,6 @@ export const labelsQuery = (slug: string) =>
 export const taskReadersQuery = (slug: string, task: string) =>
   queryOptions({
     queryKey: keys.taskReaders(slug, task),
-    queryFn: () => getTaskReaders(slug, task),
+    queryFn: ({ signal }) => getTaskReaders(slug, task, signal),
     staleTime: Infinity,
   });

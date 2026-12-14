@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { proposalsQuery } from "../api/queries";
+import { proposalListQuery } from "../api/queries";
 import { parseListSearch } from "../features/proposals/filters";
 import {
   ProposalsPending,
@@ -9,8 +9,8 @@ import {
 export const Route = createFileRoute("/p/$slug/proposals")({
   validateSearch: parseListSearch,
   loader: async ({ context, params }) => {
-    await context.queryClient.query({
-      ...proposalsQuery(params.slug),
+    await context.queryClient.infiniteQuery({
+      ...proposalListQuery(params.slug),
       staleTime: "static",
     });
   },

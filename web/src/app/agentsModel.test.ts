@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectAgent } from "../api/agentBar";
 import { agent, claim, worker } from "../test/agents";
-import {
-  agentRowLook,
-  agentsButton,
-  agentsSummary,
-  workingAgents,
-} from "./agentsModel";
+import { agentRowLook, agentsButton, workingAgents } from "./agentsModel";
 
 type Process = NonNullable<ProjectAgent["process"]>;
 
@@ -115,11 +110,5 @@ describe("agentRowLook", () => {
     };
     expect(agentRowLook(stalled, false).tone).toBe("warn");
     expect(agentRowLook(stalled, true)).toEqual({ dot: "off", tone: null });
-  });
-});
-
-describe("agentsSummary", () => {
-  it("says how many work of how many", () => {
-    expect(agentsSummary(3, 8)).toBe("3 working · 8 in all");
   });
 });

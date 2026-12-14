@@ -1,10 +1,17 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { boardCards, boardQuery } from "@/api/board";
 import { keys } from "@/api/keys";
 import {
-  proposalsQuery,
+  proposalListQuery,
+  proposalQuery,
   requestQuery,
   requestThreadQuery,
   requestsQuery,
@@ -20,6 +27,13 @@ import {
 import { MissingPanel } from "@/app/MissingPanel";
 import { Button } from "@/components/button/Button";
 import { Skeleton } from "@/components/states/Skeleton";
+import type { ProposalDetail } from "@/api/proposals";
+import { mergePages } from "@/features/proposals/pages";
+import {
+  knownProposalIds,
+  mentionedProposals,
+  proposalsToRead,
+} from "./proposalMentions";
 import { useNow } from "@/live/useNow";
 import { knownFrom } from "@/mentions/parse";
 import {
@@ -123,9 +137,31 @@ export function RequestDetailScreen({
     ...requestThreadQuery(slug, id, threadId ?? ""),
     enabled: threadId !== null,
   });
-  const proposals = useQuery({
-    ...proposalsQuery(slug),
+  const proposals = useInfiniteQuery({
+    ...proposalListQuery(slug),
     enabled: detail !== null,
+  });
+  const loaded = mergePages(proposals.data?.pages ?? []).map((p) => p.id);
+  // The list holds only the newest proposals, so a mentioned proposal outside it is read on its own, and it is unknown only when the project answers that it has none.
+  const mentioned = mentionedProposals([
+    detail?.body ?? "",
+    detail?.close_reason ?? "",
+    ...(detail?.drafts ?? []).flatMap((d) =>
+      d.cards.map((card) => card.description),
+    ),
+    ...(detail?.comments ?? []).map((c) => c.body),
+    ...(thread.data?.messages ?? []).map((m) => m.body),
+  ]);
+  const mentionReads = useQueries({
+    queries: proposalsToRead(mentioned, loaded).map((id) => ({
+      ...proposalQuery(slug, id),
+      enabled: proposals.data !== undefined,
+    })),
+  });
+  const reads = new Map<string, ProposalDetail | null>();
+  proposalsToRead(mentioned, loaded).forEach((id, index) => {
+    const data = mentionReads[index]?.data;
+    if (data !== undefined) reads.set(id, data);
   });
   const requests = useQuery({
     ...requestsQuery(slug),
@@ -219,7 +255,10 @@ export function RequestDetailScreen({
 
   const r = detail.request;
   const known = knownFrom({
-    proposals: proposals.data?.map((p) => p.id),
+    proposals:
+      proposals.data === undefined
+        ? undefined
+        : knownProposalIds(mentioned, loaded, reads),
     requests: requests.data?.map((q) => q.id),
   });
   const latest = detail.drafts.at(-1) ?? null;

@@ -4,8 +4,8 @@ import type { components } from "./schema";
 
 export type Session = components["schemas"]["SessionStatus"];
 
-export async function getSession(): Promise<Session> {
-  return unwrap(api.GET("/api/v1/session"));
+export async function getSession(signal?: AbortSignal): Promise<Session> {
+  return unwrap(api.GET("/api/v1/session", { signal }));
 }
 
 /** The daemon answers with the `fold_session` cookie. The token is sent once and kept nowhere. */

@@ -72,6 +72,25 @@ async fn reads_return_the_written_rows() {
 }
 
 #[tokio::test]
+async fn find_revision_reads_inside_a_write_transaction() {
+    let project = TestProject::new().await;
+    let all = chain(&project, 2).await;
+    let (found, missing) = project
+        .store()
+        .write(async |tx| {
+            let found = workspaces::find_revision(tx.conn(), id(2)).await?;
+            let missing = workspaces::find_revision(tx.conn(), id(9)).await?;
+            Ok::<_, fold_store::StoreError>((found, missing))
+        })
+        .await
+        .unwrap();
+    let found = found.unwrap();
+    assert_eq!(found.tree_hash, all[1].tree);
+    assert_eq!(found.hash, all[1].hash());
+    assert_eq!(missing, None);
+}
+
+#[tokio::test]
 async fn lists_page_newest_first_and_oldest_first() {
     let project = TestProject::new().await;
     chain(&project, 5).await;

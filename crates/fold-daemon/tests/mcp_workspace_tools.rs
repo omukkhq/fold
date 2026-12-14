@@ -294,7 +294,7 @@ async fn an_agent_works_in_its_workspace_from_create_to_abandon() {
     let synced = call(&frontend, "sync_workspace", json!({"ws": "ws-1"})).await;
     assert_eq!(
         synced,
-        json!({"base": "r2", "conflicted": ["src/lib.rs"], "checkpoint": "ck-1"})
+        json!({"base": "r2", "conflicted": ["src/lib.rs"], "checkpoint": "ck-1", "setup": "none"})
     );
     let merged = fs::read_to_string(&lib).unwrap();
     assert!(merged.contains("<<<<<<< workspace"), "{merged}");
@@ -316,7 +316,7 @@ async fn an_agent_works_in_its_workspace_from_create_to_abandon() {
     let restored = call(&frontend, "restore_checkpoint", json!({"ck": "ck-1"})).await;
     assert_eq!(
         restored,
-        json!({"restored": "ck-1", "safety": "ck-2", "base": "r1"})
+        json!({"restored": "ck-1", "safety": "ck-2", "base": "r1", "setup": "none"})
     );
     assert_eq!(fs::read(&lib).unwrap(), MINE);
     let got = call(&frontend, "get_workspace", json!({"ws": "ws-1"})).await;
@@ -436,7 +436,7 @@ async fn the_write_tools_refuse_a_closed_workspace_and_bad_input() {
     let synced = call(&frontend, "sync_workspace", json!({"ws": "ws-1"})).await;
     assert_eq!(
         synced,
-        json!({"base": "r1", "conflicted": [], "checkpoint": null})
+        json!({"base": "r1", "conflicted": [], "checkpoint": null, "setup": "none"})
     );
     call(
         &frontend,

@@ -157,6 +157,8 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "counters",
         "dependencies",
         "events",
+        "failed_cleanups",
+        "folder_runs_due",
         "folder_stash_conflicts",
         "folder_stash_drops",
         "flow_tests",

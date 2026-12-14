@@ -31,7 +31,8 @@ pub use handoffs::{
 };
 pub use pause::{PauseRow, pause_state, set_paused, set_resumed};
 pub use previous_sessions::{
-    PreviousSessionRow, SessionEnd, previous_sessions, record_previous_session,
+    PreviousSessionRow, SessionEnd, previous_sessions, previous_sessions_of,
+    record_previous_session,
 };
 pub use questions::{
     AnswerRow, AnswerWrite, NewQuestion, QuestionKind, QuestionRow, asker_answered_by,
@@ -65,17 +66,17 @@ pub use workers::{
     unreviewed_claims_of_ended_reviewer,
 };
 pub use workers::{
+    RECENTLY_STOPPED_WORKERS, list_current_worker_processes, list_running_worker_processes,
+    list_unstopped_worker_processes, list_worker_processes_of_agents,
+    list_worker_processes_of_role, running_worker_states, worker_agents_of_role,
+};
+pub use workers::{
     StoredWait, clear_refused_login, clear_turn_wait, record_refused_login, record_turn_wait,
     refused_logins,
 };
 pub use workers::{
     clear_turn_error, forget_made_up_model, newest_process_start, process_starts,
     record_turn_error, set_exit_error, set_fold_fingerprint,
-};
-pub use workers::{
-    list_running_worker_processes, list_unstopped_worker_processes,
-    list_worker_processes_of_agents, list_worker_processes_of_role, running_worker_states,
-    worker_agents_of_role,
 };
 
 /// Row ids of these tables stay inside the daemon; the public handles are the names.
@@ -403,16 +404,47 @@ pub async fn list_agents(executor: impl SqliteExecutor<'_>) -> Result<Vec<AgentR
     let rows = sqlx::query!(r#"SELECT id AS "id!: i64", name, created_at FROM agents ORDER BY id"#)
         .fetch_all(executor)
         .await?;
-    rows.into_iter()
-        .map(|row| {
-            Ok(AgentRow {
-                id: row.id,
-                name: AgentName::parse(&row.name)
-                    .map_err(|_| StoreError::Corrupt("agents.name"))?,
-                created_at: time(row.created_at, "agents.created_at")?,
-            })
+    agent_rows(
+        rows.into_iter()
+            .map(|row| (row.id, row.name, row.created_at)),
+    )
+}
+
+/// The agents the screens show, in registration order: an agent that fold does not run (no worker process), an agent whose process is not `stopped`, and the [`RECENTLY_STOPPED_WORKERS`] agents whose `stopped` process stopped last. An older ended agent is left out. The set matches the agents of [`list_current_worker_processes`] plus the agents without a process.
+pub async fn list_current_agents(
+    executor: impl SqliteExecutor<'_>,
+) -> Result<Vec<AgentRow>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT g.id AS "id!: i64", g.name, g.created_at
+           FROM agents g
+           WHERE NOT EXISTS (SELECT 1 FROM worker_processes w WHERE w.agent_id = g.id)
+              OR g.id IN (
+                  SELECT agent_id FROM worker_processes WHERE state IN ('starting', 'working', 'idle', 'stopping', 'failed')
+                  UNION
+                  SELECT agent_id FROM (
+                      SELECT agent_id FROM worker_processes WHERE state = 'stopped' ORDER BY stopped_at DESC, id DESC LIMIT ?
+                  )
+              )
+           ORDER BY g.id"#,
+        RECENTLY_STOPPED_WORKERS
+    )
+    .fetch_all(executor)
+    .await?;
+    agent_rows(
+        rows.into_iter()
+            .map(|row| (row.id, row.name, row.created_at)),
+    )
+}
+
+fn agent_rows(rows: impl Iterator<Item = (i64, String, i64)>) -> Result<Vec<AgentRow>, StoreError> {
+    rows.map(|(id, name, created_at)| {
+        Ok(AgentRow {
+            id,
+            name: AgentName::parse(&name).map_err(|_| StoreError::Corrupt("agents.name"))?,
+            created_at: time(created_at, "agents.created_at")?,
         })
-        .collect()
+    })
+    .collect()
 }
 
 /// Every tag of every agent as `(agent_id, tag)`, ordered by agent and tag.

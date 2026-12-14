@@ -9,6 +9,6 @@ export type ProjectAgent = AgentView;
 export const agentBarQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.agentBar(slug),
-    queryFn: () => listAgents(slug),
+    queryFn: ({ signal }) => listAgents(slug, undefined, signal),
     staleTime: Infinity,
   });

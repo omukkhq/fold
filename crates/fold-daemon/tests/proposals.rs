@@ -859,6 +859,7 @@ async fn close_proposal_returns_task_to_in_progress_and_archives_review_checkout
             state: Some(ProposalState::Open),
             unclaimed: false,
             limit: None,
+            ..ProposalFilter::default()
         })
         .await
         .unwrap();
@@ -1061,24 +1062,28 @@ async fn list_proposals_filters_by_state_and_review_claim() {
         state: Some(ProposalState::Open),
         unclaimed: false,
         limit: None,
+        ..ProposalFilter::default()
     };
     assert_eq!(ids(open).await, [p(2), p(3)]);
     let unclaimed = ProposalFilter {
         state: Some(ProposalState::Open),
         unclaimed: true,
         limit: None,
+        ..ProposalFilter::default()
     };
     assert_eq!(ids(unclaimed).await, [p(2)]);
     let closed = ProposalFilter {
         state: Some(ProposalState::Closed),
         unclaimed: false,
         limit: None,
+        ..ProposalFilter::default()
     };
     assert_eq!(ids(closed).await, [p(1)]);
     let newest = ProposalFilter {
         state: None,
         unclaimed: false,
         limit: Some(2),
+        ..ProposalFilter::default()
     };
     assert_eq!(
         ids(newest).await,

@@ -330,6 +330,7 @@ fn worker_process_json(row: &WorkerProcessRow) -> Value {
         "role": row.role.as_str(),
         "area": row.area.as_ref().map(AreaName::as_str),
         "state": row.state.as_str(),
+        "started_by": row.started_by,
         "model": row.model,
         "tasks": row.tasks.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "proposals": row.proposals.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -865,7 +866,7 @@ pub async fn get_activity(server: &FoldServer, arguments: &JsonObject) -> Result
     let input: GetActivityInput = parse(arguments)?;
     let filter = OverviewFilter {
         agent: input.agent.as_deref().map(AgentName::parse).transpose()?,
-        events: 0,
+        ..OverviewFilter::default()
     };
     let agents = server.agents.overview(&filter).await.map_err(from_agent)?;
     let workers: Vec<Value> = agents
@@ -1023,7 +1024,7 @@ pub async fn get_needs_you(
 /// The longest `line` of a Needs you item in the main agent's list.
 const NEEDS_YOU_LINE: usize = 120;
 
-/// One item, compact: its kind, the public id a person answers it by, the agent it is about, the version, batch, run and reason of a blocked integration, its age and one line; a field the item does not have is left out.
+/// One item, compact: its kind, the public id a person answers it by, the agent it is about, the version, batch, run and reason of a blocked integration, the folder and code of a failed cleanup, its age and one line; a field the item does not have is left out.
 fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("kind".into(), json!(item.kind.as_str()));
@@ -1054,6 +1055,12 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     }
     if let Some(blocked) = item.blocked {
         object.insert("blocked".into(), json!(blocked.as_str()));
+    }
+    if let Some(folder) = &item.folder {
+        object.insert("folder".into(), json!(folder));
+    }
+    if let Some(code) = item.code {
+        object.insert("code".into(), json!(code));
     }
     object.insert("age".into(), json!(age(item.since, now)));
     if item.changes_checks_file {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE failed_cleanups SET ended_at = ?2 WHERE folder = ?1 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "51c289ead297d9f3b77500fb392d9d308d4c98d9a9c0169f8d4adadf40446443"
+}

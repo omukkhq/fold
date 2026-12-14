@@ -67,9 +67,13 @@ cargo nextest run -p <crate> --test integration -E 'test(/^<module>::/)'
 
 ## Benchmarks
 
-`make bench` measures five runtime values against a real `fld serve` process and a test repository of 10 000 files and 200 MB. `make bench-smoke` runs the same tests on a repository 100 times smaller.
+`make bench` measures five runtime values against a real `fld serve` process and a test repository of 10 000 files and 200 MB.
 
-- `FOLD_BENCH_DIR=<dir>` selects the disk for the test repository.
+`make bench-large` builds a large project through the same commands that agents use: about 2,000 tasks, 1,800 proposals, 3,500 stopped workers and 110,000 events. Then it measures `GET /board`, `/needs-you`, `/agents`, `/workers` and `/proposals`, first with one client and then with 8 clients at the same time, and gives the median, the 95th percentile and the maximum of each. The build of the project took 53 minutes on a 32-core computer that other builds also used.
+
+`make bench-smoke` runs both benchmarks with all counts divided by 100.
+
+- `FOLD_BENCH_DIR=<dir>` selects the disk for the test repository and the large project.
 - Each run writes `target/bench/results.json` and `target/bench/results.md`, with the host, the date and the fold version.
 
 These are the results of `make bench` on 2026-10-15. The computer had a 13th Gen Intel Core i7-13620H with 16 logical cores, 15.3 GiB of memory and Zorin OS 18 with Linux 7.0. Other fold builds ran on the same computer during the test. Each time is the median of a number of runs.
@@ -81,6 +85,8 @@ These are the results of `make bench` on 2026-10-15. The computer had a 13th Gen
 | `full_stat_scan` | Time to examine all files of a workspace for changes | 0.099 s |
 | `change_visibility` | Time from a file change to the live event that shows it | 0.504 s |
 | `integration` | Time to integrate a proposal that needs a three-way merge | 0.348 s |
+
+To keep the large project for profiling or for the web application, start `make dev-daemon`, then run `make seed-spotlight`. It builds the project in `target/dev/projects/spotlight` through the dev daemon, which keeps it open, and writes the folder and the counts. `DIVIDE=<n>` divides the counts by `n`.
 
 ## Build from source
 

@@ -217,7 +217,7 @@ const FOLD_TOOLS: [&str; 119] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 217] = [
+const FOLD_ERROR_CODES: [&str; 221] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -435,6 +435,10 @@ const FOLD_ERROR_CODES: [&str; 217] = [
     "task_reopen_decision_missing",
     "task_not_feature_parent",
     "feature_children_not_done",
+    "workspace_setup_failed",
+    "workspace_setup_timed_out",
+    "workspace_cleanup_failed",
+    "workspace_cleanup_timed_out",
 ];
 
 /// The codes of `FOLD_ERROR_CODES` that `fold_core::codes` does not define yet. A code leaves this list in the change that adds it.
@@ -478,7 +482,7 @@ const INVALID_REQUEST_REASONS: [&str; 34] = [
     "evidence_too_long",
 ];
 
-const NON_TOOL_NAMES: [&str; 148] = [
+const NON_TOOL_NAMES: [&str; 152] = [
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -627,6 +631,10 @@ const NON_TOOL_NAMES: [&str; 148] = [
     "flow_tests",
     "how_found",
     "completed_by_children",
+    "setup_failure",
+    "timed_out",
+    "exit_code",
+    "cleanup_failed",
 ];
 
 /// The sections of the index before the shared ones.
@@ -1098,6 +1106,48 @@ fn each_role_skill_has_its_frontmatter_its_sections_then_the_shared_ones() {
         "invalid_intent",
     ] {
         assert!(errors.contains(&format!("| `{code}` |")), "{code}");
+    }
+}
+
+/// The setup and cleanup codes refuse no call: they reach an agent in `setup_failure.code`, and a human in Needs you and the `fld gc` report, so each one needs its own row that says what to do.
+#[test]
+fn the_errors_give_a_step_for_each_setup_and_cleanup_code() {
+    let errors = skill_text(claude_files::ERRORS_FILE);
+    for code in [
+        "workspace_setup_failed",
+        "workspace_setup_timed_out",
+        "workspace_cleanup_failed",
+        "workspace_cleanup_timed_out",
+    ] {
+        assert!(
+            fold_core::codes::ALL.contains(&code),
+            "fold_core does not define `{code}`"
+        );
+        let row = errors
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{code}` |")))
+            .unwrap_or_else(|| panic!("ERRORS.md has no row for `{code}`"));
+        assert!(row.contains("No call is refused with it"), "{code}");
+    }
+}
+
+/// A failed setup never refuses its call, so each role that waits for one is told to follow its hint, and each role that starts or plans test services gets the rule that lets a `[cleanup]` find them.
+#[test]
+fn the_skills_follow_the_setup_hint_and_name_the_test_service_rule() {
+    for role in [Role::TaskWorker, Role::Reviewer, Role::Main] {
+        assert!(
+            role_reading(role).contains("follow `setup_failure.hint`"),
+            "{role}"
+        );
+    }
+    for role in [Role::TaskWorker, Role::Reviewer, Role::AreaLead, Role::Main] {
+        let skill = role_skill(role);
+        assert!(
+            skill.contains(
+                "through the project's shared test stack or its scripts when the project has one"
+            ) && skill.contains("reads as `$FOLD_WORKSPACE`, in its name and labels"),
+            "{role}"
+        );
     }
 }
 
@@ -2328,7 +2378,10 @@ fn the_reference_shows_every_config_key_in_its_example() {
 #[test]
 fn the_reference_names_every_checks_key_and_run_state() {
     let top = checks_keys("");
-    assert_eq!(top, ["setup", "check", "serial", "runs", "preview"]);
+    assert_eq!(
+        top,
+        ["setup", "cleanup", "check", "serial", "runs", "preview"]
+    );
     assert!(REFERENCE.contains("`[setup]`") && REFERENCE.contains("`[[check]]`"));
     assert!(REFERENCE.contains("`[[serial]]`") && REFERENCE.contains("`paths`"));
     // The keys of [runs] hold an underscore, which the backticked-name check of the reference would need on its list, so the reference names them without backticks.

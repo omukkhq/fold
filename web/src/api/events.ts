@@ -23,9 +23,13 @@ export function openEventStream(slug: string): Transport {
 export type DurableEvent = components["schemas"]["DurableEvent"];
 
 /** The project's newest stored events, newest first, as many as the sidebar keeps; the stream's stored events extend this list in the cache. */
-export async function listEvents(slug: string): Promise<DurableEvent[]> {
+export async function listEvents(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<DurableEvent[]> {
   const { events } = await unwrap(
     api.GET("/api/v1/projects/{slug}/events/history", {
+      signal,
       params: { path: { slug }, query: { limit: EVENT_LIMIT } },
     }),
   );

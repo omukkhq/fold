@@ -8,9 +8,11 @@ export type ReviewCheckout = components["schemas"]["ReviewCheckoutView"];
 /** The active review checkouts of the project, oldest first. */
 export async function listReviewCheckouts(
   slug: string,
+  signal?: AbortSignal,
 ): Promise<ReviewCheckout[]> {
   const { checkouts } = await unwrap(
     api.GET("/api/v1/projects/{slug}/reviews/checkouts", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -21,9 +23,13 @@ export type ReviewBatch = components["schemas"]["ReviewBatch"];
 export type ReviewBatchMember = components["schemas"]["ReviewBatchMember"];
 
 /** The project's review batches in number order. */
-export async function listReviewBatches(slug: string): Promise<ReviewBatch[]> {
+export async function listReviewBatches(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<ReviewBatch[]> {
   const { batches } = await unwrap(
     api.GET("/api/v1/projects/{slug}/reviews/batches", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -31,9 +37,14 @@ export async function listReviewBatches(slug: string): Promise<ReviewBatch[]> {
 }
 
 /** One review batch. Rejects with `review_batch_not_found` for an unknown id. */
-export function getReviewBatch(slug: string, id: string): Promise<ReviewBatch> {
+export function getReviewBatch(
+  slug: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<ReviewBatch> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/reviews/batches/{id}", {
+      signal,
       params: { path: { slug, id } },
     }),
   );
@@ -65,9 +76,11 @@ export type ReviewBatchFile = components["schemas"]["FileContentView"];
 export function getReviewBatchDiff(
   slug: string,
   id: string,
+  signal?: AbortSignal,
 ): Promise<ReviewBatchDiff> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/reviews/batches/{id}/diff", {
+      signal,
       params: { path: { slug, id } },
     }),
   );
@@ -78,9 +91,11 @@ export function getReviewBatchFileDiff(
   slug: string,
   id: string,
   path: string,
+  signal?: AbortSignal,
 ): Promise<FileDiff> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/reviews/batches/{id}/diff/file", {
+      signal,
       params: { path: { slug, id }, query: { path } },
     }),
   );
@@ -91,9 +106,11 @@ export function getReviewBatchFile(
   slug: string,
   id: string,
   path: string,
+  signal?: AbortSignal,
 ): Promise<ReviewBatchFile> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/reviews/batches/{id}/file", {
+      signal,
       params: { path: { slug, id }, query: { path } },
     }),
   );

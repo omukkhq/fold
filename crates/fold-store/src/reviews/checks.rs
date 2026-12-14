@@ -532,8 +532,9 @@ pub async fn runs_of_version(
     version: u32,
 ) -> Result<Vec<CheckRunRow>, StoreError> {
     let (task, proposal, version) = (task.to_db(), proposal.to_db(), i64::from(version));
+    // Both sides of the top-level OR name a column of check_runs, so SQLite reads them through the task index and the members list; a term on the joined t.number makes it scan every run.
     let raw = select_runs!(
-        "WHERE (t.number = ?1 AND (
+        "WHERE (c.task_id = (SELECT id FROM tasks WHERE number = ?1) AND (
                (c.stage = 'proposal' AND c.state <> 'running' AND EXISTS (
                    SELECT 1 FROM proposal_versions x JOIN proposals y ON y.id = x.proposal_id
                    WHERE y.number = ?2 AND x.version = ?3

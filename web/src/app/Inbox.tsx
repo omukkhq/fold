@@ -9,6 +9,7 @@ import {
   CloudOff,
   FileWarning,
   FileX,
+  FolderX,
   FolderClock,
   Gauge,
   GitBranch,
@@ -61,6 +62,7 @@ import {
   AgentChangeDialog,
   useAgentChangeChoices,
 } from "./AgentChangeChoices";
+import { CleanupFailed } from "./CleanupFailed";
 import { HrefLink } from "./HrefLink";
 import { SetupPreflight } from "./SetupPreflight";
 import { SharedChangeDismiss, SharedFilesDialog } from "./SharedChangeDismiss";
@@ -92,6 +94,7 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   unstash_conflicted: FileWarning,
   checks_file_invalid_on_main: FileX,
   setup_preflight_failed: Wrench,
+  cleanup_failed: FolderX,
   worker_unreachable: Unplug,
   worker_model_unreachable: CloudOff,
   claude_not_found: SearchX,
@@ -529,6 +532,11 @@ export function Inbox({ slug }: { slug: string }) {
                                 key={line.since}
                                 slug={slug}
                                 setup={line.setup}
+                              />
+                            ) : line.cleanup !== null ? (
+                              <CleanupFailed
+                                slug={slug}
+                                cleanup={line.cleanup}
                               />
                             ) : line.actions.includes("pause") ? (
                               <LimitActions

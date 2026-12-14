@@ -17,7 +17,7 @@ use super::{ProjectError, load_config};
 use crate::projects::ProjectHandle;
 use crate::services::agents::{FolderDecision, WorkerFolder, collect_worker_folders};
 use crate::services::events::EventBuffer;
-use crate::services::reviews::checks::sweep_logs;
+use crate::services::reviews::checks::{CleanupResult, CleanupRun, sweep_logs};
 use crate::services::workspaces::{
     ClosedDecision, ClosedDirectory, DirectoryRemoval, KeepReason, WorkspaceError,
     WorkspaceService, pruned_event,
@@ -42,9 +42,11 @@ pub struct GcReport {
     pub workspaces: Vec<ClosedDirectory>,
     /// Every folder of a task worker or reviewer that stopped before the window, by agent, with what the run did about it.
     pub workers: Vec<WorkerFolder>,
+    /// Every cleanup the run ran, or in a dry run would run, with its result; sorted by folder, the check folder first, then workspaces by number.
+    pub cleanups: Vec<CleanupRun>,
 }
 
-/// Collects the garbage of one project. It reads `now` once, prunes the automatic checkpoints of each workspace beyond the configured number, removes the directory of every closed workspace not recorded as removed, or that came back after its removal, once its owning agent has no running worker process and no open session or once it closed longer than `closed_workspace_days` ago (see [`WorkspaceService::remove_closed_directory`]), which retries a removal that failed when the workspace closed, removes the folders of the task workers and reviewers that stopped longer than `closed_workspace_days` ago and can never run again on their own (see [`collect_worker_folders`]), removes the log folder of every check run that ended longer than `closed_workspace_days` ago or has no row (see [`sweep_logs`]), prunes all the checkpoints of the closed workspaces past `closed_workspace_days`, then marks every object the remaining rows reach and sweeps the rest that is older than the grace period while it holds the project's object lock exclusive. A dry run makes the same database changes in a write that always rolls back and plans the sweep, so its counts are those of a real run and nothing changes; it takes no final checkpoint, reads no workspace file and deletes no folder. The report names each closed workspace and worker folder with what the run did, or would do, and why. One run per project at a time; a second call is `gc_in_progress`.
+/// Collects the garbage of one project. It reads `now` once, prunes the automatic checkpoints of each workspace beyond the configured number, runs each due cleanup and each failed cleanup again (see [`run_cleanups`]), removes the directory of every closed workspace not recorded as removed, or that came back after its removal, once its owning agent has no running worker process and no open session or once it closed longer than `closed_workspace_days` ago (see [`WorkspaceService::remove_closed_directory`]), which retries a removal that failed when the workspace closed, removes the folders of the task workers and reviewers that stopped longer than `closed_workspace_days` ago and can never run again on their own (see [`collect_worker_folders`]), removes the log folder of every check run that ended longer than `closed_workspace_days` ago or has no row (see [`sweep_logs`]), prunes all the checkpoints of the closed workspaces past `closed_workspace_days`, then marks every object the remaining rows reach and sweeps the rest that is older than the grace period while it holds the project's object lock exclusive. A dry run makes the same database changes in a write that always rolls back and plans the sweep, so its counts are those of a real run and nothing changes; it runs no cleanup (it lists the ones it would run, from reads), takes no final checkpoint, reads no workspace file and deletes no folder. The report names each closed workspace and worker folder with what the run did, or would do, and why, and each cleanup the run ran, or would run, with its result. One run per project at a time; a second call is `gc_in_progress`.
 pub async fn gc(project: &ProjectHandle, dry_run: bool) -> Result<GcReport, ProjectError> {
     let Ok(_running) = project.gc.try_lock() else {
         return Err(FoldError::new(
@@ -147,7 +149,39 @@ pub async fn gc(project: &ProjectHandle, dry_run: bool) -> Result<GcReport, Proj
         worker_bytes_freed: removed.iter().map(|folder| folder.bytes).sum(),
         workspaces: pruning.workspaces,
         workers,
+        cleanups: pruning.cleanups,
     })
+}
+
+/// Runs the due cleanups of the closed workspaces whose run has not ended, then each failed cleanup again, before the directories go (see [`crate::services::reviews::ReviewService::retry_failed_cleanups`]); gives each cleanup that ran. A failure is logged and left for the next run.
+async fn run_cleanups(project: &ProjectHandle) -> Vec<CleanupRun> {
+    let reviews = project.cancel_reviews();
+    let mut ran = reviews.run_due_cleanups(false).await;
+    match reviews.retry_failed_cleanups().await {
+        Ok(again) => ran.extend(again),
+        Err(error) => {
+            tracing::warn!(project = %project.slug, code = error.log_code(), "the failed cleanups were not run again; the next run tries again");
+        }
+    }
+    tracing::info!(project = %project.slug, ran = ran.len(), passed = ran.iter().filter(|run| run.result == CleanupResult::Passed).count(), "garbage collection ran the cleanups");
+    sorted(ran)
+}
+
+/// The cleanups a dry run lists. A failure to read them is logged and leaves the list empty.
+async fn plan_cleanups(project: &ProjectHandle) -> Vec<CleanupRun> {
+    match project.cancel_reviews().plan_cleanups().await {
+        Ok(planned) => sorted(planned),
+        Err(error) => {
+            tracing::warn!(project = %project.slug, code = error.log_code(), "the cleanups a run would run were not read");
+            Vec::new()
+        }
+    }
+}
+
+/// Orders by folder: the check folder first, then workspaces by number. The sort is stable, so a folder that ran twice keeps its order.
+fn sorted(mut runs: Vec<CleanupRun>) -> Vec<CleanupRun> {
+    runs.sort_by_key(|run| run.folder.parse::<WorkspaceId>().ok());
+    runs
 }
 
 /// What the pruning step of a run did, and the roots that remain after it.
@@ -155,6 +189,7 @@ struct Pruning {
     checkpoints_pruned: u64,
     workspaces_removed: u64,
     workspaces: Vec<ClosedDirectory>,
+    cleanups: Vec<CleanupRun>,
     roots: Vec<ObjectHash>,
 }
 
@@ -183,6 +218,7 @@ async fn prune(
     for workspace in over {
         project.live.reload_checkpoints(workspace).await;
     }
+    let cleanups = run_cleanups(project).await;
     let service = WorkspaceService::for_project(project);
     let returned = service.reopen_returned_directories().await?;
     let window = service.removal_window().await?;
@@ -198,6 +234,10 @@ async fn prune(
                     closed.decision = ClosedDecision::Keep(reason)
                 }
                 Ok(DirectoryRemoval::NotDue) => continue,
+                Ok(DirectoryRemoval::CleanupDue) => {
+                    closed.decision =
+                        ClosedDecision::Keep(KeepReason::Failed(codes::WORKSPACE_CLEANUP_FAILED));
+                }
                 Err(error) => {
                     tracing::warn!(project = %project.slug, workspace = %closed.workspace, code = error.log_code(), "closed workspace directory was not removed");
                     closed.decision = ClosedDecision::Keep(keep_reason(error.log_code()));
@@ -225,6 +265,7 @@ async fn prune(
         checkpoints_pruned,
         workspaces_removed,
         workspaces,
+        cleanups,
         roots,
     })
 }
@@ -266,6 +307,7 @@ async fn plan_pruning(
     days: u64,
     now: Timestamp,
 ) -> Result<Pruning, ProjectError> {
+    let cleanups = plan_cleanups(project).await;
     let service = WorkspaceService::for_project(project);
     let returned = service.returned_directories().await?;
     let window = service.removal_window().await?;
@@ -307,6 +349,7 @@ async fn plan_pruning(
                 checkpoints_pruned,
                 workspaces_removed,
                 workspaces,
+                cleanups,
                 roots,
             }))
         })
@@ -355,4 +398,41 @@ async fn blocking<T: Send + 'static>(
             "a garbage collection step stopped unexpectedly",
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(folder: &str, result: CleanupResult) -> CleanupRun {
+        CleanupRun {
+            folder: folder.to_owned(),
+            result,
+            code: None,
+            exit_code: None,
+        }
+    }
+
+    #[test]
+    fn cleanups_sort_with_the_check_folder_first_then_workspaces_by_number() {
+        let runs = vec![
+            run("ws-10", CleanupResult::Passed),
+            run("ws-9", CleanupResult::Failed),
+            run("checks", CleanupResult::Passed),
+            run("ws-9", CleanupResult::Passed),
+        ];
+        let order: Vec<_> = sorted(runs)
+            .into_iter()
+            .map(|run| (run.folder, run.result))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("checks".to_owned(), CleanupResult::Passed),
+                ("ws-9".to_owned(), CleanupResult::Failed),
+                ("ws-9".to_owned(), CleanupResult::Passed),
+                ("ws-10".to_owned(), CleanupResult::Passed),
+            ]
+        );
+    }
 }

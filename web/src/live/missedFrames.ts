@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { keys } from "../api/keys";
 import { isRecord, type EventEnvelope } from "./envelope";
+import { invalidateLive } from "./readLimit";
 
 /** The kinds of frame that are not stored, so a reconnect does not replay them. */
 type LiveOnlyKind = Exclude<EventEnvelope["kind"], "event" | "snapshot">;
@@ -65,7 +66,7 @@ export function invalidateMissedReads(
   slug: string,
 ): void {
   const reads = Object.values(MISSED_READS).flatMap((of) => of(slug));
-  void queryClient.invalidateQueries({
+  invalidateLive(queryClient, {
     predicate: (query) => reads.some((read) => matchQuery(read, query)),
   });
 }

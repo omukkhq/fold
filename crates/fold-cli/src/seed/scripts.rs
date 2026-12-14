@@ -66,7 +66,7 @@ pub fn scripts(tasks: &Tasks) -> Vec<(&'static str, Script)> {
     ]
 }
 
-fn one_turn(steps: Vec<Step>, reply: &str) -> Script {
+pub(super) fn one_turn(steps: Vec<Step>, reply: &str) -> Script {
     Script {
         turns: vec![Turn {
             when: None,
@@ -84,7 +84,7 @@ fn arguments(value: Value) -> serde_json::Map<String, Value> {
     }
 }
 
-fn call(tool: &str, value: Value) -> Step {
+pub(super) fn call(tool: &str, value: Value) -> Step {
     Step::Call(Call {
         tool: tool.to_owned(),
         arguments: arguments(value),
@@ -116,7 +116,7 @@ fn poll(tool: &str, value: Value, pointer: &str, name: &str) -> Step {
 }
 
 /// Waits until `task` has a proposal and saves its id as `name`.
-fn proposal_of(task: &str, name: &str) -> Step {
+pub(super) fn proposal_of(task: &str, name: &str) -> Step {
     poll("get_task", json!({"id": task}), "/proposal/id", name)
 }
 
@@ -140,14 +140,14 @@ fn reviewed(name: &str) -> Step {
     )
 }
 
-fn write(path: &str, text: &str) -> Step {
+pub(super) fn write(path: &str, text: &str) -> Step {
     Step::Write {
         path: format!("${{dir}}/{path}"),
         text: text.to_owned(),
     }
 }
 
-fn insert(path: &str, after: usize, text: &str) -> Step {
+pub(super) fn insert(path: &str, after: usize, text: &str) -> Step {
     Step::Insert {
         path: format!("${{dir}}/{path}"),
         after,
@@ -163,7 +163,7 @@ fn replace(path: &str, line: usize, text: &str) -> Step {
     }
 }
 
-fn start(role: &str, name: &str, work: (&str, &str)) -> Step {
+pub(super) fn start(role: &str, name: &str, work: (&str, &str)) -> Step {
     let (key, id) = work;
     call(
         "start_worker",
@@ -286,7 +286,7 @@ fn web_lead(tasks: &Tasks) -> Script {
 }
 
 /// An intent of one part that covers `files`.
-fn one_part(summary: &str, name: &str, does: &str, files: &[&str]) -> Value {
+pub(super) fn one_part(summary: &str, name: &str, does: &str, files: &[&str]) -> Value {
     json!({
         "summary": summary,
         "parts": [{"name": name, "does": does, "files": files}],
@@ -294,7 +294,7 @@ fn one_part(summary: &str, name: &str, does: &str, files: &[&str]) -> Value {
 }
 
 /// The first steps of every task worker: the workspace of its task, whose id and folder later steps use as `${ws}` and `${dir}`.
-fn workspace(task: &str) -> Step {
+pub(super) fn workspace(task: &str) -> Step {
     call_saving(
         "create_workspace",
         json!({"task": task}),
@@ -529,7 +529,7 @@ fn login_worker(tasks: &Tasks) -> Script {
 }
 
 /// A reviewer of the one proposal of `task`, which its review lead gave it.
-fn reviewer(task: &str, review: Value) -> Script {
+pub(super) fn reviewer(task: &str, review: Value) -> Script {
     let mut review = review;
     review["id"] = json!("${proposal}");
     review["version"] = json!(1);

@@ -45,4 +45,13 @@ impl AgentService {
     ) -> Result<HashMap<AgentName, Vec<PreviousSessionRow>>, AgentError> {
         Ok(agents::previous_sessions(self.store.read()).await?)
     }
+
+    /// The previous sessions of the given workers only, oldest first, by agent name.
+    pub async fn previous_sessions_of(
+        &self,
+        workers: &[WorkerProcessRow],
+    ) -> Result<HashMap<AgentName, Vec<PreviousSessionRow>>, AgentError> {
+        let ids: Vec<i64> = workers.iter().map(|worker| worker.id).collect();
+        Ok(agents::previous_sessions_of(self.store.read(), &ids).await?)
+    }
 }

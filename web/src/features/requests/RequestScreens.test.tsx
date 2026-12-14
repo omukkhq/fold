@@ -20,6 +20,7 @@ import { createAppRouter } from "@/app/router";
 import { applyEvent } from "@/live/apply";
 import { isEventEnvelope } from "@/live/envelope";
 import { daemon, ok, refuse } from "@/test/daemon";
+import { proposalDetail, proposalSummary } from "@/test/proposals";
 import {
   card,
   requestComment,
@@ -317,7 +318,13 @@ function routes() {
     }));
     return ok(message, 201);
   });
-  daemon.on("GET /api/v1/projects/:slug/proposals", ok({ proposals: [] }));
+  daemon.on(
+    "GET /api/v1/projects/:slug/proposals",
+    ok({ proposals: [], waiting_for_you: [] }),
+  );
+  daemon.on("GET /api/v1/projects/:slug/proposals/:id", () =>
+    refuse(404, "proposal_not_found"),
+  );
   daemon.on("GET /api/v1/projects/:slug/board", () => {
     const approved = [...requests.values()].flatMap((d) => d.tasks);
     return ok(board(approved.length > 0 ? approved : ["T-9"]));
@@ -761,12 +768,53 @@ describe("Request detail", () => {
     expect(screen.getByText("1 on v1, none on v2")).toBeTruthy();
     const comments = screen.getByRole("list", { name: "Comments" });
     expect(within(comments).getByRole("link", { name: "RQ-3" })).toBeTruthy();
-    // The project has no P-3, so that mention names nothing and stays text.
-    expect(within(comments).queryByRole("link", { name: "P-3" })).toBeNull();
+    // The project has no P-3: the direct read answers `proposal_not_found`, so that mention names nothing and stays text.
+    await waitFor(() => {
+      expect(within(comments).queryByRole("link", { name: "P-3" })).toBeNull();
+    });
     const thread = await screen.findByRole("list", {
       name: "Clarification thread",
     });
     expect(within(thread).getByText(/Archived tasks too\?/)).toBeTruthy();
+  });
+
+  it("keeps a mention of a proposal that the list does not hold while its read is pending, and when the read finds it", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    daemon.on("GET /api/v1/projects/:slug/proposals/:id", async () => {
+      await gate;
+      return ok(proposalDetail(proposalSummary("P-3")));
+    });
+    renderAt("/p/demo/requests/RQ-4");
+    await userEvent.click(await screen.findByRole("button", { name: "v1" }));
+    const comments = screen.getByRole("list", { name: "Comments" });
+    expect(within(comments).getByRole("link", { name: "P-3" })).toBeTruthy();
+    release();
+    await waitFor(() => {
+      expect(
+        daemon.made("GET /api/v1/projects/demo/proposals/P-3"),
+      ).toHaveLength(1);
+    });
+    expect(within(comments).getByRole("link", { name: "P-3" })).toBeTruthy();
+  });
+
+  it("reads no proposal that the loaded pages hold", async () => {
+    daemon.on(
+      "GET /api/v1/projects/:slug/proposals",
+      ok({
+        proposals: [proposalSummary("P-3")],
+        waiting_for_you: [],
+      }),
+    );
+    renderAt("/p/demo/requests/RQ-4");
+    await userEvent.click(await screen.findByRole("button", { name: "v1" }));
+    const comments = screen.getByRole("list", { name: "Comments" });
+    expect(within(comments).getByRole("link", { name: "P-3" })).toBeTruthy();
+    expect(daemon.made("GET /api/v1/projects/demo/proposals/P-3")).toHaveLength(
+      0,
+    );
   });
 
   it("opens the full image from a thumbnail in a dialog that Escape closes", async () => {

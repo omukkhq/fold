@@ -26,6 +26,7 @@ use crate::projects::ProjectHandle;
 use crate::services::events::EventBuffer;
 #[cfg(feature = "failpoints")]
 use crate::services::fired;
+use crate::services::workspaces::{cleanup_tree_in_tx, mark_cleanup_due_in_tx};
 
 /// What `fld reset` or `fld restore` puts back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -456,7 +457,17 @@ async fn drop_waiting_change(
                 }
                 let closed = match abandoned_workspace {
                     Some(workspace) => {
-                        workspaces::close(tx, workspace, ClosedState::Abandoned, now).await?
+                        let row = workspaces::get_workspace(tx.conn(), workspace).await?;
+                        let cleanup = match &row {
+                            Some(row) => cleanup_tree_in_tx(tx, row).await?,
+                            None => None,
+                        };
+                        let closed =
+                            workspaces::close(tx, workspace, ClosedState::Abandoned, now).await?;
+                        if closed && let Some(row) = &row {
+                            mark_cleanup_due_in_tx(tx, row, cleanup, now).await?;
+                        }
+                        closed
                     }
                     None => false,
                 };

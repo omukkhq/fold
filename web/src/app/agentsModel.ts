@@ -60,8 +60,3 @@ export function agentRowLook(
     tone: stalledCount(agent) > 0 && !paused ? "warn" : null,
   };
 }
-
-/** The phone menu's agents row: how many work and how many there are. */
-export function agentsSummary(working: number, total: number): string {
-  return `${String(working)} working · ${String(total)} in all`;
-}

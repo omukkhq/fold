@@ -17,9 +17,11 @@ export type TokenCounts = Schemas["TokenCounts"];
 export function getProjectCost(
   slug: string,
   since: number | null,
+  signal?: AbortSignal,
 ): Promise<ProjectCost> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/cost", {
+      signal,
       params: {
         path: { slug },
         query: since === null ? {} : { since },
@@ -29,9 +31,14 @@ export function getProjectCost(
 }
 
 /** What one task cost, per worker that built it or reviewed one of its proposals. Rejects with `task_not_found`. */
-export function getTaskCost(slug: string, task: string): Promise<TaskCost> {
+export function getTaskCost(
+  slug: string,
+  task: string,
+  signal?: AbortSignal,
+): Promise<TaskCost> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/cost/tasks/{id}", {
+      signal,
       params: { path: { slug, id: task } },
     }),
   );
@@ -45,13 +52,13 @@ export const projectCostQuery = (
 ) =>
   queryOptions({
     queryKey: keys.projectCost(slug, range, since),
-    queryFn: () => getProjectCost(slug, since),
+    queryFn: ({ signal }) => getProjectCost(slug, since, signal),
     staleTime: Infinity,
   });
 
 export const taskCostQuery = (slug: string, task: string) =>
   queryOptions({
     queryKey: keys.taskCost(slug, task),
-    queryFn: () => getTaskCost(slug, task),
+    queryFn: ({ signal }) => getTaskCost(slug, task, signal),
     staleTime: Infinity,
   });

@@ -15,6 +15,7 @@ use crate::services::projects::{
     self, ProjectReset, PullOutcome, PushOutcome, RecordOutcome, RemoteTarget, ResetOutcome,
     ResetScope, StashDrop, StashEntry, StashOutcome, UnstashOutcome,
 };
+use crate::services::reviews::checks::{CleanupResult, CleanupRun};
 use crate::services::workspaces::{ClosedDecision, ClosedDirectory, KeepReason, RemovalReason};
 use fold_core::{Presence, TaskStatus, Timestamp};
 use fold_vcs::git::Git;
@@ -621,6 +622,49 @@ pub struct GcCounts {
     #[serde(default)]
     #[schema(required = true)]
     pub workers: Vec<GcWorker>,
+    /// Every cleanup the run ran, or in a dry run would run, sorted by folder: the check folder first, then workspaces by number.
+    #[serde(default)]
+    pub cleanups: Vec<GcCleanup>,
+}
+
+/// How a cleanup ended; `would_run` marks one that a dry run lists and does not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GcCleanupResult {
+    Passed,
+    Failed,
+    TimedOut,
+    WouldRun,
+}
+
+/// One cleanup that the run ran, or would run.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct GcCleanup {
+    /// The workspace id such as `ws-12`, or `checks` for fold's check folder.
+    pub folder: String,
+    pub result: GcCleanupResult,
+    /// The stable error code of a failure; absent for a pass and for `would_run`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The exit code of the command; absent when it had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+}
+
+impl From<&CleanupRun> for GcCleanup {
+    fn from(run: &CleanupRun) -> Self {
+        Self {
+            folder: run.folder.clone(),
+            result: match run.result {
+                CleanupResult::Passed => GcCleanupResult::Passed,
+                CleanupResult::Failed => GcCleanupResult::Failed,
+                CleanupResult::TimedOut => GcCleanupResult::TimedOut,
+                CleanupResult::WouldRun => GcCleanupResult::WouldRun,
+            },
+            code: run.code.map(str::to_owned),
+            exit_code: run.exit_code,
+        }
+    }
 }
 
 /// Whether the run removed a directory or folder, or would in a dry run, or kept it.
@@ -834,6 +878,7 @@ pub async fn collect_garbage(
         worker_bytes_freed: report.worker_bytes_freed,
         workspaces: report.workspaces.iter().map(GcWorkspace::from).collect(),
         workers: report.workers.iter().map(GcWorker::from).collect(),
+        cleanups: report.cleanups.iter().map(GcCleanup::from).collect(),
     }))
 }
 

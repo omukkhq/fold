@@ -5,6 +5,7 @@ import { keys } from "../api/keys";
 import { refreshCheckRun } from "./checkOutput";
 import { withEvent } from "./eventList";
 import { deliveryReads, invalidateMissedReads } from "./missedFrames";
+import { invalidateLive } from "./readLimit";
 import {
   isRecord,
   liveWorkspaceOf,
@@ -224,7 +225,7 @@ function patchTask(
     if (next) {
       queryClient.setQueryData(keys.board(slug), next);
     } else {
-      void queryClient.invalidateQueries({ queryKey: keys.board(slug) });
+      invalidateLive(queryClient, { queryKey: keys.board(slug) });
     }
   }
   // A task read has no `blocked_by`: it lists the edges with their statuses.
@@ -257,7 +258,7 @@ function invalidateDiffsOf(
   slug: string,
   side: string,
 ): void {
-  void queryClient.invalidateQueries({
+  invalidateLive(queryClient, {
     predicate: ({ queryKey }) =>
       queryKey[0] === slug &&
       typeof queryKey[1] === "string" &&
@@ -299,19 +300,19 @@ function applyWorkspaceChanged(
   queryClient.setQueryData(keys.workspaceLive(slug, live.workspace), live);
   // A stall that starts or stops waiting for a person changes Needs you, the board's attention and the agents' counts without a stored event.
   if (before !== undefined && before.stalled !== live.stalled) {
-    void queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) });
-    void queryClient.invalidateQueries({ queryKey: keys.board(slug) });
-    void queryClient.invalidateQueries({ queryKey: keys.agents(slug) });
+    invalidateLive(queryClient, { queryKey: keys.needsYou(slug) });
+    invalidateLive(queryClient, { queryKey: keys.board(slug) });
+    invalidateLive(queryClient, { queryKey: keys.agents(slug) });
   } else if (
     before !== undefined &&
     live.stalled &&
     before.activity?.state !== live.activity?.state
   ) {
     // Needs you words a waiting stall in what fold saw, such as a silence that became a failure.
-    void queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) });
+    invalidateLive(queryClient, { queryKey: keys.needsYou(slug) });
   }
   invalidateDiffsOf(queryClient, slug, live.workspace);
-  void queryClient.invalidateQueries({
+  invalidateLive(queryClient, {
     queryKey: keys.workspaceTrees(slug, live.workspace),
   });
 }
@@ -342,7 +343,7 @@ function applySnapshot(
       workspace,
     );
     invalidateDiffsOf(queryClient, slug, workspace.workspace);
-    void queryClient.invalidateQueries({
+    invalidateLive(queryClient, {
       queryKey: keys.workspaceTrees(slug, workspace.workspace),
     });
   }
@@ -713,7 +714,7 @@ function applyPresence(
     if (next) {
       queryClient.setQueryData(query.queryKey, next);
     } else {
-      void queryClient.invalidateQueries({
+      invalidateLive(queryClient, {
         queryKey: query.queryKey,
         exact: true,
       });
@@ -734,7 +735,7 @@ export function invalidateProject(
   queryClient: QueryClient,
   slug: string,
 ): void {
-  void queryClient.invalidateQueries({
+  invalidateLive(queryClient, {
     queryKey: [slug],
     predicate: (query) => !STREAM_ONLY.has(query.queryKey[1]),
   });
@@ -756,14 +757,14 @@ function applyWorkerOutput(
   }));
   // A turn's start and end move the worker between working and idle without a stored event, so the agents and the workers are read again then.
   if (TURN_STEPS.has(frame.step)) {
-    void queryClient.invalidateQueries({ queryKey: keys.agents(slug) });
-    void queryClient.invalidateQueries({ queryKey: keys.workers(slug) });
+    invalidateLive(queryClient, { queryKey: keys.agents(slug) });
+    invalidateLive(queryClient, { queryKey: keys.workers(slug) });
   }
   // A turn's end changes the item of a worker that could not reach the model without a stored event: a turn that reaches the model ends it, and a failed one changes its error. The daemon stores the turn's cost before it sends the frame, so the costs are read again too.
   if (frame.step === "result" || frame.step === "result_error") {
-    void queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) });
-    void queryClient.invalidateQueries({ queryKey: keys.cost(slug) });
-    void queryClient.invalidateQueries({ queryKey: keys.projects() });
+    invalidateLive(queryClient, { queryKey: keys.needsYou(slug) });
+    invalidateLive(queryClient, { queryKey: keys.cost(slug) });
+    invalidateLive(queryClient, { queryKey: keys.projects() });
   }
 }
 
@@ -818,7 +819,7 @@ function applyStored(
     ...versionKeys(slug, event),
     ...(WAIT_DOMAINS.has(domain) ? [keys.tasks(slug)] : []),
   ]) {
-    void queryClient.invalidateQueries({ queryKey });
+    invalidateLive(queryClient, { queryKey });
   }
 }
 
@@ -851,7 +852,7 @@ export function applyEvent(
   // Delivery lines read `pushed_at`, which the daemon committed before it sent the frame.
   if (event.kind === "message_pushed") {
     for (const filters of deliveryReads(slug, event.thread)) {
-      void queryClient.invalidateQueries(filters);
+      invalidateLive(queryClient, filters);
     }
     return;
   }
@@ -861,22 +862,22 @@ export function applyEvent(
   }
   // A submit that enters or leaves the queue changes the state of main's direct change, which the "Not in main yet" group and the queued rows of the run list show.
   if (event.kind === "direct_change_queue_changed") {
-    void queryClient.invalidateQueries({
+    invalidateLive(queryClient, {
       queryKey: keys.waitingChanges(slug),
     });
-    void queryClient.invalidateQueries({
+    invalidateLive(queryClient, {
       queryKey: keys.checkRunLists(slug),
     });
     return;
   }
   // The worker list carries the start queue and the reason each start waits.
   if (event.kind === "worker_queue_changed") {
-    void queryClient.invalidateQueries({ queryKey: keys.workers(slug) });
+    invalidateLive(queryClient, { queryKey: keys.workers(slug) });
     return;
   }
   // An item that appears only because time passed has no stored event to refresh Needs you.
   if (event.kind === "needs_you_changed") {
-    void queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) });
+    invalidateLive(queryClient, { queryKey: keys.needsYou(slug) });
     return;
   }
   const durable: DurableEvent = {
@@ -897,5 +898,5 @@ export function applyEvent(
   if (domain !== null) {
     applyStored(queryClient, slug, domain, event);
   }
-  void queryClient.invalidateQueries({ queryKey: keys.activity(slug) });
+  invalidateLive(queryClient, { queryKey: keys.activity(slug) });
 }

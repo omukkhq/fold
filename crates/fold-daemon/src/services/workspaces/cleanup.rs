@@ -9,6 +9,7 @@ use fold_core::object::ObjectHash;
 use fold_core::removal::{
     ClosedDecision, KeepReason, decide_closed, owner_hold_cutoff, window_cutoff,
 };
+use fold_core::reviews::checks::FolderPhase;
 use fold_core::tree::{FlatEntry, FlatTree};
 use fold_core::{Actor, CheckpointId, FoldError, Timestamp, WorkspaceId, codes};
 use fold_store::StoreError;
@@ -37,6 +38,8 @@ pub enum DirectoryRemoval {
     Kept(KeepReason),
     /// Nothing was done: the workspace is live or its removal is already recorded.
     NotDue,
+    /// Nothing was done: the folder's `[cleanup]` is due and was not tried yet. fold tries it, then removes the directory.
+    CleanupDue,
 }
 
 /// A closed workspace whose directory fold has not removed, or whose directory came back after fold removed it, with what fold does about it.
@@ -203,6 +206,9 @@ impl WorkspaceService {
         if let ClosedDecision::Keep(reason) = decide(&closed, &window, self.paths.root()) {
             return Ok(DirectoryRemoval::Kept(reason));
         }
+        if self.cleanup_waits(workspace).await? {
+            return Ok(DirectoryRemoval::CleanupDue);
+        }
         let row = workspaces::get_workspace(self.store.read(), workspace)
             .await?
             .ok_or_else(|| not_found(workspace))?;
@@ -254,6 +260,25 @@ impl WorkspaceService {
         Ok(DirectoryRemoval::Removed { checkpoint })
     }
 
+    /// Whether the `[cleanup]` of the closed `workspace` is due and not tried yet. A due cleanup whose tree has no `[cleanup]` for the folder's kind, or no valid checks file, has nothing to try: its record ends here, so the removal goes on.
+    async fn cleanup_waits(&self, workspace: WorkspaceId) -> Result<bool, WorkspaceError> {
+        let folder = workspace.to_string();
+        let due = workspaces::list_due(self.store.read())
+            .await?
+            .into_iter()
+            .find(|due| due.folder == folder && due.phase == FolderPhase::Cleanup);
+        let Some(due) = due else {
+            return Ok(false);
+        };
+        if self.cleanup_of(due.tree, due.kind).await?.is_some() {
+            return Ok(true);
+        }
+        self.store
+            .write(async |tx| workspaces::finish_due(tx, &folder, FolderPhase::Cleanup).await)
+            .await?;
+        Ok(false)
+    }
+
     /// [`WorkspaceService::remove_closed_directory`] for every closed workspace that is due, by id, until `stop` holds true, after [`WorkspaceService::reopen_returned_directories`]. A workspace whose removal fails is logged with its id and code and left for a later run; the others go on. Returns how many directories it removed.
     pub async fn remove_closed_directories(&self, stop: &(dyn Fn() -> bool + Sync)) -> u64 {
         if let Err(error) = self.reopen_returned_directories().await {
@@ -287,7 +312,11 @@ impl WorkspaceService {
             }
             match self.remove_closed_directory(closed.id).await {
                 Ok(DirectoryRemoval::Removed { .. }) => removed += 1,
-                Ok(DirectoryRemoval::Kept(_) | DirectoryRemoval::NotDue) => {}
+                Ok(
+                    DirectoryRemoval::Kept(_)
+                    | DirectoryRemoval::NotDue
+                    | DirectoryRemoval::CleanupDue,
+                ) => {}
                 Err(error) => {
                     tracing::warn!(workspace = %closed.id, code = error.log_code(), "closed workspace directory was not removed; the next gc tries again");
                 }

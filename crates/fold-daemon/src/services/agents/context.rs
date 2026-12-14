@@ -129,7 +129,7 @@ impl AgentService {
         let now = self.clock.now();
         let filter = OverviewFilter {
             agent: Some(agent.clone()),
-            events: 0,
+            ..OverviewFilter::default()
         };
         for overview in self.overview(&filter).await? {
             for worker in overview.workers {

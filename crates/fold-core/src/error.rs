@@ -245,6 +245,10 @@ define_codes! {
     TASK_REOPEN_DECISION_MISSING = "task_reopen_decision_missing",
     TASK_NOT_FEATURE_PARENT = "task_not_feature_parent",
     FEATURE_CHILDREN_NOT_DONE = "feature_children_not_done",
+    WORKSPACE_SETUP_FAILED = "workspace_setup_failed",
+    WORKSPACE_SETUP_TIMED_OUT = "workspace_setup_timed_out",
+    WORKSPACE_CLEANUP_FAILED = "workspace_cleanup_failed",
+    WORKSPACE_CLEANUP_TIMED_OUT = "workspace_cleanup_timed_out",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

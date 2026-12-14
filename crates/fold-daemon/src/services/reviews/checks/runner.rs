@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use fold_core::layout::{AGENT_ENV, AGENT_TAGS_ENV};
 use fold_core::reviews::checks::{
-    BUILD_SLOT_WAIT, CHECK_TIMEOUT, ChecksFile, Outcome, Planned, Stage,
+    BUILD_SLOT_WAIT, CHECK_TIMEOUT, ChecksFile, FolderKind, Outcome, Planned, Stage,
 };
 use fold_core::{AgentName, CheckRunId, Clock, Timestamp, WorkspaceId};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -15,6 +15,7 @@ use tokio::process::Command;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 
+use super::folder::FolderEnv;
 use super::logs::{
     LOG_FILE_LIMIT, Notice, OUTPUT_TICK, Output, OutputSink, Outputs, Registered, RunOutput,
     RunningOutput, write_log,
@@ -32,6 +33,9 @@ pub const LOG_LIMIT: usize = 64 * 1024;
 
 /// The variables that name who calls fold: the agent and tags of a session, and the human of the CLI. A check command acts for no agent and no human, so it never gets the daemon's.
 const IDENTITY_ENV: [&str; 3] = [AGENT_ENV, AGENT_TAGS_ENV, "FOLD_HUMAN"];
+
+/// The variables that name the folder a setup or cleanup runs for. Every command loses the daemon's own, and only a setup or a cleanup gets them, through [`CommandSpec::env`].
+pub const FOLDER_ENV: [&str; 3] = ["FOLD_WORKSPACE", "FOLD_TASK", "FOLD_PURPOSE"];
 
 /// How long a command that ran out of time has after SIGTERM before SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -919,6 +923,8 @@ pub struct CommandSpec {
     pub max_parallel: Option<NonZeroUsize>,
     /// The file's `[runs] build_slot_wait`; `None` takes the runner's.
     pub build_slot_wait: Option<Duration>,
+    /// The variables of [`FOLDER_ENV`] the command gets, by name: a setup's or a cleanup's, empty for a check.
+    pub env: Vec<(&'static str, String)>,
 }
 
 /// What one command did.
@@ -948,17 +954,22 @@ impl CommandResult {
     }
 }
 
-/// The commands of one run in order: the setup first when the file has one, then each check of the plan.
-pub fn commands(file: &ChecksFile, plan: &[Planned<'_>]) -> Vec<CommandSpec> {
-    let setup = file.setup.iter().map(|run| CommandSpec {
-        check: None,
-        run: run.clone(),
-        required: true,
-        runs: true,
-        timeout: None,
-        max_parallel: None,
-        build_slot_wait: file.build_slot_wait,
-    });
+/// The commands of one run in order: the setup first when the file has one whose `for` holds `check`, with its `timeout` and the variables of `folder`, then each check of the plan.
+pub fn commands(file: &ChecksFile, plan: &[Planned<'_>], folder: &FolderEnv) -> Vec<CommandSpec> {
+    let setup = file
+        .setup
+        .iter()
+        .filter(|_| file.setup_scope.folders.contains(&FolderKind::Check))
+        .map(|run| CommandSpec {
+            check: None,
+            run: run.clone(),
+            required: true,
+            runs: true,
+            timeout: file.setup_scope.timeout,
+            max_parallel: None,
+            build_slot_wait: file.build_slot_wait,
+            env: folder.vars(),
+        });
     let checks = plan.iter().map(|planned| CommandSpec {
         check: Some(planned.check.name.clone()),
         run: planned.check.run.clone(),
@@ -967,6 +978,7 @@ pub fn commands(file: &ChecksFile, plan: &[Planned<'_>]) -> Vec<CommandSpec> {
         timeout: planned.check.timeout,
         max_parallel: planned.check.max_parallel,
         build_slot_wait: file.build_slot_wait,
+        env: Vec::new(),
     });
     setup.chain(checks).collect()
 }
@@ -1064,7 +1076,7 @@ pub async fn run_gated_commands_for(
             notice = gate.notice(position, spec.check.clone());
         }
         let ran = tokio::select! {
-            ran = run_command(dir.to_path_buf(), &spec.run, own, owner, gate, clock, &output) => ran,
+            ran = run_command(dir.to_path_buf(), &spec, own, owner, gate, clock, &output) => ran,
             never = tell_growth(notice.as_mut(), &output) => match never {},
         };
         drop(limit);
@@ -1211,14 +1223,14 @@ async fn tell_growth(
 /// Runs one command until it exits or runs out of time, with its output going to `tail`. Its timeout counts from its start, or from the build gate's [`BUILD_SLOT_MARKER`] when its stderr writes one; while the gate says it waits for a slot, the build slot wait from the command's start replaces the timeout, and a command stopped at it ends with `no_build_slot`.
 async fn run_command(
     dir: PathBuf,
-    run: &str,
+    spec: &CommandSpec,
     limits: RunLimits,
     owner: &PeerWorker,
     gate: Option<&RunGate>,
     clock: &dyn Clock,
     tail: &Arc<Mutex<Output>>,
 ) -> Ran {
-    let mut command = shell(&dir, run, limits.nice);
+    let mut command = shell(&dir, &spec.run, limits.nice, &spec.env);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -1400,8 +1412,8 @@ fn shell_args(run: &str) -> [String; 2] {
     ["-c".to_owned(), run.to_owned()]
 }
 
-/// The `sh -c` of one command in `dir`, with stdin closed, without the daemon's session and identity variables, and `nice` steps below the daemon's priority.
-fn shell(dir: &Path, run: &str, nice: u8) -> Command {
+/// The `sh -c` of one command in `dir`, with stdin closed, without the daemon's session and identity variables, with the folder variables of `env` only, and `nice` steps below the daemon's priority.
+fn shell(dir: &Path, run: &str, nice: u8, env: &[(&'static str, String)]) -> Command {
     let mut command = Command::new("/bin/sh");
     command
         .args(shell_args(run))
@@ -1413,9 +1425,10 @@ fn shell(dir: &Path, run: &str, nice: u8) -> Command {
         .process_group(0)
         .kill_on_drop(true);
     remove_daemon_context(&mut command);
-    for name in IDENTITY_ENV {
+    for name in IDENTITY_ENV.into_iter().chain(FOLDER_ENV) {
         command.env_remove(name);
     }
+    command.envs(env.iter().map(|(name, value)| (*name, value)));
     // Every check folder is a folder of fold's without a `.git`, below the project's repository; its parent as the ceiling keeps `git` out of that repository wherever fold puts the folder.
     confine_git(&mut command, dir.parent().unwrap_or(dir));
     lower_priority(&mut command, nice);
@@ -1441,6 +1454,7 @@ mod tests {
             timeout: None,
             max_parallel: None,
             build_slot_wait: None,
+            env: Vec::new(),
         }
     }
 
@@ -1573,14 +1587,19 @@ mod tests {
 
     #[test]
     fn a_command_gets_no_session_or_identity_variable_of_the_daemon() {
-        let command = shell(Path::new("/"), "true", 0);
+        let command = shell(Path::new("/"), "true", 0, &[]);
         let removed: Vec<_> = command
             .as_std()
             .get_envs()
             .filter(|(_, value)| value.is_none())
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
-        for name in SESSION_ENV.iter().chain(&SERVICE_ENV).chain(&IDENTITY_ENV) {
+        for name in SESSION_ENV
+            .iter()
+            .chain(&SERVICE_ENV)
+            .chain(&IDENTITY_ENV)
+            .chain(&FOLDER_ENV)
+        {
             assert!(removed.iter().any(|gone| gone == name), "{name}");
         }
         assert!(removed.iter().any(|gone| gone == "FOLD_AGENT_TAGS"));
@@ -1975,11 +1994,69 @@ mod tests {
             fold_core::reviews::checks::Stage::Proposal,
             &["a.md".to_owned()],
         );
-        let specs = commands(&file, &plan);
+        let specs = commands(&file, &plan, &FolderEnv::checks());
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].check, None);
+        assert_eq!(specs[0].timeout, None);
+        assert_eq!(
+            specs[0].env,
+            [
+                ("FOLD_WORKSPACE", "checks".to_owned()),
+                ("FOLD_PURPOSE", "check".to_owned())
+            ]
+        );
         assert_eq!(specs[1].check.as_deref(), Some("t"));
+        assert!(specs[1].env.is_empty());
         assert!(!specs[1].runs);
+    }
+
+    #[test]
+    fn a_setup_runs_in_a_check_run_only_when_its_for_holds_check() {
+        let check = "[[check]]\nname = \"t\"\nrun = \"make test\"\n";
+        let only_workspace = ChecksFile::parse(&format!(
+            "[setup]\nrun = \"make deps\"\nfor = [\"workspace\"]\n{check}"
+        ))
+        .unwrap();
+        let plan = only_workspace.plan(Stage::Proposal, &["a".to_owned()]);
+        let specs = commands(&only_workspace, &plan, &FolderEnv::checks());
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].check.as_deref(), Some("t"));
+        let timed = ChecksFile::parse(&format!(
+            "[setup]\nrun = \"make deps\"\nfor = [\"check\"]\ntimeout = \"90s\"\n{check}"
+        ))
+        .unwrap();
+        let plan = timed.plan(Stage::Proposal, &["a".to_owned()]);
+        let specs = commands(&timed, &plan, &FolderEnv::checks());
+        assert_eq!(specs[0].timeout, Some(Duration::from_secs(90)));
+    }
+
+    #[tokio::test]
+    async fn a_command_gets_only_its_own_folder_variables() {
+        let dir = tempfile::tempdir().unwrap();
+        let print = "printf '%s|%s|%s' \"${FOLD_WORKSPACE-unset}\" \"${FOLD_TASK-unset}\" \"${FOLD_PURPOSE-unset}\"";
+        let folder = CommandSpec {
+            env: vec![
+                ("FOLD_WORKSPACE", "ws-4".to_owned()),
+                ("FOLD_TASK", "T-2".to_owned()),
+                ("FOLD_PURPOSE", "workspace".to_owned()),
+            ],
+            ..spec("setup", print)
+        };
+        let results = run_commands(
+            dir.path(),
+            vec![folder, spec("plain", print)],
+            quick(),
+            &clock(),
+        )
+        .await;
+        assert_eq!(
+            String::from_utf8_lossy(&results[0].log),
+            "ws-4|T-2|workspace"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&results[1].log),
+            "unset|unset|unset"
+        );
     }
 
     #[tokio::test]

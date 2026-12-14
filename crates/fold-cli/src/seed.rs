@@ -1,6 +1,7 @@
 mod agent;
 mod sample;
 mod scripts;
+mod spotlight;
 mod stub;
 
 use std::io::{self, Write};
@@ -21,7 +22,7 @@ use crate::serve::{self, Dirs, ServeError};
 use agent::Agent;
 use scripts::{API_LEAD, LIMIT_WORKER, PARK_ROUTES, REVIEW_LEAD, ROUTES_WORKER, Tasks, WEB_LEAD};
 
-/// The human the seed acts as; `make seed-dev` sets `FOLD_HUMAN` to the same name.
+/// The human the seed acts as; `make seed-dev` and `make seed-spotlight` set `FOLD_HUMAN` to the same name.
 const HUMAN: &str = "dev";
 
 /// The project settings of the demo. The review lead integrates each proposal at the step that needs it, so approved proposals stay open for the board; every worker the demo needs runs at once; and the model and the advisor are ones no Claude Code knows, so a daemon that runs `claude` instead of the stub fails each worker before it does any work.
@@ -67,6 +68,8 @@ pub struct DevArgs {
 enum DevCommand {
     /// Build a throwaway demo project through the tools and routes a real client uses
     Seed(SeedArgs),
+    /// Build a large project shaped like a long-running real one, about 2,000 tasks and 3,500 ended workers, through the same tools, for timings and profiling
+    Spotlight(spotlight::SpotlightArgs),
     /// Stand in for Claude Code as a worker of a project with a .fold/dev-stub folder: run the agent's script from it through the fold MCP tools
     Stub(stub::StubArgs),
 }
@@ -121,7 +124,7 @@ pub enum SeedError {
     Stub(#[from] stub::StubError),
     #[error("the worker {agent} failed: {step}")]
     Worker { agent: String, step: String },
-    #[error("the demo's agents did not reach {what} in time")]
+    #[error("the seed's agents did not reach {what} in time")]
     Timeout { what: &'static str },
 }
 
@@ -150,13 +153,13 @@ impl SeedError {
     pub fn hint(&self) -> Option<&'static str> {
         match self {
             Self::Exists { .. } => Some(
-                "stop `make dev-daemon`, run `make clean-keep-cargo`, start `make dev-daemon` again, then run `make seed-dev`",
+                "stop `make dev-daemon`, run `make clean-keep-cargo`, start `make dev-daemon` again, then run `make seed-dev` or `make seed-spotlight` again",
             ),
             Self::Worker { step, .. } if step == NO_STEP => Some(
-                "the daemon must run the stub workers, which only a build with the `dev-seed` feature has: stop the daemon, run `make clean-keep-cargo`, start `make dev-daemon`, which builds fld with that feature, then run `make seed-dev`",
+                "the daemon must run the stub workers, which only a build with the `dev-seed` feature has: stop the daemon, run `make clean-keep-cargo`, start `make dev-daemon`, which builds fld with that feature, then run `make seed-dev` or `make seed-spotlight` again",
             ),
             Self::Worker { .. } | Self::Timeout { .. } => Some(
-                "each worker's steps are in `.fold/workers/<agent>/stub.log`; to build the demo again, stop `make dev-daemon`, run `make clean-keep-cargo`, start `make dev-daemon` again, then run `make seed-dev`",
+                "each worker's steps are in `.fold/workers/<agent>/stub.log`; to build the project again, stop `make dev-daemon`, run `make clean-keep-cargo`, start `make dev-daemon` again, then run `make seed-dev` or `make seed-spotlight` again",
             ),
             _ => None,
         }
@@ -166,6 +169,7 @@ impl SeedError {
 pub fn run(args: &DevArgs, dirs: &Dirs, out: &mut impl Write) -> Result<(), SeedError> {
     match &args.command {
         DevCommand::Seed(args) => seed(args, dirs, out),
+        DevCommand::Spotlight(args) => spotlight::run(args, dirs, out),
         DevCommand::Stub(args) => Ok(stub::run(args)?),
     }
 }
@@ -175,29 +179,8 @@ fn seed(args: &SeedArgs, dirs: &Dirs, out: &mut impl Write) -> Result<(), SeedEr
     if dir.exists() {
         return Err(SeedError::Exists { dir });
     }
-    let socket = serve::socket_path(args.socket.as_deref(), dirs)?.ok_or(SeedError::NoSocket)?;
-    let socket = std::path::absolute(socket)?;
-
-    // The sample's files are in the folder before init, so they become r1.
-    sample::write(&dir)?;
-    let init = InitArgs {
-        dir: Some(dir.clone()),
-        name: Some("Demo".to_owned()),
-        with_git: true,
-        socket: Some(socket.clone()),
-        refresh: false,
-        reset: false,
-        git_name: Some("Demo".to_owned()),
-        git_email: Some("demo@example.com".to_owned()),
-    };
-    let slug = init::initialise(&dir, &init, init::Kind::New, dirs, &mut io::sink())?;
-    let root = dir.canonicalize()?;
-    let paths = ProjectPaths::new(&root);
-    let mut text = std::fs::read_to_string(paths.config())?;
-    text.push_str(CONFIG);
-    std::fs::write(paths.config(), text)?;
-    // The folder makes the daemon run every worker of the project as the stub, which follows the agent's script from it.
-    std::fs::create_dir_all(paths.fold_dir().join(DEV_STUB_DIR))?;
+    let socket = daemon_socket(args.socket.as_deref(), dirs)?;
+    let (slug, root) = create_project(&dir, "Demo", true, &socket, CONFIG, &[], dirs)?;
 
     let runtime = serve::current_thread_runtime().map_err(SeedError::Runtime)?;
     let built = runtime.block_on(build(&socket, &root, &slug))?;
@@ -222,6 +205,45 @@ fn seed(args: &SeedArgs, dirs: &Dirs, out: &mut impl Write) -> Result<(), SeedEr
         "sign in as {HUMAN} once, {}: {}",
         built.sign_in_until, built.sign_in
     ))
+}
+
+fn daemon_socket(flag: Option<&Path>, dirs: &Dirs) -> Result<PathBuf, SeedError> {
+    let socket = serve::socket_path(flag, dirs)?.ok_or(SeedError::NoSocket)?;
+    Ok(std::path::absolute(socket)?)
+}
+
+/// Makes the new folder `dir` a project of the daemon at `socket` as `fld init` does, with the sample's files and `files`, each a path and its text, as `r1`, `config` added to its settings, and the folder that makes the daemon run every worker of the project as the stub, which follows the agent's script from it. Returns the slug and the canonical root.
+fn create_project(
+    dir: &Path,
+    name: &str,
+    with_git: bool,
+    socket: &Path,
+    config: &str,
+    files: &[(&str, &str)],
+    dirs: &Dirs,
+) -> Result<(String, PathBuf), SeedError> {
+    sample::write(dir)?;
+    for (path, text) in files {
+        std::fs::write(dir.join(path), text)?;
+    }
+    let init = InitArgs {
+        dir: Some(dir.to_owned()),
+        name: Some(name.to_owned()),
+        with_git,
+        socket: Some(socket.to_owned()),
+        refresh: false,
+        reset: false,
+        git_name: Some(name.to_owned()),
+        git_email: Some("demo@example.com".to_owned()),
+    };
+    let slug = init::initialise(dir, &init, init::Kind::New, dirs, &mut io::sink())?;
+    let root = dir.canonicalize()?;
+    let paths = ProjectPaths::new(&root);
+    let mut text = std::fs::read_to_string(paths.config())?;
+    text.push_str(config);
+    std::fs::write(paths.config(), text)?;
+    std::fs::create_dir_all(paths.fold_dir().join(DEV_STUB_DIR))?;
+    Ok((slug, root))
 }
 
 struct Built {
@@ -632,52 +654,16 @@ impl Seeder {
     }
 
     async fn no_failed_worker(&self) -> Result<(), SeedError> {
-        let workers = self.main.call("list_workers", json!({})).await?;
-        let failed = workers["workers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|worker| worker["state"] == "failed")
-            .and_then(|worker| worker["name"].as_str());
-        let Some(agent) = failed else {
-            return Ok(());
-        };
-        let log = ProjectPaths::new(&self.root)
-            .fold_dir()
-            .join("workers")
-            .join(agent)
-            .join("stub.log");
-        let step = tokio::fs::read_to_string(log)
-            .await
-            .ok()
-            .and_then(|text| text.lines().last().map(str::to_owned))
-            .unwrap_or_else(|| NO_STEP.to_owned());
-        Err(SeedError::Worker {
-            agent: agent.to_owned(),
-            step,
-        })
+        no_failed_worker(&self.main, &self.root).await
     }
 
-    /// A route of this project, as the human `dev`.
     async fn route(
         &self,
         method: Method,
         suffix: &str,
         body: Option<Value>,
     ) -> Result<Value, SeedError> {
-        let path = format!("/api/v1/projects/{}{suffix}", self.slug);
-        let response = self
-            .human
-            .request(method.clone(), &path, body.as_ref())
-            .await?;
-        if response.status >= 400 {
-            let code = response
-                .refusal()
-                .code
-                .unwrap_or_else(|| "unknown".to_owned());
-            return Err(SeedError::Route { method, path, code });
-        }
-        Ok(response.body)
+        route(&self.human, &self.slug, method, suffix, body).await
     }
 
     /// What the seed made: the tasks, the proposals, the workers and the name and size of each board column.
@@ -686,7 +672,7 @@ impl Seeder {
         let columns = board["columns"]
             .as_array()
             .ok_or(SeedError::Unexpected { tool: "get_board" })?;
-        let proposals = self.route(Method::GET, "/proposals", None).await?;
+        let proposals = all_proposals(&self.human, &self.slug).await?;
         let workers = self
             .main
             .call("list_workers", json!({"include_stopped": true}))
@@ -711,7 +697,7 @@ impl Seeder {
             sign_in,
             sign_in_until,
             tasks: self.tasks,
-            proposals: length(&proposals["proposals"]),
+            proposals: proposals.len(),
             workers: length(&workers["workers"]),
             columns: columns
                 .iter()
@@ -723,6 +709,90 @@ impl Seeder {
                 })
                 .collect(),
         })
+    }
+}
+
+/// Fails with the step its stub could not do when a worker that runs now has failed.
+async fn no_failed_worker(main: &Agent, root: &Path) -> Result<(), SeedError> {
+    let workers = main.call("list_workers", json!({})).await?;
+    let failed = workers["workers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|worker| worker["state"] == "failed")
+        .and_then(|worker| worker["name"].as_str());
+    let Some(agent) = failed else {
+        return Ok(());
+    };
+    let log = ProjectPaths::new(root)
+        .fold_dir()
+        .join("workers")
+        .join(agent)
+        .join("stub.log");
+    let step = tokio::fs::read_to_string(log)
+        .await
+        .ok()
+        .and_then(|text| text.lines().last().map(str::to_owned))
+        .unwrap_or_else(|| NO_STEP.to_owned());
+    Err(SeedError::Worker {
+        agent: agent.to_owned(),
+        step,
+    })
+}
+
+/// A route of the project `slug`, as the human of `human`.
+async fn route(
+    human: &DaemonClient,
+    slug: &str,
+    method: Method,
+    suffix: &str,
+    body: Option<Value>,
+) -> Result<Value, SeedError> {
+    let path = format!("/api/v1/projects/{slug}{suffix}");
+    let response = human.request(method.clone(), &path, body.as_ref()).await?;
+    if response.status >= 400 {
+        let code = response
+            .refusal()
+            .code
+            .unwrap_or_else(|| "unknown".to_owned());
+        return Err(SeedError::Route { method, path, code });
+    }
+    Ok(response.body)
+}
+
+/// How many ended proposals one page of `GET /proposals` holds at most.
+const PROPOSAL_PAGE: u32 = 200;
+
+/// Every proposal of the project. The first page holds every open proposal and the newest ended ones; each `next_cursor` reads the ended ones before, until it is absent.
+async fn all_proposals(human: &DaemonClient, slug: &str) -> Result<Vec<Value>, SeedError> {
+    read_pages(|cursor| async move {
+        let suffix = match cursor {
+            Some(cursor) => format!("/proposals?limit={PROPOSAL_PAGE}&cursor={cursor}"),
+            None => format!("/proposals?limit={PROPOSAL_PAGE}"),
+        };
+        route(human, slug, Method::GET, &suffix, None).await
+    })
+    .await
+}
+
+/// The `proposals` of each page that `fetch` returns for the cursor of the page before, in order, until a page has no `next_cursor`.
+async fn read_pages<F, Fut>(mut fetch: F) -> Result<Vec<Value>, SeedError>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Result<Value, SeedError>>,
+{
+    let mut proposals = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = fetch(cursor).await?;
+        let listed = page["proposals"].as_array().ok_or(SeedError::Unexpected {
+            tool: "list_proposals",
+        })?;
+        proposals.extend(listed.iter().cloned());
+        match page["next_cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => return Ok(proposals),
+        }
     }
 }
 
@@ -766,6 +836,49 @@ async fn blocking(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> Res
 mod tests {
     use super::*;
 
+    fn page(ids: &[u32], next: Option<&str>) -> Value {
+        let proposals: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({"id": format!("P-{id}")}))
+            .collect();
+        match next {
+            Some(next) => json!({"proposals": proposals, "next_cursor": next}),
+            None => json!({"proposals": proposals}),
+        }
+    }
+
+    #[tokio::test]
+    async fn every_page_of_the_proposals_is_read_until_the_cursor_is_absent() {
+        let pages = [
+            ("", page(&[7, 8, 9], Some("P-7"))),
+            ("P-7", page(&[4, 5, 6], Some("P-4"))),
+            ("P-4", page(&[1, 2, 3], None)),
+        ];
+        let asked = std::sync::Mutex::new(Vec::new());
+        let all = read_pages(|cursor| {
+            let cursor = cursor.unwrap_or_default();
+            asked.lock().unwrap().push(cursor.clone());
+            let page = pages
+                .iter()
+                .find(|(from, _)| *from == cursor)
+                .unwrap()
+                .1
+                .clone();
+            async move { Ok(page) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(all.len(), 9);
+        assert_eq!(all[8]["id"], "P-3");
+        assert_eq!(*asked.lock().unwrap(), ["", "P-7", "P-4"]);
+    }
+
+    #[tokio::test]
+    async fn a_page_without_a_proposals_list_is_an_unexpected_answer() {
+        let result = read_pages(|_| async { Ok(json!({})) }).await;
+        assert!(matches!(result, Err(SeedError::Unexpected { .. })));
+    }
+
     #[test]
     fn lines_are_replaced_and_inserted_by_their_one_based_number() {
         assert_eq!(replace_line("a\nb\nc\n", 2, "x\ny"), "a\nx\ny\nc\n");
@@ -800,7 +913,7 @@ mod tests {
         assert_eq!(
             error.hint(),
             Some(
-                "stop `make dev-daemon`, run `make clean-keep-cargo`, start `make dev-daemon` again, then run `make seed-dev`"
+                "stop `make dev-daemon`, run `make clean-keep-cargo`, start `make dev-daemon` again, then run `make seed-dev` or `make seed-spotlight` again"
             )
         );
         assert_eq!(SeedError::NoSocket.code(), None);

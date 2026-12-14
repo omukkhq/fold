@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use fold_core::object::ObjectHash;
 use fold_core::policy::AgentStanding;
 use fold_core::reviews::{Approver, HumanReviewMark, ProposalIntent, ReviewFact, Side, Verdict};
@@ -7,7 +9,7 @@ use fold_core::{
     ChangesetId, CommentId, EventActor, HumanName, ProposalId, ReviewBatchId, RevisionId, TaskId,
     Timestamp, WorkerName, WorkspaceId,
 };
-use sqlx::SqliteExecutor;
+use sqlx::{SqliteConnection, SqliteExecutor};
 
 use crate::columns::time;
 use crate::error::StoreError;
@@ -32,8 +34,8 @@ pub use claims::{
 pub use human_edits::{keep_approvals, request_review_again};
 pub use integrations::{
     IntegrationFacts, IntegrationSubject, NewIntegration, clear_conflicted, conflict_report,
-    human_approval_kept, insert_conflicted, insert_refused, insert_succeeded, integration_facts,
-    mark_checks_failed, mark_conflicted,
+    human_approval_kept, human_approvals_kept, insert_conflicted, insert_refused, insert_succeeded,
+    integration_facts, mark_checks_failed, mark_conflicted,
 };
 pub use scopes::{ScopeChoiceRow, insert_review_scope, insert_scope_choice, latest_scope_choice};
 pub use summaries::{
@@ -485,7 +487,7 @@ impl RawProposal {
 
 /// The columns of [`RawProposal`] and the joins that give them, followed by the tail of each read: every proposal row maps the same way.
 macro_rules! select_proposals {
-    ($tail:literal $(, $arg:expr)* $(,)?) => {
+    ($($tail:literal)+ $(, $arg:expr)* $(,)?) => {
         sqlx::query_as!(
             RawProposal,
             r#"SELECT p.number AS "number!: i64",
@@ -519,7 +521,7 @@ macro_rules! select_proposals {
                FROM proposals p
                JOIN tasks t ON t.id = p.task_id
                JOIN workers w ON w.id = p.author_worker_id
-               "# + $tail
+               "# $(+ $tail)+
             $(, $arg)*
         )
     };
@@ -535,6 +537,56 @@ async fn select_one(
         .fetch_all(executor)
         .await?;
     rows.into_iter().map(RawProposal::into_row).collect()
+}
+
+/// The rows of one page of ended proposals for the state predicate `$state`, a literal so the SQL of each read holds the same predicate as the `WHERE` of its partial index on `(closed_at, number)` and SQLite can choose that index. `$after` is the cursor's `(closed_at, number)`; the dated rows come first, then the undated ones.
+macro_rules! read_ended_page {
+    ($conn:expr, $state:literal, $after:expr, $limit:expr) => {{
+        let limit: i64 = $limit;
+        // Dated rows come first, unless the cursor is itself undated: then only undated rows follow it.
+        let mut raw = match $after {
+            None => {
+                select_proposals!(
+                    "WHERE " $state " AND p.closed_at IS NOT NULL
+                     ORDER BY p.closed_at DESC, p.number DESC LIMIT ?1",
+                    limit
+                )
+                .fetch_all(&mut *$conn)
+                .await?
+            }
+            Some((Some(closed_at), number)) => {
+                select_proposals!(
+                    "WHERE " $state " AND (p.closed_at, p.number) < (?1, ?2)
+                     ORDER BY p.closed_at DESC, p.number DESC LIMIT ?3",
+                    closed_at,
+                    number,
+                    limit
+                )
+                .fetch_all(&mut *$conn)
+                .await?
+            }
+            Some((None, _)) => Vec::new(),
+        };
+        let missing = limit - i64::try_from(raw.len()).unwrap_or(limit);
+        if missing > 0 {
+            // An undated cursor bounds the undated rows by number; any other position takes them all.
+            let below = match $after {
+                Some((None, number)) => number,
+                _ => i64::MAX,
+            };
+            raw.extend(
+                select_proposals!(
+                    "WHERE " $state " AND p.closed_at IS NULL AND p.number < ?1
+                     ORDER BY p.number DESC LIMIT ?2",
+                    below,
+                    missing
+                )
+                .fetch_all(&mut *$conn)
+                .await?,
+            );
+        }
+        raw
+    }};
 }
 
 /// Proposals in number order, filtered as [`list_proposals`] says.
@@ -559,6 +611,76 @@ async fn select(
     .fetch_all(executor)
     .await?;
     rows.into_iter().map(RawProposal::into_row).collect()
+}
+
+/// The answer to [`list_ended_proposals_page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndedProposalsPage {
+    /// The page, newest first; shorter than the limit only when no more ended proposals follow.
+    Page(Vec<ProposalRow>),
+    /// The cursor names no proposal.
+    CursorMissing,
+    /// The cursor names an open proposal, which has no place in the order of ended ones.
+    CursorOpen,
+}
+
+/// One page of the ended (integrated or closed) proposals, newest first: by `closed_at` descending, then number descending, with a proposal whose `closed_at` is NULL (one that ended before the column existed) after every dated one, by number descending. With a `cursor`, the page holds the ended proposals strictly after the cursor proposal in that order, so a proposal that ends after the cursor was read sorts before it and never comes on a later page. The dated rows and the undated rows are two ordered reads, each served by `proposals_ended_closed_at`, because one `ORDER BY` over both cannot walk the index for NULL first.
+pub async fn list_ended_proposals_page(
+    conn: &mut SqliteConnection,
+    limit: u32,
+    cursor: Option<ProposalId>,
+) -> Result<EndedProposalsPage, StoreError> {
+    list_ended_proposals_page_in(conn, None, limit, cursor).await
+}
+
+/// [`list_ended_proposals_page`] with the rows of one ended state only, in the same order and with the same cursor answers. A cursor that names an ended proposal of the other state still places the page by its `closed_at` and number. The reads walk the index of the state (`proposals_integrated_closed_at` or `proposals_closed_closed_at`), so they never read a row of the other state.
+pub async fn list_ended_proposals_page_in(
+    conn: &mut SqliteConnection,
+    state: Option<RetiredState>,
+    limit: u32,
+    cursor: Option<ProposalId>,
+) -> Result<EndedProposalsPage, StoreError> {
+    // The cursor's own position: its `closed_at` (NULL for an undated one) and number.
+    let after = match cursor {
+        None => None,
+        Some(cursor) => {
+            let number = cursor.to_db();
+            let row = sqlx::query!(
+                "SELECT state, closed_at FROM proposals WHERE number = ?",
+                number
+            )
+            .fetch_optional(&mut *conn)
+            .await?;
+            let Some(row) = row else {
+                return Ok(EndedProposalsPage::CursorMissing);
+            };
+            let state =
+                ProposalState::parse(&row.state).ok_or(StoreError::Corrupt("proposals.state"))?;
+            if state == ProposalState::Open {
+                return Ok(EndedProposalsPage::CursorOpen);
+            }
+            Some((row.closed_at, number))
+        }
+    };
+    let limit = i64::from(limit);
+    let raw = if limit == 0 {
+        Vec::new()
+    } else {
+        match state {
+            None => read_ended_page!(conn, "p.state IN ('integrated', 'closed')", after, limit),
+            Some(RetiredState::Integrated) => {
+                read_ended_page!(conn, "p.state = 'integrated'", after, limit)
+            }
+            Some(RetiredState::Closed) => {
+                read_ended_page!(conn, "p.state = 'closed'", after, limit)
+            }
+        }
+    };
+    let rows = raw
+        .into_iter()
+        .map(RawProposal::into_row)
+        .collect::<Result<_, _>>()?;
+    Ok(EndedProposalsPage::Page(rows))
 }
 
 /// The versions of the proposal, oldest first.
@@ -885,42 +1007,107 @@ pub async fn review_facts(
     rows.into_iter()
         .zip(1_u64..)
         .map(|(row, seq)| {
-            let reviewer = actor(
+            review_fact(
+                &row.verdict,
                 row.worker.as_deref(),
                 row.reviewer_human.as_deref(),
-                "reviews",
-            )?;
-            let approver = match row.reviewer_human.as_deref() {
-                Some(human) => Approver::Human(
-                    HumanName::parse(human).map_err(|_| StoreError::Corrupt("reviews"))?,
-                ),
-                None => {
-                    let role = row
-                        .role
-                        .as_deref()
-                        .map(|role| {
-                            Role::parse(role).ok_or(StoreError::Corrupt("worker_processes.role"))
-                        })
-                        .transpose()?;
-                    let standing = AgentStanding {
-                        holds_main: row.holds_main,
-                        role,
-                    };
-                    if standing.acts_on_reviews() {
-                        Approver::DecidingAgent
-                    } else {
-                        Approver::OtherAgent
-                    }
-                }
-            };
-            Ok(ReviewFact {
-                verdict: parse_verdict(&row.verdict)?,
-                reviewer,
-                approver,
+                row.holds_main,
+                row.role.as_deref(),
                 seq,
-            })
+            )
         })
         .collect()
+}
+
+/// The reviews of each `(proposal, version)` of `targets`, each list as [`review_facts`] gives it: `seq` counts from 1 inside one version. Every target has an entry, empty when the version has no reviews or does not exist. The targets go to SQLite as one JSON value, so a list of any length is one query, with no bound parameter for each.
+pub async fn review_facts_of(
+    executor: impl SqliteExecutor<'_>,
+    targets: &[(ProposalId, u32)],
+) -> Result<HashMap<(ProposalId, u32), Vec<ReviewFact>>, StoreError> {
+    let mut facts: HashMap<(ProposalId, u32), Vec<ReviewFact>> =
+        targets.iter().map(|target| (*target, Vec::new())).collect();
+    if facts.is_empty() {
+        return Ok(facts);
+    }
+    // The distinct targets: a repeated one would read its reviews twice.
+    let wanted = serde_json::Value::from(
+        facts
+            .keys()
+            .map(|(proposal, version)| serde_json::json!({"p": proposal.to_db(), "v": version}))
+            .collect::<Vec<_>>(),
+    )
+    .to_string();
+    let rows = sqlx::query!(
+        r#"SELECT p.number AS "proposal!: i64", v.version AS "version!: i64", r.verdict,
+                  w.name AS "worker?: String", r.reviewer_human,
+                  EXISTS (
+                      SELECT 1 FROM agent_tags a
+                      WHERE a.agent_id = w.agent_id AND a.tag = 'main'
+                  ) AS "holds_main!: bool",
+                  (SELECT wp.role FROM worker_processes wp WHERE wp.agent_id = w.agent_id) AS "role?: String"
+           FROM json_each(?1) j
+           JOIN proposals p ON p.number = json_extract(j.value, '$.p')
+           JOIN proposal_versions v ON v.proposal_id = p.id AND v.version = json_extract(j.value, '$.v')
+           JOIN reviews r ON r.version_id = v.id
+           LEFT JOIN workers w ON w.id = r.reviewer_worker_id
+           WHERE r.kept_from_review_id IS NULL
+              OR NOT EXISTS (SELECT 1 FROM review_again_requests q WHERE q.version_id = r.version_id)
+           ORDER BY p.number, v.version, r.created_at, r.id"#,
+        wanted
+    )
+    .fetch_all(executor)
+    .await?;
+    for row in rows {
+        let proposal =
+            ProposalId::try_from_db(row.proposal).ok_or(StoreError::Corrupt("proposals.number"))?;
+        let version = u32::try_from(row.version)
+            .map_err(|_| StoreError::Corrupt("proposal_versions.version"))?;
+        let list = facts.entry((proposal, version)).or_default();
+        let seq = u64::try_from(list.len()).unwrap_or(u64::MAX) + 1;
+        list.push(review_fact(
+            &row.verdict,
+            row.worker.as_deref(),
+            row.reviewer_human.as_deref(),
+            row.holds_main,
+            row.role.as_deref(),
+            seq,
+        )?);
+    }
+    Ok(facts)
+}
+
+/// One review as the facts the rules read: its verdict, writer and the weight of its approver.
+fn review_fact(
+    verdict: &str,
+    worker: Option<&str>,
+    reviewer_human: Option<&str>,
+    holds_main: bool,
+    role: Option<&str>,
+    seq: u64,
+) -> Result<ReviewFact, StoreError> {
+    let reviewer = actor(worker, reviewer_human, "reviews")?;
+    let approver = match reviewer_human {
+        Some(human) => {
+            Approver::Human(HumanName::parse(human).map_err(|_| StoreError::Corrupt("reviews"))?)
+        }
+        None => {
+            let role = role
+                .map(|role| Role::parse(role).ok_or(StoreError::Corrupt("worker_processes.role")))
+                .transpose()?;
+            let standing = AgentStanding { holds_main, role };
+            if standing.acts_on_reviews() {
+                Approver::DecidingAgent
+            } else {
+                Approver::OtherAgent
+            }
+        }
+    };
+    Ok(ReviewFact {
+        verdict: parse_verdict(verdict)?,
+        reviewer,
+        approver,
+        seq,
+    })
 }
 
 /// The comments of the proposal in number order, only those on `version` when it is given.

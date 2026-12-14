@@ -31,7 +31,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(set_project_account))
 }
 
-/// The areas and every worker fold runs or ran.
+/// The areas and the workers the screens show.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct WorkerList {
     /// In name order, without the built-in area Main, which has no lead and no profile.
@@ -39,7 +39,7 @@ pub struct WorkerList {
     /// The label of the built-in area Main: a task with it belongs to the main agent, which builds it itself, and a human approves its proposal.
     #[schema(example = "main")]
     pub main_label: String,
-    /// In start order.
+    /// Every worker that is not stopped and the 5 that stopped last, in start order.
     pub workers: Vec<WorkerEntry>,
     /// Each role with the cache time a new worker of the role gets; empty when fold cannot read `.fold/config.toml`.
     pub roles: Vec<RoleEntry>,
@@ -639,14 +639,14 @@ pub struct UpdateAreaBody {
     pub clear_deny_commands: bool,
 }
 
-/// The areas and every worker of the project.
+/// The areas and the workers the screens show: every worker that is not stopped and the 5 that stopped last.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/workers",
     operation_id = "list_workers",
     params(("slug" = String, Path, description = "The project slug")),
     responses(
-        (status = 200, description = "The areas and the workers", body = WorkerList),
+        (status = 200, description = "The areas and the workers that are not stopped or stopped last", body = WorkerList),
         (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
@@ -655,8 +655,8 @@ pub struct UpdateAreaBody {
 pub async fn list_workers(project: Project) -> Result<Json<WorkerList>, ApiError> {
     let agents = project.0.agents();
     let areas = agents.list_areas().await?;
-    let workers = agents.list_workers().await?;
-    let mut previous = agents.previous_sessions().await?;
+    let workers = agents.list_current_workers().await?;
+    let mut previous = agents.previous_sessions_of(&workers).await?;
     let config = agents.worker_config().await;
     let roles = config.as_ref().map_or_else(Vec::new, |config| {
         Role::ALL
@@ -781,7 +781,7 @@ async fn entry(
     worker: WorkerProcessRow,
 ) -> Result<WorkerEntry, ApiError> {
     let previous = agents
-        .previous_sessions()
+        .previous_sessions_of(std::slice::from_ref(&worker))
         .await?
         .remove(&worker.agent)
         .unwrap_or_default();

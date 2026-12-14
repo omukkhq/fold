@@ -147,6 +147,8 @@ pub enum NeedsYouItemKind {
     ChecksFileInvalidOnMain,
     /// The newest setup preflight of main failed and no human let task workers start anyway, so fold refuses task worker starts: `title` names the revision and the exit code, `log` holds the end of the setup's log, `paths` names the checks file, `reason` what the human does and `actions` `run_setup_again` and `let_starts_continue`. A preflight that passes, a checks file without `[setup]` on main or the override ends the item.
     SetupPreflightFailed,
+    /// The `[cleanup]` of a closed task workspace or review checkout, or of fold's check folder after a check run, failed or ran out of time, and no later run of it passed: `folder` names the workspace or `checks`, `code` is `workspace_cleanup_failed` or `workspace_cleanup_timed_out`, `title` names the folder and the exit code, `log` holds the end of the cleanup's log, `paths` names the checks file and `reason` what the human does. The workspace closed all the same. `fld gc` runs the same command again, and a pass ends the item.
+    CleanupFailed,
     /// The worker `agent` failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. Starting it again fails the same way until the daemon runs the installed fld; `reason` says what the human does. A daemon start resumes the worker once fld is there. The item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read; `reason` says to add the account or choose another, then to message the worker, which resumes it.
     WorkerUnreachable,
     /// The worker `agent` failed several turns in a row before any token reached the model, so it does no work until a human fixes what Claude Code needs, such as its sign-in, its model or its usage limit: `title` holds Claude Code's error and `reason` what to check. The item ends when a turn of the worker reaches the model, with or without an error, or when the worker is stopped. A worker whose process failed cannot be stopped, so it keeps the item until `resume_worker` runs it again and a turn reaches the model; a start that runs a stopped worker again shows the item again until then. The same kind with a null `agent` is the project's one item for turns that could not reach the model at all, such as while the network is down: `agents` names the workers whose turn waits, `title` holds Claude Code's newest error and `reason` says what fold does. fold runs each turn again in its session once the model answers, which ends the item.
@@ -353,10 +355,18 @@ pub struct NeedsYouEntry {
     /// The project's account of a `usage_limit` when fold lists the item, and the account whose login the API refused in the newest turn of a `login_refused`; `default` for Claude Code's own login; null for every other kind.
     #[schema(required = true, example = "work-a")]
     pub account: Option<String>,
-    /// The end of the setup's log of a `setup_preflight_failed`, at most 30 lines; absent for every other kind.
+    /// The end of the setup's log of a `setup_preflight_failed`, or of the cleanup's log of a `cleanup_failed`, at most 30 lines; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "error: .env not found")]
     pub log: Option<String>,
+    /// The folder of a `cleanup_failed`: a workspace id, or `checks` for fold's check folder; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "ws-12")]
+    pub folder: Option<String>,
+    /// The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "workspace_cleanup_failed")]
+    pub code: Option<String>,
     /// The proposal version of an `integration_blocked`; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = 4)]
@@ -392,6 +402,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             NeedsYouKind::UnstashConflicted => NeedsYouItemKind::UnstashConflicted,
             NeedsYouKind::ChecksFileInvalidOnMain => NeedsYouItemKind::ChecksFileInvalidOnMain,
             NeedsYouKind::SetupPreflightFailed => NeedsYouItemKind::SetupPreflightFailed,
+            NeedsYouKind::CleanupFailed => NeedsYouItemKind::CleanupFailed,
             NeedsYouKind::WorkerUnreachable => NeedsYouItemKind::WorkerUnreachable,
             NeedsYouKind::WorkerModelUnreachable => NeedsYouItemKind::WorkerModelUnreachable,
             NeedsYouKind::ClaudeNotFound => NeedsYouItemKind::ClaudeNotFound,
@@ -444,6 +455,8 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             action: item.action.map(crate::http::tasks::PersonAction::from),
             account: item.account.map(|name| name.as_str().to_owned()),
             log: item.log,
+            folder: item.folder,
+            code: item.code.map(str::to_owned),
             version: item.version,
             batch: item.batch.map(|batch| batch.to_string()),
             run: item.run.map(|run| run.to_string()),

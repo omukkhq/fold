@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.id AS \"id!: i64\", g.name, g.created_at\n           FROM agents g\n           WHERE NOT EXISTS (SELECT 1 FROM worker_processes w WHERE w.agent_id = g.id)\n              OR g.id IN (\n                  SELECT agent_id FROM worker_processes WHERE state IN ('starting', 'working', 'idle', 'stopping', 'failed')\n                  UNION\n                  SELECT agent_id FROM (\n                      SELECT agent_id FROM worker_processes WHERE state = 'stopped' ORDER BY stopped_at DESC, id DESC LIMIT ?\n                  )\n              )\n           ORDER BY g.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "accb46cc208f06eebe4eb22a97d07604190fec10f98e7dbd6e46facee9478a60"
+}

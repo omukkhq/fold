@@ -484,8 +484,8 @@ impl ProjectHandle {
             .with_reviews(self.cancel_reviews())
     }
 
-    /// The review service without the registry: the agent service cancels check runs with it, and [`ProjectHandle::waits_for`] reads with it. It shares the project's check runner. Neither needs the registry, because a cancel tells only the worker of the run and the read names humans only from stored rows.
-    fn cancel_reviews(&self) -> ReviewService {
+    /// The review service without the registry: the agent service cancels check runs with it, [`ProjectHandle::waits_for`] reads with it, and `fld gc` runs the failed cleanups again with it. It shares the project's check runner. None of them needs the registry, because a cancel tells only the worker of the run, the read names humans only from stored rows and a cleanup tells nobody.
+    pub(crate) fn cancel_reviews(&self) -> ReviewService {
         ReviewService::new(
             self.store.clone(),
             self.bus.clone(),
@@ -1046,6 +1046,7 @@ impl Projects {
                 .with_checks(handle.checks.clone()),
             };
             reviews.follow_setup_preflight();
+            reviews.follow_folder_runs();
             let (turn_ends, ended) = tokio::sync::mpsc::unbounded_channel();
             handle.workers.set_turn_ends(turn_ends);
             reviews.follow_pending_fixes(ended);

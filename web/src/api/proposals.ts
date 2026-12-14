@@ -57,15 +57,29 @@ function base(slug: string, id: string) {
   return { path: { slug, id } };
 }
 
-/** Every proposal in number order, and the ids of the open ones whose current version waits for the signed-in human's review. */
+/** One page of proposals: on the first page every open proposal and the ended ones that ended last, on a later page only older ended ones. `next_cursor` is absent on the last page. `waiting_for_you` covers all open proposals. */
 export type ProposalList = Schemas["ProposalList"];
 
-export async function listProposals(slug: string): Promise<ProposalList> {
+/** `cursor` is the `next_cursor` of the page before; leave it out for the first page. */
+export async function listProposals(
+  slug: string,
+  cursor?: string | null,
+  signal?: AbortSignal,
+): Promise<ProposalList> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/proposals", {
-      params: { path: { slug } },
+      signal,
+      params: {
+        path: { slug },
+        ...(cursor ? { query: { cursor } } : {}),
+      },
     }),
   );
+}
+
+/** The `cursor` that reads the page after `page`; undefined on the last page, which ends the paging. */
+export function nextProposalCursor(page: ProposalList): string | undefined {
+  return page.next_cursor ?? undefined;
 }
 
 /** The proposal with the gate report for the signed-in human and `version`, else the current version; null for a proposal the project does not have. */
@@ -73,10 +87,12 @@ export async function getProposal(
   slug: string,
   id: string,
   version?: number,
+  signal?: AbortSignal,
 ): Promise<ProposalDetail | null> {
   try {
     return await unwrap(
       api.GET("/api/v1/projects/{slug}/proposals/{id}", {
+        signal,
         params:
           version === undefined
             ? base(slug, id)
@@ -106,9 +122,11 @@ export async function getProposalChanges(
   slug: string,
   id: string,
   range: ChangeRange,
+  signal?: AbortSignal,
 ): Promise<Comparison> {
   const view = await unwrap(
     api.GET("/api/v1/projects/{slug}/proposals/{id}/diff", {
+      signal,
       params: { ...base(slug, id), query: rangeQuery(range) },
     }),
   );
@@ -124,9 +142,11 @@ export async function getProposalFileDiff(
   id: string,
   range: ChangeRange,
   path: string,
+  signal?: AbortSignal,
 ): Promise<FileDiff> {
   const view = await unwrap(
     api.GET("/api/v1/projects/{slug}/proposals/{id}/diff", {
+      signal,
       params: { ...base(slug, id), query: { ...rangeQuery(range), path } },
     }),
   );
@@ -140,9 +160,11 @@ export async function getProposalFileDiff(
 export async function listComments(
   slug: string,
   id: string,
+  signal?: AbortSignal,
 ): Promise<ReviewComment[]> {
   const { comments } = await unwrap(
     api.GET("/api/v1/projects/{slug}/proposals/{id}/comments", {
+      signal,
       params: base(slug, id),
     }),
   );
@@ -223,9 +245,14 @@ export async function cancelCheckRun(
 }
 
 /** One check run with the stored end of each command's output; a proposal lists its runs without the logs. */
-export async function getCheckRun(slug: string, id: string): Promise<CheckRun> {
+export async function getCheckRun(
+  slug: string,
+  id: string,
+  signal?: AbortSignal,
+): Promise<CheckRun> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/check-runs/{id}", {
+      signal,
       params: base(slug, id),
     }),
   );
@@ -237,9 +264,11 @@ export async function getProposalFile(
   id: string,
   version: number,
   path: string,
+  signal?: AbortSignal,
 ): Promise<VersionFile> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/proposals/{id}/file", {
+      signal,
       params: { ...base(slug, id), query: { version, path } },
     }),
   );

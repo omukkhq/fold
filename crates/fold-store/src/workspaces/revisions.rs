@@ -231,6 +231,17 @@ pub async fn get_by_number(
         .ok_or(StoreError::RevisionNotFound(number))
 }
 
+/// The revision `number` read on `executor`, so a command can read it inside its own write transaction, where the read pool of [`get_by_number`] is not the connection that writes; `None` when there is none.
+pub async fn find_revision<'e, E>(
+    executor: E,
+    number: RevisionId,
+) -> Result<Option<RevisionRow>, StoreError>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    one(executor, number).await
+}
+
 pub async fn get_by_hash(
     pool: &SqlitePool,
     hash: &ObjectHash,

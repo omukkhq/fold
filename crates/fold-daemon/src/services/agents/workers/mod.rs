@@ -431,6 +431,17 @@ impl AgentService {
         Ok(agents::list_worker_processes(&mut conn).await?)
     }
 
+    /// The worker processes the screens show, in start order: every one that is not stopped and the few that stopped last. [`AgentService::list_workers`] keeps the whole history.
+    pub async fn list_current_workers(&self) -> Result<Vec<WorkerProcessRow>, AgentError> {
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        Ok(agents::list_current_worker_processes(&mut conn).await?)
+    }
+
     /// [`AgentService::list_workers`], only the workers of the area `area` and of the role `role` when they are given; an unknown area is `area_not_found`.
     pub async fn list_workers_in(
         &self,

@@ -4,8 +4,8 @@ import { keys } from "./keys";
 import { unwrap } from "./result";
 
 /** The names of the humans the host knows, without the `human:` prefix. */
-export async function listHumans(): Promise<string[]> {
-  const { humans } = await unwrap(api.GET("/api/v1/humans"));
+export async function listHumans(signal?: AbortSignal): Promise<string[]> {
+  const { humans } = await unwrap(api.GET("/api/v1/humans", { signal }));
   return humans;
 }
 
@@ -15,7 +15,7 @@ const MINUTE_MS = 60_000;
 export const humansQuery = () =>
   queryOptions({
     queryKey: keys.humans(),
-    queryFn: listHumans,
+    queryFn: ({ signal }) => listHumans(signal),
     staleTime: MINUTE_MS,
     refetchOnWindowFocus: true,
   });

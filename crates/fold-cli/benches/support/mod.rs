@@ -4,6 +4,7 @@ pub mod fixture;
 pub mod host;
 pub mod integration;
 pub mod report;
+pub mod routes;
 pub mod session;
 pub mod targets;
 

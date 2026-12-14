@@ -17,9 +17,11 @@ export async function getCheckLog(
   slug: string,
   id: string,
   read: LogRead,
+  signal?: AbortSignal,
 ): Promise<CheckLogLines> {
   const run = await unwrap(
     api.GET("/api/v1/projects/{slug}/check-runs/{id}", {
+      signal,
       params: {
         path: { slug, id },
         query: {

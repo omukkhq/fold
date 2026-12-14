@@ -2,18 +2,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fold_cli::daemon_client;
 use fold_core::ManualClock;
-use fold_daemon::mcp::handshake::{Hello, PROTOCOL_VERSION};
 use fold_daemon::services::agents::{DEV_STUB_DIR, Launcher};
 use fold_daemon::{Daemon, DaemonConfig, RunningDaemon};
-use rmcp::model::CallToolRequestParams;
-use rmcp::service::RunningService;
-use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::net::UnixStream;
 use tokio::process::Command;
+
+use crate::common::Session;
 
 /// How long a test waits for the stub workers' effects.
 const WAIT: Duration = Duration::from_secs(60);
@@ -110,23 +106,7 @@ impl Host {
 
     /// The project's main agent, as `fld claude` opens it.
     async fn main_agent(&self) -> Session {
-        let stream = UnixStream::connect(self.daemon.socket_path())
-            .await
-            .unwrap();
-        let hello = Hello {
-            fold: PROTOCOL_VERSION,
-            cwd: self.root.clone(),
-            pid: std::process::id(),
-            agent: Some("main".to_owned()),
-            tags: vec!["main".to_owned()],
-            inbox: None,
-        };
-        let (read, write) = daemon_client::handshake(stream, &hello.into())
-            .await
-            .unwrap();
-        let session = Session(().serve((read, write)).await.unwrap());
-        session.ok("register_agent", json!({"name": "main"})).await;
-        session
+        Session::connect_main(self.daemon.socket_path(), &self.root, "main").await
     }
 
     fn worker_file(&self, agent: &str, name: &str) -> PathBuf {
@@ -139,32 +119,7 @@ impl Host {
 }
 
 #[cfg(test)]
-struct Session(RunningService<RoleClient, ()>);
-
-#[cfg(test)]
 impl Session {
-    async fn call(&self, tool: &str, arguments: Value) -> (bool, Value) {
-        let Value::Object(arguments) = arguments else {
-            panic!("arguments must be an object");
-        };
-        let result = self
-            .0
-            .call_tool(CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments))
-            .await
-            .unwrap();
-        let text = &result.content[0].as_text().unwrap().text;
-        (
-            result.is_error == Some(true),
-            serde_json::from_str(text).unwrap(),
-        )
-    }
-
-    async fn ok(&self, tool: &str, arguments: Value) -> Value {
-        let (failed, body) = self.call(tool, arguments).await;
-        assert!(!failed, "{tool}: {body}");
-        body
-    }
-
     /// The worker's row from `list_workers`, once `ready` holds for it.
     async fn worker_when(&self, name: &str, ready: impl Fn(&Value) -> bool) -> Value {
         let started = Instant::now();

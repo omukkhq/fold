@@ -611,6 +611,7 @@ impl From<LaneListing> for ProposalList {
             .collect();
         Self {
             proposals,
+            next_cursor: listing.next_before.map(|proposal| proposal.to_string()),
             waiting_for_you: listing
                 .waiting_for_human
                 .iter()
@@ -624,6 +625,10 @@ impl From<LaneListing> for ProposalList {
 pub struct ProposalList {
     /// In number order.
     pub proposals: Vec<ListedProposal>,
+    /// The `cursor` of the next page, which holds the ended proposals that ended before this one. Left out on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "P-120")]
+    pub next_cursor: Option<String>,
     /// The open proposals of the whole project, whatever the filter, whose current version waits for the signed-in human's review, in number order: the `human_review` items of Needs you that are theirs, which the Proposals screen marks. Empty when the request names no human.
     #[schema(example = json!(["P-3"]))]
     pub waiting_for_you: Vec<String>,
@@ -1532,6 +1537,12 @@ pub struct ProposalListQuery {
     /// Only proposals that no reviewer holds; a review claim whose lease has run out counts as unclaimed.
     #[serde(default)]
     pub unclaimed: Option<bool>,
+    /// How many ended proposals (integrated or closed) one page holds, from 1 to 200; left out, 50. The first page holds every open proposal as well.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// The `next_cursor` of the page before, such as `P-120`: the page holds the ended proposals that ended before that one, by the time they ended and then their number, and no open proposal. An open or unknown proposal is refused. Left out, the first page.
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -1560,7 +1571,7 @@ fn proposal(text: &str) -> Result<ProposalId, ApiError> {
     id(text)
 }
 
-/// Lists the proposals in number order, with the ones that wait for the signed-in human's review.
+/// Lists proposals in number order, with the ones that wait for the signed-in human's review. The first page holds every open proposal and the ended ones that ended last; `next_cursor` reads the ones that ended before.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/proposals",
@@ -1571,8 +1582,8 @@ fn proposal(text: &str) -> Result<ProposalId, ApiError> {
         ProposalListQuery,
     ),
     responses(
-        (status = 200, description = "The proposals", body = ProposalList),
-        (status = 400, description = "`invalid_name` or `invalid_request`: the human name or the query string is not valid", body = ErrorEnvelope),
+        (status = 200, description = "A page of the proposals", body = ProposalList),
+        (status = 400, description = "`invalid_name`, `invalid_id` or `invalid_request`: the human name, the cursor or the query string is not valid, `limit` is 0, or `cursor` names an open or unknown proposal", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
@@ -1587,7 +1598,9 @@ pub async fn list_proposals(
     let filter = ProposalFilter {
         state: query.state.map(ProposalState::from),
         unclaimed: query.unclaimed.unwrap_or(false),
-        limit: None,
+        limit: query.limit,
+        open_and_page: true,
+        before: query.cursor.as_deref().map(proposal).transpose()?,
     };
     let listing = service(&state, &project)
         .list_proposals_in_lanes_for(filter, human.as_ref().map(|Human(name)| name))

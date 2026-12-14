@@ -22,7 +22,10 @@ export const keys = {
     to: string,
     path: string,
   ) => [slug, "file-diff", from ?? null, to, path] as const,
+  /** The prefix of every proposal list read, which the event stream refreshes. */
   proposals: (slug: string) => [slug, "proposals"] as const,
+  /** The pages of the proposal list, under the proposals prefix. */
+  proposalList: (slug: string) => [slug, "proposals", "list"] as const,
   /** A run's results and the stored ends of its logs change with a `checks.*` event, and the output of its running command with a `checks_output` frame; both name the run. */
   checkRun: (slug: string, run: string) => [slug, "check-run", run] as const,
   /** The prefix of every check run read. */

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use fold_core::merge::ConflictReport;
 use fold_core::reviews::{HumanReviewMark, ReviewFact, VersionReviews, kept_human_approval};
 use fold_core::revision::StoredRevision;
@@ -7,7 +9,9 @@ use fold_core::{
 };
 use sqlx::{SqliteConnection, SqliteExecutor};
 
-use super::{ProposalRow, ReviewTarget, get_proposal, review_facts, review_target};
+use super::{
+    ProposalRow, ReviewTarget, get_proposal, review_facts, review_facts_of, review_target,
+};
 use crate::error::StoreError;
 use crate::store::WriteTx;
 use crate::tasks;
@@ -88,30 +92,117 @@ pub async fn human_approval_kept(
     )
     .fetch_all(&mut *conn)
     .await?;
-    if !flags.last().is_some_and(|last| last.conflict_only) {
-        return Ok(false);
+    let flags = flags
+        .into_iter()
+        .map(|row| Ok((version_number(row.version)?, row.conflict_only)))
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    let chain = conflict_chain(&flags);
+    let mut read = Vec::with_capacity(chain.len());
+    for (version, conflict_only) in chain {
+        read.push((
+            review_facts(&mut *conn, proposal, *version).await?,
+            *conflict_only,
+        ));
+    }
+    Ok(kept_from_chain(mark, &read))
+}
+
+/// [`human_approval_kept`] for each `(proposal, mark)` of `proposals`: whether a human approval of an earlier version stands on the current version. A proposal appears once in the answer even when the list names it twice, and a proposal that does not exist is `false`. Two queries read the versions' flags and the reviews of every proposal's chain at once, whatever the length of the list, as the JSON value they bind keeps it under SQLite's limit on bound parameters.
+pub async fn human_approvals_kept(
+    conn: &mut SqliteConnection,
+    proposals: &[(ProposalId, &HumanReviewMark)],
+) -> Result<HashMap<ProposalId, bool>, StoreError> {
+    let mut kept: HashMap<ProposalId, bool> = proposals
+        .iter()
+        .map(|(proposal, _)| (*proposal, false))
+        .collect();
+    if proposals.is_empty() {
+        return Ok(kept);
+    }
+    let numbers = serde_json::Value::from(
+        proposals
+            .iter()
+            .map(|(proposal, _)| proposal.to_db())
+            .collect::<Vec<_>>(),
+    )
+    .to_string();
+    let rows = sqlx::query!(
+        r#"SELECT p.number AS "proposal!: i64", v.version AS "version!: i64", v.conflict_only AS "conflict_only!: bool"
+           FROM proposals p
+           JOIN proposal_versions v ON v.proposal_id = p.id
+           WHERE p.number IN (SELECT value FROM json_each(?1))
+           ORDER BY p.number, v.version"#,
+        numbers
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut flags: HashMap<ProposalId, Vec<(u32, bool)>> = HashMap::new();
+    for row in rows {
+        let proposal =
+            ProposalId::try_from_db(row.proposal).ok_or(StoreError::Corrupt("proposals.number"))?;
+        flags
+            .entry(proposal)
+            .or_default()
+            .push((version_number(row.version)?, row.conflict_only));
+    }
+    let targets: Vec<(ProposalId, u32)> = flags
+        .iter()
+        .flat_map(|(proposal, flags)| {
+            conflict_chain(flags)
+                .iter()
+                .map(move |(version, _)| (*proposal, *version))
+        })
+        .collect();
+    let facts = review_facts_of(&mut *conn, &targets).await?;
+    for (proposal, mark) in proposals {
+        let Some(flags) = flags.get(proposal) else {
+            continue;
+        };
+        let read: Vec<(Vec<ReviewFact>, bool)> = conflict_chain(flags)
+            .iter()
+            .map(|(version, conflict_only)| {
+                (
+                    facts
+                        .get(&(*proposal, *version))
+                        .cloned()
+                        .unwrap_or_default(),
+                    *conflict_only,
+                )
+            })
+            .collect();
+        kept.insert(*proposal, kept_from_chain(Some(mark), &read));
+    }
+    Ok(kept)
+}
+
+fn version_number(version: i64) -> Result<u32, StoreError> {
+    u32::try_from(version).map_err(|_| StoreError::Corrupt("proposal_versions.version"))
+}
+
+/// The versions whose reviews decide the kept approval, oldest first: empty unless the current version is conflict-only, else from the newest version that is not conflict-only onward, since the rule starts again at such a version.
+fn conflict_chain(flags: &[(u32, bool)]) -> &[(u32, bool)] {
+    if !flags
+        .last()
+        .is_some_and(|(_, conflict_only)| *conflict_only)
+    {
+        return &[];
     }
     let start = flags
         .iter()
-        .rposition(|row| !row.conflict_only)
+        .rposition(|(_, conflict_only)| !conflict_only)
         .unwrap_or(0);
-    let mut read = Vec::with_capacity(flags.len().saturating_sub(start));
-    for row in &flags[start..] {
-        let version = u32::try_from(row.version)
-            .map_err(|_| StoreError::Corrupt("proposal_versions.version"))?;
-        read.push((
-            review_facts(&mut *conn, proposal, version).await?,
-            row.conflict_only,
-        ));
-    }
-    let versions: Vec<VersionReviews<'_>> = read
+    &flags[start..]
+}
+
+fn kept_from_chain(mark: Option<&HumanReviewMark>, chain: &[(Vec<ReviewFact>, bool)]) -> bool {
+    let versions: Vec<VersionReviews<'_>> = chain
         .iter()
         .map(|(reviews, conflict_only)| VersionReviews {
             reviews,
             conflict_only: *conflict_only,
         })
         .collect();
-    Ok(kept_human_approval(mark, &versions))
+    kept_human_approval(mark, &versions)
 }
 
 /// What an integration brings onto main: a version of a proposal, the newest commit of the Git remote, or a changeset of the main workspace with the Git commit message the main agent wrote. A proposal of a sync task carries the remote commit its task resolves, so the Git writers see it as merged.

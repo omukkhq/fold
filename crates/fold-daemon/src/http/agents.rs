@@ -37,7 +37,7 @@ pub struct AgentsQuery {
     pub events: Option<u32>,
 }
 
-/// Every agent of the project in registration order.
+/// The agents the screens show, in registration order: those without a worker process, those whose process is not stopped, the 5 whose process stopped last, and those with a connected session or the `main` tag. Any other agent whose process stopped is left out.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AgentList {
     pub agents: Vec<AgentEntry>,
@@ -342,7 +342,7 @@ impl From<AgentOverview> for AgentEntry {
     }
 }
 
-/// Every agent with its presence, workers, claims, live workspaces and open proposals. It reads only; presence is calculated at the time of the request.
+/// The agents the screens show with their presence, workers, claims, live workspaces and open proposals. It reads only; presence is calculated at the time of the request.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/agents",
@@ -352,7 +352,7 @@ impl From<AgentOverview> for AgentEntry {
         AgentsQuery,
     ),
     responses(
-        (status = 200, description = "Every agent in registration order", body = AgentList),
+        (status = 200, description = "The agents the screens show, in registration order", body = AgentList),
         (status = 400, description = "`invalid_request`: `events` is not a whole number", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
         (status = 409, description = "`invalid_config`: the project's config.toml has a bad lease value", body = ErrorEnvelope),
@@ -369,6 +369,7 @@ pub async fn list_agents(
         events: query
             .events
             .map_or(0, |events| usize::try_from(events).unwrap_or(usize::MAX)),
+        current_only: true,
     };
     let agents = project.0.agents().overview(&filter).await?;
     Ok(Json(AgentList {

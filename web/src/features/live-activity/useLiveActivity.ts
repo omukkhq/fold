@@ -22,8 +22,8 @@ export function useLiveActivity(slug: string): LiveActivity {
   const live = useLiveStatus();
   const list = useQuery({
     queryKey: keys.workspaces(slug),
-    queryFn: async () => {
-      const entries = await listWorkspaces(slug);
+    queryFn: async ({ signal }) => {
+      const entries = await listWorkspaces(slug, signal);
       seedLive(queryClient, slug, entries);
       return entries;
     },

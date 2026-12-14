@@ -79,14 +79,64 @@ pub async fn previous_sessions(
     )
     .fetch_all(executor)
     .await?;
-    let mut sessions: HashMap<AgentName, Vec<PreviousSessionRow>> = HashMap::new();
+    let mut sessions = HashMap::new();
     for row in rows {
-        let agent = AgentName::parse(&row.agent).map_err(|_| StoreError::Corrupt("agents.name"))?;
-        sessions.entry(agent).or_default().push(PreviousSessionRow {
-            session_id: row.session_id,
-            reason: SessionEnd::parse(&row.reason)?,
-            ended_at: time(row.ended_at, "worker_previous_sessions.ended_at")?,
-        });
+        add_session(
+            &mut sessions,
+            &row.agent,
+            row.session_id,
+            &row.reason,
+            row.ended_at,
+        )?;
     }
     Ok(sessions)
+}
+
+/// The previous sessions of the worker processes whose ids are in `worker_process_ids`, grouped as [`previous_sessions`] groups them. The ids go in as one JSON array, so the statement does not grow with the list, and an empty list reads nothing.
+pub async fn previous_sessions_of(
+    executor: impl SqliteExecutor<'_>,
+    worker_process_ids: &[i64],
+) -> Result<HashMap<AgentName, Vec<PreviousSessionRow>>, StoreError> {
+    if worker_process_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = serde_json::Value::from(worker_process_ids).to_string();
+    let rows = sqlx::query!(
+        r#"SELECT g.name AS "agent!: String", s.session_id, s.reason, s.ended_at
+           FROM worker_previous_sessions s
+           JOIN worker_processes w ON w.id = s.worker_process_id
+           JOIN agents g ON g.id = w.agent_id
+           WHERE s.worker_process_id IN (SELECT value FROM json_each(?1))
+           ORDER BY s.id"#,
+        ids
+    )
+    .fetch_all(executor)
+    .await?;
+    let mut sessions = HashMap::new();
+    for row in rows {
+        add_session(
+            &mut sessions,
+            &row.agent,
+            row.session_id,
+            &row.reason,
+            row.ended_at,
+        )?;
+    }
+    Ok(sessions)
+}
+
+fn add_session(
+    sessions: &mut HashMap<AgentName, Vec<PreviousSessionRow>>,
+    agent: &str,
+    session_id: String,
+    reason: &str,
+    ended_at: i64,
+) -> Result<(), StoreError> {
+    let agent = AgentName::parse(agent).map_err(|_| StoreError::Corrupt("agents.name"))?;
+    sessions.entry(agent).or_default().push(PreviousSessionRow {
+        session_id,
+        reason: SessionEnd::parse(reason)?,
+        ended_at: time(ended_at, "worker_previous_sessions.ended_at")?,
+    });
+    Ok(())
 }

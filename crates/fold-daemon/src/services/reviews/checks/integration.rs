@@ -15,6 +15,7 @@ use fold_store::reviews::{self, batches};
 use fold_store::{StoreError, WriteTx, counters};
 use serde_json::json;
 
+use super::folder::FolderEnv;
 use super::runner::{self, CommandResult};
 use super::{
     EndNote, TAIL_CHARS, TAIL_LINES, Verdict, end_run_in_tx, end_run_with_in_tx, log_tail,
@@ -177,9 +178,10 @@ impl ReviewService {
         }
         self.end_carried(carried).await?;
         let run = self.start_integration_run(actor, at).await?;
-        let specs = runner::commands(&file, &plan);
+        let specs = runner::commands(&file, &plan, &FolderEnv::checks());
         let lock = self.checks.check_dir();
         let held = lock.lock().await;
+        let cleanup = self.begin_check_folder_cleanup(&file, at.merged()).await;
         // An integration holds the integration mutex, so it counts against `[runs] max_parallel_runs` but never waits for a place.
         let slot = self.checks.slot_ticket(None);
         let permit = self
@@ -190,7 +192,7 @@ impl ReviewService {
             state: RunState::Stopped,
             reason: Some(RunReason::FoldFailed),
         };
-        let (results, verdict) = match self
+        let (results, verdict, dir) = match self
             .workspaces
             .check_dir_to(at.merged(), self.checks.dir_work().await)
             .await
@@ -222,14 +224,16 @@ impl ReviewService {
                         }
                     }
                 };
-                (results, verdict)
+                (results, verdict, Some(dir))
             }
             Err(error) => {
                 tracing::warn!(run = %run.id, code = error.log_code(), "the check directory could not take the merged tree");
-                (Vec::new(), fault)
+                (Vec::new(), fault, None)
             }
         };
         drop(permit);
+        self.end_check_folder_cleanup(cleanup, dir.as_ref(), at.merged())
+            .await;
         drop(slot);
         drop(held);
         if verdict == fault {

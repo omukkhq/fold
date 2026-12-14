@@ -13,7 +13,7 @@ import { NavTabs } from "./NavTabs";
 import { PhoneMenu } from "./PhoneMenu";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { StreamAnnouncer } from "./StreamStatus";
-import { NARROW_ONLY, WIDE_ONLY } from "./topBarLayout";
+import { NARROW_ONLY, NARROW_SPACER, WIDE_ONLY } from "./topBarLayout";
 
 /** One bar for every project screen: the wordmark, the project, the tabs, the Go to ID control, the Agents control, the Inbox, New task and the avatar. Below `xl` the tabs, the agents and the avatar move into the menu. */
 export function TopBar({ slug }: { slug: string }) {
@@ -35,6 +35,7 @@ export function TopBar({ slug }: { slug: string }) {
       <div className={cn("flex", WIDE_ONLY)}>
         <AgentsControl slug={slug} />
       </div>
+      <div aria-hidden="true" className={NARROW_SPACER} />
       <Inbox slug={slug} />
       <HrefLink
         href={newTaskPath(slug)}

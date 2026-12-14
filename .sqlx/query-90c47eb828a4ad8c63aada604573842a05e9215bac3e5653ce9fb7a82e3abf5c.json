@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM folder_runs_due WHERE folder = ?1 AND phase = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "90c47eb828a4ad8c63aada604573842a05e9215bac3e5653ce9fb7a82e3abf5c"
+}

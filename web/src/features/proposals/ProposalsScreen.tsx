@@ -1,8 +1,8 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseInfiniteQuery } from "@tanstack/react-query";
 import { ChevronDown, Filter, GitPullRequest } from "lucide-react";
 import type { ListedProposal } from "@/api/proposals";
-import { proposalsQuery, proposalsWaitingQuery } from "@/api/queries";
+import { proposalListQuery } from "@/api/queries";
 import { revisionsQuery } from "@/api/repositoryQueries";
 import { HrefLink } from "@/app/HrefLink";
 import { FILTER_COUNT_CLASSES } from "@/components/badge/chips";
@@ -43,6 +43,13 @@ import {
   type ListSearch,
 } from "./filters";
 import { IdLink } from "@/components/id/IdLink";
+import {
+  listScope,
+  mergePages,
+  olderFailure,
+  showLoadMore,
+  waitingFromFirstPage,
+} from "./pages";
 import { integratedRevisions } from "./integration";
 import { listMeta, listPill } from "./present";
 import { queueWait } from "./queueWait";
@@ -176,10 +183,13 @@ export function ProposalsScreen({
   search,
   onSearch,
 }: ProposalsScreenProps) {
-  const { data } = useSuspenseQuery(proposalsQuery(slug));
-  const { data: waitingForYou = [] } = useQuery(proposalsWaitingQuery(slug));
+  const list = useSuspenseInfiniteQuery(proposalListQuery(slug));
+  const pages = list.data.pages;
+  const data = mergePages(pages);
+  const waitingForYou = waitingFromFirstPage(pages);
   const now = useNow(true, 30_000);
   const state = shownState(search);
+  const scope = listScope(pages, state);
   const counts = countByState(data);
   const rows = filterProposals(data, search, waitingForYou);
   const revisions = useQuery({
@@ -255,7 +265,9 @@ export function ProposalsScreen({
             ? "A proposal appears here when an agent opens one with create_proposal."
             : isNarrowed(search)
               ? "Change or clear the filters to see more proposals."
-              : "Pick another state to see more proposals."}
+              : scope === null
+                ? "Pick another state to see more proposals."
+                : "Older proposals are not loaded yet. Load them below, or pick another state."}
         </EmptyPanel>
       ) : (
         <div className="overflow-x-auto rounded-m bg-surface max-md:overflow-visible max-md:bg-transparent">
@@ -338,6 +350,27 @@ export function ProposalsScreen({
           </table>
         </div>
       )}
+      {showLoadMore(pages, state) ? (
+        <div className="flex flex-col items-start gap-8">
+          {scope === null ? null : (
+            <p className="text-13 text-text-2">{scope}</p>
+          )}
+          <Button
+            pending={list.isFetchingNextPage}
+            pendingLabel="Loading…"
+            onClick={() => {
+              void list.fetchNextPage();
+            }}
+          >
+            Load older proposals
+          </Button>
+          {list.isFetchNextPageError ? (
+            <p role="alert" className="text-13 font-medium text-bad">
+              {olderFailure(list.error)}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

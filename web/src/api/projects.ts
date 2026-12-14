@@ -9,10 +9,14 @@ export type PauseEntry = components["schemas"]["PauseEntry"];
 export type ProjectFolderState = components["schemas"]["ProjectFolderState"];
 
 /** Every project, the ones a person removed too: the projects page searches them, and every other screen leaves them out. Each project's cost of today counts from `today`, the viewer's own midnight, and the cost of the last seven days from six days before it. */
-export async function listProjects(today: number): Promise<ProjectSummary[]> {
+export async function listProjects(
+  today: number,
+  signal?: AbortSignal,
+): Promise<ProjectSummary[]> {
   const week = addDays(today, -6);
   const { projects } = await unwrap(
     api.GET("/api/v1/projects", {
+      signal,
       params: { query: { include_removed: true, today, week } },
     }),
   );
@@ -38,9 +42,13 @@ export function restoreProject(slug: string): Promise<ProjectSummary> {
 }
 
 /** Rejects with the daemon's codes: `project_not_found` for an unregistered slug, `project_unavailable` for a project that failed to open. */
-export async function getProject(slug: string): Promise<ProjectSummary> {
+export async function getProject(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<ProjectSummary> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}", {
+      signal,
       params: { path: { slug }, query: costDays(Date.now()) },
     }),
   );

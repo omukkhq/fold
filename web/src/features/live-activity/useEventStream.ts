@@ -29,7 +29,7 @@ export function useEventStream(slug: string): EventStreamView {
   const live = useLiveStatus();
   const list = useQuery({
     queryKey: keys.events(slug),
-    queryFn: () => listEvents(slug),
+    queryFn: ({ signal }) => listEvents(slug, signal),
     staleTime: Infinity,
   });
   const now = useDataClock([list.dataUpdatedAt, live.lastEventAt]);
@@ -48,7 +48,7 @@ export function useEventStream(slug: string): EventStreamView {
 export function useReviewCheckouts(slug: string): CheckoutsView {
   const list = useQuery({
     queryKey: keys.reviewCheckouts(slug),
-    queryFn: () => listReviewCheckouts(slug),
+    queryFn: ({ signal }) => listReviewCheckouts(slug, signal),
     staleTime: Infinity,
   });
   return {

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use fold_core::object::{ObjectHash, ObjectKind};
-use fold_core::reviews::checks::CHECKS_FILE;
+use fold_core::reviews::checks::{CHECKS_FILE, ChecksFile, Cleanup, FolderKind};
 use fold_core::tree::{EntryKind, FlatEntry, FlatTree};
 use fold_core::{FoldError, ProjectPaths, codes};
 use fold_store::workspaces::WorkspaceRow;
@@ -196,6 +196,20 @@ impl WorkspaceService {
             Ok(scanned.unstable.is_empty() && scanned.entries == expected)
         })
         .await
+    }
+
+    /// The `[cleanup]` of the checks file of `tree` when its `for` holds `kind`; `None` without one, and for a checks file that is not valid, which runs no command.
+    pub(crate) async fn cleanup_of(
+        &self,
+        tree: ObjectHash,
+        kind: FolderKind,
+    ) -> Result<Option<Cleanup>, WorkspaceError> {
+        let input = self.checks_input(tree, tree).await?;
+        Ok(input
+            .file
+            .and_then(|text| ChecksFile::parse(&text).ok())
+            .and_then(|file| file.cleanup)
+            .filter(|cleanup| cleanup.folders.contains(&kind)))
     }
 
     /// The directory of a workspace's files.

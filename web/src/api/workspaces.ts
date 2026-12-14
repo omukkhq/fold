@@ -19,9 +19,11 @@ export type WaitingWorkspace = Schemas["WaitingWorkspaceView"];
 /** The live main workspace first, then the active and missing task workspaces by id, each with the recorded work main does not hold yet. */
 export async function listWaitingChanges(
   slug: string,
+  signal?: AbortSignal,
 ): Promise<WaitingWorkspace[]> {
   const { workspaces } = await unwrap(
     api.GET("/api/v1/projects/{slug}/waiting-changes", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -29,9 +31,13 @@ export async function listWaitingChanges(
 }
 
 /** The project's active and missing task workspaces, by id. */
-export async function listWorkspaces(slug: string): Promise<WorkspaceEntry[]> {
+export async function listWorkspaces(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceEntry[]> {
   const { workspaces } = await unwrap(
     api.GET("/api/v1/projects/{slug}/workspaces", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -43,9 +49,11 @@ export async function getWorkspaceTree(
   slug: string,
   id: string,
   dir: string,
+  signal?: AbortSignal,
 ): Promise<Schemas["WorkspaceTreeEntryView"][]> {
   const { entries } = await unwrap(
     api.GET("/api/v1/projects/{slug}/workspaces/{id}/tree", {
+      signal,
       params: { path: { slug, id }, query: { path: dir } },
     }),
   );
@@ -56,9 +64,11 @@ export async function getWorkspaceTree(
 export async function getWorkspace(
   slug: string,
   id: string,
+  signal?: AbortSignal,
 ): Promise<WorkspaceEntry> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/workspaces/{id}", {
+      signal,
       params: { path: { slug, id } },
     }),
   );

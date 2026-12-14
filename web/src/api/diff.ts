@@ -32,6 +32,7 @@ async function resolveFrom(
   slug: string,
   from: string | undefined,
   to: string,
+  signal?: AbortSignal,
 ): Promise<string | undefined | null> {
   if (from !== undefined) {
     return from;
@@ -43,7 +44,7 @@ async function resolveFrom(
   if (!WORKSPACE_REF.test(to)) {
     return null;
   }
-  return (await getWorkspace(slug, to)).base;
+  return (await getWorkspace(slug, to, signal)).base;
 }
 
 /**
@@ -53,13 +54,15 @@ export async function getComparison(
   slug: string,
   from: string | undefined,
   to: string,
+  signal?: AbortSignal,
 ): Promise<Comparison | null> {
-  const resolved = await resolveFrom(slug, from, to);
+  const resolved = await resolveFrom(slug, from, to, signal);
   if (resolved === null) {
     return null;
   }
   const view = await unwrap(
     api.GET("/api/v1/projects/{slug}/diff", {
+      signal,
       params: { path: { slug }, query: { from: resolved, to } },
     }),
   );
@@ -75,8 +78,9 @@ export async function getFileDiff(
   from: string | undefined,
   to: string,
   path: string,
+  signal?: AbortSignal,
 ): Promise<FileDiff> {
-  const resolved = await resolveFrom(slug, from, to);
+  const resolved = await resolveFrom(slug, from, to, signal);
   if (resolved === null) {
     throw new ApiError(
       "invalid_state_ref",
@@ -85,6 +89,7 @@ export async function getFileDiff(
   }
   const view = await unwrap(
     api.GET("/api/v1/projects/{slug}/diff", {
+      signal,
       params: { path: { slug }, query: { from: resolved, to, path } },
     }),
   );
