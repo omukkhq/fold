@@ -31,7 +31,8 @@ pub use handoffs::{
 };
 pub use pause::{PauseRow, pause_state, set_paused, set_resumed};
 pub use previous_sessions::{
-    PreviousSessionRow, SessionEnd, previous_sessions, record_previous_session,
+    PreviousSessionRow, SessionEnd, previous_sessions, previous_sessions_of,
+    record_previous_session,
 };
 pub use questions::{
     AnswerRow, AnswerWrite, NewQuestion, QuestionKind, QuestionRow, asker_answered_by,

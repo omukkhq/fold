@@ -9,7 +9,7 @@ use fold_core::{
     ChangesetId, CommentId, EventActor, HumanName, ProposalId, ReviewBatchId, RevisionId, TaskId,
     Timestamp, WorkerName, WorkspaceId,
 };
-use sqlx::SqliteExecutor;
+use sqlx::{SqliteConnection, SqliteExecutor};
 
 use crate::columns::time;
 use crate::error::StoreError;
@@ -561,6 +561,98 @@ async fn select(
     .fetch_all(executor)
     .await?;
     rows.into_iter().map(RawProposal::into_row).collect()
+}
+
+/// The answer to [`list_ended_proposals_page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndedProposalsPage {
+    /// The page, newest first; shorter than the limit only when no more ended proposals follow.
+    Page(Vec<ProposalRow>),
+    /// The cursor names no proposal.
+    CursorMissing,
+    /// The cursor names an open proposal, which has no place in the order of ended ones.
+    CursorOpen,
+}
+
+/// One page of the ended (integrated or closed) proposals, newest first: by `closed_at` descending, then number descending, with a proposal whose `closed_at` is NULL (one that ended before the column existed) after every dated one, by number descending. With a `cursor`, the page holds the ended proposals strictly after the cursor proposal in that order, so a proposal that ends after the cursor was read sorts before it and never comes on a later page. The dated rows and the undated rows are two ordered reads, each served by `proposals_ended_closed_at`, because one `ORDER BY` over both cannot walk the index for NULL first.
+pub async fn list_ended_proposals_page(
+    conn: &mut SqliteConnection,
+    limit: u32,
+    cursor: Option<ProposalId>,
+) -> Result<EndedProposalsPage, StoreError> {
+    // The cursor's own position: its `closed_at` (NULL for an undated one) and number.
+    let after = match cursor {
+        None => None,
+        Some(cursor) => {
+            let number = cursor.to_db();
+            let row = sqlx::query!(
+                "SELECT state, closed_at FROM proposals WHERE number = ?",
+                number
+            )
+            .fetch_optional(&mut *conn)
+            .await?;
+            let Some(row) = row else {
+                return Ok(EndedProposalsPage::CursorMissing);
+            };
+            let state =
+                ProposalState::parse(&row.state).ok_or(StoreError::Corrupt("proposals.state"))?;
+            if state == ProposalState::Open {
+                return Ok(EndedProposalsPage::CursorOpen);
+            }
+            Some((row.closed_at, number))
+        }
+    };
+    let limit = i64::from(limit);
+    let mut raw = Vec::new();
+    if limit > 0 {
+        // Dated rows come first, unless the cursor is itself undated: then only undated rows follow it.
+        raw = match after {
+            None => {
+                select_proposals!(
+                    "WHERE p.state IN ('integrated', 'closed') AND p.closed_at IS NOT NULL
+                     ORDER BY p.closed_at DESC, p.number DESC LIMIT ?1",
+                    limit
+                )
+                .fetch_all(&mut *conn)
+                .await?
+            }
+            Some((Some(closed_at), number)) => {
+                select_proposals!(
+                "WHERE p.state IN ('integrated', 'closed') AND (p.closed_at, p.number) < (?1, ?2)
+                     ORDER BY p.closed_at DESC, p.number DESC LIMIT ?3",
+                closed_at,
+                number,
+                limit
+            )
+                .fetch_all(&mut *conn)
+                .await?
+            }
+            Some((None, _)) => Vec::new(),
+        };
+        let missing = limit - i64::try_from(raw.len()).unwrap_or(limit);
+        if missing > 0 {
+            // An undated cursor bounds the undated rows by number; any other position takes them all.
+            let below = match after {
+                Some((None, number)) => number,
+                _ => i64::MAX,
+            };
+            raw.extend(
+                select_proposals!(
+                    "WHERE p.state IN ('integrated', 'closed') AND p.closed_at IS NULL AND p.number < ?1
+                     ORDER BY p.number DESC LIMIT ?2",
+                    below,
+                    missing
+                )
+                .fetch_all(&mut *conn)
+                .await?,
+            );
+        }
+    }
+    let rows = raw
+        .into_iter()
+        .map(RawProposal::into_row)
+        .collect::<Result<_, _>>()?;
+    Ok(EndedProposalsPage::Page(rows))
 }
 
 /// The versions of the proposal, oldest first.

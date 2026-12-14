@@ -24,6 +24,7 @@ mod claims;
 mod completions;
 mod counters;
 mod dependencies;
+mod ended_proposals_page;
 mod events;
 mod flow_tests_schema;
 mod folder_runs;
