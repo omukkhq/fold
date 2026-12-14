@@ -1,48 +1,14 @@
 #![cfg(test)]
 
 use std::path::Path;
-use std::time::Duration;
 
 use crate::common::acceptance::Harness;
-use fold_store::testing::eventually;
 use serde_json::json;
-
-/// Long enough for a shell to start on a slow machine.
-const SETUP_WAIT: Duration = Duration::from_secs(30);
 
 const SETUP: &str =
     "[setup]\nrun = \"mkdir -p node_modules && echo ready > node_modules/marker\"\n";
 
-/// Every message from fold to `agent`, oldest first.
-async fn from_fold(harness: &Harness, agent: &str) -> Vec<String> {
-    sqlx::query_scalar(
-        "SELECT m.body FROM messages m
-         JOIN message_recipients r ON r.message_id = m.id
-         JOIN workers w ON w.id = r.worker_id
-         WHERE m.sender_kind = 'fold' AND w.name = ?
-         ORDER BY m.number",
-    )
-    .bind(agent)
-    .fetch_all(harness.handle.store.read())
-    .await
-    .unwrap()
-}
-
-/// fold's message that the setup passed in `workspace`, once it came.
-async fn setup_passed(harness: &Harness, agent: &str, workspace: &str) {
-    let wanted = format!("The setup of fold-checks.toml passed in {workspace}.");
-    eventually(SETUP_WAIT, async || {
-        let messages = from_fold(harness, agent).await;
-        if messages.contains(&wanted) {
-            Ok(())
-        } else {
-            Err(messages)
-        }
-    })
-    .await;
-}
-
-/// Acceptance 56: main's `fold-checks.toml` has a `[setup]` that installs into the ignored `node_modules/`. A new task workspace and a new review checkout each answer `setup: running`, and after fold's message that the setup passed, the setup's marker is in the folder. A tree without `[setup]` answers `setup: none` and runs nothing.
+/// Acceptance 56: main's `fold-checks.toml` has a `[setup]` that installs into the ignored `node_modules/`. A new task workspace and a new review checkout each wait for the setup and answer `setup: passed`, with the setup's marker in the folder when the call returns. A tree without `[setup]` answers `setup: none` and runs nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn acceptance_56_fold_runs_the_setup_in_each_new_folder() {
     let mut harness = Harness::start().await;
@@ -80,10 +46,10 @@ async fn acceptance_56_fold_runs_the_setup_in_each_new_folder() {
     let created = harness
         .call("backend", "create_workspace", json!({"task": task}))
         .await;
-    assert_eq!(created["setup"], "running", "{created}");
+    assert_eq!(created["setup"], "passed", "{created}");
+    assert!(created.get("setup_failure").is_none(), "{created}");
     let workspace = created["workspace"].as_str().unwrap().to_owned();
     let dir = Path::new(harness.root()).join(created["path"].as_str().unwrap());
-    setup_passed(&harness, "backend", &workspace).await;
     assert_eq!(
         std::fs::read_to_string(dir.join("node_modules/marker")).unwrap(),
         "ready\n"
@@ -110,9 +76,7 @@ async fn acceptance_56_fold_runs_the_setup_in_each_new_folder() {
     let checkout = harness
         .call("review", "create_review_checkout", json!({"id": proposal}))
         .await;
-    assert_eq!(checkout["setup"], "running", "{checkout}");
-    let checkout_id = checkout["workspace"].as_str().unwrap().to_owned();
-    setup_passed(&harness, "review", &checkout_id).await;
+    assert_eq!(checkout["setup"], "passed", "{checkout}");
     let checkout_dir = Path::new(harness.root()).join(checkout["path"].as_str().unwrap());
     assert!(checkout_dir.join("node_modules/marker").exists());
 
@@ -125,7 +89,7 @@ async fn acceptance_56_fold_runs_the_setup_in_each_new_folder() {
     );
 }
 
-/// Acceptance 56, a failed setup: fold's message names the workspace, the exit code and the end of the log.
+/// Acceptance 56, a failed setup: the create still succeeds, and its answer names the stable code, the exit code, the end of the log and the next step.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn acceptance_56_a_failed_setup_is_told_with_its_log() {
     let mut harness = Harness::start().await;
@@ -159,16 +123,20 @@ async fn acceptance_56_a_failed_setup_is_told_with_its_log() {
     let created = harness
         .call("backend", "create_workspace", json!({"task": task}))
         .await;
-    assert_eq!(created["setup"], "running", "{created}");
-    let workspace = created["workspace"].as_str().unwrap().to_owned();
-    let wanted = format!("The setup of fold-checks.toml failed in {workspace} (exit 3).");
-    let message = eventually(SETUP_WAIT, async || {
-        let messages = from_fold(&harness, "backend").await;
-        messages
-            .into_iter()
-            .find(|message| message.starts_with(&wanted))
-            .ok_or("no setup message yet")
-    })
-    .await;
-    assert!(message.ends_with("no lockfile"), "{message}");
+    assert_eq!(created["setup"], "failed", "{created}");
+    assert!(created["workspace"].as_str().is_some(), "{created}");
+    let failure = &created["setup_failure"];
+    assert_eq!(failure["code"], "workspace_setup_failed", "{created}");
+    assert_eq!(failure["exit_code"], 3, "{created}");
+    assert!(
+        failure["log"].as_str().unwrap().ends_with("no lockfile"),
+        "{created}"
+    );
+    assert!(
+        failure["hint"]
+            .as_str()
+            .unwrap()
+            .contains("tell your lead with send_message"),
+        "{created}"
+    );
 }

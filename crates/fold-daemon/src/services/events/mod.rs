@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use fold_core::events::types;
 use fold_core::{Event, EventFilter, LiveEvent, NewEvent, Timestamp};
 use fold_store::{Store, StoreError, WriteTx, events};
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -133,6 +134,20 @@ impl EventBus {
 
     pub fn publish_live(&self, event: LiveEvent) {
         let _ = self.sender.send(BusMessage::Live(Arc::new(event)));
+    }
+
+    /// Tells the screens of `project` that read Needs you to read it again.
+    pub fn publish_needs_you_changed(&self, project: &str) {
+        match LiveEvent::new(
+            types::NEEDS_YOU_CHANGED,
+            None,
+            serde_json::json!({ "project": project }),
+        ) {
+            Ok(event) => self.publish_live(event),
+            Err(error) => {
+                tracing::error!(project, %error, "the needs_you.changed event could not be made");
+            }
+        }
     }
 
     /// Ends every open event stream of the project; the daemon calls it when it shuts down.

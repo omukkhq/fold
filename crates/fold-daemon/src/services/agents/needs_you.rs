@@ -10,7 +10,7 @@ use fold_core::turn_waits::{
 };
 use fold_core::{
     AddressedAs, AgentName, CheckRunId, Choice, HumanName, MessageId, PermissionQuestionId,
-    ProposalId, RequestId, ReviewBatchId, Sender, Target, TaskId, Timestamp, WorkerState,
+    ProposalId, RequestId, ReviewBatchId, Sender, Target, TaskId, Timestamp, WorkerState, codes,
 };
 use fold_store::agents::{self, QuestionKind};
 use fold_store::reviews;
@@ -54,6 +54,8 @@ pub enum NeedsYouKind {
     ChecksFileInvalidOnMain,
     /// The newest setup preflight of main failed and no human let task workers start anyway, so fold refuses task worker starts: `title` names the revision and the exit code, `log` holds the end of the setup's log, `paths` names the checks file, `reason` what the human does and `actions` the run again and the override. A preflight that passes, a checks file without `[setup]` on main or the override ends the item.
     SetupPreflightFailed,
+    /// The `[cleanup]` of a closed task workspace or review checkout, or of fold's check folder after a check run, failed or ran out of time, and no later run of it passed: `folder` names the workspace or `checks`, `code` is `workspace_cleanup_failed` or `workspace_cleanup_timed_out`, `title` names the folder and the exit code, `log` holds the end of the cleanup's log, `paths` names the checks file and `reason` what the human does. The workspace closed all the same. `fld gc` runs the same command again, and a pass ends the item.
+    CleanupFailed,
     /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker.
     WorkerUnreachable,
     /// A worker's turns failed [`fold_core::turn_errors::MODEL_UNREACHABLE_TURNS`] times in a row before any token reached the model, so it does no work until a human fixes what Claude Code needs, such as its sign-in: `title` holds Claude Code's error and `reason` what to check. The same kind without an `agent` is the project's one item for the turns that could not reach the model at all: `agents` names the workers whose turn waits, `title` holds Claude Code's newest error and `reason` says that fold runs each turn again once the model answers, which ends the item. The item ends when a turn of the worker reaches the model, with or without an error, or when the worker is stopped. A worker whose process failed cannot be stopped, so it keeps the item until `resume_worker` runs it again and a turn reaches the model; a start that runs a stopped worker again shows the item again until then.
@@ -120,6 +122,7 @@ impl NeedsYouKind {
             NeedsYouKind::UnstashConflicted => "unstash_conflicted",
             NeedsYouKind::ChecksFileInvalidOnMain => "checks_file_invalid_on_main",
             NeedsYouKind::SetupPreflightFailed => "setup_preflight_failed",
+            NeedsYouKind::CleanupFailed => "cleanup_failed",
             NeedsYouKind::WorkerUnreachable => "worker_unreachable",
             NeedsYouKind::WorkerModelUnreachable => "worker_model_unreachable",
             NeedsYouKind::ClaudeNotFound => "claude_not_found",
@@ -150,6 +153,7 @@ impl NeedsYouKind {
             | NeedsYouKind::UnstashConflicted
             | NeedsYouKind::ChecksFileInvalidOnMain
             | NeedsYouKind::SetupPreflightFailed
+            | NeedsYouKind::CleanupFailed
             | NeedsYouKind::AgentChange
             | NeedsYouKind::SharedChanged => Screen::Repository,
             NeedsYouKind::WorkerUnreachable
@@ -185,6 +189,7 @@ impl NeedsYouKind {
             | NeedsYouKind::UnstashConflicted
             | NeedsYouKind::ChecksFileInvalidOnMain
             | NeedsYouKind::SetupPreflightFailed
+            | NeedsYouKind::CleanupFailed
             | NeedsYouKind::WorkerUnreachable
             | NeedsYouKind::WorkerModelUnreachable
             | NeedsYouKind::ClaudeNotFound
@@ -276,6 +281,9 @@ pub const INTEGRATION_FOLD_FAILED_NEXT: &str = "fold could not run the integrati
 /// What a human does about an `IntegrationBlocked` item of a review batch whose own run fold could not complete.
 pub const INTEGRATION_BATCH_FOLD_FAILED_NEXT: &str = "fold could not run the integration checks of the review batch: read the run's log, fix the fault, then integrate the batch again";
 
+/// What a human does about a failed cleanup: the reason of its Needs you item.
+pub const CLEANUP_FAILED_NEXT: &str = "stop what the cleanup should have stopped, such as containers or servers of the folder, or fix what the [cleanup] of fold-checks.toml needs; then run `fld gc`, which runs the same cleanup again and ends the item when it passes";
+
 /// What a human does about an `IntegrationBlocked` item whose setup failed in fold's check folder.
 pub const INTEGRATION_SETUP_NEXT: &str = "the setup of the integration checks failed in fold's check folder: read the run's log, then clean the check folder, and fold integrates the same version once more";
 
@@ -337,8 +345,12 @@ pub struct NeedsYouItem {
     pub action: Option<PersonAction>,
     /// The project's account of a `UsageLimit` when fold lists the item, and the account whose login the API refused in the newest turn of a `LoginRefused`; `default` for Claude Code's own login.
     pub account: Option<fold_core::accounts::AccountName>,
-    /// The end of the setup's log of a `SetupPreflightFailed`.
+    /// The end of the setup's log of a `SetupPreflightFailed`, or of the cleanup's log of a `CleanupFailed`.
     pub log: Option<String>,
+    /// The folder of a `CleanupFailed`: a workspace id, or `checks` for fold's check folder.
+    pub folder: Option<String>,
+    /// The stable code of a `CleanupFailed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`.
+    pub code: Option<&'static str>,
     /// The proposal version of an `IntegrationBlocked`.
     pub version: Option<u32>,
     /// The review batch of an `IntegrationBlocked` whose own run holds all its members; `proposal` is then the member the run is stored on.
@@ -400,6 +412,8 @@ impl NeedsYouItem {
             action: None,
             account: None,
             log: None,
+            folder: None,
+            code: None,
             version: None,
             batch: None,
             run: None,
@@ -428,6 +442,34 @@ impl NeedsYouItem {
             }
             .to_owned(),
         );
+        item
+    }
+
+    /// The `CleanupFailed` item of the open failed cleanup `failed`, keyed by its folder and the time it failed.
+    pub fn cleanup_failed(failed: fold_store::workspaces::FailedCleanup) -> Self {
+        let mut item = Self::new(NeedsYouKind::CleanupFailed, failed.failed_at);
+        item.about = Some(format!(
+            "{}:{}",
+            failed.folder,
+            failed.failed_at.as_millis()
+        ));
+        let exit = failed
+            .exit_code
+            .map_or_else(String::new, |code| format!(" (exit {code})"));
+        let (code, ended) = if failed.outcome == fold_core::reviews::checks::Outcome::TimedOut {
+            (codes::WORKSPACE_CLEANUP_TIMED_OUT, "ran out of time")
+        } else {
+            (codes::WORKSPACE_CLEANUP_FAILED, "failed")
+        };
+        item.title = Some(format!(
+            "The [cleanup] of {CHECKS_FILE} {ended} in {}{exit}",
+            failed.folder
+        ));
+        item.reason = Some(CLEANUP_FAILED_NEXT.to_owned());
+        item.paths = vec![CHECKS_FILE.to_owned()];
+        item.log = Some(failed.log);
+        item.folder = Some(failed.folder);
+        item.code = Some(code);
         item
     }
 
@@ -760,6 +802,9 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         && row.refuses_starts()
     {
         items.push(NeedsYouItem::setup_preflight_failed(row));
+    }
+    for failed in fold_store::workspaces::open_failed_cleanups(&mut *conn).await? {
+        items.push(NeedsYouItem::cleanup_failed(failed));
     }
     let human_tasks = tasks::ready_human_tasks(&mut *conn).await?;
     let held = tasks::held_tasks(&mut *conn).await?;

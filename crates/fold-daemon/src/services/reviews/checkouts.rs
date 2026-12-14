@@ -14,7 +14,7 @@ use serde_json::json;
 
 pub use fold_store::workspaces::CheckoutTarget;
 
-use super::checks::SetupState;
+use super::checks::SetupOutcome;
 use super::proposals::require_open;
 use super::verdicts::require_version;
 use super::{ReviewError, ReviewService};
@@ -32,8 +32,8 @@ pub struct ReviewCheckout {
     pub workspace: WorkspaceView,
     pub proposal: ProposalId,
     pub version: u32,
-    /// Whether fold runs the checks' `[setup]` in the checkout: only in a checkout this call made.
-    pub setup: SetupState,
+    /// What the checks' `[setup]` did in the checkout: it runs only in a checkout this call made, and the call waited for it.
+    pub setup: SetupOutcome,
 }
 
 /// An active review checkout as the project's list shows it.
@@ -54,7 +54,7 @@ impl ReviewService {
     ///
     /// A version flagged with a conflict at integration is checked out merged onto the current main, so the reviewer fixes the conflict there: its files are the merge with conflict markers and `.fold-main` sides (see [`WorkspaceService::conflict_checkout_tree`](crate::services::workspaces::WorkspaceService::conflict_checkout_tree)), and its base is main's head, which a fix in it takes as the new version's base. An active checkout of the same version and worker onto another base is archived in the transaction that inserts the merged one. A checkout is never synced or restored and never moves the task; fold only reads its files, when a fix in it becomes a version.
     ///
-    /// The files are written and renamed into place before the transaction that inserts the row, so no row ever names a directory that is not complete; a failure to write them is `checkout_failed`. The transaction reads the current version again and refuses with `stale_version` when a version was added after the files were written, so a checkout never names a version that is not current when it is made. It looks for the active checkout again before it takes a workspace number, so a repeat that finished second takes none; the partial unique index on active checkouts backs that rule. When the transaction fails, or finds the checkout another call inserted first, the new directory is removed again: no row names it.
+    /// The files are written and renamed into place before the transaction that inserts the row, so no row ever names a directory that is not complete; a failure to write them is `checkout_failed`. The transaction reads the current version again and refuses with `stale_version` when a version was added after the files were written, so a checkout never names a version that is not current when it is made. It looks for the active checkout again before it takes a workspace number, so a repeat that finished second takes none; the partial unique index on active checkouts backs that rule. When the transaction fails, or finds the checkout another call inserted first, the new directory is removed again: no row names it. A checkout this call made then runs the `[setup]` of its tree, and the call waits for it (see [`ReviewService::run_setup`]).
     pub async fn create_review_checkout(
         &self,
         actor: &Actor,
@@ -196,7 +196,9 @@ impl ReviewService {
         };
         self.bus.publish(buffer);
         let mut made = self.checkout(id, proposal, version).await?;
-        made.setup = self.start_setup(id, Some(tree)).await;
+        if let Some(row) = workspaces::get_workspace(self.store.read(), id).await? {
+            made.setup = self.run_setup(actor, &row, tree, None).await;
+        }
         Ok(made)
     }
 
@@ -285,7 +287,7 @@ impl ReviewService {
             workspace,
             proposal,
             version,
-            setup: SetupState::None,
+            setup: SetupOutcome::None,
         })
     }
 }

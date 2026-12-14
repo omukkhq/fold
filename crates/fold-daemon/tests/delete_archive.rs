@@ -99,7 +99,7 @@ impl Fixture {
         fixture
             .run(
                 "INSERT INTO revisions (id, number, hash, tree_hash, created_at)
-                 VALUES (1, 1, 'h1', 't1', 1)",
+                 VALUES (1, 1, '0000000000000000000000000000000000000000000000000000000000000000', '1111111111111111111111111111111111111111111111111111111111111111', 1)",
                 &[],
             )
             .await;
@@ -212,14 +212,14 @@ impl Fixture {
             .await;
         let changeset = self
             .run(
-                "INSERT INTO changesets (number, workspace_id, task_id, base_revision_id, tree_hash, message, created_by, created_at)
-                 VALUES (?, ?, (SELECT id FROM tasks WHERE number = ?), 1, 't2', 'change', 'backend/api', 1)",
+                "INSERT INTO changesets (number, workspace_id, task_id, base_revision_id, tree_hash, message, stats, created_by, created_at)
+                 VALUES (?, ?, (SELECT id FROM tasks WHERE number = ?), 1, '2222222222222222222222222222222222222222222222222222222222222222', 'change', '{\"files_added\":0,\"files_modified\":1,\"files_deleted\":0}', 'backend/api', 1)",
                 &[Int(task.into()), Int(workspace), Int(task.into())],
             )
             .await;
         self.run(
             "INSERT INTO proposal_versions (proposal_id, version, base_revision_id, tree_hash, head_changeset_id, created_by, created_at)
-             VALUES (?, 1, 1, 't2', ?, 'backend/api', 1)",
+             VALUES (?, 1, 1, '2222222222222222222222222222222222222222222222222222222222222222', ?, 'backend/api', 1)",
             &[Int(proposal), Int(changeset)],
         )
         .await;

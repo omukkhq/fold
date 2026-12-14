@@ -4,7 +4,8 @@ use fold_core::events::types;
 use fold_core::object::ObjectHash;
 use fold_core::reviews::ProposalIntent;
 use fold_core::reviews::checks::{
-    ChecksFile, Outcome, Purpose, RunReason, RunState, Stage, checks_file_changed, runs_any,
+    ChecksFile, FolderKind, Outcome, Purpose, RunReason, RunState, Stage, checks_file_changed,
+    runs_any,
 };
 use fold_core::{
     Actor, AddressedAs, CheckRunId, Clock, EventActor, FoldError, IdKind, MessageBody, NewEvent,
@@ -32,6 +33,7 @@ use crate::services::workspaces::{ChecksInput, ProposalSnapshot};
 
 mod cancel;
 mod clean;
+mod folder;
 mod integration;
 mod list;
 mod logs;
@@ -43,6 +45,7 @@ pub use cancel::CancelTarget;
 pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS, UnreadablePath};
 pub use fold_core::reviews::checks::CancelCause;
 pub use fold_store::reviews::checks::{ListedRun, QueuedWait, RunFilter};
+pub use folder::{CHECKS_FOLDER, FolderEnv, SetupOutcome};
 pub(crate) use integration::{
     Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
     direct_fold_failed_refusal, fold_failed_refusal, setup_failed_refusal,
@@ -55,11 +58,11 @@ pub use logs::{
 pub(crate) use runner::HeldRequest;
 pub(super) use runner::{CancelRequest, CancelWatch};
 pub use runner::{
-    CheckPermits, CheckRunner, CheckSettings, CommandResult, CommandSpec, DEFAULT_NICE, LOG_LIMIT,
-    MEMORY_TICK, RunGate, RunLimits, SlotTicket, commands, run_commands, run_commands_for,
-    run_gated_commands, run_gated_commands_for,
+    CheckPermits, CheckRunner, CheckSettings, CommandResult, CommandSpec, DEFAULT_NICE, FOLDER_ENV,
+    LOG_LIMIT, MEMORY_TICK, RunGate, RunLimits, SlotTicket, commands, run_commands,
+    run_commands_for, run_gated_commands, run_gated_commands_for,
 };
-pub use setup::{SETUP_PREFLIGHT_NEXT, SetupState};
+pub use setup::SETUP_PREFLIGHT_NEXT;
 pub(crate) use setup::{setup_preflight_pending, setup_preflight_refusal};
 
 /// The most lines of a failed command's log a result message carries.
@@ -199,7 +202,8 @@ impl ReviewService {
         let snapshot = self.workspaces.snapshot_for_proposal(&workspace).await?;
         let tree = snapshot.tree;
         drop(snapshot);
-        let (job, _) = self.proposal_checks(workspace.base, tree).await?;
+        let folder = FolderEnv::of(&workspace, FolderKind::Check);
+        let (job, _) = self.proposal_checks(workspace.base, tree, &folder).await?;
         let Some(job) = job else {
             return Ok(Started::NoChecks);
         };
@@ -335,11 +339,12 @@ impl ReviewService {
         usable_workspace(live, task, &owner)
     }
 
-    /// The commands of a proposal-stage run of `tree` on `base`, or `None` when the tree has no checks file or no proposal check runs for the change, and whether the change adds, changes or removes the checks file.
+    /// The commands of a proposal-stage run of `tree` on `base` in the folder `folder`, or `None` when the tree has no checks file or no proposal check runs for the change, and whether the change adds, changes or removes the checks file.
     async fn proposal_checks(
         &self,
         base: fold_core::RevisionId,
         tree: ObjectHash,
+        folder: &FolderEnv,
     ) -> Result<(Option<GateJob>, bool), ReviewError> {
         let input = self.checks_input_of(base, tree).await?;
         let checks_changed =
@@ -353,7 +358,7 @@ impl ReviewService {
             return Ok((None, checks_changed));
         }
         let job = GateJob {
-            specs: runner::commands(&file, &plan),
+            specs: runner::commands(&file, &plan, folder),
             checks_changed,
             fix: None,
             max_parallel_runs: file.max_parallel_runs,
@@ -402,7 +407,11 @@ impl ReviewService {
         base: fold_core::RevisionId,
         tree: ObjectHash,
     ) -> Result<GateDecision, ReviewError> {
-        let (job, checks_changed) = self.proposal_checks(base, tree).await?;
+        let row = workspaces::get_workspace(self.store.read(), workspace)
+            .await?
+            .ok_or(StoreError::Corrupt("workspaces.number"))?;
+        let folder = FolderEnv::of(&row, FolderKind::Check);
+        let (job, checks_changed) = self.proposal_checks(base, tree, &folder).await?;
         let Some(job) = job else {
             return Ok(GateDecision::Ready { checks_changed });
         };

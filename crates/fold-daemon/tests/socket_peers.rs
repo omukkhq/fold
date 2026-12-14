@@ -470,6 +470,7 @@ impl RunningCheck {
             timeout: None,
             max_parallel: None,
             build_slot_wait: None,
+            env: Vec::new(),
         };
         let work = dir.path().to_path_buf();
         let run = tokio::spawn(async move {

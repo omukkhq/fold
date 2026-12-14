@@ -5008,10 +5008,20 @@ export interface components {
             /** @description The options of a `question` with choices; empty otherwise. */
             choices: components["schemas"]["MessageChoice"][];
             /**
+             * @description The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; absent for every other kind.
+             * @example workspace_cleanup_failed
+             */
+            code?: string | null;
+            /**
              * @description The human's Git commit of a `human_change`.
              * @example 9f2c4e1a7b3d5f6e8a0c2b4d6f8e0a1c3b5d7f9e
              */
             commit: string | null;
+            /**
+             * @description The folder of a `cleanup_failed`: a workspace id, or `checks` for fold's check folder; absent for every other kind.
+             * @example ws-12
+             */
+            folder?: string | null;
             /**
              * @description The short header of a `question`, such as `Chart library`.
              * @example Chart library
@@ -5034,7 +5044,7 @@ export interface components {
             kind: components["schemas"]["NeedsYouItemKind"];
             limit: components["schemas"]["UsageLimitKind"] | null;
             /**
-             * @description The end of the setup's log of a `setup_preflight_failed`, at most 30 lines; absent for every other kind.
+             * @description The end of the setup's log of a `setup_preflight_failed`, or of the cleanup's log of a `cleanup_failed`, at most 30 lines; absent for every other kind.
              * @example error: .env not found
              */
             log?: string | null;
@@ -5115,7 +5125,7 @@ export interface components {
          * @description Why an item waits for a human.
          * @enum {string}
          */
-        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "integration_blocked";
+        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "integration_blocked";
         /** @description Every item that waits for a human, oldest first. */
         NeedsYouList: {
             items: components["schemas"]["NeedsYouEntry"][];

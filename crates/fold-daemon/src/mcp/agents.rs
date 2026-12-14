@@ -1024,7 +1024,7 @@ pub async fn get_needs_you(
 /// The longest `line` of a Needs you item in the main agent's list.
 const NEEDS_YOU_LINE: usize = 120;
 
-/// One item, compact: its kind, the public id a person answers it by, the agent it is about, the version, batch, run and reason of a blocked integration, its age and one line; a field the item does not have is left out.
+/// One item, compact: its kind, the public id a person answers it by, the agent it is about, the version, batch, run and reason of a blocked integration, the folder and code of a failed cleanup, its age and one line; a field the item does not have is left out.
 fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("kind".into(), json!(item.kind.as_str()));
@@ -1055,6 +1055,12 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     }
     if let Some(blocked) = item.blocked {
         object.insert("blocked".into(), json!(blocked.as_str()));
+    }
+    if let Some(folder) = &item.folder {
+        object.insert("folder".into(), json!(folder));
+    }
+    if let Some(code) = item.code {
+        object.insert("code".into(), json!(code));
     }
     object.insert("age".into(), json!(age(item.since, now)));
     if item.changes_checks_file {

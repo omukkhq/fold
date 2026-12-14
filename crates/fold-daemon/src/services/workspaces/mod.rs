@@ -72,6 +72,7 @@ pub use lifecycle::{
     Abandoned, ArchiveReason, CreatedWorkspace, WorkspaceDetails, WorkspaceRef, WorkspaceView,
     abandon_live_in_tx, archive_in_tx,
 };
+pub(crate) use lifecycle::{cleanup_tree_in_tx, folder_kind, mark_cleanup_due_in_tx};
 pub(crate) use main_copies::remove_project_copies;
 pub use main_copies::{MAIN_COPIES_DIR, MAIN_COPY_LIFETIME_MS, MainCopies, MainCopy, MainCopyName};
 pub use reconcile::{Reconciled, Reconciliation};

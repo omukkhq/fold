@@ -132,6 +132,22 @@ impl Harness {
         harness
     }
 
+    /// [`Harness::start`] whose `r1` and project folder also hold `files`, such as a `fold-checks.toml` with a `[setup]` and a `[cleanup]` that main has from the start.
+    pub async fn start_with_main_files(files: &[(&str, &str)]) -> Self {
+        let mut harness = Self::start_on_with(TestProject::new().await, no_claude(), files).await;
+        crate::common::roles::give_role(&harness.handle.store, "review", Role::Reviewer, None)
+            .await;
+        fold_daemon::services::projects::ensure_human(
+            harness.project.registry(),
+            harness.project.clock(),
+            &fold_core::HumanName::parse(HUMAN).unwrap(),
+        )
+        .await
+        .unwrap();
+        harness.lead_the_work_area().await;
+        harness
+    }
+
     /// [`Harness::start_with_launcher`] whose `r1` and project folder also hold `files`, such as a `fold-checks.toml` that main has from the start.
     pub async fn start_with_files(launcher: Launcher, files: &[(&str, &str)]) -> Self {
         Self::start_on_with(TestProject::new().await, launcher, files).await

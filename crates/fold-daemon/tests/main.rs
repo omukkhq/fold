@@ -105,6 +105,7 @@ mod acceptance_90_main_hand_off_reaches_the_next_session;
 mod acceptance_91_a_feature_parent_is_done_after_a_passed_flow_test;
 mod acceptance_92_a_done_code_task_reopens_with_its_reason_and_corrected_description;
 mod acceptance_93_a_copy_of_main_keeps_its_revision;
+mod acceptance_94_setup_and_cleanup_across_a_folders_life;
 mod acceptance_9_offline;
 mod accounts;
 #[cfg(feature = "failpoints")]
@@ -177,6 +178,9 @@ mod exclude_file;
 mod flow_tests;
 mod fold_skills;
 mod folder_reset;
+mod folder_runs;
+#[cfg(feature = "failpoints")]
+mod folder_runs_failpoints;
 mod folder_stash;
 mod folder_stash_drop;
 mod folder_status;

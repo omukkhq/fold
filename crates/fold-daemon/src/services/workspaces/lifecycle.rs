@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use fold_core::events::types;
 use fold_core::object::ObjectHash;
+use fold_core::reviews::checks::{FolderKind, FolderPhase};
 use fold_core::status::ProposalFact;
 use fold_core::{
     Actor, AgentActor, ChangesetId, CheckpointId, EventActor, EventError, FoldError, IdKind,
@@ -16,7 +17,7 @@ use fold_core::{
 use fold_store::agents::WorkerRow;
 use fold_store::tasks::claims;
 use fold_store::workspaces::{
-    self, ClosedState, NewTaskWorkspace, WorkspaceKind, WorkspaceRow, WorkspaceState,
+    self, ClosedState, DueRun, NewTaskWorkspace, WorkspaceKind, WorkspaceRow, WorkspaceState,
 };
 use fold_store::{StoreError, WriteTx, counters, tasks};
 use fold_vcs::index::StatIndex;
@@ -528,7 +529,7 @@ fn place_once(
     }
 }
 
-/// Moves a live workspace to `archived` and stamps `closed_at`, inside the caller's transaction, and appends `workspace.archived`. Used when the task's proposal integrates, when the task is archived and for the review checkouts of a proposal that ends. Only the row changes; fold removes the directory after the commit (see `WorkspaceService::remove_closed_directory`). False, with nothing changed, when the workspace is not live. The caller runs `recompute` for the task.
+/// Moves a live workspace to `archived` and stamps `closed_at`, inside the caller's transaction, and appends `workspace.archived`. Used when the task's proposal integrates, when the task is archived and for the review checkouts of a proposal that ends. The row changes and the folder's `[cleanup]` becomes due (see [`mark_cleanup_due_in_tx`]); fold runs the cleanup, then removes the directory after the commit (see `WorkspaceService::remove_closed_directory`). False, with nothing changed, when the workspace is not live. The caller runs `recompute` for the task.
 pub async fn archive_in_tx<E: From<StoreError> + From<EventError>>(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -540,9 +541,11 @@ pub async fn archive_in_tx<E: From<StoreError> + From<EventError>>(
     let Some(row) = workspaces::get_workspace(tx.conn(), workspace).await? else {
         return Ok(false);
     };
+    let cleanup = cleanup_tree_in_tx(tx, &row).await?;
     if !workspaces::close(tx, workspace, ClosedState::Archived, now).await? {
         return Ok(false);
     }
+    mark_cleanup_due_in_tx(tx, &row, cleanup, now).await?;
     let event = NewEvent::new(types::WORKSPACE_ARCHIVED, actor.clone())?
         .task(row.task)
         .workspace(workspace)
@@ -551,7 +554,77 @@ pub async fn archive_in_tx<E: From<StoreError> + From<EventError>>(
     Ok(true)
 }
 
-/// Moves a live workspace to `abandoned` and stamps `closed_at`, inside the caller's transaction, and appends `workspace.abandoned` with `reason`. The caller checks who may abandon it and runs `recompute` for the task; fold takes the final checkpoint and removes the directory after the commit (see `WorkspaceService::remove_closed_directory`). False, with nothing changed, when the workspace is not live.
+/// The tree whose `fold-checks.toml` gives the `[cleanup]` of the task workspace or review checkout `row`, read in the caller's transaction while the row is still live: the newest changeset on the workspace's current base, else the base tree; for a checkout of one proposal version that version's tree, and for a batch checkout its base tree. Only recorded trees count, never the folder's files, so an edit nobody recorded never chooses the command fold runs. `None` for the main workspace, which runs no cleanup.
+pub(crate) async fn cleanup_tree_in_tx(
+    tx: &mut WriteTx,
+    row: &WorkspaceRow,
+) -> Result<Option<ObjectHash>, StoreError> {
+    let recorded = match row.kind {
+        WorkspaceKind::Main => return Ok(None),
+        WorkspaceKind::Task => workspaces::latest_changeset(tx.conn(), row.id)
+            .await?
+            .filter(|changeset| changeset.base_revision == row.base)
+            .map(|changeset| changeset.tree),
+        WorkspaceKind::Review => match (row.proposal, row.worker_id) {
+            (Some(proposal), Some(worker)) => {
+                let mut held = None;
+                for version in fold_store::reviews::list_versions(tx.conn(), proposal).await? {
+                    let checkout = workspaces::active_review_checkout(
+                        tx.conn(),
+                        proposal,
+                        version.version,
+                        worker,
+                    )
+                    .await?;
+                    if checkout == Some(row.id) {
+                        held = Some(version.tree);
+                    }
+                }
+                held
+            }
+            _ => None,
+        },
+    };
+    if let Some(tree) = recorded {
+        return Ok(Some(tree));
+    }
+    let base = workspaces::find_revision(tx.conn(), row.base)
+        .await?
+        .ok_or(StoreError::RevisionNotFound(row.base))?;
+    Ok(Some(base.tree_hash))
+}
+
+/// Writes in the caller's transaction, with the close of `row`, that its `[cleanup]` from `tree` is due, so the folder is never removed before the cleanup was tried, also across a daemon stop. Nothing for the main workspace (`tree` `None`). Whether the tree has a cleanup for the folder's kind is decided when it runs.
+pub(crate) async fn mark_cleanup_due_in_tx(
+    tx: &mut WriteTx,
+    row: &WorkspaceRow,
+    tree: Option<ObjectHash>,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let (Some(tree), Some(kind)) = (tree, folder_kind(row.kind)) else {
+        return Ok(());
+    };
+    let due = DueRun {
+        folder: row.id.to_string(),
+        kind,
+        phase: FolderPhase::Cleanup,
+        tree,
+        due_at: now,
+    };
+    workspaces::mark_due(tx, &due).await?;
+    Ok(())
+}
+
+/// The folder kind of a workspace kind for `[setup]` and `[cleanup]`; `None` for the main workspace, which runs neither.
+pub(crate) fn folder_kind(kind: WorkspaceKind) -> Option<FolderKind> {
+    match kind {
+        WorkspaceKind::Task => Some(FolderKind::Workspace),
+        WorkspaceKind::Review => Some(FolderKind::Review),
+        WorkspaceKind::Main => None,
+    }
+}
+
+/// Moves a live workspace to `abandoned` and stamps `closed_at`, inside the caller's transaction, and appends `workspace.abandoned` with `reason`. The folder's `[cleanup]` becomes due as for [`archive_in_tx`]. The caller checks who may abandon it and runs `recompute` for the task; fold runs the cleanup, takes the final checkpoint and removes the directory after the commit (see `WorkspaceService::remove_closed_directory`). False, with nothing changed, when the workspace is not live.
 pub async fn abandon_live_in_tx<E: From<StoreError> + From<EventError>>(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -563,9 +636,11 @@ pub async fn abandon_live_in_tx<E: From<StoreError> + From<EventError>>(
     let Some(row) = workspaces::get_workspace(tx.conn(), workspace).await? else {
         return Ok(false);
     };
+    let cleanup = cleanup_tree_in_tx(tx, &row).await?;
     if !workspaces::close(tx, workspace, ClosedState::Abandoned, now).await? {
         return Ok(false);
     }
+    mark_cleanup_due_in_tx(tx, &row, cleanup, now).await?;
     let event = NewEvent::new(types::WORKSPACE_ABANDONED, actor.clone())?
         .task(row.task)
         .workspace(workspace)

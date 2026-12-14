@@ -26,6 +26,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         | NeedsYouKind::UnstashConflicted
         | NeedsYouKind::ChecksFileInvalidOnMain
         | NeedsYouKind::SetupPreflightFailed
+        | NeedsYouKind::CleanupFailed
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
@@ -49,6 +50,7 @@ fn public_id(item: &NeedsYouItem) -> Option<String> {
         | NeedsYouKind::UnstashConflicted
         | NeedsYouKind::ChecksFileInvalidOnMain
         | NeedsYouKind::SetupPreflightFailed
+        | NeedsYouKind::CleanupFailed
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
@@ -96,6 +98,7 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::SetupPreflightFailed => {
             "The setup of the checks file failed on main".to_owned()
         }
+        NeedsYouKind::CleanupFailed => "A cleanup of the checks file failed".to_owned(),
         NeedsYouKind::WorkerUnreachable => format!("{agent} cannot reach fold"),
         NeedsYouKind::WorkerModelUnreachable => match &item.agent {
             Some(_) => format!("{agent} cannot reach the model"),
@@ -161,6 +164,7 @@ fn path(item: &NeedsYouItem) -> String {
         | NeedsYouKind::UnstashConflicted
         | NeedsYouKind::ChecksFileInvalidOnMain
         | NeedsYouKind::SetupPreflightFailed
+        | NeedsYouKind::CleanupFailed
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged => "repository".to_owned(),
         NeedsYouKind::WorkerUnreachable
@@ -371,6 +375,7 @@ mod tests {
             NeedsYouKind::UnstashConflicted,
             NeedsYouKind::ChecksFileInvalidOnMain,
             NeedsYouKind::SetupPreflightFailed,
+            NeedsYouKind::CleanupFailed,
             NeedsYouKind::WorkerUnreachable,
             NeedsYouKind::WorkerModelUnreachable,
             NeedsYouKind::ClaudeNotFound,
