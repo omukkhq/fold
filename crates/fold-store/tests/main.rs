@@ -52,6 +52,7 @@ mod requests_schema;
 mod review_batch_release;
 mod review_batches_schema;
 mod review_plans_schema;
+mod review_reads;
 mod reviews_schema;
 mod revision_reads;
 mod revisions;

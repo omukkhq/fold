@@ -105,6 +105,7 @@ pub async fn proposal_summaries(
     task: Option<TaskId>,
 ) -> Result<Vec<ProposalSummary>, StoreError> {
     let task = task.map(TaskId::to_db);
+    // Only kind 'proposal' has a proposal_id, so the kind term changes no row; it lets SQLite look the integration up in integrations_one_succeeded_per_proposal instead of an automatic index on result that visits every succeeded integration for each proposal.
     let rows = sqlx::query!(
         r#"SELECT p.number AS "number!: i64", t.number AS "task!: i64", p.state, p.title,
                   (SELECT k.name FROM claims c JOIN workers k ON k.id = c.worker_id
@@ -122,7 +123,7 @@ pub async fn proposal_summaries(
                   rc."commit" AS "git_commit?: String"
            FROM proposals p
            JOIN tasks t ON t.id = p.task_id
-           LEFT JOIN integrations i ON i.proposal_id = p.id AND i.result = 'succeeded'
+           LEFT JOIN integrations i ON i.proposal_id = p.id AND i.kind = 'proposal' AND i.result = 'succeeded'
            LEFT JOIN revisions rev ON rev.id = i.revision_id
            LEFT JOIN revision_commits rc ON rc.revision_id = rev.id
            WHERE p.state IN ('open', 'integrated')
