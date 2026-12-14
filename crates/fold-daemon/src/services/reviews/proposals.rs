@@ -14,7 +14,8 @@ use fold_core::{
     ProposalId, RevisionId, TaskId, TaskStatus, Timestamp, WorkerName, WorkspaceId, codes, policy,
 };
 use fold_store::reviews::{
-    self, NewProposal, NewVersion, ProposalRow, ProposalState, RetiredState, VersionRow,
+    self, EndedProposalsPage, NewProposal, NewVersion, ProposalRow, ProposalState, RetiredState,
+    VersionRow,
 };
 use fold_store::tasks::{TaskRow, claims};
 use fold_store::workspaces::{self, WorkspaceRow, WorkspaceState};
@@ -253,67 +254,76 @@ pub struct ProposalListing {
 /// The most proposals one listing returns.
 pub const MAX_PROPOSAL_LIST: u32 = 200;
 
-/// When a proposal ended and its number: the order of the ended proposals, oldest first. A proposal without `closed_at`, one that ended before the column existed, is older than every dated one.
-fn ended_order(row: &ProposalRow) -> (Option<Timestamp>, ProposalId) {
-    (row.closed_at, row.id)
-}
-
-/// The cursor of a page, as the place in [`ended_order`] after which the page starts: the ended proposal `before` names. A proposal that does not exist is `invalid_id` and an open one is `invalid_request`, since a cursor is the `next_cursor` of an earlier page, which only names an ended proposal.
-async fn cursor_place(
-    conn: &mut SqliteConnection,
-    before: ProposalId,
-) -> Result<(Option<Timestamp>, ProposalId), ReviewError> {
-    let row = reviews::get_proposal(&mut *conn, before).await?;
-    match row {
-        Some(row) if row.state != ProposalState::Open => Ok(ended_order(&row)),
-        Some(_) => Err(FoldError::new(
-            codes::INVALID_REQUEST,
-            format!("cursor {before} names an open proposal"),
-        )
+/// The refusal of a cursor that is not an ended proposal: a cursor is the `next_cursor` of an earlier page, which only names an ended proposal.
+fn cursor_refusal(code: &'static str, before: ProposalId, why: &str) -> ReviewError {
+    FoldError::new(code, format!("cursor {before} {why}"))
         .with_details([("field", json!("cursor"))])
         .with_hint(
             "pass the next_cursor of the page before, or leave cursor out for the first page",
         )
-        .into()),
-        None => Err(FoldError::new(
-            codes::INVALID_ID,
-            format!("cursor {before} names no proposal"),
-        )
-        .with_details([("field", json!("cursor"))])
-        .with_hint(
-            "pass the next_cursor of the page before, or leave cursor out for the first page",
-        )
-        .into()),
-    }
+        .into()
 }
 
-/// The rows of one page of [`ProposalFilter::open_and_page`] in number order, with the `before` of the next page. The first page holds every open proposal and the newest ended ones by [`ended_order`]; a later page holds the ended proposals that ended before the cursor proposal. A proposal that ends after the first page is newer than every cursor, so it never comes again, and a client that joins the pages sees each proposal once.
+/// The cursor of the first read, the only one that the store can refuse: each later read starts after a row that the first returned.
+fn named_cursor(filter: &ProposalFilter) -> Result<ProposalId, ReviewError> {
+    filter
+        .before
+        .ok_or(StoreError::Corrupt("proposals.number"))
+        .map_err(ReviewError::from)
+}
+
+/// The rows of one page of [`ProposalFilter::open_and_page`] in number order, with the `before` of the next page. The first page holds every open proposal and the newest ended ones; a later page holds the ended proposals that ended before the cursor proposal, in the order of [`reviews::list_ended_proposals_page`]. A proposal that ends after the first page is newer than every cursor, so it never comes again, and a client that joins the pages sees each proposal once. The ended proposals come from the keyset read, `size + 1` at a time, so the read holds the page and one row that tells whether an older page follows; the store read has no state filter, so a state filter keeps reading pages from the place the last one ended until it holds that many rows of the state or the ended proposals run out. An ended proposal holds no review claim, so `unclaimed_at` only narrows the open proposals.
 async fn page_of_proposals(
     conn: &mut SqliteConnection,
     filter: &ProposalFilter,
     unclaimed_at: Option<Timestamp>,
-    size: usize,
+    size: u32,
 ) -> Result<(Vec<ProposalRow>, Option<ProposalId>), ReviewError> {
     let mut rows = Vec::new();
     if filter.before.is_none() && matches!(filter.state, None | Some(ProposalState::Open)) {
         rows = reviews::list_proposals(&mut *conn, Some(ProposalState::Open), unclaimed_at).await?;
     }
-    let place = match filter.before {
-        Some(before) => Some(cursor_place(conn, before).await?),
-        None => None,
+    let wanted = |row: &ProposalRow| match filter.state {
+        None => true,
+        Some(state) => row.state == state,
     };
-    let mut ended = Vec::new();
-    for state in [ProposalState::Integrated, ProposalState::Closed] {
-        if filter.state.is_none_or(|wanted| wanted == state) {
-            ended.extend(reviews::list_proposals(&mut *conn, Some(state), unclaimed_at).await?);
+    let keep = usize::try_from(size).unwrap_or(usize::MAX);
+    // An open filter takes no ended row, but the store read still refuses its cursor.
+    let read = if filter.state == Some(ProposalState::Open) {
+        0
+    } else {
+        size.saturating_add(1)
+    };
+    let mut ended: Vec<ProposalRow> = Vec::new();
+    let mut cursor = filter.before;
+    loop {
+        let page = match reviews::list_ended_proposals_page(&mut *conn, read, cursor).await? {
+            EndedProposalsPage::Page(page) => page,
+            EndedProposalsPage::CursorMissing => {
+                return Err(cursor_refusal(
+                    codes::INVALID_ID,
+                    named_cursor(filter)?,
+                    "names no proposal",
+                ));
+            }
+            EndedProposalsPage::CursorOpen => {
+                return Err(cursor_refusal(
+                    codes::INVALID_REQUEST,
+                    named_cursor(filter)?,
+                    "names an open proposal",
+                ));
+            }
+        };
+        let exhausted = page.len() <= keep;
+        cursor = page.last().map(|row| row.id);
+        ended.extend(page.into_iter().filter(&wanted));
+        if exhausted || ended.len() > keep {
+            break;
         }
     }
-    ended.retain(|row| place.is_none_or(|place| ended_order(row) < place));
-    ended.sort_by_key(ended_order);
-    let older = ended.len().saturating_sub(size);
-    ended.drain(..older);
-    let next_before = if older > 0 {
-        ended.first().map(|row| row.id)
+    let next_before = if ended.len() > keep {
+        ended.truncate(keep);
+        ended.last().map(|row| row.id)
     } else {
         None
     };
@@ -651,8 +661,7 @@ impl ReviewService {
         let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
         let mut next_before = None;
         let rows = if filter.open_and_page {
-            let size =
-                usize::try_from(limit.unwrap_or(DEFAULT_PROPOSAL_LIST)).unwrap_or(usize::MAX);
+            let size = limit.unwrap_or(DEFAULT_PROPOSAL_LIST);
             let (rows, next) = page_of_proposals(&mut tx, &filter, unclaimed_at, size).await?;
             next_before = next;
             rows

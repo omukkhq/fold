@@ -656,7 +656,7 @@ pub async fn list_workers(project: Project) -> Result<Json<WorkerList>, ApiError
     let agents = project.0.agents();
     let areas = agents.list_areas().await?;
     let workers = agents.list_current_workers().await?;
-    let mut previous = agents.previous_sessions().await?;
+    let mut previous = agents.previous_sessions_of(&workers).await?;
     let config = agents.worker_config().await;
     let roles = config.as_ref().map_or_else(Vec::new, |config| {
         Role::ALL
@@ -781,7 +781,7 @@ async fn entry(
     worker: WorkerProcessRow,
 ) -> Result<WorkerEntry, ApiError> {
     let previous = agents
-        .previous_sessions()
+        .previous_sessions_of(std::slice::from_ref(&worker))
         .await?
         .remove(&worker.agent)
         .unwrap_or_default();

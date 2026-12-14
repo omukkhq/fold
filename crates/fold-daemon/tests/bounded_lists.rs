@@ -239,6 +239,85 @@ async fn a_bad_limit_or_cursor_is_refused() {
     assert_eq!(ids(&page).len(), 72, "a limit above 200 is lowered to 200");
 }
 
+/// An open filter reads no ended proposal, but its cursor is refused like that of every other filter.
+#[tokio::test]
+async fn an_open_filter_still_refuses_a_bad_cursor() {
+    let fx = with_history().await;
+    for (cursor, code, why) in [
+        ("P-999", "invalid_id", "cursor P-999 names no proposal"),
+        (
+            "P-1",
+            "invalid_request",
+            "cursor P-1 names an open proposal",
+        ),
+    ] {
+        let (status, body) = get(
+            socket_router(fx.state.clone()),
+            &format!("{BASE}/proposals?state=open&cursor={cursor}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{cursor}: {body}");
+        assert_eq!(body["error"]["code"], code, "{cursor}: {body}");
+        assert_eq!(body["error"]["message"], why, "{cursor}: {body}");
+        assert_eq!(body["error"]["details"]["field"], "cursor", "{body}");
+    }
+}
+
+/// A closed filter reads pages of the ended proposals until it holds the page of closed ones; the dated and the undated ones keep their order.
+#[tokio::test]
+async fn a_closed_filter_keeps_reading_pages_until_it_holds_the_size() {
+    let fx = with_history().await;
+    let router = || socket_router(fx.state.clone());
+    let (status, first) = get(router(), &format!("{BASE}/proposals?state=closed&limit=10")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(
+        ids(&first),
+        [
+            "P-5", "P-55", "P-57", "P-59", "P-61", "P-63", "P-65", "P-67", "P-69", "P-71"
+        ]
+    );
+    assert_eq!(first["next_cursor"], "P-55");
+    // Only P-7 and the undated P-3 ended before P-9, so the last page is short and has no cursor.
+    let (_, last) = get(
+        router(),
+        &format!("{BASE}/proposals?state=closed&limit=50&cursor=P-9"),
+    )
+    .await;
+    assert_eq!(ids(&last), ["P-3", "P-7"]);
+    assert_eq!(last.get("next_cursor"), None);
+}
+
+/// A row outside the page that the full reads cannot map would fail them; the bounded reads never touch it.
+#[tokio::test]
+async fn the_proposals_route_reads_only_the_rows_of_its_page() {
+    let fx = with_history().await;
+    fold_store::testing::execute(
+        fx.project.store(),
+        "UPDATE proposals SET updated_at = 9000000000000000000 WHERE number = 6",
+    )
+    .await;
+    let full = fold_store::reviews::list_proposals(
+        fx.project.store().read(),
+        Some(fold_store::reviews::ProposalState::Integrated),
+        None,
+    )
+    .await;
+    assert!(full.is_err(), "the full read fails on P-6");
+    let router = || socket_router(fx.state.clone());
+    let (status, page) = get(router(), &format!("{BASE}/proposals")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["next_cursor"], "P-24");
+    let (status, page) = get(router(), &format!("{BASE}/proposals?cursor=P-24&limit=5")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(ids(&page), ["P-19", "P-20", "P-21", "P-22", "P-23"]);
+    let (status, page) = get(
+        router(),
+        &format!("{BASE}/proposals?state=integrated&limit=5"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+}
+
 /// The unmarked and the marked proposals of a page get the human approval as before: the batch reads give the same answer as the per-proposal ones.
 #[tokio::test]
 async fn a_page_reads_the_review_facts_of_its_marked_proposals() {
@@ -508,4 +587,49 @@ async fn an_old_ended_agent_with_the_main_tag_stays_in_the_agents_list() {
         .find(|agent| agent["name"] == "w-s2")
         .unwrap();
     assert_eq!(row["tags"], json!(["main"]));
+}
+
+/// A previous session outside the listed workers that the full read cannot map would fail it; the workers route reads only the sessions of the workers it lists.
+#[tokio::test]
+async fn the_workers_route_reads_only_the_previous_sessions_of_its_workers() {
+    let harness = Harness::start_without_leads().await;
+    with_ended_workers(&harness).await;
+    fold_store::testing::execute(
+        harness.project.store(),
+        "INSERT INTO worker_previous_sessions (worker_process_id, session_id, reason, ended_at) VALUES
+           (101, 'old-a', 'handoff', 5),
+           (101, 'old-b', 'lost', 6),
+           (104, 'far-away', 'requested', 9000000000000000000)",
+    )
+    .await;
+    assert!(
+        fold_store::agents::previous_sessions(harness.project.store().read())
+            .await
+            .is_err(),
+        "the full read fails on the stopped worker w-s1"
+    );
+    let (status, workers) = harness
+        .socket(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/workers"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{workers}");
+    let listed = workers["workers"].as_array().unwrap();
+    let working = listed.iter().find(|w| w["name"] == "w-working").unwrap();
+    let sessions: Vec<(&str, &str)> = working["previous_sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["session_id"].as_str().unwrap(),
+                s["reason"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(sessions, [("old-a", "handoff"), ("old-b", "lost")]);
+    let idle = listed.iter().find(|w| w["name"] == "w-idle").unwrap();
+    assert_eq!(idle["previous_sessions"], json!([]));
 }
