@@ -7,9 +7,13 @@ import type { components } from "./schema";
 export type TaskPlan = components["schemas"]["TaskPlanRecord"];
 
 /** The published plans, oldest first. */
-export async function listTaskPlans(slug: string): Promise<TaskPlan[]> {
+export async function listTaskPlans(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<TaskPlan[]> {
   const { plans } = await unwrap(
     api.GET("/api/v1/projects/{slug}/task-plans", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -20,9 +24,11 @@ export async function listTaskPlans(slug: string): Promise<TaskPlan[]> {
 export async function getPlanOfTask(
   slug: string,
   task: string,
+  signal?: AbortSignal,
 ): Promise<TaskPlan | null> {
   const { plan } = await unwrap(
     api.GET("/api/v1/projects/{slug}/tasks/{id}/plan", {
+      signal,
       params: { path: { slug, id: task } },
     }),
   );
@@ -33,13 +39,13 @@ export async function getPlanOfTask(
 export const taskPlansQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.taskPlans(slug),
-    queryFn: () => listTaskPlans(slug),
+    queryFn: ({ signal }) => listTaskPlans(slug, signal),
     staleTime: Infinity,
   });
 
 export const planOfTaskQuery = (slug: string, task: string) =>
   queryOptions({
     queryKey: keys.taskPlan(slug, task),
-    queryFn: () => getPlanOfTask(slug, task),
+    queryFn: ({ signal }) => getPlanOfTask(slug, task, signal),
     staleTime: Infinity,
   });

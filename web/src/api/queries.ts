@@ -46,30 +46,33 @@ export const projectsQuery = (now: number = Date.now()) => {
   const today = localDayStart(now);
   return queryOptions({
     queryKey: keys.projectList(today),
-    queryFn: () => listProjects(today),
+    queryFn: ({ signal }) => listProjects(today, signal),
   });
 };
 
 export const projectQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.project(slug),
-    queryFn: () => getProject(slug),
+    queryFn: ({ signal }) => getProject(slug, signal),
   });
 
 export const gitQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.git(slug),
-    queryFn: () => getProjectGit(slug),
+    queryFn: ({ signal }) => getProjectGit(slug, signal),
   });
 
 export const stashQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.stash(slug),
-    queryFn: () => listStash(slug),
+    queryFn: ({ signal }) => listStash(slug, signal),
   });
 
 export const sessionQuery = () =>
-  queryOptions({ queryKey: keys.session(), queryFn: getSession });
+  queryOptions({
+    queryKey: keys.session(),
+    queryFn: ({ signal }) => getSession(signal),
+  });
 
 /** A recorded state never changes; a side that names a workspace or `main-change` is read again when the event stream reports a change. */
 export const comparisonQuery = (
@@ -79,7 +82,7 @@ export const comparisonQuery = (
 ) =>
   queryOptions({
     queryKey: keys.comparison(slug, from, to),
-    queryFn: () => getComparison(slug, from, to),
+    queryFn: ({ signal }) => getComparison(slug, from, to, signal),
     staleTime: Infinity,
   });
 
@@ -91,7 +94,7 @@ export const fileDiffQuery = (
 ) =>
   queryOptions({
     queryKey: keys.fileDiff(slug, from, to, path),
-    queryFn: () => getFileDiff(slug, from, to, path),
+    queryFn: ({ signal }) => getFileDiff(slug, from, to, path, signal),
     staleTime: Infinity,
   });
 
@@ -99,14 +102,14 @@ export const fileDiffQuery = (
 export const agentsQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.agents(slug),
-    queryFn: () => listAgents(slug, RECENT_EVENTS),
+    queryFn: ({ signal }) => listAgents(slug, RECENT_EVENTS, signal),
     staleTime: Infinity,
   });
 
 export const messagesQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.messages(slug),
-    queryFn: () => listThreads(slug),
+    queryFn: ({ signal }) => listThreads(slug, signal),
     staleTime: Infinity,
   });
 
@@ -114,7 +117,7 @@ export const messagesQuery = (slug: string) =>
 export const threadQuery = (slug: string, thread: string) =>
   queryOptions({
     queryKey: keys.messagesThread(slug, thread),
-    queryFn: () => getThread(slug, thread),
+    queryFn: ({ signal }) => getThread(slug, thread, signal),
     staleTime: Infinity,
   });
 
@@ -122,7 +125,7 @@ export const threadQuery = (slug: string, thread: string) =>
 export const proposalThreadsQuery = (slug: string, proposal: string) =>
   queryOptions({
     queryKey: keys.proposalThreads(slug, proposal),
-    queryFn: () => listProposalThreads(slug, proposal),
+    queryFn: ({ signal }) => listProposalThreads(slug, proposal, signal),
     staleTime: Infinity,
   });
 
@@ -130,7 +133,7 @@ export const proposalThreadsQuery = (slug: string, proposal: string) =>
 export const proposalsQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.proposals(slug),
-    queryFn: () => listProposals(slug),
+    queryFn: ({ signal }) => listProposals(slug, signal),
     staleTime: Infinity,
     select: (list: ProposalList) => list.proposals,
   });
@@ -139,7 +142,7 @@ export const proposalsQuery = (slug: string) =>
 export const proposalsWaitingQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.proposals(slug),
-    queryFn: () => listProposals(slug),
+    queryFn: ({ signal }) => listProposals(slug, signal),
     staleTime: Infinity,
     select: (list: ProposalList) => list.waiting_for_you,
   });
@@ -147,7 +150,7 @@ export const proposalsWaitingQuery = (slug: string) =>
 export const proposalQuery = (slug: string, id: string) =>
   queryOptions({
     queryKey: keys.proposal(slug, id),
-    queryFn: () => getProposal(slug, id),
+    queryFn: ({ signal }) => getProposal(slug, id, undefined, signal),
     staleTime: Infinity,
   });
 
@@ -159,7 +162,7 @@ export const proposalVersionQuery = (
 ) =>
   queryOptions({
     queryKey: keys.proposalVersion(slug, id, version),
-    queryFn: () => getProposal(slug, id, version),
+    queryFn: ({ signal }) => getProposal(slug, id, version, signal),
     staleTime: Infinity,
   });
 
@@ -167,7 +170,7 @@ export const proposalVersionQuery = (
 export const checkRunQuery = (slug: string, run: string) =>
   queryOptions({
     queryKey: keys.checkRun(slug, run),
-    queryFn: () => getCheckRun(slug, run),
+    queryFn: ({ signal }) => getCheckRun(slug, run, signal),
     staleTime: Infinity,
   });
 
@@ -181,7 +184,8 @@ export const checkRunListQuery = (slug: string, filters: CheckRunFilters) =>
     string | null
   >({
     queryKey: keys.checkRunList(slug, filters),
-    queryFn: ({ pageParam }) => listCheckRuns(slug, filters, pageParam),
+    queryFn: ({ pageParam, signal }) =>
+      listCheckRuns(slug, filters, pageParam, signal),
     initialPageParam: null,
     getNextPageParam: (page) => page.next_before,
     staleTime: Infinity,
@@ -198,8 +202,8 @@ export const checkLogQuery = (slug: string, run: string, read: LogRead) =>
       read.to,
       read.pattern,
     ),
-    queryFn: ({ pageParam }) =>
-      getCheckLog(slug, run, { ...read, from: pageParam }),
+    queryFn: ({ pageParam, signal }) =>
+      getCheckLog(slug, run, { ...read, from: pageParam }, signal),
     initialPageParam: read.from,
     getNextPageParam: (page) => nextFrom(page, read),
     staleTime: Infinity,
@@ -212,7 +216,7 @@ export const proposalChangesQuery = (
 ) =>
   queryOptions({
     queryKey: keys.proposalChanges(slug, id, range.version, range.since),
-    queryFn: () => getProposalChanges(slug, id, range),
+    queryFn: ({ signal }) => getProposalChanges(slug, id, range, signal),
     staleTime: Infinity,
   });
 
@@ -224,7 +228,7 @@ export const proposalFileDiffQuery = (
 ) =>
   queryOptions({
     queryKey: keys.proposalFileDiff(slug, id, range.version, range.since, path),
-    queryFn: () => getProposalFileDiff(slug, id, range, path),
+    queryFn: ({ signal }) => getProposalFileDiff(slug, id, range, path, signal),
     staleTime: Infinity,
   });
 
@@ -236,84 +240,84 @@ export const proposalFileQuery = (
 ) =>
   queryOptions({
     queryKey: keys.proposalFile(slug, id, version, path),
-    queryFn: () => getProposalFile(slug, id, version, path),
+    queryFn: ({ signal }) => getProposalFile(slug, id, version, path, signal),
     staleTime: Infinity,
   });
 
 export const workspaceQuery = (slug: string, id: string) =>
   queryOptions({
     queryKey: keys.workspace(slug, id),
-    queryFn: () => getWorkspace(slug, id),
+    queryFn: ({ signal }) => getWorkspace(slug, id, signal),
     staleTime: Infinity,
   });
 
 export const proposalCommentsQuery = (slug: string, id: string) =>
   queryOptions({
     queryKey: keys.proposalComments(slug, id),
-    queryFn: () => listComments(slug, id),
+    queryFn: ({ signal }) => listComments(slug, id, signal),
     staleTime: Infinity,
   });
 
 export const requestsQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.requests(slug),
-    queryFn: () => listRequests(slug),
+    queryFn: ({ signal }) => listRequests(slug, signal),
     staleTime: Infinity,
   });
 
 export const requestQuery = (slug: string, id: string) =>
   queryOptions({
     queryKey: keys.request(slug, id),
-    queryFn: () => getRequest(slug, id),
+    queryFn: ({ signal }) => getRequest(slug, id, signal),
     staleTime: Infinity,
   });
 
 export const requestThreadQuery = (slug: string, id: string, thread: string) =>
   queryOptions({
     queryKey: keys.requestThread(slug, id, thread),
-    queryFn: () => getThread(slug, thread),
+    queryFn: ({ signal }) => getThread(slug, thread, signal),
     staleTime: Infinity,
   });
 
 export const workersQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.workers(slug),
-    queryFn: () => listWorkers(slug),
+    queryFn: ({ signal }) => listWorkers(slug, signal),
     staleTime: Infinity,
   });
 
 export const workerQuestionsQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.workerQuestions(slug),
-    queryFn: () => listWorkerQuestions(slug),
+    queryFn: ({ signal }) => listWorkerQuestions(slug, signal),
     staleTime: Infinity,
   });
 
 export const needsYouQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.needsYou(slug),
-    queryFn: () => listNeedsYou(slug),
+    queryFn: ({ signal }) => listNeedsYou(slug, signal),
     staleTime: Infinity,
   });
 
 export const reviewBatchesQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.reviewBatches(slug),
-    queryFn: () => listReviewBatches(slug),
+    queryFn: ({ signal }) => listReviewBatches(slug, signal),
     staleTime: Infinity,
   });
 
 export const reviewBatchQuery = (slug: string, id: string) =>
   queryOptions({
     queryKey: keys.reviewBatch(slug, id),
-    queryFn: () => getReviewBatch(slug, id),
+    queryFn: ({ signal }) => getReviewBatch(slug, id, signal),
     staleTime: Infinity,
   });
 
 export const reviewBatchDiffQuery = (slug: string, id: string) =>
   queryOptions({
     queryKey: keys.reviewBatchDiff(slug, id),
-    queryFn: () => getReviewBatchDiff(slug, id),
+    queryFn: ({ signal }) => getReviewBatchDiff(slug, id, signal),
     staleTime: Infinity,
   });
 
@@ -324,25 +328,25 @@ export const reviewBatchFileDiffQuery = (
 ) =>
   queryOptions({
     queryKey: keys.reviewBatchFileDiff(slug, id, path),
-    queryFn: () => getReviewBatchFileDiff(slug, id, path),
+    queryFn: ({ signal }) => getReviewBatchFileDiff(slug, id, path, signal),
     staleTime: Infinity,
   });
 
 export const reviewBatchFileQuery = (slug: string, id: string, path: string) =>
   queryOptions({
     queryKey: keys.reviewBatchFile(slug, id, path),
-    queryFn: () => getReviewBatchFile(slug, id, path),
+    queryFn: ({ signal }) => getReviewBatchFile(slug, id, path, signal),
     staleTime: Infinity,
   });
 
 export const projectNotifyQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.notify(slug),
-    queryFn: () => getProjectNotify(slug),
+    queryFn: ({ signal }) => getProjectNotify(slug, signal),
   });
 
 export const notifySendsQuery = (slug: string, target: string) =>
   queryOptions({
     queryKey: keys.notifySends(slug, target),
-    queryFn: () => listNotifySends(slug, target),
+    queryFn: ({ signal }) => listNotifySends(slug, target, signal),
   });

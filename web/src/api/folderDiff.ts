@@ -9,9 +9,13 @@ type Schemas = components["schemas"];
 export type SharedFile = Schemas["SharedFileView"];
 
 /** The project folder against the revision it holds: the changed files with line counts. */
-export async function getFolderComparison(slug: string): Promise<Comparison> {
+export async function getFolderComparison(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<Comparison> {
   const view = await unwrap(
     api.GET("/api/v1/projects/{slug}/folder/diff", {
+      signal,
       params: { path: { slug }, query: {} },
     }),
   );
@@ -25,9 +29,11 @@ export async function getFolderComparison(slug: string): Promise<Comparison> {
 export async function getFolderFileDiff(
   slug: string,
   path: string,
+  signal?: AbortSignal,
 ): Promise<FileDiff> {
   const view = await unwrap(
     api.GET("/api/v1/projects/{slug}/folder/diff", {
+      signal,
       params: { path: { slug }, query: { path } },
     }),
   );
@@ -40,9 +46,11 @@ export async function getFolderFileDiff(
 /** The changed shared files that wait in Needs you, with their size and change time now. */
 export async function getChangedSharedFiles(
   slug: string,
+  signal?: AbortSignal,
 ): Promise<SharedFile[]> {
   const view = await unwrap(
     api.GET("/api/v1/projects/{slug}/shared/changes", {
+      signal,
       params: { path: { slug } },
     }),
   );

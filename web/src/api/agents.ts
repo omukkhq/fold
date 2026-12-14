@@ -25,9 +25,11 @@ export const RECENT_EVENTS = 5;
 export async function listAgents(
   slug: string,
   events?: number,
+  signal?: AbortSignal,
 ): Promise<AgentView[]> {
   const { agents } = await unwrap(
     api.GET("/api/v1/projects/{slug}/agents", {
+      signal,
       params: { path: { slug }, query: { events } },
     }),
   );

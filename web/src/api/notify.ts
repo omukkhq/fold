@@ -19,9 +19,15 @@ export type BoardColumn = components["schemas"]["TaskStatus"];
 export type NotifyScope = { kind: "host" } | { kind: "project"; slug: string };
 
 /** The project's targets and the host's. Rejects with `project_not_found` or `project_unavailable`. */
-export async function getProjectNotify(slug: string): Promise<ProjectNotify> {
+export async function getProjectNotify(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<ProjectNotify> {
   return unwrap(
-    api.GET("/api/v1/projects/{slug}/notify", { params: { path: { slug } } }),
+    api.GET("/api/v1/projects/{slug}/notify", {
+      signal,
+      params: { path: { slug } },
+    }),
   );
 }
 
@@ -129,9 +135,11 @@ export async function testNotifyTarget(
 export async function listNotifySends(
   slug: string,
   id: string,
+  signal?: AbortSignal,
 ): Promise<NotifySend[]> {
   const list = await unwrap(
     api.GET("/api/v1/projects/{slug}/notify/targets/{id}/sends", {
+      signal,
       params: { path: { slug, id } },
     }),
   );

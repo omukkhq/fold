@@ -22,10 +22,14 @@ const PAGE_SIZE = 200;
 const MAX_PAGES = 5;
 
 /** The threads that concern the signed-in human, newest first, in at most `MAX_PAGES` pages of `PAGE_SIZE`; `more` says that older threads were left out. The daemon filters them; threads only between agents stay in Activity. */
-export async function listThreads(slug: string): Promise<Pages<ThreadView>> {
+export async function listThreads(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<Pages<ThreadView>> {
   return readPages(async (before) => {
     const page = await unwrap(
       api.GET("/api/v1/projects/{slug}/messages", {
+        signal,
         params: {
           path: { slug },
           query: { mine: true, before, limit: PAGE_SIZE },
@@ -40,10 +44,12 @@ export async function listThreads(slug: string): Promise<Pages<ThreadView>> {
 export async function listProposalThreads(
   slug: string,
   proposal: string,
+  signal?: AbortSignal,
 ): Promise<Pages<ThreadView>> {
   return readPages(async (before) => {
     const page = await unwrap(
       api.GET("/api/v1/projects/{slug}/messages", {
+        signal,
         params: {
           path: { slug },
           query: { proposal, before, limit: PAGE_SIZE },

@@ -26,9 +26,10 @@ export type BoardCard = Schemas["BoardCard"];
 export type BoardColumn = Schemas["BoardColumn"];
 export type Board = Schemas["BoardView"];
 
-export function getBoard(slug: string): Promise<Board> {
+export function getBoard(slug: string, signal?: AbortSignal): Promise<Board> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/board", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -38,7 +39,7 @@ export function getBoard(slug: string): Promise<Board> {
 export const boardQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.board(slug),
-    queryFn: () => getBoard(slug),
+    queryFn: ({ signal }) => getBoard(slug, signal),
     staleTime: Infinity,
   });
 

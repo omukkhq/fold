@@ -17,17 +17,25 @@ export type SharedState = Schemas["SharedView"];
 const PAGE_SIZE = 200;
 
 /** Main's head, the path of its read-only copy, and the newest revisions. */
-export async function getRepository(slug: string): Promise<RepositoryState> {
+export async function getRepository(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<RepositoryState> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/repository", {
+      signal,
       params: { path: { slug } },
     }),
   );
 }
 /** The ignored paths every workspace links to, read-only, and the ignored paths no worker sees, by name. */
-export async function getShared(slug: string): Promise<SharedState> {
+export async function getShared(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<SharedState> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/shared", {
+      signal,
       params: { path: { slug } },
     }),
   );
@@ -46,10 +54,14 @@ export async function dismissSharedChanges(
 const MAX_PAGES = 5;
 
 /** The main revisions, newest first, in at most `MAX_PAGES` pages of `PAGE_SIZE`; `more` says that older revisions were left out. */
-export async function listRevisions(slug: string): Promise<Pages<Revision>> {
+export async function listRevisions(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<Pages<Revision>> {
   return readPages(async (before) => {
     const page = await unwrap(
       api.GET("/api/v1/projects/{slug}/revisions", {
+        signal,
         params: { path: { slug }, query: { before, limit: PAGE_SIZE } },
       }),
     );
@@ -61,9 +73,11 @@ export async function listRevisions(slug: string): Promise<Pages<Revision>> {
 export async function getRevision(
   slug: string,
   revision: string,
+  signal?: AbortSignal,
 ): Promise<RevisionDetail> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/revisions/{r}", {
+      signal,
       params: { path: { slug, r: revision } },
     }),
   );
@@ -74,9 +88,11 @@ export async function getTree(
   slug: string,
   revision: string,
   dir: string,
+  signal?: AbortSignal,
 ): Promise<TreeEntry[]> {
   const { entries } = await unwrap(
     api.GET("/api/v1/projects/{slug}/revisions/{r}/tree", {
+      signal,
       params: { path: { slug, r: revision }, query: { path: dir } },
     }),
   );
@@ -88,9 +104,11 @@ export async function getFile(
   slug: string,
   revision: string,
   path: string,
+  signal?: AbortSignal,
 ): Promise<FileView> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/revisions/{r}/file", {
+      signal,
       params: { path: { slug, r: revision }, query: { path } },
     }),
   );
@@ -100,9 +118,11 @@ export async function getFile(
 export async function getRevisionPaths(
   slug: string,
   revision: string,
+  signal?: AbortSignal,
 ): Promise<RevisionPath[]> {
   const { paths } = await unwrap(
     api.GET("/api/v1/projects/{slug}/revisions/{r}/paths", {
+      signal,
       params: { path: { slug, r: revision } },
     }),
   );

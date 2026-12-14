@@ -22,9 +22,11 @@ export async function listCheckRuns(
   slug: string,
   filters: CheckRunFilters,
   before: string | null,
+  signal?: AbortSignal,
 ): Promise<CheckRunList> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/check-runs", {
+      signal,
       params: {
         path: { slug },
         query: before === null ? filters : { ...filters, before },

@@ -7,9 +7,15 @@ export type StashList = components["schemas"]["StashList"];
 export type StashDropResult = components["schemas"]["StashDropResult"];
 
 /** The stash of the project folder, newest entry first. Rejects with `project_not_found` or `project_unavailable`. */
-export async function listStash(slug: string): Promise<StashList> {
+export async function listStash(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<StashList> {
   return unwrap(
-    api.GET("/api/v1/projects/{slug}/stash", { params: { path: { slug } } }),
+    api.GET("/api/v1/projects/{slug}/stash", {
+      signal,
+      params: { path: { slug } },
+    }),
   );
 }
 
