@@ -121,6 +121,7 @@ mod auto_integrate;
 mod auto_integrate_failpoints;
 mod batch_integration;
 mod blocked_integration;
+mod bounded_lists;
 mod changes_checks_file;
 mod checklists_service;
 mod checks;

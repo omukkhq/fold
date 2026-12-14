@@ -3,18 +3,67 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use fold_cli::daemon_client;
 use fold_core::{Clock, ManualClock, ProjectPaths};
+use fold_daemon::mcp::handshake::{Hello, PROTOCOL_VERSION};
 use fold_store::projects::{self, ProjectRow};
 use fold_store::{Store, StoreError};
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
+use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
 pub type Client = RunningService<RoleClient, ()>;
+
+/// An MCP session on a daemon's socket, as an agent's `fld mcp` opens it.
+pub struct Session(RunningService<RoleClient, ()>);
+
+impl Session {
+    /// The main agent `agent` of the project at `root`, as `fld claude` opens it: the handshake carries the `main` tag, and the agent registers itself.
+    pub async fn connect_main(socket: &Path, root: &Path, agent: &str) -> Self {
+        let stream = UnixStream::connect(socket).await.unwrap();
+        let hello = Hello {
+            fold: PROTOCOL_VERSION,
+            cwd: root.to_owned(),
+            pid: std::process::id(),
+            agent: Some(agent.to_owned()),
+            tags: vec!["main".to_owned()],
+            inbox: None,
+        };
+        let (read, write) = daemon_client::handshake(stream, &hello.into())
+            .await
+            .unwrap();
+        let session = Self(().serve((read, write)).await.unwrap());
+        session.ok("register_agent", json!({"name": agent})).await;
+        session
+    }
+
+    pub async fn call(&self, tool: &str, arguments: Value) -> (bool, Value) {
+        let Value::Object(arguments) = arguments else {
+            panic!("arguments must be an object");
+        };
+        let result = self
+            .0
+            .call_tool(CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments))
+            .await
+            .unwrap();
+        let text = &result.content[0].as_text().unwrap().text;
+        (
+            result.is_error == Some(true),
+            serde_json::from_str(text).unwrap(),
+        )
+    }
+
+    pub async fn ok(&self, tool: &str, arguments: Value) -> Value {
+        let (failed, body) = self.call(tool, arguments).await;
+        assert!(!failed, "{tool}: {body}");
+        body
+    }
+}
 
 /// Writes `stdin` to the child and closes it. A hook may exit before it reads its input, as `fld hook` does without `FOLD_AGENT`, so a broken pipe is accepted; any other write error fails the test.
 pub async fn feed(child: &mut Child, stdin: &str) {

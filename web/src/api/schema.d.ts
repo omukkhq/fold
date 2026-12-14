@@ -338,7 +338,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every agent with its presence, workers, claims, live workspaces and open proposals. It reads only; presence is calculated at the time of the request. */
+        /** The agents the screens show with their presence, workers, claims, live workspaces and open proposals. It reads only; presence is calculated at the time of the request. */
         get: operations["list_agents"];
         put?: never;
         post?: never;
@@ -1024,7 +1024,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lists the proposals in number order, with the ones that wait for the signed-in human's review. */
+        /** Lists proposals in number order, with the ones that wait for the signed-in human's review. The first page holds every open proposal and the ended ones that ended last; `next_cursor` reads the ones that ended before. */
         get: operations["list_proposals"];
         put?: never;
         post?: never;
@@ -2275,7 +2275,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The areas and every worker of the project. */
+        /** The areas and the workers the screens show: every worker that is not stopped and the 5 that stopped last. */
         get: operations["list_workers"];
         put?: never;
         /** A named human starts an area lead or the review lead, which fold then runs and supervises. */
@@ -2541,7 +2541,7 @@ export interface components {
             /** @description The main worker first, then the children by name. */
             workers: components["schemas"]["WorkerEntry"][];
         };
-        /** @description Every agent of the project in registration order. */
+        /** @description The agents the screens show, in registration order: those without a worker process, those whose process is not stopped, the 5 whose process stopped last, and those with a connected session or the `main` tag. Any other agent whose process stopped is left out. */
         AgentList: {
             agents: components["schemas"]["AgentEntry"][];
         };
@@ -5589,6 +5589,11 @@ export interface components {
             position: number | null;
         };
         ProposalList: {
+            /**
+             * @description The `cursor` of the next page, which holds the ended proposals that ended before this one. Left out on the last page.
+             * @example P-120
+             */
+            next_cursor?: string | null;
             /** @description In number order. */
             proposals: components["schemas"]["ListedProposal"][];
             /**
@@ -7815,7 +7820,7 @@ export interface components {
             /** @description The version that `claude --version` printed, such as `2.1.301`; null when it printed none fold can read. */
             version?: string | null;
         };
-        /** @description The areas and every worker fold runs or ran. */
+        /** @description The areas and the workers the screens show. */
         WorkerList: {
             account: components["schemas"]["ProjectAccountEntry"];
             /** @description In name order, without the built-in area Main, which has no lead and no profile. */
@@ -7833,7 +7838,7 @@ export interface components {
             queue?: components["schemas"]["QueuedStartEntry"][] | null;
             /** @description Each role with the cache time a new worker of the role gets; empty when fold cannot read `.fold/config.toml`. */
             roles: components["schemas"]["RoleEntry"][];
-            /** @description In start order. */
+            /** @description Every worker that is not stopped and the 5 that stopped last, in start order. */
             workers: components["schemas"]["WorkerProcessEntry"][];
         };
         /** @description One step a worker's Claude Code process reported on stdout: its kind, and the tool's name or the text's length, never the text or the tool's input. It is the `data` of the live `worker.output` event. */
@@ -9840,7 +9845,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Every agent in registration order */
+            /** @description The agents the screens show, in registration order */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13666,6 +13671,10 @@ export interface operations {
                 state?: components["schemas"]["ProposalStateView"];
                 /** @description Only proposals that no reviewer holds; a review claim whose lease has run out counts as unclaimed. */
                 unclaimed?: boolean;
+                /** @description How many ended proposals (integrated or closed) one page holds, from 1 to 200; left out, 50. The first page holds every open proposal as well. */
+                limit?: number;
+                /** @description The `next_cursor` of the page before, such as `P-120`: the page holds the ended proposals that ended before that one, by the time they ended and then their number, and no open proposal. An open or unknown proposal is refused. Left out, the first page. */
+                cursor?: string;
             };
             header?: never;
             path: {
@@ -13676,7 +13685,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The proposals */
+            /** @description A page of the proposals */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13685,7 +13694,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProposalList"];
                 };
             };
-            /** @description `invalid_name` or `invalid_request`: the human name or the query string is not valid */
+            /** @description `invalid_name`, `invalid_id` or `invalid_request`: the human name, the cursor or the query string is not valid, `limit` is 0, or `cursor` names an open or unknown proposal */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20728,7 +20737,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The areas and the workers */
+            /** @description The areas and the workers that are not stopped or stopped last */
             200: {
                 headers: {
                     [name: string]: unknown;

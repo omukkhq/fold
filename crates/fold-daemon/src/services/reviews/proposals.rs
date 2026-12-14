@@ -232,8 +232,12 @@ pub struct ProposalFilter {
     pub state: Option<ProposalState>,
     /// Only proposals that no reviewer holds: without an unreleased review claim, or with one whose lease has run out.
     pub unclaimed: bool,
-    /// Only the newest this many, lowered to [`MAX_PROPOSAL_LIST`]; 0 is `invalid_request` and `None` lists all.
+    /// Only the newest this many, lowered to [`MAX_PROPOSAL_LIST`]; 0 is `invalid_request` and `None` lists all. With `open_and_page` it is the size of the page of proposals that are not open, and `None` is [`DEFAULT_PROPOSAL_LIST`].
     pub limit: Option<u32>,
+    /// Reads in pages: the first page, with no `before`, holds every open proposal and the `limit` proposals that ended last, and a page with `before` holds the next older ended proposals, so a client that joins the pages sees each proposal once. The listing's `next_before` names the next page.
+    pub open_and_page: bool,
+    /// With `open_and_page`, only the proposals that ended before this ended proposal, by the time they ended and then their number; an open or unknown proposal is refused.
+    pub before: Option<ProposalId>,
 }
 
 /// A proposal listing and the proposals that wait for one human's review.
@@ -242,10 +246,81 @@ pub struct ProposalListing {
     pub proposals: Vec<ProposalSummary>,
     /// In number order.
     pub waiting_for_human: Vec<ProposalId>,
+    /// With `open_and_page`, the `before` of the next page when older ended proposals remain: the one of the listing that ended first.
+    pub next_before: Option<ProposalId>,
 }
 
 /// The most proposals one listing returns.
 pub const MAX_PROPOSAL_LIST: u32 = 200;
+
+/// When a proposal ended and its number: the order of the ended proposals, oldest first. A proposal without `closed_at`, one that ended before the column existed, is older than every dated one.
+fn ended_order(row: &ProposalRow) -> (Option<Timestamp>, ProposalId) {
+    (row.closed_at, row.id)
+}
+
+/// The cursor of a page, as the place in [`ended_order`] after which the page starts: the ended proposal `before` names. A proposal that does not exist is `invalid_id` and an open one is `invalid_request`, since a cursor is the `next_cursor` of an earlier page, which only names an ended proposal.
+async fn cursor_place(
+    conn: &mut SqliteConnection,
+    before: ProposalId,
+) -> Result<(Option<Timestamp>, ProposalId), ReviewError> {
+    let row = reviews::get_proposal(&mut *conn, before).await?;
+    match row {
+        Some(row) if row.state != ProposalState::Open => Ok(ended_order(&row)),
+        Some(_) => Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            format!("cursor {before} names an open proposal"),
+        )
+        .with_details([("field", json!("cursor"))])
+        .with_hint(
+            "pass the next_cursor of the page before, or leave cursor out for the first page",
+        )
+        .into()),
+        None => Err(FoldError::new(
+            codes::INVALID_ID,
+            format!("cursor {before} names no proposal"),
+        )
+        .with_details([("field", json!("cursor"))])
+        .with_hint(
+            "pass the next_cursor of the page before, or leave cursor out for the first page",
+        )
+        .into()),
+    }
+}
+
+/// The rows of one page of [`ProposalFilter::open_and_page`] in number order, with the `before` of the next page. The first page holds every open proposal and the newest ended ones by [`ended_order`]; a later page holds the ended proposals that ended before the cursor proposal. A proposal that ends after the first page is newer than every cursor, so it never comes again, and a client that joins the pages sees each proposal once.
+async fn page_of_proposals(
+    conn: &mut SqliteConnection,
+    filter: &ProposalFilter,
+    unclaimed_at: Option<Timestamp>,
+    size: usize,
+) -> Result<(Vec<ProposalRow>, Option<ProposalId>), ReviewError> {
+    let mut rows = Vec::new();
+    if filter.before.is_none() && matches!(filter.state, None | Some(ProposalState::Open)) {
+        rows = reviews::list_proposals(&mut *conn, Some(ProposalState::Open), unclaimed_at).await?;
+    }
+    let place = match filter.before {
+        Some(before) => Some(cursor_place(conn, before).await?),
+        None => None,
+    };
+    let mut ended = Vec::new();
+    for state in [ProposalState::Integrated, ProposalState::Closed] {
+        if filter.state.is_none_or(|wanted| wanted == state) {
+            ended.extend(reviews::list_proposals(&mut *conn, Some(state), unclaimed_at).await?);
+        }
+    }
+    ended.retain(|row| place.is_none_or(|place| ended_order(row) < place));
+    ended.sort_by_key(ended_order);
+    let older = ended.len().saturating_sub(size);
+    ended.drain(..older);
+    let next_before = if older > 0 {
+        ended.first().map(|row| row.id)
+    } else {
+        None
+    };
+    rows.extend(ended);
+    rows.sort_by_key(|row| row.id);
+    Ok((rows, next_before))
+}
 
 /// The proposals an agent's listing returns when it names no limit.
 pub const DEFAULT_PROPOSAL_LIST: u32 = 50;
@@ -574,22 +649,41 @@ impl ReviewService {
             None
         };
         let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
-        let mut rows = reviews::list_proposals(&mut *tx, filter.state, unclaimed_at).await?;
-        if let Some(limit) = limit {
-            let keep = usize::try_from(limit).unwrap_or(usize::MAX);
-            rows.drain(..rows.len().saturating_sub(keep));
+        let mut next_before = None;
+        let rows = if filter.open_and_page {
+            let size =
+                usize::try_from(limit.unwrap_or(DEFAULT_PROPOSAL_LIST)).unwrap_or(usize::MAX);
+            let (rows, next) = page_of_proposals(&mut tx, &filter, unclaimed_at, size).await?;
+            next_before = next;
+            rows
+        } else {
+            let mut rows = reviews::list_proposals(&mut *tx, filter.state, unclaimed_at).await?;
+            if let Some(limit) = limit {
+                let keep = usize::try_from(limit).unwrap_or(usize::MAX);
+                rows.drain(..rows.len().saturating_sub(keep));
+            }
+            rows
+        };
+        let mut marked = Vec::new();
+        let mut targets = Vec::new();
+        for row in &rows {
+            if let Some(mark) = &row.human_review {
+                marked.push((row.id, mark));
+                targets.push((row.id, row.current_version));
+            }
         }
-        let mut proposals = Vec::with_capacity(rows.len());
-        for row in rows {
-            let (facts, kept) = match &row.human_review {
-                Some(mark) => (
-                    reviews::review_facts(&mut *tx, row.id, row.current_version).await?,
-                    reviews::human_approval_kept(&mut tx, row.id, Some(mark)).await?,
-                ),
-                None => (Vec::new(), false),
-            };
-            proposals.push(ProposalSummary::new(row, &facts, kept));
-        }
+        let mut facts = reviews::review_facts_of(&mut *tx, &targets).await?;
+        let kept = reviews::human_approvals_kept(&mut tx, &marked).await?;
+        let proposals = rows
+            .into_iter()
+            .map(|row| {
+                let facts = facts
+                    .remove(&(row.id, row.current_version))
+                    .unwrap_or_default();
+                let kept = kept.get(&row.id).copied().unwrap_or(false);
+                ProposalSummary::new(row, &facts, kept)
+            })
+            .collect();
         let waiting_for_human = match human {
             Some(human) => waiting_for(&awaiting_human_review_in(&mut tx).await?, human),
             None => Vec::new(),
@@ -598,6 +692,7 @@ impl ReviewService {
         Ok(ProposalListing {
             proposals,
             waiting_for_human,
+            next_before,
         })
     }
 

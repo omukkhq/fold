@@ -330,6 +330,7 @@ fn worker_process_json(row: &WorkerProcessRow) -> Value {
         "role": row.role.as_str(),
         "area": row.area.as_ref().map(AreaName::as_str),
         "state": row.state.as_str(),
+        "started_by": row.started_by,
         "model": row.model,
         "tasks": row.tasks.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "proposals": row.proposals.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -865,7 +866,7 @@ pub async fn get_activity(server: &FoldServer, arguments: &JsonObject) -> Result
     let input: GetActivityInput = parse(arguments)?;
     let filter = OverviewFilter {
         agent: input.agent.as_deref().map(AgentName::parse).transpose()?,
-        events: 0,
+        ..OverviewFilter::default()
     };
     let agents = server.agents.overview(&filter).await.map_err(from_agent)?;
     let workers: Vec<Value> = agents

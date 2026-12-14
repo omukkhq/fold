@@ -1,9 +1,9 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use fold_core::claims::is_stale;
 use fold_core::{
-    AgentName, CheckpointId, Event, FoldError, Presence, ProposalId, RevisionId, Tag, TaskId,
-    Timestamp, WorkerName, WorkerState, WorkspaceId, codes, presence_of,
+    AgentName, CheckpointId, Event, FoldError, MAIN_TAG, Presence, ProposalId, RevisionId, Tag,
+    TaskId, Timestamp, WorkerName, WorkerState, WorkspaceId, codes, presence_of,
 };
 use fold_store::agents::{self, ClaimKind};
 use fold_store::workspaces::WorkspaceState;
@@ -25,6 +25,8 @@ pub struct OverviewFilter {
     pub agent: Option<AgentName>,
     /// How many of each agent's newest events to include, at most [`MAX_OVERVIEW_EVENTS`].
     pub events: usize,
+    /// Only the agents the screens show: those without a worker process, those whose process is not stopped, the agents whose process stopped last, and those with a connected session or the `main` tag. Every agent otherwise. An `agent` the filter names is always read.
+    pub current_only: bool,
 }
 
 /// What one agent and its workers are doing at the time of the read.
@@ -135,6 +137,17 @@ impl AgentService {
         let now = self.clock.now();
         let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
         let mut rows = agents::list_agents(&mut *tx).await?;
+        let current: Option<HashSet<i64>> = if filter.current_only && filter.agent.is_none() {
+            Some(
+                agents::list_current_agents(&mut *tx)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+            )
+        } else {
+            None
+        };
         if let Some(name) = &filter.agent {
             rows.retain(|row| &row.name == name);
             if rows.is_empty() {
@@ -154,10 +167,34 @@ impl AgentService {
         let claims = agents::held_claims(&mut *tx).await?;
         let workspaces = agents::owned_live_workspaces(&mut *tx).await?;
         let proposals = agents::open_proposals(&mut *tx).await?;
-        // The screen shows ended processes too, so only the filter narrows the read.
+        // The current rows are the agents the screens show. An agent with a connected session or the `main` tag stays in them whatever its process did last, since `fld claude` and `fld doctor` read who is connected and who holds `main` from this list.
+        let mut late = Vec::new();
+        if let Some(current) = &current {
+            rows.retain(|row| {
+                let held = open_rows.contains_key(&row.id)
+                    || tags
+                        .iter()
+                        .any(|(agent, tag)| *agent == row.id && tag.as_str() == MAIN_TAG);
+                if current.contains(&row.id) {
+                    return true;
+                }
+                if held {
+                    late.push(row.name.clone());
+                }
+                held
+            });
+        }
         let process_rows = match &filter.agent {
             Some(name) => {
                 agents::list_worker_processes_of_agents(&mut tx, std::slice::from_ref(name)).await?
+            }
+            None if current.is_some() => {
+                let mut process_rows = agents::list_current_worker_processes(&mut tx).await?;
+                if !late.is_empty() {
+                    process_rows
+                        .extend(agents::list_worker_processes_of_agents(&mut tx, &late).await?);
+                }
+                process_rows
             }
             None => agents::list_worker_processes(&mut tx).await?,
         };

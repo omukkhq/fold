@@ -499,10 +499,7 @@ async fn checkout_never_gets_live_state_and_stays_out_of_the_overview() {
 
     let overview = fx
         .agents
-        .overview(&OverviewFilter {
-            agent: None,
-            events: 0,
-        })
+        .overview(&OverviewFilter::default())
         .await
         .unwrap();
     let owned: Vec<(String, WorkspaceId)> = overview

@@ -303,6 +303,7 @@ async fn release_review_is_for_the_holder_and_frees_the_proposal() {
             state: None,
             unclaimed: true,
             limit: None,
+            ..fold_daemon::services::reviews::ProposalFilter::default()
         })
         .await
         .unwrap();

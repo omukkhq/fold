@@ -1106,6 +1106,7 @@ async fn list_proposals(
             state,
             unclaimed: input.unclaimed,
             limit: Some(input.limit.unwrap_or(DEFAULT_PROPOSAL_LIST)),
+            ..ProposalFilter::default()
         })
         .await
         .map_err(from_review)?;

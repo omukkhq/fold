@@ -10,10 +10,12 @@ use fold_daemon::http::socket_router;
 use fold_daemon::services::agents::Launcher;
 use fold_daemon::{Daemon, DaemonConfig, RunningDaemon};
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::process::Command;
 use tower::ServiceExt;
+
+use crate::common::Session;
 
 const BASE: &str = "/api/v1/projects/demo";
 const SPOTLIGHT: &str = "/api/v1/projects/spotlight";
@@ -286,7 +288,11 @@ async fn the_seed_fills_every_column_and_every_state_of_the_review_screens() {
     assert!(sides.iter().any(|side| side == "new"));
 
     // Every agent but the main agent is a worker that fold started for its lead, with its role and the stub's model.
-    let workers = host.get("/workers").await;
+    // The whole history of the seed, which the route of the screens bounds.
+    let main = Session::connect_main(host.daemon.socket_path(), &host.project(), "main").await;
+    let workers = main
+        .ok("list_workers", json!({"include_stopped": true}))
+        .await;
     let workers = workers["workers"].as_array().unwrap();
     let started = |role: &str, by: &str| {
         workers
@@ -386,7 +392,11 @@ async fn the_spotlight_fixture_reaches_its_counts_and_a_second_run_fails_with_se
         .collect();
     assert_eq!(marked.len(), 1);
     assert_eq!(marked[0]["latest_verdict"], "approve");
-    let workers = host.get_at(SPOTLIGHT, "/workers").await;
+    let main =
+        Session::connect_main(host.daemon.socket_path(), &host.spotlight_project(), "main").await;
+    let workers = main
+        .ok("list_workers", json!({"include_stopped": true}))
+        .await;
     let workers = workers["workers"].as_array().unwrap();
     assert_eq!(workers.len(), 22);
     assert!(

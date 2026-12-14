@@ -543,8 +543,11 @@ async fn counts(
     slug: &str,
 ) -> Result<Vec<(String, u64)>, SeedError> {
     let length = |value: &Value| value.as_array().map_or(0, |items| items.len() as u64);
-    let workers = route(human, slug, Method::GET, "/workers", None).await?;
-    let agents = route(human, slug, Method::GET, "/agents", None).await?;
+    // The routes of the screens hold only the unstopped workers and the last few that stopped, so the whole history comes through the tools.
+    let workers = main
+        .call("list_workers", json!({"include_stopped": true}))
+        .await?;
+    let agents = main.call("list_agents", json!({})).await?;
     let board = route(human, slug, Method::GET, "/board", None).await?;
     let proposals = route(human, slug, Method::GET, "/proposals", None).await?;
     let listed = proposals["proposals"]
