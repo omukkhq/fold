@@ -4154,6 +4154,24 @@ export interface components {
          * @enum {string}
          */
         GcAction: "remove" | "keep";
+        /** @description One cleanup that the run ran, or would run. */
+        GcCleanup: {
+            /** @description The stable error code of a failure; absent for a pass and for `would_run`. */
+            code?: string | null;
+            /**
+             * Format: int32
+             * @description The exit code of the command; absent when it had none.
+             */
+            exit_code?: number | null;
+            /** @description The workspace id such as `ws-12`, or `checks` for fold's check folder. */
+            folder: string;
+            result: components["schemas"]["GcCleanupResult"];
+        };
+        /**
+         * @description How a cleanup ended; `would_run` marks one that a dry run lists and does not run.
+         * @enum {string}
+         */
+        GcCleanupResult: "passed" | "failed" | "timed_out" | "would_run";
         /** @description The counts of one garbage collection run, with each closed workspace directory and worker folder it looked at. */
         GcCounts: {
             /**
@@ -4166,6 +4184,8 @@ export interface components {
              * @description Automatic checkpoints beyond the kept number, and every checkpoint of a workspace closed for longer than `closed_workspace_days`.
              */
             checkpoints_pruned: number;
+            /** @description Every cleanup the run ran, or in a dry run would run, sorted by folder: the check folder first, then workspaces by number. */
+            cleanups?: components["schemas"]["GcCleanup"][];
             /**
              * Format: int64
              * @description Unreferenced objects older than the grace period.

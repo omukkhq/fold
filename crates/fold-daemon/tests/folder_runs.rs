@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use fold_daemon::services::projects::gc;
+use fold_daemon::services::reviews::checks::CleanupResult;
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
@@ -473,6 +474,159 @@ async fn a_failed_cleanup_is_shown_and_gc_runs_it_again() {
     harness.handle.checks.wait_idle().await;
     assert!(!stale.exists(), "the preflight wrote main's tree first");
     assert!(!check_dir.join("only-in-workspace.txt").exists());
+}
+
+/// A cleanup whose result depends on the marks of its own workspace: it passes once `pass-<workspace>` is there, hangs past its timeout once `hang-<workspace>` is there, and else fails with exit 4. Each run adds a line to `ran`.
+fn marked_cleanup(marks: &Marks) -> String {
+    let dir = marks.path("");
+    format!(
+        "echo \"$FOLD_WORKSPACE\" >> \"{ran}\"; if test -e \"{dir}/pass-$FOLD_WORKSPACE\"; then exit 0; fi; if test -e \"{dir}/hang-$FOLD_WORKSPACE\"; then sleep 30; fi; echo no >&2; exit 4",
+        ran = marks.path("ran").display(),
+        dir = dir.display().to_string().trim_end_matches('/'),
+    )
+}
+
+/// Abandons three new workspaces, whose cleanups all fail, and gives their ids.
+async fn three_failed_cleanups(harness: &mut Harness) -> Vec<String> {
+    let mut workspaces = Vec::new();
+    for _ in 0..3 {
+        let (created, _) = create(harness).await;
+        let workspace = created["workspace"].as_str().unwrap().to_owned();
+        harness
+            .call(
+                "backend",
+                "abandon_workspace",
+                json!({"ws": workspace, "reason": "start over"}),
+            )
+            .await;
+        workspaces.push(workspace);
+    }
+    eventually(WAIT, async || {
+        let open = count(
+            harness,
+            "SELECT COUNT(*) FROM failed_cleanups WHERE ended_at IS NULL",
+        )
+        .await;
+        if open == 3 { Ok(()) } else { Err(open) }
+    })
+    .await;
+    workspaces
+}
+
+/// `fld gc` names each failed cleanup it ran again: one that now passes, one that fails again and one that times out. Only the pass ends its record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gc_names_the_cleanups_it_ran_again_with_their_results() {
+    let marks = Marks::new();
+    let file = checks_file(
+        "true",
+        FOLDERS,
+        &marked_cleanup(&marks),
+        &format!("{FOLDERS}\ntimeout = \"1s\""),
+    );
+    let mut harness = Harness::start_with_main_files(&[("fold-checks.toml", &file)]).await;
+    let workspaces = three_failed_cleanups(&mut harness).await;
+    let [passes, fails, hangs] = [&workspaces[0], &workspaces[1], &workspaces[2]];
+    std::fs::write(marks.path(&format!("pass-{passes}")), "").unwrap();
+    std::fs::write(marks.path(&format!("hang-{hangs}")), "").unwrap();
+    let before = marks.lines("ran").len();
+
+    let report = gc(&harness.handle, false).await.unwrap();
+    let rows: Vec<_> = report
+        .cleanups
+        .iter()
+        .map(|run| (run.folder.as_str(), run.result, run.code, run.exit_code))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (passes.as_str(), CleanupResult::Passed, None, Some(0)),
+            (
+                fails.as_str(),
+                CleanupResult::Failed,
+                Some("workspace_cleanup_failed"),
+                Some(4)
+            ),
+            (
+                hangs.as_str(),
+                CleanupResult::TimedOut,
+                Some("workspace_cleanup_timed_out"),
+                None
+            ),
+        ]
+    );
+    assert_eq!(marks.lines("ran").len(), before + 3);
+    assert_eq!(
+        count(
+            &harness,
+            "SELECT COUNT(*) FROM failed_cleanups WHERE ended_at IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &harness,
+            "SELECT COUNT(*) FROM failed_cleanups WHERE ended_at IS NULL"
+        )
+        .await,
+        2
+    );
+}
+
+/// A dry run lists the cleanups it would run with `would_run` and, through the route, leaves out `code` and `exit_code`. It runs none and changes no record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dry_run_lists_the_cleanups_it_would_run_and_runs_none() {
+    let marks = Marks::new();
+    let file = checks_file("true", FOLDERS, &marked_cleanup(&marks), FOLDERS);
+    let mut harness = Harness::start_with_main_files(&[("fold-checks.toml", &file)]).await;
+    let workspaces = three_failed_cleanups(&mut harness).await;
+    for workspace in &workspaces {
+        std::fs::write(marks.path(&format!("pass-{workspace}")), "").unwrap();
+    }
+    let before = marks.lines("ran");
+    let records = "SELECT COUNT(*) FROM failed_cleanups WHERE ended_at IS NULL";
+    let items = items_of(&harness, "cleanup_failed").await;
+
+    let (status, body) = harness
+        .socket(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/gc"),
+            Some(&json!({"dry_run": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let expected: Vec<Value> = workspaces
+        .iter()
+        .map(|workspace| json!({"folder": workspace, "result": "would_run"}))
+        .collect();
+    assert_eq!(body["cleanups"], json!(expected), "{body}");
+    harness.handle.checks.wait_idle().await;
+    assert_eq!(marks.lines("ran"), before, "a dry run runs no cleanup");
+    assert_eq!(count(&harness, records).await, 3);
+    assert_eq!(
+        count(
+            &harness,
+            "SELECT COUNT(*) FROM failed_cleanups WHERE ended_at IS NOT NULL"
+        )
+        .await,
+        0
+    );
+    assert_eq!(items_of(&harness, "cleanup_failed").await, items);
+
+    let (status, body) = harness
+        .socket(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/gc"),
+            Some(&json!({"dry_run": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let passed: Vec<Value> = workspaces
+        .iter()
+        .map(|workspace| json!({"folder": workspace, "result": "passed", "exit_code": 0}))
+        .collect();
+    assert_eq!(body["cleanups"], json!(passed), "{body}");
+    assert_eq!(count(&harness, records).await, 0);
 }
 
 /// Abuse case: an agent edits `fold-checks.toml` in its workspace and records nothing, so that fold runs its own command at the close or in `fld gc`. The cleanup comes from the newest recorded tree, a changeset on the workspace's base here, at the close and in `fld gc`, also while the folder with the edit is still there.

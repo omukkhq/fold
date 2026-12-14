@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use fold_daemon::services::projects::gc;
+use fold_daemon::services::reviews::checks::CleanupResult;
 use fold_daemon::services::workspaces::{DirectoryRemoval, WorkspaceService};
 use serde_json::json;
 
@@ -78,6 +79,60 @@ async fn a_folder_waits_for_a_cleanup_a_stop_cut_short() {
     harness.restart().await;
     marks.wait_for("cleanup", 1).await;
     until_gone(&dir).await;
+    assert_eq!(count(&harness, DUE).await, 0);
+    scenario.teardown();
+}
+
+/// `fld gc` names a due cleanup that a stop cut short: a dry run lists it with `would_run` and runs nothing, and the next real run runs it and names it with its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gc_names_a_due_cleanup_it_runs() {
+    let scenario = fail::FailScenario::setup();
+    let marks = Marks::new();
+    let file = checks_file("true", FOLDERS, &marks.note("cleanup"), FOLDERS);
+    let mut harness = Harness::start_with_main_files(&[("fold-checks.toml", &file)]).await;
+    let (created, _) = create(&harness).await;
+    let workspace = created["workspace"].as_str().unwrap().to_owned();
+    fail::cfg("folder_cleanup_before_run", "return").unwrap();
+    harness
+        .call(
+            "backend",
+            "abandon_workspace",
+            json!({"ws": workspace, "reason": "start over"}),
+        )
+        .await;
+    harness.disconnect("backend").await;
+    let report = gc(&harness.handle, false).await.unwrap();
+    assert!(report.cleanups.is_empty(), "{:?}", report.cleanups);
+    assert_eq!(count(&harness, DUE).await, 1);
+    fail::remove("folder_cleanup_before_run");
+
+    let planned = gc(&harness.handle, true).await.unwrap();
+    let rows: Vec<_> = planned
+        .cleanups
+        .iter()
+        .map(|run| (run.folder.as_str(), run.result, run.code, run.exit_code))
+        .collect();
+    assert_eq!(
+        rows,
+        [(workspace.as_str(), CleanupResult::WouldRun, None, None)]
+    );
+    assert!(
+        marks.lines("cleanup").is_empty(),
+        "a dry run runs no cleanup"
+    );
+    assert_eq!(count(&harness, DUE).await, 1);
+
+    let report = gc(&harness.handle, false).await.unwrap();
+    let rows: Vec<_> = report
+        .cleanups
+        .iter()
+        .map(|run| (run.folder.as_str(), run.result, run.code, run.exit_code))
+        .collect();
+    assert_eq!(
+        rows,
+        [(workspace.as_str(), CleanupResult::Passed, None, Some(0))]
+    );
+    assert_eq!(marks.lines("cleanup").len(), 1);
     assert_eq!(count(&harness, DUE).await, 0);
     scenario.teardown();
 }

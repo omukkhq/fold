@@ -122,6 +122,62 @@ fn setup_hint(kind: FolderKind, in_checks: bool, actor: &Actor, standing: AgentS
     format!("{fix}; when the cause lies outside your work, {tell}")
 }
 
+/// How one cleanup that a gc run ran again ended, or `WouldRun` for one a dry run lists and does not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupResult {
+    Passed,
+    Failed,
+    TimedOut,
+    WouldRun,
+}
+
+/// One cleanup that a gc run ran, or in a dry run would run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanupRun {
+    /// A workspace id such as `ws-12`, or [`CHECKS_FOLDER`].
+    pub folder: String,
+    pub result: CleanupResult,
+    /// The stable code of the failure; `None` for a pass and for a cleanup that did not run.
+    pub code: Option<&'static str>,
+    pub exit_code: Option<i32>,
+}
+
+impl CleanupRun {
+    fn ran(folder: &str, result: &CommandResult) -> Self {
+        let (result_kind, code) = match result.outcome {
+            Outcome::TimedOut => (
+                CleanupResult::TimedOut,
+                Some(failure_code(result, FolderPhase::Cleanup)),
+            ),
+            Outcome::Failed => (
+                CleanupResult::Failed,
+                Some(failure_code(result, FolderPhase::Cleanup)),
+            ),
+            _ => (CleanupResult::Passed, None),
+        };
+        Self {
+            folder: folder.to_owned(),
+            result: result_kind,
+            code,
+            exit_code: result.exit_code,
+        }
+    }
+
+    fn would_run(folder: &str) -> Self {
+        Self {
+            folder: folder.to_owned(),
+            result: CleanupResult::WouldRun,
+            code: None,
+            exit_code: None,
+        }
+    }
+}
+
+/// Whether `run` is a due cleanup of a workspace, the kind `fld gc` runs. The check folder's due cleanup belongs to the run that holds the check folder, so only the open of a project runs it.
+fn is_workspace_cleanup(run: &DueRun) -> bool {
+    run.phase == FolderPhase::Cleanup && run.folder != CHECKS_FOLDER
+}
+
 /// The stable code of a failed setup or cleanup result: its timeout or its failure.
 fn failure_code(result: &CommandResult, phase: FolderPhase) -> &'static str {
     let timed_out = result.outcome == Outcome::TimedOut;
@@ -312,7 +368,9 @@ impl ReviewService {
         for run in due {
             match run.phase {
                 FolderPhase::Setup => self.resume_setup(&run).await?,
-                FolderPhase::Cleanup => self.run_due_cleanup(&run, true).await,
+                FolderPhase::Cleanup => {
+                    self.run_due_cleanup(&run, true).await;
+                }
             }
         }
         Ok(())
@@ -378,8 +436,8 @@ impl ReviewService {
         });
     }
 
-    /// Every due cleanup of a workspace, oldest first, each followed by the removal of the workspace's directory when it is due and `remove` holds. The check folder's due cleanup belongs to the run that holds the check folder, so only the open of a project runs it.
-    pub(crate) async fn run_due_cleanups(&self, remove: bool) {
+    /// Every due cleanup of a workspace, oldest first, each followed by the removal of the workspace's directory when it is due and `remove` holds; gives the cleanups that ran. The check folder's due cleanup belongs to the run that holds the check folder, so only the open of a project runs it.
+    pub(crate) async fn run_due_cleanups(&self, remove: bool) -> Vec<CleanupRun> {
         let due = match workspaces::list_due(self.store.read()).await {
             Ok(due) => due,
             Err(error) => {
@@ -387,33 +445,41 @@ impl ReviewService {
                     code = ReviewError::from(error).log_code(),
                     "the due cleanups were not read"
                 );
-                return;
+                return Vec::new();
             }
         };
+        let mut ran = Vec::new();
         for run in due {
-            if run.phase == FolderPhase::Cleanup && run.folder != CHECKS_FOLDER {
-                self.run_due_cleanup(&run, remove).await;
+            if is_workspace_cleanup(&run) {
+                ran.extend(self.run_due_cleanup(&run, remove).await);
             }
         }
+        ran
     }
 
-    /// Runs the due cleanup `due`, ends its record with the outcome, and then, with `remove`, removes a closed workspace's directory when it is due. A failure of fold itself leaves the record due for the next open of the project.
-    async fn run_due_cleanup(&self, due: &DueRun, remove: bool) {
+    /// Runs the due cleanup `due`, ends its record with the outcome, and then, with `remove`, removes a closed workspace's directory when it is due. Gives the cleanup that ran. A failure of fold itself leaves the record due for the next open of the project.
+    async fn run_due_cleanup(&self, due: &DueRun, remove: bool) -> Option<CleanupRun> {
         match self.try_due_cleanup(due).await {
-            Ok(Some(workspace)) if remove => {
-                if let Err(error) = self.workspaces.remove_closed_directory(workspace).await {
+            Ok((workspace, ran)) => {
+                if let Some(workspace) = workspace.filter(|_| remove)
+                    && let Err(error) = self.workspaces.remove_closed_directory(workspace).await
+                {
                     tracing::warn!(workspace = %workspace, code = error.log_code(), "closed workspace directory was not removed after its cleanup; the next gc tries again");
                 }
+                ran
             }
-            Ok(_) => {}
             Err(error) => {
                 tracing::warn!(folder = %due.folder, code = error.log_code(), "a due cleanup did not run; the next start runs it");
+                None
             }
         }
     }
 
-    /// The cleanup of `due` and the end of its record; gives the workspace whose removal may go on.
-    async fn try_due_cleanup(&self, due: &DueRun) -> Result<Option<WorkspaceId>, ReviewError> {
+    /// The cleanup of `due` and the end of its record; gives the workspace whose removal may go on and the cleanup that ran.
+    async fn try_due_cleanup(
+        &self,
+        due: &DueRun,
+    ) -> Result<(Option<WorkspaceId>, Option<CleanupRun>), ReviewError> {
         let workspace = due.folder.parse::<WorkspaceId>().ok();
         let cleanup = self.workspaces.cleanup_of(due.tree, due.kind).await?;
         #[cfg(feature = "failpoints")]
@@ -430,10 +496,11 @@ impl ReviewService {
             }
             None => None,
         };
-        match result {
+        let ran = match result {
             Some(result) => {
                 self.end_cleanup(&due.folder, due.kind, due.tree, &result, true)
                     .await?;
+                Some(CleanupRun::ran(&due.folder, &result))
             }
             None => {
                 let folder = due.folder.clone();
@@ -442,9 +509,20 @@ impl ReviewService {
                         workspaces::finish_due(tx, &folder, FolderPhase::Cleanup).await
                     })
                     .await?;
+                None
             }
-        }
-        Ok(workspace)
+        };
+        Ok((workspace, ran))
+    }
+
+    /// The row of `workspace` when a cleanup can run for it: the main workspace has no cleanup, and a workspace without a row has no folder to run it in.
+    async fn cleanup_workspace(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Option<WorkspaceRow>, ReviewError> {
+        Ok(workspaces::get_workspace(self.store.read(), workspace)
+            .await?
+            .filter(|row| row.kind != WorkspaceKind::Main))
     }
 
     /// Runs `cleanup` from `tree` for the folder `folder` of `kind`, outside a check run: in the workspace's directory while it is there, else, and for the check folder, in fold's check folder written with `tree` under its lock, with the folder's own variables. With `due`, a cleanup of the check folder runs only while its record is still due, since the run that marked it may have run it meanwhile; `None` then.
@@ -458,10 +536,7 @@ impl ReviewService {
     ) -> Result<Option<CommandResult>, ReviewError> {
         let (env, dir) = match folder.parse::<WorkspaceId>() {
             Ok(workspace) => {
-                let row = workspaces::get_workspace(self.store.read(), workspace)
-                    .await?
-                    .filter(|row| row.kind != WorkspaceKind::Main);
-                let Some(row) = row else {
+                let Some(row) = self.cleanup_workspace(workspace).await? else {
                     return Ok(None);
                 };
                 let dir = self.workspaces.workspace_dir(&row);
@@ -746,30 +821,73 @@ impl ReviewService {
         Ok(self.workspaces.checks_input(from, to).await?.changed)
     }
 
-    /// Runs each failed cleanup that no pass ended again, as `fld gc` asks, with the command of the tree it failed with, never the folder's files; gives how many ran and how many passed. A pass ends the failure; a failure keeps the first one open.
-    pub async fn retry_failed_cleanups(&self) -> Result<(u64, u64), ReviewError> {
+    /// Runs each failed cleanup that no pass ended again, as `fld gc` asks, with the command of the tree it failed with, never the folder's files; gives each one that ran. A pass ends the failure; a failure keeps the first one open. A cleanup that fold could not run or record is logged and left for the next run.
+    pub async fn retry_failed_cleanups(&self) -> Result<Vec<CleanupRun>, ReviewError> {
         let failed = workspaces::open_failed_cleanups(self.store.read()).await?;
-        let (mut ran, mut passed) = (0, 0);
+        let mut ran = Vec::new();
         for failure in failed {
-            let Some(cleanup) = self
-                .workspaces
-                .cleanup_of(failure.tree, failure.kind)
-                .await?
-            else {
-                continue;
-            };
-            let Some(result) = self
-                .run_recorded_cleanup(&failure.folder, failure.kind, failure.tree, &cleanup, false)
-                .await?
-            else {
-                continue;
-            };
-            ran += 1;
-            passed += u64::from(!result.outcome.is_failure());
-            self.end_cleanup(&failure.folder, failure.kind, failure.tree, &result, false)
-                .await?;
+            match self.retry_failed_cleanup(&failure).await {
+                Ok(run) => ran.extend(run),
+                Err(error) => {
+                    tracing::warn!(folder = %failure.folder, code = error.log_code(), "a failed cleanup did not run again; the next gc tries again");
+                }
+            }
         }
-        Ok((ran, passed))
+        Ok(ran)
+    }
+
+    async fn retry_failed_cleanup(
+        &self,
+        failure: &FailedCleanup,
+    ) -> Result<Option<CleanupRun>, ReviewError> {
+        let Some(cleanup) = self
+            .workspaces
+            .cleanup_of(failure.tree, failure.kind)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(result) = self
+            .run_recorded_cleanup(&failure.folder, failure.kind, failure.tree, &cleanup, false)
+            .await?
+        else {
+            return Ok(None);
+        };
+        self.end_cleanup(&failure.folder, failure.kind, failure.tree, &result, false)
+            .await?;
+        Ok(Some(CleanupRun::ran(&failure.folder, &result)))
+    }
+
+    /// The cleanups that a gc run would run now: the due cleanups of workspaces and the open failed ones that still have a command and a folder to run it in, each folder once, in the order a run takes them. It reads only; nothing runs and no record changes.
+    pub async fn plan_cleanups(&self) -> Result<Vec<CleanupRun>, ReviewError> {
+        let mut candidates: Vec<(String, FolderKind, ObjectHash)> =
+            workspaces::list_due(self.store.read())
+                .await?
+                .into_iter()
+                .filter(is_workspace_cleanup)
+                .map(|due| (due.folder, due.kind, due.tree))
+                .collect();
+        candidates.extend(
+            workspaces::open_failed_cleanups(self.store.read())
+                .await?
+                .into_iter()
+                .map(|failure| (failure.folder, failure.kind, failure.tree)),
+        );
+        let mut planned: Vec<CleanupRun> = Vec::new();
+        for (folder, kind, tree) in candidates {
+            if planned.iter().any(|run| run.folder == folder)
+                || self.workspaces.cleanup_of(tree, kind).await?.is_none()
+            {
+                continue;
+            }
+            if let Ok(workspace) = folder.parse::<WorkspaceId>()
+                && self.cleanup_workspace(workspace).await?.is_none()
+            {
+                continue;
+            }
+            planned.push(CleanupRun::would_run(&folder));
+        }
+        Ok(planned)
     }
 }
 

@@ -45,7 +45,7 @@ pub use cancel::CancelTarget;
 pub use clean::{CLEANED_LIST_LIMIT, CleanedCheckDir, MAX_CLEAN_PATHS, UnreadablePath};
 pub use fold_core::reviews::checks::CancelCause;
 pub use fold_store::reviews::checks::{ListedRun, QueuedWait, RunFilter};
-pub use folder::{CHECKS_FOLDER, FolderEnv, SetupOutcome};
+pub use folder::{CHECKS_FOLDER, CleanupResult, CleanupRun, FolderEnv, SetupOutcome};
 pub(crate) use integration::{
     Checked, DirectIntegrating, Integrating, IntegrationChecks, PassedRun,
     direct_fold_failed_refusal, fold_failed_refusal, setup_failed_refusal,

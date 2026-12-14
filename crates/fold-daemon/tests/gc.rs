@@ -32,7 +32,7 @@ use fold_vcs::gc::{GRACE, mark, sweep};
 use fold_vcs::objects::ObjectStore;
 use fold_vcs::revision_store::write_revision;
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::watch;
 use tower::ServiceExt;
 
@@ -622,6 +622,7 @@ async fn the_route_answers_on_the_socket_only() {
         assert!(body[field].is_u64(), "{field}");
     }
     assert_eq!(body["deleted"], 1);
+    assert_eq!(body["cleanups"], json!([]));
     assert!(!fixture.objects.contains(&orphan).unwrap());
 
     let handle = state.projects.handles().pop().unwrap();
