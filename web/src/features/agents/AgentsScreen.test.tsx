@@ -149,6 +149,26 @@ describe("AgentsScreen", () => {
     ).toBeTruthy();
   });
 
+  it("says that older ended agents and stopped workers are not listed once the stopped rows reach the daemon's limit", async () => {
+    stubFetch(routes());
+    const stopped = Array.from({ length: 5 }, (_, i) =>
+      workerProcess(`old-${String(i)}`, { state: "stopped" }),
+    );
+    await setup(
+      [agent("main")],
+      workerList({ workers: [...stopped, ...team.workers] }),
+    );
+    expect(
+      await screen.findByText("Older stopped workers are not listed."),
+    ).toBeTruthy();
+  });
+
+  it("says nothing about older rows while fewer stopped workers than the limit are listed", async () => {
+    stubFetch(routes());
+    await setup([agent("main")], team);
+    expect(screen.queryByText(/are not listed/)).toBeNull();
+  });
+
   it("offers Start and Stop only to a named human", async () => {
     stubFetch(
       routes({

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { proposalDetail } from "@/test/proposals";
 import { batch, member, proposalSummary, workerProcess } from "@/test/workers";
 import {
   checkoutView,
@@ -10,12 +11,37 @@ import {
   memberSearch,
   memberCountText,
   memberRows,
+  memberSummaries,
   reviewLead,
   reviewerLine,
   workerTotals,
 } from "./present";
 
 const mark = { reason: "auth", reviewer: "tanim", set_by: "main" };
+
+describe("memberSummaries", () => {
+  it("takes the summary, lane and conflict reason of each member read, and skips a member not read or not found", () => {
+    const lane = { name: "migrations", position: 2, held: "lane migrations" };
+    const detail = proposalDetail(proposalSummary("P-3"), {
+      lane,
+      conflicted_reason: {
+        kind: "merge_conflict",
+        fixer: null,
+      },
+    });
+    expect(memberSummaries([detail, undefined, null])).toEqual([
+      {
+        ...detail.summary,
+        lane,
+        conflicted_reason: {
+          kind: "merge_conflict",
+          fixer: null,
+        },
+      },
+    ]);
+    expect(memberSummaries([])).toEqual([]);
+  });
+});
 
 describe("memberRows", () => {
   it("orders members by merge position and joins the proposal list", () => {

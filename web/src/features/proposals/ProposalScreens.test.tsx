@@ -23,6 +23,7 @@ import type {
   ProposalDetail,
   ReviewComment,
 } from "@/api/proposals";
+import { keys } from "@/api/keys";
 import type { Revision } from "@/api/repository";
 import { createQueryClient } from "@/app/queryClient";
 import { createAppRouter } from "@/app/router";
@@ -661,6 +662,60 @@ describe("Proposals list", () => {
     await waitFor(async () => {
       expect(rowIds(await table())).toEqual(["P-8"]);
     });
+  });
+
+  it("pages older ended proposals by the cursor, with a pending load-more control that hides on the last page", async () => {
+    const user = userEvent.setup();
+    const all = summaries("demo");
+    const first = all.filter((p) => p.id !== "P-8");
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    daemon.on("GET /api/v1/projects/:slug/proposals", async (call) => {
+      if (call.path.includes("cursor=P-5")) {
+        await gate;
+        return ok({
+          proposals: all.filter((p) => p.id === "P-8"),
+          waiting_for_you: [],
+        });
+      }
+      return ok({
+        proposals: first,
+        waiting_for_you: ["P-4"],
+        next_cursor: "P-5",
+      });
+    });
+    renderAt("/p/demo/proposals");
+    await table();
+    // The Open state holds every open proposal from the first page, so it offers no older page.
+    expect(
+      screen.queryByRole("button", { name: "Load older proposals" }),
+    ).toBeNull();
+    // P-4 waits for the signed-in human only by the first page's `waiting_for_you`.
+    expect(
+      screen.getByText(byContent("Agent approved · waits for you")),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("link", { name: "Closed" }));
+    expect(await screen.findByText("No closed proposals")).toBeTruthy();
+    expect(screen.getAllByText(/Older proposals are not loaded/).length).toBe(
+      2,
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Load older proposals" }),
+    );
+    const pending = await screen.findByRole("button", { name: "Loading…" });
+    expect(pending.getAttribute("aria-busy")).toBe("true");
+    release();
+    await waitFor(async () => {
+      expect(rowIds(await table())).toEqual(["P-8"]);
+    });
+    expect(
+      screen.queryByRole("button", { name: /Load older|Loading/ }),
+    ).toBeNull();
+    expect(
+      daemon.made("GET /api/v1/projects/demo/proposals?cursor=P-5"),
+    ).toHaveLength(1);
   });
 
   it("names the review batch a proposal integrated with and links it", async () => {
@@ -1603,6 +1658,22 @@ describe("Proposal detail", () => {
       version: 2,
       verdict: "approve",
       body: "approved in the web interface",
+    });
+  });
+
+  it("marks the read pages of the proposal list stale once the human's approval is stored", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderAt("/p/demo/proposals/P-4");
+    const bar = await decisions();
+    queryClient.setQueryData(keys.proposalList("demo"), {
+      pages: [{ proposals: [], waiting_for_you: ["P-4"] }],
+      pageParams: [null],
+    });
+    await user.click(within(bar).getByRole("button", { name: "Approve v2" }));
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryState(keys.proposalList("demo"))?.isInvalidated,
+      ).toBe(true);
     });
   });
 

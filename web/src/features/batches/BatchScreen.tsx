@@ -31,7 +31,7 @@ import { keys } from "@/api/keys";
 import type { ComparisonTotals } from "@/api/proposals";
 import {
   proposalChangesQuery,
-  proposalsQuery,
+  proposalQuery,
   reviewBatchQuery,
   sessionQuery,
   workersQuery,
@@ -66,6 +66,7 @@ import {
   memberCountText,
   memberRows,
   memberSearch,
+  memberSummaries,
   reviewLead,
   reviewerLine,
   workerTotals,
@@ -190,6 +191,7 @@ function BatchIntegration({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.reviewBatches(slug) }),
         queryClient.invalidateQueries({ queryKey: keys.proposals(slug) }),
+        queryClient.invalidateQueries({ queryKey: keys.proposalPages(slug) }),
         queryClient.invalidateQueries({ queryKey: keys.repository(slug) }),
       ]);
     },
@@ -239,7 +241,6 @@ export interface BatchScreenProps {
 
 export function BatchScreen({ slug, id, search, onSearch }: BatchScreenProps) {
   const { data: batch } = useSuspenseQuery(reviewBatchQuery(slug, id));
-  const proposals = useQuery(proposalsQuery(slug));
   const workers = useQuery(workersQuery(slug));
   const session = useQuery(sessionQuery());
   // Worker steps are written only by the event stream, so this query observes the cache and never fetches.
@@ -247,7 +248,14 @@ export function BatchScreen({ slug, id, search, onSearch }: BatchScreenProps) {
     queryKey: keys.workerSteps(slug),
     queryFn: skipToken,
   });
-  const rows = memberRows(batch, proposals.data ?? []);
+  // Each member is read on its own: a member of an older batch may be among the ended proposals that the list leaves out.
+  const memberReads = useQueries({
+    queries: batch.members.map((m) => proposalQuery(slug, m.proposal)),
+  });
+  const rows = memberRows(
+    batch,
+    memberSummaries(memberReads.map((read) => read.data)),
+  );
   const switchable = hasSince(batch);
   const [mode, setMode] = useState<ChangeMode>("since");
   const fullChanges = useQueries({

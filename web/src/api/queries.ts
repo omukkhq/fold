@@ -24,6 +24,7 @@ import {
   getProposalFileDiff,
   listComments,
   listProposals,
+  nextProposalCursor,
   type ProposalList,
   type ChangeRange,
   getCheckRun,
@@ -129,22 +130,20 @@ export const proposalThreadsQuery = (slug: string, proposal: string) =>
     staleTime: Infinity,
   });
 
-/** The proposal list and the proposals waiting for the signed-in human share one read, so the Proposals screen never fetches it twice. */
-export const proposalsQuery = (slug: string) =>
-  queryOptions({
-    queryKey: keys.proposals(slug),
-    queryFn: ({ signal }) => listProposals(slug, signal),
+/** The proposal list, page after page: the first page holds every open proposal and the ended ones that ended last, and each later page holds the ended ones that ended before the page above it. */
+export const proposalListQuery = (slug: string) =>
+  infiniteQueryOptions<
+    ProposalList,
+    Error,
+    InfiniteData<ProposalList, string | null>,
+    ReturnType<typeof keys.proposalList>,
+    string | null
+  >({
+    queryKey: keys.proposalList(slug),
+    queryFn: ({ pageParam, signal }) => listProposals(slug, pageParam, signal),
+    initialPageParam: null,
+    getNextPageParam: nextProposalCursor,
     staleTime: Infinity,
-    select: (list: ProposalList) => list.proposals,
-  });
-
-/** The open proposals whose current version waits for the signed-in human's review, as the daemon decides them. */
-export const proposalsWaitingQuery = (slug: string) =>
-  queryOptions({
-    queryKey: keys.proposals(slug),
-    queryFn: ({ signal }) => listProposals(slug, signal),
-    staleTime: Infinity,
-    select: (list: ProposalList) => list.waiting_for_you,
   });
 
 export const proposalQuery = (slug: string, id: string) =>

@@ -1,5 +1,5 @@
 import * as RadixPopover from "@radix-ui/react-popover";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Bot, FileText, Folder, User } from "lucide-react";
 import {
   forwardRef,
@@ -11,7 +11,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { boardCards, boardQuery } from "@/api/board";
-import { proposalsQuery, requestsQuery } from "@/api/queries";
+import { proposalListQuery, requestsQuery } from "@/api/queries";
 import { controlClasses } from "@/components/form/Field";
 import { ID_CLASSES } from "@/components/id/idStyles";
 import {
@@ -22,6 +22,7 @@ import {
 } from "@/api/repositoryQueries";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
+import { mergePages } from "@/features/proposals/pages";
 import { usePeople } from "./usePeople";
 import { rowIcon, type RowIcon } from "./suggest";
 import {
@@ -57,7 +58,10 @@ function useSuggestions(
   const paths = active?.mark === "@";
   const people = usePeople(paths ? slug : null);
   const board = useQuery({ ...boardQuery(slug), enabled: items });
-  const proposals = useQuery({ ...proposalsQuery(slug), enabled: items });
+  const proposals = useInfiniteQuery({
+    ...proposalListQuery(slug),
+    enabled: items,
+  });
   const requests = useQuery({ ...requestsQuery(slug), enabled: items });
   const revisions = useQuery({ ...revisionsQuery(slug), enabled: items });
   const repository = useQuery({ ...repositoryQuery(slug), enabled: paths });
@@ -77,7 +81,12 @@ function useSuggestions(
       tasks: board.data
         ? boardCards(board.data).map((c) => ({ id: c.task, title: c.title }))
         : undefined,
-      proposals: proposals.data?.map((p) => ({ id: p.id, title: p.title })),
+      proposals: proposals.data
+        ? mergePages(proposals.data.pages).map((p) => ({
+            id: p.id,
+            title: p.title,
+          }))
+        : undefined,
       requests: requests.data?.map((r) => ({
         id: r.id,
         title: r.title ?? r.excerpt,

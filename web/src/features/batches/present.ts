@@ -1,4 +1,4 @@
-import type { ComparisonTotals } from "@/api/proposals";
+import type { ComparisonTotals, ProposalDetail } from "@/api/proposals";
 import { isMergeConflict, type WithLane } from "@/features/proposals/laneState";
 import type { ReviewBatch, ReviewBatchMember } from "@/api/reviews";
 import type { WorkerProcess } from "@/api/workers";
@@ -69,7 +69,24 @@ function needsHumanOf(summary: WithLane | undefined): string | null {
   return reviewerActor(summary.human_review.reviewer) ?? "";
 }
 
-/** One row per member in merge order, with the proposal's title and author from the proposal list. */
+/** The proposal rows that the members' own reads give: a member not read yet, or one the project does not have, has none, so its row shows no title. */
+export function memberSummaries(
+  details: readonly (ProposalDetail | null | undefined)[],
+): WithLane[] {
+  const rows: WithLane[] = [];
+  for (const detail of details) {
+    if (detail) {
+      rows.push({
+        ...detail.summary,
+        conflicted_reason: detail.conflicted_reason,
+        lane: detail.lane,
+      });
+    }
+  }
+  return rows;
+}
+
+/** One row per member in merge order, with the proposal's title and author from the members' own reads. */
 export function memberRows(
   batch: ReviewBatch,
   proposals: readonly WithLane[],

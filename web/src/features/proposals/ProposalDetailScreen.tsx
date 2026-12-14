@@ -150,10 +150,7 @@ export function ProposalDetailScreen({
   const reload = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: keys.proposal(slug, id) }),
-      queryClient.invalidateQueries({
-        queryKey: keys.proposals(slug),
-        exact: true,
-      }),
+      queryClient.invalidateQueries({ queryKey: keys.proposalList(slug) }),
     ]);
   };
   const handlers = {

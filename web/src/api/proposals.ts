@@ -57,19 +57,29 @@ function base(slug: string, id: string) {
   return { path: { slug, id } };
 }
 
-/** Every proposal in number order, and the ids of the open ones whose current version waits for the signed-in human's review. */
+/** One page of proposals: on the first page every open proposal and the ended ones that ended last, on a later page only older ended ones. `next_cursor` is absent on the last page. `waiting_for_you` covers all open proposals. */
 export type ProposalList = Schemas["ProposalList"];
 
+/** `cursor` is the `next_cursor` of the page before; leave it out for the first page. */
 export async function listProposals(
   slug: string,
+  cursor?: string | null,
   signal?: AbortSignal,
 ): Promise<ProposalList> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/proposals", {
       signal,
-      params: { path: { slug } },
+      params: {
+        path: { slug },
+        ...(cursor ? { query: { cursor } } : {}),
+      },
     }),
   );
+}
+
+/** The `cursor` that reads the page after `page`; undefined on the last page, which ends the paging. */
+export function nextProposalCursor(page: ProposalList): string | undefined {
+  return page.next_cursor ?? undefined;
 }
 
 /** The proposal with the gate report for the signed-in human and `version`, else the current version; null for a proposal the project does not have. */

@@ -19,6 +19,7 @@ import {
   integrateProposal,
   listComments,
   listProposals,
+  nextProposalCursor,
   sendForReviewAgain,
   submitReview,
 } from "./proposals";
@@ -29,7 +30,7 @@ import {
   proposalFileDiffQuery,
   proposalFileQuery,
   proposalQuery,
-  proposalsQuery,
+  proposalListQuery,
   proposalThreadsQuery,
 } from "./queries";
 
@@ -40,15 +41,45 @@ afterEach(() => {
 const P = "/api/v1/projects/demo/proposals";
 
 describe("proposal reads", () => {
-  it("lists every proposal of the project", async () => {
+  it("lists the first page, and a later page by the cursor of the page before", async () => {
     const calls = stubFetch({
       [`GET ${P}`]: {
-        body: { proposals: [proposalSummary("P-1"), proposalSummary("P-2")] },
+        body: {
+          proposals: [proposalSummary("P-1"), proposalSummary("P-2")],
+          waiting_for_you: [],
+          next_cursor: "P-1",
+        },
       },
     });
     const list = await listProposals("demo");
     expect(list.proposals.map((p) => p.id)).toEqual(["P-1", "P-2"]);
-    expect(calls[0]?.search.toString()).toBe("");
+    expect(nextProposalCursor(list)).toBe("P-1");
+    await listProposals("demo", "P-1");
+    await listProposals("demo", null);
+    expect(calls.map((c) => c.search.toString())).toEqual([
+      "",
+      "cursor=P-1",
+      "",
+    ]);
+  });
+
+  it("ends the paging on a page without a cursor, and reads a refused cursor by its code", async () => {
+    expect(
+      nextProposalCursor({ proposals: [], waiting_for_you: [] }),
+    ).toBeUndefined();
+    expect(
+      nextProposalCursor({
+        proposals: [],
+        waiting_for_you: [],
+        next_cursor: null,
+      }),
+    ).toBeUndefined();
+    stubFetch({
+      [`GET ${P}`]: errorReply(400, "invalid_id"),
+    });
+    await expect(listProposals("demo", "x")).rejects.toSatisfy((e: unknown) =>
+      isApiError(e, "invalid_id"),
+    );
   });
 
   it("reads a proposal, and answers null for one the project does not have", async () => {
@@ -326,7 +357,12 @@ describe("human edits", () => {
 
 describe("proposal queries", () => {
   it("key the list, the detail and its comments under the project, the comments under the detail", () => {
-    expect(proposalsQuery("demo").queryKey).toEqual(keys.proposals("demo"));
+    expect(proposalListQuery("demo").queryKey).toEqual(
+      keys.proposalList("demo"),
+    );
+    expect(keys.proposalList("demo").slice(0, 2)).toEqual(
+      keys.proposals("demo"),
+    );
     expect(proposalQuery("demo", "P-4").queryKey).toEqual(
       keys.proposal("demo", "P-4"),
     );

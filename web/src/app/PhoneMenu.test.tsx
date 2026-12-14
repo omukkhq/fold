@@ -108,7 +108,7 @@ describe("PhoneMenu", () => {
         name: "2 question sets wait for your answer",
       }).textContent,
     ).toBe("2");
-    expect(within(menu).getByText("1 working · 2 in all")).toBeTruthy();
+    expect(within(menu).getByText("1 working · 2 listed")).toBeTruthy();
     expect(within(menu).getByRole("group", { name: "Theme" })).toBeTruthy();
     expect(within(menu).getByRole("button", { name: "Sign out" })).toBeTruthy();
     await userEvent.click(within(tabs).getByRole("link", { name: "Agents" }));

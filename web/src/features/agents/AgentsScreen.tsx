@@ -32,6 +32,7 @@ import {
   mainAgentName,
   teamGroups,
 } from "@/features/workers/team";
+import { teamScopeNote } from "@/features/workers/scope";
 import type { AgentsSearch } from "@/features/workers/search";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
@@ -75,6 +76,7 @@ export function AgentsScreen({
     labels: labels.data ?? [],
     human,
   });
+  const scope = teamScopeNote(agents, workers.workers);
   const asking = search.question;
   const tab = search.tab ?? "team";
   const range = search.range ?? "all";
@@ -188,6 +190,9 @@ export function AgentsScreen({
                     />
                   )}
                 </div>
+                {scope === null ? null : (
+                  <p className="text-13 text-text-2">{scope}</p>
+                )}
               </div>
             )}
           </RadixTabs.Content>

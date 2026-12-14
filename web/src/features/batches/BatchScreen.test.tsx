@@ -29,6 +29,7 @@ import {
   type StubRequest,
 } from "@/test/stubFetch";
 import { comparedFile, hunk, add, ctx } from "@/test/diff";
+import { proposalDetail } from "@/test/proposals";
 import {
   batch,
   batchDiff,
@@ -93,22 +94,24 @@ async function setup(
   entry = "/",
 ) {
   const calls = stubFetch({
-    [`GET ${BASE}/proposals`]: {
-      body: {
-        proposals: [
-          proposalSummary("P-3", {
-            title: "Login form validation",
-            author: "web-worker",
-            human_review: { reason: "auth", reviewer: "tanim", set_by: "main" },
-            human_approval: "waiting",
-          }),
-          proposalSummary("P-4", {
-            title: "Login page layout",
-            task: "T-11",
-            author: "web-styles",
-          }),
-        ],
-      },
+    [`GET ${BASE}/proposals/P-3`]: {
+      body: proposalDetail(
+        proposalSummary("P-3", {
+          title: "Login form validation",
+          author: "web-worker",
+          human_review: { reason: "auth", reviewer: "tanim", set_by: "main" },
+          human_approval: "waiting",
+        }),
+      ),
+    },
+    [`GET ${BASE}/proposals/P-4`]: {
+      body: proposalDetail(
+        proposalSummary("P-4", {
+          title: "Login page layout",
+          task: "T-11",
+          author: "web-styles",
+        }),
+      ),
     },
     [`GET ${BASE}/workers`]: {
       body: workerList({
@@ -235,8 +238,8 @@ describe("BatchScreen", () => {
 
   it("shows a conflicted member with its banner", async () => {
     await setup(rb3, {
-      [`GET ${BASE}/proposals`]: {
-        body: { proposals: [proposalSummary("P-4", { conflicted: true })] },
+      [`GET ${BASE}/proposals/P-4`]: {
+        body: proposalDetail(proposalSummary("P-4", { conflicted: true })),
       },
     });
     expect(await screen.findByText("P-4 conflicts with main")).toBeTruthy();
@@ -318,6 +321,12 @@ describe("BatchScreen", () => {
     await userEvent.click(
       within(region).getByRole("button", { name: "Integrate the batch" }),
     );
+    const memberReads = () =>
+      calls.filter(
+        (call) =>
+          call.method === "GET" && call.path === `${BASE}/proposals/P-3`,
+      ).length;
+    const readsBefore = memberReads();
     const pending = await within(region).findByRole("button", {
       name: "Integrating…",
     });
@@ -330,6 +339,9 @@ describe("BatchScreen", () => {
       ),
     ).toBeTruthy();
     expect(within(region).queryByRole("button")).toBeNull();
+    await waitFor(() => {
+      expect(memberReads()).toBeGreaterThan(readsBefore);
+    });
     expect(
       calls.filter((call) => call.method === "POST").map((call) => call.path),
     ).toEqual([`${BASE}/reviews/batches/rb-3/integrate`]);
