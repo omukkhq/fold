@@ -1031,7 +1031,8 @@ mod tests {
             for wanted in [
                 "Read and search project files with the Read, Grep and Glob tools by absolute path in your workspace; a session without Grep or Glob runs one `grep` or `find` as below.",
                 "as `cd '<absolute path of your workspace>' && <one command>`; never chain more commands with `&&`, `;` or `|`.",
-                "opens a file for every word of an unquoted redirect target",
+                "never use a path with `..`",
+                "zsh, which does not split an unquoted `$var` and opens a file for every word of an unquoted redirect target: quote every path",
             ] {
                 assert!(prompt.contains(wanted), "{role}: {wanted}");
             }
@@ -1423,6 +1424,7 @@ mod tests {
             assert!(prompt.contains("`submit_review_fix`"));
             assert!(prompt.contains("The kind of fix decides, not its size."));
             assert!(prompt.contains("never resolve it yourself"));
+            assert!(prompt.contains("Edit files only in your own review checkout of one proposal"));
             assert!(prompt.contains("Never edit a batch checkout."));
             assert!(prompt.contains("still waits for the human after your approval"));
             assert!(prompt.contains(
@@ -1462,6 +1464,9 @@ mod tests {
                 .contains("parts that cover every changed file")
         );
         assert!(worker.contains("Wait for `checks.finished` with `wait_for_events`"));
+        assert!(worker.contains(
+            "do not edit the workspace files meanwhile: the first edit of a tracked file stops the run with the reason files_changed"
+        ));
         assert!(worker.contains("fold ends a `wait_for_events` after at most 270 s"));
         assert!(
             Role::Reviewer
@@ -1654,7 +1659,12 @@ mod tests {
     fn a_task_worker_syncs_to_continue_from_a_reviewer_version() {
         let prompt = Role::TaskWorker.prompt();
         assert!(prompt.contains("A reviewer may fix your proposal itself"));
-        assert!(prompt.contains("call `sync_workspace`: it writes that version into your files"));
+        assert!(prompt.contains(
+            "Before you work in the workspace again, call `sync_workspace`: it writes that version into your files"
+        ));
+        assert!(prompt.contains(
+            "until then `record_changes` and `update_proposal` fail with `workspace_write_unfinished`"
+        ));
     }
 
     #[test]

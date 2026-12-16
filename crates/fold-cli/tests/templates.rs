@@ -1299,6 +1299,27 @@ fn each_role_reaches_every_step_of_its_role() {
 /// A rule that several skills need sits in one section that each of them includes, so it is in every skill that needs it and once in each.
 #[test]
 fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
+    let plan = "Before your first edit, write a short plan for yourself";
+    assert!(!fold_core::main_prompt().contains(plan));
+    assert!(
+        role_skill(Role::Main)
+            .contains("`BUILDING.md`: building a task. Read it before you build a task of `main`.")
+    );
+    for role in [Role::TaskWorker, Role::Main] {
+        assert!(!role.prompt().contains(plan), "{role} repeats the skill");
+        let reading = role_reading(role);
+        assert_eq!(reading.matches(plan).count(), 1, "{role}");
+        for rule in [
+            "the existing code you will reuse and what you searched for to find it",
+            "the input variants and failure paths; the tests",
+            "Do not edit the workspace files until `checks.finished` comes",
+            "stops the run at once with the reason files_changed",
+            "call `sync_workspace(ws)` before you work in the workspace again",
+            "until then `record_changes` and `update_proposal` fail with `workspace_write_unfinished`",
+        ] {
+            assert!(reading.contains(rule), "{role}: {rule}");
+        }
+    }
     let requester = "The requester and its deputy decide a draft; once an agent requester has stopped, the main agent and a named human decide it too.";
     for text in Role::ALL.into_iter().map(role_skill).chain([index()]) {
         assert_eq!(text.matches(requester).count(), 1);
