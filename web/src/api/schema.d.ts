@@ -862,6 +862,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/goals/{goal}/criteria/{key}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Append evidence as the signed-in person. Corrections never rewrite history. */
+        post: operations["link_goal_evidence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read current verification and the immutable achievement, if any, for one goal version. */
+        get: operations["get_goal_progress"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/goals/{goal}/versions": {
         parameters: {
             query?: never;
@@ -931,6 +965,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/main/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Store a message to supervised main, even during a project pause or a human stop. */
+        post: operations["send_main_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/main/plans": {
         parameters: {
             query?: never;
@@ -976,6 +1027,23 @@ export interface paths {
         put?: never;
         /** Publish this exact frozen graph or return it for changes. A retry returns the prior receipt. */
         post: operations["decide_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/main/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the project can receive direct messages and how many still await an answer. */
+        get: operations["main_status"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2147,6 +2215,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/tasks/{id}/flow-test-starts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a human flow test before exercising the feature. This captures the revision and
+         *     completed work for the signed-in person without creating a checkout or running a command.
+         */
+        post: operations["start_flow_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/tasks/{id}/flow-tests": {
         parameters: {
             query?: never;
@@ -2156,7 +2244,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision; other integrations continue during the test, and the `evidence` names that revision. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one. */
+        /**
+         * Record the signed-in person's result against their exact test start. A pass can complete
+         *     the parent only if the start covers every current child completion. An identical retry
+         *     leaves history unchanged.
+         */
         post: operations["record_flow_test"];
         delete?: never;
         options?: never;
@@ -3760,6 +3852,16 @@ export interface components {
             /** @description Where to establish it. May be empty. */
             target: string;
         };
+        CriterionProgress: {
+            history: components["schemas"]["GoalEvidenceView"][];
+            key: string;
+            proof: string;
+            ready: boolean;
+            required: boolean;
+            /** @description Review precondition for this version, applicable work and latest association. */
+            scope: string;
+            state: string;
+        };
         /**
          * @description What started the daemon process.
          * @enum {string}
@@ -4007,7 +4109,7 @@ export interface components {
             workspace: string | null;
         };
         /** @enum {string} */
-        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published";
+        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published" | "goal.evidence_linked" | "goal.achieved" | "goal.regression_reported" | "milestone.verified" | "goal.verification_needed";
         /**
          * @description `needs`: this task needs the other task. `needed_by`: the other task needs this one.
          * @enum {string}
@@ -4230,8 +4332,16 @@ export interface components {
          * @enum {string}
          */
         FlowTestResult: "passed" | "failed";
+        /** @description A test target for this feature and signed-in person. No files are created. */
+        FlowTestStartView: {
+            /** @description Send this exact reference with the result. */
+            origin: string;
+            /** @description The revision of main to verify. */
+            revision: string;
+        };
         /**
-         * @description Where a feature parent stands on its flow test: `ready` when every child is Done and no test was recorded after the newest child completion, `failed` or `passed` by the newest test recorded after it.
+         * @description `ready` when every child is Done and no verdict covers the current work, otherwise
+         *     `failed` or `passed` according to the latest applicable verdict.
          * @enum {string}
          */
         FlowTestState: "ready" | "failed" | "passed";
@@ -4579,10 +4689,43 @@ export interface components {
             /** @description Why the result matters. May be empty. */
             rationale: string;
         };
+        GoalEvidenceView: {
+            actor: string;
+            check: string | null;
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int32 */
+            invalidates: number | null;
+            note: string;
+            /** Format: int32 */
+            number: number;
+            origin: string | null;
+            passed: boolean;
+            regression: string | null;
+            revision: string;
+            task: string | null;
+            used_for_achievement: boolean;
+        };
         GoalPageView: {
             goals: components["schemas"]["GoalSummaryView"][];
             /** @description Pass as after to fetch the next page. Null on the last page. */
             next: string | null;
+        };
+        GoalProgress: {
+            /** Format: int64 */
+            achieved_at: number | null;
+            achieved_revision: string | null;
+            active: boolean;
+            criteria: components["schemas"]["CriterionProgress"][];
+            goal: string;
+            head: string;
+            health: string;
+            milestones: components["schemas"]["MilestoneProgress"][];
+            next: string;
+            required: number;
+            verified: number;
+            /** Format: int32 */
+            version: number;
         };
         /** @enum {string} */
         GoalProofKind: "check" | "flow" | "human";
@@ -4904,6 +5047,42 @@ export interface components {
              */
             task_worker: number;
         };
+        /**
+         * @description Provide exactly one of task + check, task + origin, revision + passed,
+         *     revision + regression, or invalidate alone.
+         */
+        LinkGoalEvidenceBody: {
+            /** @description Integration check run id, such as cr-1. */
+            check?: string | null;
+            /**
+             * Format: int32
+             * @description The active approved version you inspected.
+             */
+            expected_goal_version: number;
+            /** @description Reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Opaque scope from this criterion in the progress report you inspected. */
+            expected_scope: string;
+            /**
+             * Format: int32
+             * @description Number of the latest association to invalidate.
+             */
+            invalidate?: number | null;
+            /** @description Explain why this evidence applies to the criterion, or why it no longer applies. */
+            note: string;
+            /** @description Exact origin of the recorded flow test. */
+            origin?: string | null;
+            /** @description Personal attestation of the verdict on a human criterion. */
+            passed?: boolean | null;
+            /** @description Corrective request id, such as RQ-1. */
+            regression?: string | null;
+            /** @description Reuse only to retry this exact write. */
+            request_key: string;
+            /** @description Current head inspected for an attestation or regression. */
+            revision?: string | null;
+            /** @description Task covered by the integration check or recorded flow. */
+            task?: string | null;
+        };
         /** @description The secret of a one-time sign-in link from `fld web`, which the sign-in screen reads from the link. */
         LinkSignIn: {
             link: string;
@@ -5096,6 +5275,16 @@ export interface components {
             /** @description The newest note with its time (UTC) and session before it, as the session-start context shows it. `null` for an agent that is not the main agent and for a main agent without a note. */
             text: string | null;
         };
+        /** @description A direct message or follow-up. Neither text nor a reply constitutes approval. */
+        MainMessageRequest: {
+            body: string;
+            /** @description Reject a changed session. Never used to identify the sender. */
+            expected_human?: string | null;
+            /** @description Any message of a shared Main thread. */
+            reply_to?: string | null;
+            /** @description Unique per signed-in person. Retry the same message with the same key. */
+            submission_id: string;
+        };
         MainRole: {
             /** @description A newer main session took the main role over from the window with this inbox socket, and its process still holds the socket. `false` for a socket fold does not know. */
             lost: boolean;
@@ -5114,6 +5303,19 @@ export interface components {
             session_id?: string | null;
             /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the window's inbox socket. Claude Code names it after its process, so it tells two windows of one resumed session apart. */
             socket: string;
+        };
+        /** @enum {string} */
+        MainState: "unavailable" | "saved" | "running" | "queued" | "paused" | "stopped" | "failed";
+        /** @description The project's controller, not an assurance that any particular turn was answered. */
+        MainStatus: {
+            agent: string | null;
+            /**
+             * Format: int64
+             * @description Number of direct sends still without a reply to the sender from main.
+             */
+            pending: number;
+            reason: string | null;
+            state: components["schemas"]["MainState"];
         };
         /** @description The asks a human marks answered: those of one thread, or every ask linked to one task. */
         MarkAnsweredRequest: {
@@ -5274,6 +5476,13 @@ export interface components {
              * @description Current published revision; zero until the first publication.
              */
             revision: number;
+        };
+        MilestoneProgress: {
+            id: string;
+            key: string;
+            missing: string[];
+            state: string;
+            tasks: string[];
         };
         ModelCost: {
             /** Format: int64 */
@@ -6391,9 +6600,11 @@ export interface components {
         };
         /** @description The result of a flow test and its evidence. */
         RecordFlowTestBody: {
-            /** @description The revision of the copy of main that was tested, and what the human ran and saw: not empty, at most 20000 characters. */
+            /** @description What the person ran and saw: not empty, at most 20000 characters. */
             evidence: string;
-            /** @description True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed. */
+            /** @description The reference returned by start_flow_test on this feature. */
+            origin: string;
+            /** @description True when the whole user flow worked on the stated revision, false when a step failed. */
             passed: boolean;
         };
         RecordResult: {
@@ -7398,6 +7609,10 @@ export interface components {
             seq: number;
             workspaces: components["schemas"]["LiveWorkspace"][];
         };
+        StartFlowTestBody: {
+            /** @description Reject a changed session before issuing the test reference. This does not identify the caller. */
+            expected_human?: string | null;
+        };
         /** @description A human starts a lead: `area_lead` with its area, or `review_lead`. */
         StartWorkerBody: {
             /** @description The area of an area lead. */
@@ -7617,9 +7832,15 @@ export interface components {
             at: number;
             /** @description A worker, or `human:<name>`. */
             by: string;
+            /** @description Only the latest verdict covering all current child completions is current. */
+            current: boolean;
             /** @description What the tester ran and saw. */
             evidence: string;
+            /** @description The public reference to this exact test, null for a legacy result. */
+            origin: string | null;
             result: components["schemas"]["FlowTestResult"];
+            /** @description The revision supplied at the start of the test, null for a legacy result. */
+            revision: string | null;
         };
         TaskIntegration: {
             /**
@@ -7827,7 +8048,10 @@ export interface components {
             feature?: boolean;
             /** @description The flow test state of a feature parent whose children are all Done; left out for any other task. */
             flow_test_state?: components["schemas"]["FlowTestState"];
-            /** @description The flow tests of a feature parent, newest first; left out when there are none. */
+            /**
+             * @description Flow test history, newest first, even after the feature mark is cleared.
+             *     Left out when there are no recorded tests.
+             */
             flow_tests?: components["schemas"]["TaskFlowTest"][];
             /** @description The held tasks this task waits on, directly or through other open tasks, as public task ids sorted by number. Calculated on each read; left out when none. */
             held_by?: string[];
@@ -7978,6 +8202,8 @@ export interface components {
              * @description UTC milliseconds of the newest message.
              */
             last_at: number;
+            /** @description Present and true when this is a shared direct conversation with supervised main. */
+            main?: boolean;
             messages: components["schemas"]["MessageView"][];
             /** @description Every sender and recipient in the order they first appear. */
             participants: string[];
@@ -13232,6 +13458,182 @@ export interface operations {
             };
         };
     };
+    link_goal_evidence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+                /** @description The criterion key in this goal version */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkGoalEvidenceBody"];
+            };
+        };
+        responses: {
+            /** @description Progress including the recorded evidence */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalProgress"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request`, `invalid_name` or `goal_evidence_invalid` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_evidence_stale`, `goal_evidence_blocked`, `goal_version_stale`, `goal_not_approved` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_goal_progress: {
+        parameters: {
+            query?: {
+                /** @description A positive draft version. Omit for the latest. */
+                version?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Progress, evidence history and next action */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalProgress"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     revise_goal: {
         parameters: {
             query?: never;
@@ -13670,6 +14072,105 @@ export interface operations {
             };
         };
     };
+    send_main_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description The original message on retry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageView"];
+                };
+            };
+            /** @description The stored message */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageView"];
+                };
+            };
+            /** @description `invalid_request` or `invalid_id`: invalid message, key or conversation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`: missing or changed human; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` or `message_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `main_unavailable` or `main_message_conflict`: unavailable main or reused submission key */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_plan_candidates: {
         parameters: {
             query?: {
@@ -13929,9 +14430,79 @@ export interface operations {
             };
         };
     };
+    main_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current supervised main status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainStatus"];
+                };
+            };
+            /** @description `human_name_required`: the request names no human; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_messages: {
         parameters: {
             query?: {
+                /** @description Only shared direct conversations with supervised main. Asks and their count are personal to the signed-in human even without `mine`. */
+                main?: boolean;
                 /** @description Threads in which this agent sent or received a message. */
                 agent?: string;
                 /** @description Threads with a message linked to this task, such as `T-12`. */
@@ -20374,6 +20945,99 @@ export interface operations {
             };
         };
     };
+    start_flow_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The feature parent, such as T-12 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The person shown before starting the test */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StartFlowTestBody"] | null;
+            };
+        };
+        responses: {
+            /** @description The test reference and target revision */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlowTestStartView"];
+                };
+            };
+            /** @description `invalid_request`, `invalid_id` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required` (the signed-in person changed); `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `task_not_found`, `revision_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     record_flow_test: {
         parameters: {
             query?: never;
@@ -20401,7 +21065,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskView"];
                 };
             };
-            /** @description `invalid_request` (the evidence is empty, `details.reason` `evidence_empty`, or too long, `evidence_too_long`), `invalid_id` or `invalid_name` */
+            /** @description `flow_origin_invalid`, `invalid_request` (the evidence is empty, `details.reason` `evidence_empty`, or too long, `evidence_too_long`), `invalid_id` or `invalid_name` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20437,7 +21101,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived) */
+            /** @description `flow_origin_stale` (children changed or a newer test was recorded), `flow_origin_conflict` (different report already stored), `task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived) */
             409: {
                 headers: {
                     [name: string]: unknown;

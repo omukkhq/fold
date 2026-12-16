@@ -3,8 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentBarQuery } from "./agentBar";
 import { boardQuery } from "./board";
 import { projectCostQuery, taskCostQuery } from "./cost";
-import { goalQuery, goalsQuery, milestoneQuery } from "./goals";
+import {
+  goalProgressQuery,
+  goalQuery,
+  goalsQuery,
+  milestoneQuery,
+} from "./goals";
 import { humansQuery } from "./humans";
+import { mainStatusQuery, mainThreadsQuery } from "./messages";
 import {
   allPlansQuery,
   milestonePlansQuery,
@@ -82,6 +88,7 @@ const QUERIES: [string, (client: QueryClient) => Promise<unknown>][] = [
   ["goalsQuery", (c) => c.infiniteQuery(goalsQuery(S))],
   ["goalQuery", (c) => c.query(goalQuery(S, "G-1"))],
   ["goalQuery of a version", (c) => c.query(goalQuery(S, "G-1", 2))],
+  ["goalProgressQuery", (c) => c.query(goalProgressQuery(S, "G-7", 1))],
   ["milestoneQuery", (c) => c.query(milestoneQuery(S, "MS-1"))],
   ["pendingPlansQuery", (c) => c.query(pendingPlansQuery(S))],
   ["allPlansQuery", (c) => c.infiniteQuery(allPlansQuery(S))],
@@ -99,6 +106,8 @@ const QUERIES: [string, (client: QueryClient) => Promise<unknown>][] = [
   ["agentsQuery", (c) => c.query(agentsQuery(S))],
   ["agentBarQuery", (c) => c.query(agentBarQuery(S))],
   ["messagesQuery", (c) => c.query(messagesQuery(S))],
+  ["mainStatusQuery", (c) => c.query(mainStatusQuery(S))],
+  ["mainThreadsQuery", (c) => c.query(mainThreadsQuery(S))],
   ["threadQuery", (c) => c.query(threadQuery(S, "m-1"))],
   ["proposalThreadsQuery", (c) => c.query(proposalThreadsQuery(S, "P-1"))],
   ["proposalListQuery", (c) => c.infiniteQuery(proposalListQuery(S))],

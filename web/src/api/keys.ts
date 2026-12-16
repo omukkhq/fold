@@ -12,6 +12,10 @@ export const keys = {
   project: (slug: string) => [slug, "project"] as const,
   board: (slug: string) => [slug, "board"] as const,
   goals: (slug: string) => [slug, "goals"] as const,
+  goalProgress: (slug: string, goal: string, version?: number) =>
+    version === undefined
+      ? ([slug, "goal-progress", goal] as const)
+      : ([slug, "goal-progress", goal, version] as const),
   goal: (slug: string, goal: string) => [slug, "goal", goal] as const,
   /** The draft is immutable, but its decision and the currently active version can change. */
   goalVersions: (slug: string, goal: string) =>
@@ -109,6 +113,10 @@ export const keys = {
   /** Every task that is not archived, outside the task read prefix. */
   taskList: (slug: string) => [slug, "task-list"] as const,
   messages: (slug: string) => [slug, "messages"] as const,
+  mainStatus: (slug: string) => [slug, "messages", "main-status"] as const,
+  mainThreads: (slug: string) => [slug, "messages", "main"] as const,
+  mainDraft: (slug: string, human: string, thread: string | null) =>
+    [slug, "main-draft", human, thread] as const,
   taskMessages: (slug: string, task: string) =>
     [slug, "messages", "task", task] as const,
   /** Under the messages prefix, so every message event refreshes the questions a proposal's diff marks. */

@@ -13,7 +13,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GoalVersion } from "@/api/goals";
+import type { GoalProgress, GoalVersion } from "@/api/goals";
 import { keys } from "@/api/keys";
 import type { PlanSummary } from "@/api/planCandidates";
 import { createQueryClient } from "@/app/queryClient";
@@ -140,6 +140,40 @@ const replacement: GoalVersion = {
     })),
     milestones: ready.draft.milestones.map((row) => ({ ...row, needs: [] })),
   },
+};
+
+const progress: GoalProgress = {
+  goal: "G-7",
+  version: 1,
+  active: true,
+  head: "r14",
+  achieved_revision: null,
+  achieved_at: null,
+  health: "needs_verification",
+  required: 1,
+  verified: 0,
+  next: "Verify restart on the phone.",
+  criteria: [
+    {
+      key: "restart",
+      required: true,
+      ready: true,
+      proof: "flow",
+      state: "missing",
+      scope: "work-1-before-proof",
+      history: [],
+    },
+  ],
+  milestones: [
+    {
+      id: "MS-2",
+      key: "store",
+      state: "verifying",
+      tasks: ["T-24"],
+      missing: ["restart"],
+    },
+    { id: "MS-3", key: "sync", state: "blocked", tasks: [], missing: [] },
+  ],
 };
 
 function open(path: string) {
@@ -516,6 +550,7 @@ describe("goal review", () => {
     stubFetch({
       ...shellRoutes(["demo"]),
       [`GET ${subject}`]: () => ({ body: current }),
+      [`GET ${subject}/progress`]: { body: { ...progress, version: 2 } },
       [`POST ${subject}/versions`]: () => {
         current = {
           ...draft,
@@ -574,6 +609,7 @@ describe("goal review", () => {
     const calls = stubFetch({
       ...shellRoutes(["demo"]),
       [`GET ${subject}`]: () => ({ body: current }),
+      [`GET ${subject}/progress`]: { body: progress },
       [`POST ${version}/submit`]: () => {
         if (current === submitted) return { body: submitted };
         current = submitted;
@@ -630,6 +666,7 @@ describe("goal review", () => {
     const calls = stubFetch({
       ...shellRoutes(["demo"]),
       [`GET ${base}/goals`]: { body: { goals: [current.summary], next: null } },
+      [`GET ${subject}/progress`]: { body: progress },
       [`GET ${subject}`]: ({ search }) => ({
         body:
           search.get("version") === "1"
@@ -883,6 +920,7 @@ describe("goal review", () => {
     stubFetch({
       ...shellRoutes(["demo"]),
       [`GET ${subject}`]: () => ({ body: current }),
+      [`GET ${subject}/progress`]: { body: progress },
       [`GET ${base}/milestones/MS-2/plans`]: {
         body: { revision: 1, plans: [plan] },
       },
@@ -916,5 +954,573 @@ describe("goal review", () => {
     expect(
       history.getByRole("link", { name: /store v2/ }).getAttribute("href"),
     ).toBe("/p/demo/plan-reviews/store/2");
+  });
+});
+
+describe("goal verification", () => {
+  const subject = `${base}/goals/G-7`;
+  const proof = `${subject}/criteria/restart/evidence`;
+  const requestKey: unknown = expect.stringMatching(/\S/);
+  const entry: GoalProgress["criteria"][number]["history"][number] = {
+    number: 1,
+    actor: "main",
+    created_at: 1700000010000,
+    revision: "r12",
+    passed: true,
+    task: "T-24",
+    check: null,
+    origin: "origin-87",
+    regression: null,
+    invalidates: null,
+    note: "The phone recovered after restarting.",
+    used_for_achievement: true,
+  };
+  const passed: GoalProgress = {
+    ...progress,
+    achieved_revision: "r13",
+    achieved_at: 1700000020000,
+    health: "verified",
+    verified: 1,
+    next: "No further action.",
+    criteria: progress.criteria.map((row) => ({
+      ...row,
+      scope: "work-1-after-proof",
+      state: "passed",
+      history: [entry],
+    })),
+    milestones: progress.milestones.map((row) => ({
+      ...row,
+      state: "verified",
+      missing: [],
+    })),
+  };
+  function withProof(proof: "check" | "human" | "flow") {
+    return {
+      ...approved,
+      draft: {
+        ...approved.draft,
+        criteria: approved.draft.criteria.map((row) => ({ ...row, proof })),
+      },
+    };
+  }
+
+  it("shows the active contract's regression beside its achievement, not the replacement's criteria", async () => {
+    const regression = {
+      ...entry,
+      number: 2,
+      actor: "human:ana",
+      passed: false,
+      task: null,
+      origin: null,
+      revision: "r14",
+      regression: "RQ-9",
+      note: "Lost after sync.",
+      used_for_achievement: false,
+    };
+    const regressed: GoalProgress = {
+      ...passed,
+      health: "regressed",
+      verified: 0,
+      next: "Review the corrective request.",
+      criteria: passed.criteria.map((row) => ({
+        ...row,
+        state: "regressed",
+        history: [regression, entry],
+      })),
+    };
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${base}/goals`]: {
+        body: { goals: [replacement.summary], next: null },
+      },
+      [`GET ${subject}`]: ({ search }) => ({
+        body: search.get("version") === "1" ? approved : replacement,
+      }),
+      [`GET ${subject}/progress`]: { body: regressed },
+    });
+    open("goals");
+    await screen.findByText("Regressed");
+    expect(screen.getByText("0 of 1 required criteria verified")).toBeTruthy();
+    expect(screen.getByText(/Review the corrective request/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "r13" }).getAttribute("href")).toBe(
+      "/p/demo/repository?revision=r13",
+    );
+    await userEvent.click(screen.getByRole("link", { name: /Save online/ }));
+    await screen.findByRole("heading", { name: "Save online" });
+    expect(
+      screen.queryByRole("button", {
+        name: /Inspect proof|Record attestation/,
+      }),
+    ).toBeNull();
+    await userEvent.click(screen.getByRole("link", { name: "G-7 v1" }));
+    await click("Inspect proof for restart");
+    const history = within(
+      screen.getByRole("list", { name: "Proof for restart" }),
+    );
+    expect(history.getByText("Used for achievement")).toBeTruthy();
+    expect(history.getByText("@ana")).toBeTruthy();
+    expect(
+      history.getByRole("link", { name: "RQ-9" }).getAttribute("href"),
+    ).toBe("/p/demo/requests/RQ-9");
+    expect(history.getByText("Flow origin: origin-87")).toBeTruthy();
+    expect(
+      history.getByRole("link", { name: "r12" }).getAttribute("href"),
+    ).toBe("/p/demo/repository?revision=r12");
+    expect(
+      history.getByRole("link", { name: "T-24" }).getAttribute("href"),
+    ).toBe("/p/demo/t/T-24");
+    const versions = calls
+      .filter((call) => call.path === `${subject}/progress`)
+      .map((call) => call.search.get("version"));
+    expect(new Set(versions)).toEqual(new Set(["1"]));
+  });
+
+  it.each(["flow", "check"] as const)(
+    "links only the %s result from the exact milestone and recovers a lost receipt",
+    async (kind) => {
+      const check = kind === "check";
+      const source = check ? { check: "cr-7" } : { origin: "origin-87" };
+      const result = {
+        ...entry,
+        ...(check ? { origin: null, check: "cr-7" } : {}),
+      };
+      let current = {
+        ...progress,
+        criteria: progress.criteria.map((row) => ({ ...row, proof: kind })),
+      };
+      let attempts = 0;
+      const calls = stubFetch({
+        ...shellRoutes(["demo"]),
+        [`GET ${base}/milestones/MS-2`]: { body: withProof(kind) },
+        [`GET ${base}/milestones/MS-2/plans`]: {
+          body: { revision: 0, plans: [] },
+        },
+        [`GET ${subject}/progress`]: () => ({ body: current }),
+        [`POST ${proof}`]: () => {
+          current = {
+            ...passed,
+            criteria: passed.criteria.map((row) => ({
+              ...row,
+              proof: kind,
+              history: [result],
+            })),
+          };
+          if (++attempts === 1) throw new TypeError("Connection lost");
+          return { body: current };
+        },
+      });
+      const client = open("milestones/MS-2");
+      await screen.findByText("Missing proof");
+      expect(screen.getByText("Verifying")).toBeTruthy();
+      expect(
+        screen.getByText("0 of 1 required milestone criteria verified"),
+      ).toBeTruthy();
+      expect(screen.getByText("Missing: restart")).toBeTruthy();
+      expect(
+        screen.getByRole("link", { name: "T-24" }).getAttribute("href"),
+      ).toBe("/p/demo/t/T-24");
+      const label = check ? "Link check" : "Link flow test";
+      await click(`${label} for restart`);
+      fill("Task ID", "T-24");
+      fill(
+        check ? "Check run ID" : "Flow origin",
+        check ? "cr-7" : "origin-87",
+      );
+      fill("Justification", ` ${entry.note} `);
+      await click(label);
+      await screen.findByText("Evidence not confirmed");
+      // A stream refresh can reveal the committed proof before the receipt arrives.
+      await act(async () => {
+        await client.invalidateQueries({
+          queryKey: keys.goalProgress("demo", "G-7"),
+        });
+      });
+      expect(
+        screen.getByRole("textbox", { name: "Justification" }),
+      ).toHaveProperty("disabled", true);
+      await click("Retry with same request");
+      await screen.findByText("1 of 1 required criteria verified");
+      await click("Inspect proof for restart");
+      if (check) {
+        expect(
+          screen.getByRole("link", { name: "cr-7" }).getAttribute("href"),
+        ).toBe("/p/demo/runs/cr-7");
+      } else {
+        expect(screen.getByText("Flow origin: origin-87")).toBeTruthy();
+      }
+      const writes = calls.filter((call) => call.method === "POST");
+      expect(writes).toHaveLength(2);
+      expect(writes[0]?.body).toEqual({
+        task: "T-24",
+        ...source,
+        note: entry.note,
+        expected_human: "tanim",
+        expected_goal_version: 1,
+        expected_scope: "work-1-before-proof",
+        request_key: requestKey,
+      });
+      expect(writes[1]?.body).toEqual(writes[0]?.body);
+    },
+  );
+
+  it("blocks an open attestation when non-code work changes at the same head without new evidence", async () => {
+    let current: GoalProgress = {
+      ...progress,
+      criteria: progress.criteria.map((row) => ({ ...row, proof: "human" })),
+    };
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: withProof("human") },
+      [`GET ${subject}/progress`]: () => ({ body: current }),
+      [`POST ${proof}`]: errorReply(409, "goal_evidence_stale"),
+    });
+    const client = open("goals/G-7");
+    await click("Record attestation for restart");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Result" }),
+      "pass",
+    );
+    fill("Justification", "Verified before the scope change.");
+    expect(
+      screen.getByRole("button", { name: "Record attestation" }),
+    ).toHaveProperty("disabled", false);
+    current = {
+      ...current,
+      criteria: current.criteria.map((row) => ({
+        ...row,
+        scope: "work-2-before-proof",
+      })),
+    };
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: keys.goalProgress("demo", "G-7"),
+      });
+    });
+    await screen.findByText(/no longer be submitted/);
+    expect(
+      screen.queryByRole("button", { name: "Record attestation" }),
+    ).toBeNull();
+    expect(
+      screen.getByDisplayValue("Verified before the scope change."),
+    ).toBeTruthy();
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+    await click("Dismiss");
+    await click("Record attestation for restart");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Result" }),
+      "pass",
+    );
+    fill("Justification", "Verified the additional work.");
+    await click("Record attestation");
+    await screen.findByText("Could not save evidence");
+    expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({
+      revision: "r14",
+      expected_scope: "work-2-before-proof",
+    });
+  });
+
+  it("requires a deliberate human verdict and pins the tested revision across a refresh or stale refusal", async () => {
+    let current: GoalProgress = {
+      ...progress,
+      criteria: progress.criteria.map((row) => ({ ...row, proof: "human" })),
+    };
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: withProof("human") },
+      [`GET ${subject}/progress`]: () => ({ body: current }),
+      [`POST ${proof}`]: errorReply(409, "goal_evidence_stale"),
+    });
+    const client = open("goals/G-7");
+    await click("Record attestation for restart");
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("link", { name: "r14" }).getAttribute("href")).toBe(
+      "/p/demo/repository?revision=r14",
+    );
+    fill("Justification", "No edits after restart.");
+    expect(
+      dialog.getByRole("button", { name: "Record attestation" }),
+    ).toHaveProperty("disabled", true);
+    await userEvent.selectOptions(
+      dialog.getByRole("combobox", { name: "Result" }),
+      "fail",
+    );
+    current = { ...current, head: "r15" };
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: keys.goalProgress("demo", "G-7"),
+      });
+    });
+    await dialog.findByText(/no longer be submitted/);
+    expect(
+      dialog.queryByRole("button", { name: "Record attestation" }),
+    ).toBeNull();
+    expect(dialog.getByDisplayValue("No edits after restart.")).toBeTruthy();
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+    await click("Dismiss");
+    await click("Record attestation for restart");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Result" }),
+      "fail",
+    );
+    fill("Justification", "No edits on r15.");
+    await click("Record attestation");
+    await screen.findByText("Could not save evidence");
+    expect(screen.getByDisplayValue("No edits on r15.")).toBeTruthy();
+    expect(calls.filter((call) => call.method === "POST")).toMatchObject([
+      {
+        body: {
+          revision: "r15",
+          passed: false,
+          note: "No edits on r15.",
+          expected_human: "tanim",
+          expected_scope: "work-1-before-proof",
+          expected_goal_version: 1,
+        },
+      },
+    ]);
+  });
+
+  it("does not transfer unsent attestations across accounts or show a pass before confirmation", async () => {
+    let finish: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let current: GoalProgress = {
+      ...progress,
+      criteria: progress.criteria.map((row) => ({ ...row, proof: "human" })),
+    };
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: withProof("human") },
+      [`GET ${subject}/progress`]: () => ({ body: current }),
+      [`POST ${proof}`]: async () => {
+        await pending;
+        const attestation = {
+          ...entry,
+          revision: "r14",
+          actor: "human:ana",
+          note: "The phone recovered.",
+          origin: null,
+          task: null,
+        };
+        current = {
+          ...passed,
+          achieved_revision: "r14",
+          criteria: passed.criteria.map((row) => ({
+            ...row,
+            proof: "human",
+            history: [attestation],
+          })),
+        };
+        return { body: current };
+      },
+    });
+    const client = open("goals/G-7");
+    await click("Record attestation for restart");
+    fill("Justification", "Private draft.");
+    act(() => {
+      client.setQueryData(keys.session(), {
+        authenticated: true,
+        human: "ana",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await click("Record attestation for restart");
+    expect(
+      screen.getByRole("textbox", { name: "Justification" }),
+    ).toHaveProperty("value", "");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Result" }),
+      "pass",
+    );
+    fill("Justification", "The phone recovered.");
+    await click("Record attestation");
+    expect(
+      await screen.findByRole("button", { name: "Saving evidence…" }),
+    ).toHaveProperty("disabled", true);
+    expect(screen.queryByText("1 of 1 required criteria verified")).toBeNull();
+    finish?.();
+    await screen.findByText("1 of 1 required criteria verified");
+    await click("Inspect proof for restart");
+    expect(screen.getByText("Human attestation")).toBeTruthy();
+    expect(calls.filter((call) => call.method === "POST")).toMatchObject([
+      {
+        body: {
+          expected_human: "ana",
+          revision: "r14",
+          expected_scope: "work-1-before-proof",
+          passed: true,
+          note: "The phone recovered.",
+        },
+      },
+    ]);
+  });
+
+  it.each(["failed", "stale"])(
+    "permits a corrective request after an achieved proof becomes %s",
+    async (state) => {
+      const retest = {
+        ...entry,
+        number: 2,
+        passed: false,
+        note: "The phone lost its data.",
+        origin: "origin-88",
+        used_for_achievement: false,
+      };
+      const criteria = passed.criteria.map((row) => ({
+        ...row,
+        state,
+        scope: "scope-after-retest",
+        ready: state !== "stale",
+        history: state === "failed" ? [retest, entry] : [entry],
+      }));
+      const current: GoalProgress = {
+        ...passed,
+        verified: 0,
+        health: "needs_verification",
+        criteria,
+      };
+      const calls = stubFetch({
+        ...shellRoutes(["demo"]),
+        [`GET ${subject}`]: { body: approved },
+        [`GET ${subject}/progress`]: { body: current },
+        [`POST ${proof}`]: errorReply(409, "goal_evidence_stale"),
+      });
+      open("goals/G-7");
+      await click("Report regression for restart");
+      fill("Corrective request ID", "RQ-9");
+      fill("Justification", "Restart failed after the update.");
+      await click("Report regression");
+      await screen.findByText("Could not save evidence");
+      expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({
+        regression: "RQ-9",
+        revision: "r14",
+        expected_scope: "scope-after-retest",
+      });
+    },
+  );
+
+  it.each(["invalidate", "regression"])(
+    "keeps the original success when a human records a %s",
+    async (action) => {
+      const invalidate = action === "invalidate";
+      let current = passed;
+      const calls = stubFetch({
+        ...shellRoutes(["demo"]),
+        [`GET ${subject}`]: { body: approved },
+        [`GET ${subject}/progress`]: () => ({ body: current }),
+        [`POST ${proof}`]: () => {
+          const correction = {
+            ...entry,
+            number: 2,
+            revision: "r14",
+            actor: "human:tanim",
+            passed: false,
+            note: "Restart fails.",
+            task: null,
+            origin: null,
+            invalidates: invalidate ? 1 : null,
+            regression: invalidate ? null : "RQ-8",
+            used_for_achievement: false,
+          };
+          current = {
+            ...passed,
+            health: invalidate ? "needs_verification" : "regressed",
+            verified: 0,
+            criteria: passed.criteria.map((row) => ({
+              ...row,
+              state: invalidate ? "invalidated" : "regressed",
+              history: [correction, entry],
+            })),
+          };
+          return { body: current };
+        },
+      });
+      open("goals/G-7");
+      const label = invalidate ? "Invalidate evidence" : "Report regression";
+      await click(`${label} for restart`);
+      if (!invalidate) fill("Corrective request ID", "RQ-8");
+      const button = screen.getByRole("button", { name: label });
+      fill("Justification", "   ");
+      expect(button).toHaveProperty("disabled", true);
+      fill("Justification", "x".repeat(1001));
+      expect(button).toHaveProperty("disabled", true);
+      fill("Justification", " x".padEnd(1001, "x"));
+      expect(button).toHaveProperty("disabled", false);
+      fill("Justification", "Restart fails.");
+      await userEvent.click(button);
+      await screen.findByText("0 of 1 required criteria verified");
+      expect(screen.getByRole("link", { name: "r13" })).toBeTruthy();
+      if (invalidate) {
+        expect(
+          screen.getByRole("button", { name: "Report regression for restart" }),
+        ).toBeTruthy();
+        expect(screen.getByText("Invalidated")).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: /Invalidate evidence/ }),
+        ).toBeNull();
+      } else {
+        expect(
+          screen.queryByRole("button", { name: /Report regression/ }),
+        ).toBeNull();
+      }
+      await click("Inspect proof for restart");
+      expect(screen.getByText(entry.note)).toBeTruthy();
+      expect(screen.getByText("Restart fails.")).toBeTruthy();
+      expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+        ...(invalidate
+          ? { invalidate: 1 }
+          : { regression: "RQ-8", revision: "r14" }),
+        note: "Restart fails.",
+        request_key: requestKey,
+        expected_scope: "work-1-after-proof",
+        expected_human: "tanim",
+        expected_goal_version: 1,
+      });
+    },
+  );
+
+  it("keeps superseded evidence inspectable after a failed read without offering writes", async () => {
+    let fail = true;
+    const current: GoalProgress = {
+      ...passed,
+      active: false,
+      health: "inactive",
+      criteria: passed.criteria.map((row) => ({
+        ...row,
+        state: "stale",
+        ready: false,
+      })),
+    };
+    const previous = {
+      ...approved,
+      summary: {
+        ...approved.summary,
+        review: { ...approved.summary.review, active_version: 3 },
+      },
+    };
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: ({ search }) => ({
+        body: search.has("version") ? previous : replacement,
+      }),
+      [`GET ${subject}/progress`]: () =>
+        fail ? errorReply(503, "daemon_unavailable") : { body: current },
+    });
+    open("goals/G-7?version=1");
+    await screen.findByText("Could not load goal data");
+    expect(screen.getByText("Persists after restart")).toBeTruthy();
+    fail = false;
+    await click("Retry");
+    await screen.findByText(/Stale proof/);
+    await click("Inspect proof for restart");
+    expect(screen.getByText(entry.note)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", {
+        name: /Invalidate evidence|Link flow test|Report regression/,
+      }),
+    ).toBeNull();
   });
 });

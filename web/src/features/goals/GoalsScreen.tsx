@@ -12,6 +12,7 @@ import { focusRing } from "@/lib/focus";
 import { PersonName } from "@/people/PersonName";
 import { goalPath, projectPath } from "@/routes/paths";
 import { GoalEditor } from "./GoalEditor";
+import { ActiveProgress } from "./Verification";
 import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
 
 export function GoalsScreen({ slug }: { slug: string }) {
@@ -50,7 +51,7 @@ export function GoalsScreen({ slug }: { slug: string }) {
         <ul className="flex flex-col gap-8">
           {list.data.pages.map((page) =>
             page.goals.map((item) => (
-              <li key={item.goal}>
+              <li key={item.goal} className="rounded-m bg-surface">
                 <HrefLink
                   href={goalPath(slug, item.goal)}
                   className={cn(
@@ -83,6 +84,24 @@ export function GoalsScreen({ slug }: { slug: string }) {
                     aria-hidden="true"
                   />
                 </HrefLink>
+                <div className="px-16 pb-16 text-14 wrap-anywhere">
+                  {item.review.active_version !== null ? (
+                    <ActiveProgress
+                      slug={slug}
+                      goal={item.goal}
+                      version={item.review.active_version}
+                    />
+                  ) : (
+                    <p className="text-text-2">
+                      Next action:{" "}
+                      {item.review.decision === "return"
+                        ? "Revise the returned draft."
+                        : item.review.submitted_at === null
+                          ? "Complete the draft and submit it for approval."
+                          : "Review the submitted goal."}
+                    </p>
+                  )}
+                </div>
               </li>
             )),
           )}

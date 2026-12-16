@@ -10,6 +10,8 @@ export type DraftGoal = Schemas["DraftGoalBody"];
 export type SubmitGoal = Schemas["SubmitGoalBody"];
 export type DecideGoal = Schemas["DecideGoalBody"];
 export type GoalVersion = Schemas["GoalVersionView"];
+export type GoalProgress = Schemas["GoalProgress"];
+export type LinkGoalEvidence = Schemas["LinkGoalEvidenceBody"];
 type GoalPage = Schemas["GoalPageView"];
 
 export const goalsQuery = (slug: string) =>
@@ -42,6 +44,38 @@ export const goalQuery = (slug: string, goal: string, version?: number) =>
       ),
     staleTime: Infinity,
   });
+
+/** Always inspect the version on screen, even if a replacement draft exists. */
+export const goalProgressQuery = (
+  slug: string,
+  goal: string,
+  version: number,
+) =>
+  queryOptions({
+    queryKey: keys.goalProgress(slug, goal, version),
+    queryFn: ({ signal }) =>
+      unwrap<GoalProgress>(
+        api.GET("/api/v1/projects/{slug}/goals/{goal}/progress", {
+          signal,
+          params: { path: { slug, goal }, query: { version } },
+        }),
+      ),
+    staleTime: Infinity,
+  });
+
+export function linkGoalEvidence(
+  slug: string,
+  goal: string,
+  key: string,
+  body: LinkGoalEvidence,
+): Promise<GoalProgress> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/goals/{goal}/criteria/{key}/evidence", {
+      params: { path: { slug, goal, key } },
+      body,
+    }),
+  );
+}
 
 /** The last version containing the milestone, not necessarily its goal's latest version. */
 export const milestoneQuery = (slug: string, id: string) =>

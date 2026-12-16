@@ -1,12 +1,16 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
+import { useMemo } from "react";
 import { isApiError } from "@/api/errors";
 import {
   goalQuery,
+  goalProgressQuery,
+  type GoalProgress,
   milestoneQuery,
   type GoalDraft,
   type GoalVersion,
 } from "@/api/goals";
+import { sessionQuery } from "@/api/queries";
 import { HrefLink } from "@/app/HrefLink";
 import { MissingPanel } from "@/app/MissingPanel";
 import { Card } from "@/components/card/Card";
@@ -22,6 +26,11 @@ import { MilestonePlans } from "../plan-reviews/MilestonePlans";
 import { GoalActions } from "./GoalActions";
 import { GoalDiff } from "./GoalDiff";
 import { GoalEditor } from "./GoalEditor";
+import {
+  CriterionProof,
+  MilestoneStatus,
+  ProgressSummary,
+} from "./Verification";
 import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
 
 const LINK = cn(
@@ -35,6 +44,39 @@ const PROOF = { check: "Check", flow: "Flow", human: "Human" };
 interface Detail {
   slug: string;
   value: GoalVersion;
+}
+
+interface ExactProgress {
+  data: GoalProgress;
+  criteria: Map<string, GoalProgress["criteria"][number]>;
+  milestones: Map<string, GoalProgress["milestones"][number]>;
+}
+
+/** A replacement can show the active version's totals, never borrow its proofs. */
+function useProgress(slug: string, { summary }: GoalVersion) {
+  const { goal, version, review } = summary;
+  const approved = review.decision === "approve";
+  const read = useQuery({
+    ...goalProgressQuery(
+      slug,
+      goal,
+      approved ? version : (review.active_version ?? version),
+    ),
+    enabled: approved || review.active_version !== null,
+  });
+  const data = approved ? read.data : undefined;
+  const exact = useMemo(() => {
+    if (!data) return;
+    const index: ExactProgress = {
+      data,
+      criteria: new Map(),
+      milestones: new Map(),
+    };
+    for (const row of data.criteria) index.criteria.set(row.key, row);
+    for (const row of data.milestones) index.milestones.set(row.key, row);
+    return index;
+  }, [data]);
+  return { read, exact };
 }
 
 function ActiveVersion({ slug, value }: Detail) {
@@ -114,7 +156,21 @@ function Boundary({ title, items }: { title: string; items: string[] }) {
   );
 }
 
-function Criteria({ criteria }: { criteria: GoalDraft["criteria"] }) {
+function Criteria({
+  slug,
+  criteria,
+  progress,
+  read,
+  active,
+}: {
+  slug: string;
+  criteria: GoalDraft["criteria"];
+  progress?: ExactProgress;
+  read: UseQueryResult<GoalProgress>;
+  active: boolean;
+}) {
+  const session = useQuery({ ...sessionQuery(), enabled: !!progress }).data;
+  const human = session?.authenticated ? session.human : null;
   return (
     <section className="flex flex-col gap-8">
       <h2 className={SECTION}>Success criteria</h2>
@@ -128,22 +184,37 @@ function Criteria({ criteria }: { criteria: GoalDraft["criteria"] }) {
               {required ? "Required" : "Optional"}
             </h3>
             <ul className="flex flex-col gap-12">
-              {group.map((item) => (
-                <li key={item.key}>
-                  <div className="flex flex-wrap items-baseline gap-x-10 text-14">
-                    <strong className="font-semibold">{item.key}</strong>
-                    <span className="text-text-2">
-                      Proof: {PROOF[item.proof]}
-                    </span>
-                    {item.target && (
-                      <span className="whitespace-pre-wrap text-text-2">
-                        Target: {item.target}
+              {group.map((item) => {
+                const row = progress?.criteria.get(item.key);
+                return (
+                  <li key={item.key} className="flex flex-col gap-6">
+                    <div className="flex flex-wrap items-baseline gap-x-10 text-14">
+                      <strong className="font-semibold">{item.key}</strong>
+                      <span className="text-text-2">
+                        Proof: {PROOF[item.proof]}
                       </span>
+                      {item.target && (
+                        <span className="whitespace-pre-wrap text-text-2">
+                          Target: {item.target}
+                        </span>
+                      )}
+                    </div>
+                    <p className="whitespace-pre-wrap">{item.expect}</p>
+                    {row && progress && (
+                      <CriterionProof
+                        key={`${slug}:${progress.data.goal}:${String(progress.data.version)}:${human ?? ""}`}
+                        slug={slug}
+                        item={item}
+                        row={row}
+                        progress={progress.data}
+                        read={read}
+                        human={human}
+                        active={active}
+                      />
                     )}
-                  </div>
-                  <p className="whitespace-pre-wrap">{item.expect}</p>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           </Card>
         );
@@ -156,10 +227,33 @@ function MilestoneInfo({
   slug,
   value,
   item,
-}: Detail & { item: GoalDraft["milestones"][number] }) {
+  progress,
+}: Detail & {
+  item: GoalDraft["milestones"][number];
+  progress?: ExactProgress;
+}) {
   const { summary, milestone_ids } = value;
+  const milestone = progress?.milestones.get(item.key);
+  let required = 0;
+  let verified = 0;
+  if (progress) {
+    for (const key of item.criteria) {
+      const row = progress.criteria.get(key);
+      if (!row?.required) continue;
+      required++;
+      if (row.state === "passed") verified++;
+    }
+  }
   return (
     <div className="flex flex-col gap-4 text-14 text-text-2">
+      {milestone && (
+        <MilestoneStatus
+          slug={slug}
+          milestone={milestone}
+          required={required}
+          verified={verified}
+        />
+      )}
       <p>Criteria: {item.criteria.join(", ") || "None"}</p>
       <div className="flex flex-wrap items-center gap-x-8">
         Prerequisites:{" "}
@@ -184,6 +278,7 @@ function MilestoneInfo({
 
 function Milestone({ slug, value, id }: Detail & { id: string }) {
   const { summary, draft, milestone_ids } = value;
+  const progress = useProgress(slug, value);
   const item = draft.milestones.find((row) => milestone_ids[row.key] === id);
   if (!item)
     return <MissingPanel slug={slug} missing={{ kind: "milestone", id }} />;
@@ -207,10 +302,20 @@ function Milestone({ slug, value, id }: Detail & { id: string }) {
         <p>Goal: {summary.outcome}</p>
         <ActiveVersion slug={slug} value={value} />
       </header>
+      <ProgressSummary slug={slug} read={progress.read} />
       <Card>
-        <MilestoneInfo slug={slug} value={value} item={item} />
+        <MilestoneInfo
+          slug={slug}
+          value={value}
+          item={item}
+          progress={progress.exact}
+        />
       </Card>
       <Criteria
+        slug={slug}
+        progress={progress.exact}
+        read={progress.read}
+        active={summary.review.active_version === summary.version}
         criteria={draft.criteria.filter((criterion) =>
           selected.has(criterion.key),
         )}
@@ -236,6 +341,7 @@ function Goal({
   const { goal, version, review } = summary;
   const latest = useQuery({ ...goalQuery(slug, goal), enabled: pinned });
   const last = pinned ? latest.data?.summary.version : version;
+  const progress = useProgress(slug, value);
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-8">
@@ -276,6 +382,7 @@ function Goal({
         <ActiveVersion slug={slug} value={value} />
         {draft.rationale && <MentionText slug={slug} text={draft.rationale} />}
       </header>
+      <ProgressSummary slug={slug} read={progress.read} />
       <History slug={slug} value={value} pinned={pinned} latest={last} />
       {pinned && <GoalLoadState read={latest} />}
       {last !== undefined &&
@@ -297,7 +404,13 @@ function Goal({
         <Boundary title="Constraints" items={draft.constraints} />
         <Boundary title="Exclusions" items={draft.exclusions} />
       </Card>
-      <Criteria criteria={draft.criteria} />
+      <Criteria
+        slug={slug}
+        criteria={draft.criteria}
+        progress={progress.exact}
+        read={progress.read}
+        active={review.active_version === version}
+      />
       <section className="flex flex-col gap-8">
         <h2 className={SECTION}>Milestones</h2>
         {!draft.milestones.length ? (
@@ -317,7 +430,12 @@ function Goal({
                 <span className={NOTE}>{item.key}</span>
               </h3>
               <p className="whitespace-pre-wrap">{item.outcome}</p>
-              <MilestoneInfo slug={slug} value={value} item={item} />
+              <MilestoneInfo
+                slug={slug}
+                value={value}
+                item={item}
+                progress={progress.exact}
+              />
             </Card>
           );
         })}

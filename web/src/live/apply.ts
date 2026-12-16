@@ -438,6 +438,9 @@ function goalReads(
     keys.goals(slug),
     keys.milestones(slug),
     typeof goal === "string" ? keys.goal(slug, goal) : [slug, "goal"],
+    typeof goal === "string"
+      ? keys.goalProgress(slug, goal)
+      : [slug, "goal-progress"],
   ];
   if (!draftOnly) {
     reads.push(
@@ -472,6 +475,7 @@ function invalidationKeys(
     case "plan":
     case "milestone":
       return [
+        ...(domain === "milestone" ? [[slug, "goal-progress"]] : []),
         keys.planCandidates(slug),
         keys.needsYou(slug),
         ...(type === "milestone.plan_published" ||
@@ -482,11 +486,13 @@ function invalidationKeys(
     case "agent":
     case "session":
       return [
+        keys.mainStatus(slug),
         keys.agents(slug),
         ...(REQUESTER_ENDS.has(type) ? requesterEndKeys(slug) : []),
       ];
     case "worker":
       return [
+        keys.mainStatus(slug),
         keys.agents(slug),
         keys.workers(slug),
         keys.workerQuestions(slug),
@@ -505,6 +511,18 @@ function invalidationKeys(
       const readers = task === null ? [] : [keys.taskReaders(slug, task)];
       const lists = [
         keys.taskList(slug),
+        ...([
+          "task.completed",
+          "task.status_changed",
+          "task.reopened",
+          "task.archived",
+          "task.deleted",
+        ].includes(type) ||
+        (type === "task.updated" &&
+          Array.isArray(event.data.fields) &&
+          event.data.fields.includes("feature"))
+          ? [[slug, "goal-progress"]]
+          : []),
         ...(PLAN_CHANGES.has(type) ? [keys.taskPlans(slug)] : []),
       ];
       return type === "task.human_review_set" ||
@@ -530,8 +548,9 @@ function invalidationKeys(
     }
     case "dependency":
     case "checklist":
-    case "flow_test":
       return [board, ...taskKey];
+    case "flow_test":
+      return [board, ...taskKey, [slug, "goal-progress"]];
     case "claim":
       // A review claim names its proposal, whose list row and page say whether a reviewer holds it. A stale claim that waits for a person is an item of Needs you.
       return [
@@ -640,6 +659,7 @@ function invalidationKeys(
     case "main":
       // Needs you lists main's invalid checks file only while main stays on the revision that holds the integrations. A batch's merged change is built on main's head, and a direct change that main now holds no longer waits.
       return [
+        [slug, "goal-progress"],
         repository,
         board,
         keys.needsYou(slug),
@@ -689,7 +709,12 @@ function invalidationKeys(
       // Needs you lists the shared files that changed while a worker worked until a human dismisses them, and the repository screen names the shared paths, which `shared.paths_changed` changes.
       return [keys.needsYou(slug), keys.shared(slug)];
     case "project":
-      return [keys.project(slug), keys.workers(slug), keys.agents(slug)];
+      return [
+        keys.project(slug),
+        keys.workers(slug),
+        keys.agents(slug),
+        keys.mainStatus(slug),
+      ];
     // A failed setup preflight of main opens its Needs you item, and a pass or a human's override ends it and lets the queued task worker starts run.
     case "setup":
       return [keys.needsYou(slug), keys.workers(slug)];
@@ -794,6 +819,7 @@ function applyWorkerOutput(
   }));
   // A turn's start and end move the worker between working and idle without a stored event, so the agents and the workers are read again then.
   if (TURN_STEPS.has(frame.step)) {
+    invalidateLive(queryClient, { queryKey: keys.mainStatus(slug) });
     invalidateLive(queryClient, { queryKey: keys.agents(slug) });
     invalidateLive(queryClient, { queryKey: keys.workers(slug) });
   }
@@ -875,7 +901,7 @@ export function applyEvent(
     applySnapshot(queryClient, slug, event.workspaces);
     if (cursorless) {
       // A GET may have completed before this first snapshot, with no replay to bridge the gap.
-      for (const queryKey of goalReads(slug)) {
+      for (const queryKey of [...goalReads(slug), keys.messages(slug)]) {
         invalidateLive(queryClient, { queryKey });
       }
     }

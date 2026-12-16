@@ -69,6 +69,44 @@ const refreshes = (key: readonly unknown[]) =>
     const prefix = JSON.parse(made) as unknown[];
     return prefix.every((part, i) => part === key[i]);
   });
+it.each([
+  "goal.evidence_linked",
+  "goal.regression_reported",
+  "goal.achieved",
+  "milestone.verified",
+  "milestone.plan_published",
+  "task.reopened",
+  "main.advanced",
+  "flow_test.recorded",
+])(
+  "%s refreshes proof and progress without invalidating other projects",
+  (type) => {
+    applyEvent(client, slug, ev(type, { data: { goal: "G-2", version: 3 } }));
+    expect(refreshes(keys.goalProgress(slug, "G-2", 3))).toBe(true);
+    expect(refreshes(keys.goalProgress("other", "G-2", 3))).toBe(false);
+  },
+);
+
+it.each([
+  "message.sent",
+  "worker.stopped",
+  "project.paused",
+  "project.resumed",
+])("%s refreshes main availability and keeps unsent messages", (type) => {
+  applyEvent(client, slug, ev(type));
+  expect(refreshes(keys.mainStatus(slug))).toBe(true);
+  expect(refreshes(keys.mainDraft(slug, "ana", null))).toBe(false);
+});
+
+it("refreshes proof when a feature mark changes on a completed task", () => {
+  applyEvent(
+    client,
+    slug,
+    ev("task.updated", { task: "T-1", data: { fields: ["feature"] } }),
+  );
+  expect(refreshes(keys.goalProgress(slug, "G-1", 1))).toBe(true);
+});
+
 /** A stored event is always a new row of the activity list. */
 const onlyActivity = [JSON.stringify(keys.activity(slug))];
 
@@ -755,6 +793,7 @@ describe("patch rules", () => {
         }),
       );
       expect(hit(keys.agents(slug)), step).toBe(true);
+      expect(hit(keys.mainStatus(slug)), step).toBe(true);
       expect(hit(keys.workers(slug)), step).toBe(true);
       expect(hit(keys.activity(slug)), step).toBe(false);
       expect(hit(keys.needsYou(slug)), step).toBe(step !== "init");

@@ -38,6 +38,8 @@ export type TaskReopen = Schemas["TaskReopenView"];
 
 export type TaskDetail = Schemas["TaskView"];
 export type TaskSummary = Schemas["TaskSummary"];
+export type FlowTestStart = Schemas["FlowTestStartView"];
+export type RecordFlowTestBody = Schemas["RecordFlowTestBody"];
 
 export type TaskReader = Schemas["TaskReader"];
 export type TaskReaders = Schemas["TaskReaders"];
@@ -386,11 +388,25 @@ export function setHumanReview(
   );
 }
 
-/** Records the result of a flow test of a feature parent and answers with the parent. Refused with `task_not_feature_parent`, `feature_children_not_done`, `task_closed` or `invalid_request`. */
+/** The signed-in person must match the name shown when they chose to start this test. */
+export function startFlowTest(
+  slug: string,
+  task: string,
+  expectedHuman: string,
+): Promise<FlowTestStart> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/tasks/{id}/flow-test-starts", {
+      params: { path: { slug, id: task } },
+      body: { expected_human: expectedHuman },
+    }),
+  );
+}
+
+/** The origin must come from the start of this test, not a read of main at submission time. */
 export function recordFlowTest(
   slug: string,
   task: string,
-  result: { passed: boolean; evidence: string },
+  result: RecordFlowTestBody,
 ): Promise<TaskDetail> {
   return unwrap(
     api.POST("/api/v1/projects/{slug}/tasks/{id}/flow-tests", {

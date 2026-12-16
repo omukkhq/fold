@@ -8,7 +8,7 @@ import { threadTitle } from "./title";
  * Threads stay as fold stores them; a chat only shows them together.
  */
 export interface AgentChat {
-  /** The agent's name, or the thread id of a thread that has no agent. */
+  /** The agent's name, a shared main thread key, or a thread id without an agent. */
   key: string;
   /** The agent the person talks with; null for a thread that has no agent. */
   agent: string | null;
@@ -37,12 +37,12 @@ export function threadAgent(thread: ThreadView): string | null {
   return writer?.sender ?? thread.participants.find(isChatAgent) ?? null;
 }
 
-/** The threads as one chat per agent, newest chat first; a thread without an agent is a chat of its own. */
+/** Ordinary chats group by agent. Each shared main thread opens and marks read independently, even if the same agent also handles task feedback. */
 export function groupChats(threads: readonly ThreadView[]): AgentChat[] {
   const chats = new Map<string, AgentChat>();
   for (const thread of threads) {
     const agent = threadAgent(thread);
-    const key = agent ?? thread.id;
+    const key = thread.main ? `main:${thread.id}` : (agent ?? thread.id);
     const chat = chats.get(key) ?? { key, agent, threads: [], last_at: 0 };
     if (!chat.threads.some((t) => t.id === thread.id)) {
       chat.threads.push(thread);

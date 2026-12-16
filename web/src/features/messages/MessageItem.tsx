@@ -172,7 +172,18 @@ export function MessageItem({
               <MessageBody body={message.body} slug={slug} />
             )}
           </div>
-          <Receipts message={message} now={now} you={you} align="end" />
+          {thread.main ? (
+            <span className="text-13 text-text-2">Saved {message.id}</span>
+          ) : null}
+          {!thread.main ||
+          message.recipients.some(
+            (r) =>
+              r.acknowledged_at !== null ||
+              r.delivered_at !== null ||
+              r.pushed_at !== null,
+          ) ? (
+            <Receipts message={message} now={now} you={you} align="end" />
+          ) : null}
         </article>
       </li>
     );

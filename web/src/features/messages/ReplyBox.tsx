@@ -23,9 +23,10 @@ interface ReplyBoxProps {
   slug: string;
   value: string;
   onValueChange: (value: string) => void;
-  onBlur: () => void;
+  label?: string;
+  onBlur?: () => void;
   /** Receives the textarea, for the form library and for focus. */
-  boxRef: (element: HTMLTextAreaElement | null) => void;
+  boxRef?: (element: HTMLTextAreaElement | null) => void;
   placeholder: string;
   pending: boolean;
   /** The agent whose question the text answers, or null for a plain reply. */
@@ -46,6 +47,7 @@ export function ReplyBox({
   slug,
   value,
   onValueChange,
+  label = "Reply",
   onBlur,
   boxRef,
   placeholder,
@@ -90,13 +92,13 @@ export function ReplyBox({
         )}
         <MessageComposer
           slug={slug}
-          aria-label="Reply"
+          aria-label={label}
           placeholder={placeholder}
           pending={pending}
           aria-invalid={invalid === null ? undefined : true}
           ref={(element) => {
             box.current = element;
-            boxRef(element);
+            boxRef?.(element);
           }}
           value={value}
           onValueChange={onValueChange}
@@ -157,7 +159,7 @@ export function ReplyBox({
             className="flex items-center gap-6 text-13 font-medium text-bad"
           >
             <CircleAlert aria-hidden="true" size={14} className="shrink-0" />
-            Not sent: {failure}
+            {failure}
           </p>
           <button
             type="submit"

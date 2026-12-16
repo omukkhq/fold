@@ -34,6 +34,11 @@ export function rememberGoal(
     void client.invalidateQueries({ queryKey: exact });
   } else {
     void client.invalidateQueries({ queryKey: keys.goalVersions(slug, goal) });
+    if (review.decision === "approve") {
+      void client.invalidateQueries({
+        queryKey: keys.goalProgress(slug, goal),
+      });
+    }
     void client.invalidateQueries({ queryKey: keys.planCandidates(slug) });
   }
 }

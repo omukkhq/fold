@@ -483,6 +483,27 @@ const SPECS: Record<EventType, Spec> = {
         ? { icon: Check, emphasis: true }
         : { icon: ClipboardCheck, emphasis: false },
   },
+  "goal.verification_needed": {
+    icon: ClipboardCheck,
+    text: (e) => `requested verification for ${subjectOf(e, "goal")}`,
+  },
+  "goal.evidence_linked": {
+    icon: ClipboardCheck,
+    text: (e) => `recorded evidence for ${subjectOf(e, "goal")}`,
+  },
+  "goal.achieved": {
+    icon: Check,
+    text: (e) => `verified ${subjectOf(e, "goal")}`,
+  },
+  "goal.regression_reported": {
+    icon: TriangleAlert,
+    text: (e) => `reported a regression in ${subjectOf(e, "goal")}`,
+  },
+  "milestone.verified": {
+    icon: Check,
+    text: (e) =>
+      `verified ${text(e.data.milestone) ?? "a milestone"} of ${subjectOf(e, "goal")}`,
+  },
   "plan.staged": {
     icon: ListChecks,
     text: (e) => `submitted ${subjectOf(e, "plan")} for plan review`,
