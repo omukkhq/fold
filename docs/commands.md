@@ -11,6 +11,8 @@ Run these commands inside your project:
 | `fld goal new` | Save a [goal draft](#goal-drafts) from a JSON file or standard input. It starts no work. |
 | `fld goal revise G-1` | Save a complete new draft version without changing the earlier ones. |
 | `fld goal show G-1` | Read the latest version, or an earlier one with `--version 1`, including its decision and the currently active version. |
+| `fld goal progress G-1` | Inspect milestones, current verification, evidence history and any earlier achievement. Use `--version 1` for an exact version. |
+| `fld goal evidence G-1` | [Link evidence](#goal-evidence), record a personal attestation, correct a link or report a regression on the active version. |
 | `fld goal list` | List the latest version of each goal in goal number order. `--limit` sets the page size (default 25, capped at 100); `--after G-1` continues after a goal. |
 | `fld goal submit G-1 --version 1` | Submit this version for a [goal decision](#goal-decisions). |
 | `fld goal approve G-1 --version 1` | Activate this goal version. No tasks are published. |
@@ -82,6 +84,28 @@ For a revision, read `fld goal show G-1`, set `expected_goal_version` to the ver
 Submit the latest draft with `fld goal submit G-1 --version 1`. It needs at least one required criterion and one milestone. Read the submitted version with `fld goal show G-1 --version 1` before you decide. Either approve it with `fld goal approve G-1 --version 1` or explain what to change with `fld goal return G-1 --version 1 --reason "Add a recovery check"`.
 
 Use `--request-key KEY` on submit, approve or return to make a retry with the same key and content. To change submitted work, revise the goal and submit the new version. An approved version stays active until its replacement is approved. Approval sets the outcome; it does not approve any plan or publish any tasks.
+
+## Goal evidence
+
+Read `fld goal show G-1` to find the active version, then `fld goal progress G-1 --version 1` to check its work and outstanding proof. The latest draft may not be active. A completed task alone does not verify a criterion.
+
+Copy the criterion's `scope` from the progress report you inspected. It identifies the work and latest evidence for that criterion, even when the head revision has not changed. For example, set `scope` to the value for C1 and `origin` to the exact origin of the recorded offline editor test:
+
+```sh
+fld goal evidence G-1 --version 1 --criterion C1 --expected-scope "$scope" \
+  --request-key recovery-1 \
+  --task T-1 --origin "$origin" --note "After a restart offline, the pending edit reappeared."
+```
+
+Use one source per command:
+
+- `--task T-1 --check cr-3`: link a successful integration check that covered this task.
+- `--task T-1 --origin "$origin"`: link the recorded feature test.
+- `--revision r7 --passed true` (or `false`): personally attest to a **human** criterion on the exact head you inspected.
+- `--revision r7 --regression RQ-2`: report a regression against a passing criterion and link the corrective request.
+- `--invalidate 2`: withdraw the latest association, numbered `#2` for this criterion in the progress report. Explain the mistake in the note.
+
+The target describes what to verify. You certify that the result applies; explain why in `--note` (1–1000 characters after trimming). Add `--expected-human ana` to refuse a changed sign-in. Retry an uncertain write with the original scope, key and arguments. If the scope, version, revision or proof is stale, inspect progress again and retest as needed. Do not substitute a newer revision for the one tested. For a correction, use the newly inspected scope and a new key. Earlier evidence and past achievement remain visible even if current health changes.
 
 ## Plan decisions
 

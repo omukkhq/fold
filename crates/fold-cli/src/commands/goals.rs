@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use fold_core::tasks::goals::{CriterionDraft, GoalDecision, GoalDraft, MilestoneDraft, Object};
-use fold_core::{FoldError, GoalId, MilestoneId, Timestamp, codes};
+use fold_core::{
+    CheckRunId, FoldError, GoalId, MilestoneId, RequestId, RevisionId, TaskId, Timestamp, codes,
+};
+use fold_daemon::services::tasks::{GoalEvidenceView, GoalProgress};
 use hyper::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -61,6 +64,16 @@ enum GoalCommand {
         #[arg(long, value_name = "N")]
         version: Option<NonZeroU32>,
     },
+    /// Inspect current verification, evidence history and any past achievement
+    Progress {
+        /// The goal to inspect, such as G-1
+        goal: GoalId,
+        /// Inspect this exact version instead of the latest
+        #[arg(long, value_name = "N")]
+        version: Option<NonZeroU32>,
+    },
+    /// Link a check or flow, attest personally, report a regression or invalidate a link
+    Evidence(EvidenceArgs),
     /// List the latest version and review status of each goal in goal number order
     List {
         /// Continue after this goal, such as G-25
@@ -70,6 +83,68 @@ enum GoalCommand {
         #[arg(long, value_name = "N", default_value = "25")]
         limit: NonZeroU32,
     },
+}
+
+#[derive(Args, Debug, Serialize)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["check", "origin", "passed", "regression", "invalidate"])))]
+struct EvidenceArgs {
+    /// The goal to update, such as G-1
+    #[serde(skip)]
+    goal: GoalId,
+    /// The active approved version you inspected
+    #[arg(long, value_name = "N")]
+    #[serde(rename = "expected_goal_version")]
+    version: NonZeroU32,
+    /// Criterion key from this version, such as C1
+    #[arg(long, value_name = "KEY", value_parser = criterion_key)]
+    #[serde(skip)]
+    criterion: String,
+    /// Copy the scope from this criterion in the progress report you inspected
+    #[arg(long, value_name = "SCOPE", allow_hyphen_values = true)]
+    expected_scope: String,
+    /// Unique retry key; reuse only for this identical command
+    #[arg(long, value_name = "KEY")]
+    request_key: String,
+    /// Why the result applies to this criterion or why it no longer applies (1–1000 characters)
+    #[arg(long)]
+    note: String,
+    /// Refuse if the signed-in person differs from this name
+    #[arg(long, value_name = "NAME")]
+    expected_human: Option<String>,
+    /// Task covered by the check or flow, such as T-1
+    #[arg(long, conflicts_with_all = ["passed", "regression", "invalidate"])]
+    task: Option<TaskId>,
+    /// Integration check run, such as cr-1
+    #[arg(long, requires = "task")]
+    check: Option<CheckRunId>,
+    /// Exact origin of the recorded flow test
+    #[arg(long, requires = "task", allow_hyphen_values = true)]
+    origin: Option<String>,
+    /// Current head inspected for a human attestation or regression, such as r7
+    #[arg(long, conflicts_with_all = ["check", "origin", "invalidate"])]
+    revision: Option<RevisionId>,
+    /// Personally attest that the human criterion passed or failed
+    #[arg(long, requires = "revision", action = clap::ArgAction::Set)]
+    passed: Option<bool>,
+    /// Corrective request for a regression, such as RQ-1
+    #[arg(long, requires = "revision")]
+    regression: Option<RequestId>,
+    /// Number of the latest evidence association to invalidate
+    #[arg(long, value_name = "N")]
+    invalidate: Option<NonZeroU32>,
+}
+
+fn criterion_key(key: &str) -> Result<String, &'static str> {
+    if key.len() <= 64
+        && key.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        Ok(key.to_owned())
+    } else {
+        Err("use a criterion key from the goal, such as C1")
+    }
 }
 
 #[derive(Args, Debug)]
@@ -271,6 +346,19 @@ impl GoalArgs {
                 };
                 self.options.request(&action, None, out, goal_lines)
             }
+            GoalCommand::Progress { goal, version } => {
+                let action = match version {
+                    Some(version) => format!("goals/{goal}/progress?version={version}"),
+                    None => format!("goals/{goal}/progress"),
+                };
+                self.options.request(&action, None, out, progress_lines)
+            }
+            GoalCommand::Evidence(input) => self.options.request(
+                &format!("goals/{}/criteria/{}/evidence", input.goal, input.criterion),
+                Some(&json!(input)),
+                out,
+                progress_lines,
+            ),
             GoalCommand::List { after, limit } => {
                 let action = match after {
                     Some(after) => format!("goals?after={after}&limit={limit}"),
@@ -322,6 +410,114 @@ impl MilestoneArgs {
             },
         )
     }
+}
+
+fn evidence_source(entry: &GoalEvidenceView) -> Result<String, RemoteError> {
+    if let Some(number) = entry.invalidates {
+        return Ok(format!("invalidated #{number}"));
+    }
+    if let Some(request) = &entry.regression {
+        return Ok(format!("regression {}", escape_control(request)));
+    }
+    let verdict = if entry.passed { "passed" } else { "failed" };
+    match (&entry.task, &entry.check, &entry.origin) {
+        (Some(task), Some(run), None) => Ok(format!(
+            "{} check {} {verdict}",
+            escape_control(task),
+            escape_control(run)
+        )),
+        (Some(task), None, Some(origin)) => Ok(format!(
+            "{} flow {} {verdict}",
+            escape_control(task),
+            escape_control(origin)
+        )),
+        (None, None, None) => Ok(format!("attestation {verdict}")),
+        _ => Err(RemoteError::Answer),
+    }
+}
+
+fn progress_lines(progress: GoalProgress) -> Result<Vec<String>, RemoteError> {
+    let time = |millis| {
+        Timestamp::from_millis(millis)
+            .map(output::local_time)
+            .map_err(|_| RemoteError::Answer)
+    };
+    let mut goal = Item::new(format!(
+        "{} v{}  {} · {} · head {} · {}/{} required verified",
+        escape_control(&progress.goal),
+        progress.version,
+        if progress.active {
+            "active"
+        } else {
+            "inactive"
+        },
+        escape_control(&progress.health),
+        escape_control(&progress.head),
+        progress.verified,
+        progress.required,
+    ));
+    if let (Some(revision), Some(at)) = (progress.achieved_revision, progress.achieved_at) {
+        goal.detail(format_args!(
+            "achieved at {} · {}",
+            escape_control(&revision),
+            time(at)?
+        ));
+    }
+    goal.detail(format_args!("next: {}", escape_control(&progress.next)));
+    let mut items = vec![goal];
+    for milestone in progress.milestones {
+        let mut item = Item::new(format!(
+            "{} ({})  {}",
+            escape_control(&milestone.id),
+            escape_control(&milestone.key),
+            escape_control(&milestone.state)
+        ));
+        if !milestone.tasks.is_empty() {
+            item.detail(format_args!(
+                "tasks: {}",
+                escape_control(&milestone.tasks.join(", "))
+            ));
+        }
+        if !milestone.missing.is_empty() {
+            item.detail(format_args!(
+                "missing: {}",
+                escape_control(&milestone.missing.join(", "))
+            ));
+        }
+        items.push(item);
+    }
+    for criterion in progress.criteria {
+        let mut item = Item::new(format!(
+            "{} ({}, {})  {}",
+            escape_control(&criterion.key),
+            if criterion.required {
+                "required"
+            } else {
+                "optional"
+            },
+            escape_control(&criterion.proof),
+            escape_control(&criterion.state),
+        ));
+        item.detail(format_args!("scope: {}", escape_control(&criterion.scope)));
+        for entry in criterion.history {
+            item.detail(format_args!(
+                "#{} {} at {} by {} · {}{}",
+                entry.number,
+                evidence_source(&entry)?,
+                escape_control(&entry.revision),
+                output::person(&escape_control(&entry.actor)),
+                time(entry.created_at)?,
+                if entry.used_for_achievement {
+                    " · used for achievement"
+                } else {
+                    ""
+                },
+            ));
+            item.deeper(escape_control(&entry.note));
+        }
+        items.push(item);
+    }
+    Ok(output::items(items))
 }
 
 #[derive(Deserialize)]

@@ -141,7 +141,16 @@ async fn goal_revisions_keep_the_original_and_its_milestone_readable() {
 
 #[tokio::test]
 async fn goal_review_uses_the_current_human_and_the_version_they_read() {
-    let host = Host::new().await;
+    let mut host = Host::new().await;
+    // The basic CLI host has no revision. Progress refers to the actual main head.
+    let initialized = host
+        .fold(&["init", "verified"], host.dir.path())
+        .env("FOLD_HUMAN", "ana")
+        .output()
+        .await
+        .unwrap();
+    success(initialized);
+    host.root = host.dir.path().join("verified");
     let mut request = json!({
         "request_key": "draft", "expected_goal_version": 0,
         "draft": {
@@ -216,7 +225,103 @@ async fn goal_review_uses_the_current_human_and_the_version_they_read() {
     assert!(shown.contains("approved by @bea"), "{shown}");
     let list = success(run(&host, &["goal", "list"], None).await);
     assert!(list.contains("active v2"), "{list}");
+    let progress = success(run(&host, &["goal", "progress", "G-1"], None).await);
+    assert!(progress.contains("G-1 v2  active"), "{progress}");
+    assert!(progress.contains("C1 (required, check)"), "{progress}");
+    assert!(progress.contains("MS-1 (save)"), "{progress}");
+    let historical = success(
+        run(
+            &host,
+            &["goal", "progress", "G-1", "--version", "1", "--json"],
+            None,
+        )
+        .await,
+    );
+    let earlier: Value = serde_json::from_str(&historical).unwrap();
+    assert_eq!(earlier["version"], 1);
+    assert_eq!(earlier["active"], false);
+    assert_eq!(earlier["criteria"][0]["history"], json!([]));
+    let current = success(run(&host, &["goal", "progress", "G-1", "--json"], None).await);
+    let current: Value = serde_json::from_str(&current).unwrap();
+    let scope = current["criteria"][0]["scope"].as_str().unwrap();
+    assert!(
+        !scope.is_empty() && progress.contains(&format!("scope: {scope}")),
+        "{progress}"
+    );
+    let evidence = [
+        "goal",
+        "evidence",
+        "G-1",
+        "--criterion",
+        "C1",
+        "--expected-scope",
+        scope,
+        "--version",
+        "2",
+        "--request-key",
+        "proof",
+        "--note",
+        "Edits survive restart",
+        "--expected-human",
+        "bea",
+    ];
+    for source in [
+        &["--task", "T-1", "--check", "cr-1"][..],
+        &["--task", "T-1", "--origin", "-test-origin"],
+        &["--revision", "r1", "--passed", "false"],
+        &["--revision", "r1", "--regression", "RQ-1"],
+        &["--invalidate", "1"],
+    ] {
+        let refused = run(&host, &[&evidence[..], source].concat(), None).await;
+        assert!(
+            !refused.status.success() && refused.stdout.is_empty(),
+            "{refused:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("auth_required"),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(
+        success(run(&host, &["goal", "progress", "G-1"], None).await),
+        progress
+    );
     guard.stop().await;
+}
+
+#[tokio::test]
+async fn invalid_evidence_sources_and_criterion_paths_are_refused_before_contacting_the_daemon() {
+    let host = Host::new().await;
+    let base = [
+        "goal",
+        "evidence",
+        "G-1",
+        "--version",
+        "1",
+        "--request-key",
+        "proof",
+        "--note",
+        "Edits survive restart",
+        "--expected-scope",
+        "snapshot",
+        "--criterion",
+    ];
+    for args in [
+        &["C1", "--passed", "true"][..],
+        &["C1", "--check", "cr-1"],
+        &[
+            "C1", "--task", "T-1", "--check", "cr-1", "--origin", "other",
+        ],
+        &["C1", "--invalidate", "1", "--revision", "r1"],
+        &["../C1", "--invalidate", "1"],
+    ] {
+        let result = run(&host, &[&base[..], args].concat(), None).await;
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{args:?}: {result:?}"
+        );
+    }
+    assert!(!host.default_socket().exists());
 }
 
 #[tokio::test]
