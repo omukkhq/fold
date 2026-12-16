@@ -93,6 +93,8 @@ export class FakeDaemon {
       slug,
       name: slug,
       available: true,
+      removed_at: null,
+      last_used_at: 0,
       overview: null,
     }));
     this.on("GET /api/v1/session", ok({ human: "tanim", authenticated: true }));

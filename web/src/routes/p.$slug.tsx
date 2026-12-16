@@ -12,6 +12,10 @@ import {
 } from "../app/projectGone";
 import { ProjectNotFound } from "../app/ProjectNotFound";
 import { Shell } from "../app/Shell";
+import {
+  BoardPositionContext,
+  useBoardPosition,
+} from "../features/board/position";
 import { LiveProvider } from "../live/LiveProvider";
 import { parseSlug } from "./params";
 
@@ -40,9 +44,12 @@ export const Route = createFileRoute("/p/$slug")({
 
 function ProjectLayout() {
   const { slug } = Route.useParams();
+  const boardPosition = useBoardPosition(slug);
   return (
     <LiveProvider slug={slug}>
-      <Shell slug={slug} />
+      <BoardPositionContext value={boardPosition}>
+        <Shell slug={slug} />
+      </BoardPositionContext>
     </LiveProvider>
   );
 }

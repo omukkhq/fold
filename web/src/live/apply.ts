@@ -222,14 +222,20 @@ function patchTask(
   if (event.task === null) {
     return;
   }
-  const board = queryClient.getQueryData(keys.board(slug));
+  const boardKey = keys.board(slug);
+  const board = queryClient.getQueryState(boardKey);
   if (board !== undefined) {
-    const next = patchBoard(board, event.task, patch);
-    if (next) {
-      queryClient.setQueryData(keys.board(slug), next);
-    } else {
-      invalidateLive(queryClient, { queryKey: keys.board(slug) });
+    const next = patchBoard(board.data, event.task, patch);
+    if (next) queryClient.setQueryData(boardKey, next);
+    // A status patch clears the cache's stale flag but cannot supply work published during a gap or while the board was closed.
+    if (!next || board.isInvalidated || board.fetchStatus === "fetching") {
+      invalidateLive(queryClient, { queryKey: boardKey, exact: true });
     }
+  }
+  // A status or block frame has no ownership or Done-window boundary. Never patch a scoped board from the project board.
+  const scopes = { queryKey: keys.boardScopes(slug), exact: false };
+  if (queryClient.getQueryCache().find(scopes)) {
+    invalidateLive(queryClient, scopes);
   }
   // A task read has no `blocked_by`: it lists the edges with their statuses.
   const taskPatch: CardPatch = {};

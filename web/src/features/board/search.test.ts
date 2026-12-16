@@ -3,6 +3,7 @@ import {
   boardSearchSchema,
   cleanSearch,
   isFiltered,
+  splitBoardSearch,
   toggleName,
 } from "./search";
 
@@ -23,6 +24,34 @@ describe("boardSearchSchema", () => {
       needs: true,
       q: "login",
     });
+  });
+
+  it("preserves a pinned goal and milestone through board and task searches", () => {
+    for (const search of [
+      { goal: "G-12", goalVersion: 3, milestone: "MS-2", blocked: true },
+      { goal: "unassigned", q: "login" },
+      { milestone: "MS-10" },
+      { goalVersion: 1 },
+    ]) {
+      const parsed = boardSearchSchema.parse(search);
+      expect(cleanSearch(parsed)).toEqual(search);
+      expect(isFiltered(parsed)).toBe(true);
+    }
+  });
+
+  it("rejects malformed or wrong-kind ownership filters independently", () => {
+    for (const goalVersion of [0, -1, 1.5, 4_294_967_296, "1", true]) {
+      const search = boardSearchSchema.parse({
+        goal: "MS-1",
+        goalVersion,
+        milestone: "G-2",
+        needs: true,
+      });
+      expect(cleanSearch(search)).toEqual({ needs: true });
+    }
+    expect(
+      isFiltered(boardSearchSchema.parse({ goal: "G-0", milestone: "MS-01" })),
+    ).toBe(false);
   });
 
   it("leaves an unfiltered board empty", () => {
@@ -71,6 +100,40 @@ describe("boardSearchSchema", () => {
   it("trims names and text", () => {
     expect(boardSearchSchema.parse({ label: ["  ui "] }).label).toEqual(["ui"]);
     expect(boardSearchSchema.parse({ q: " login " }).q).toBe("login");
+  });
+});
+
+describe("splitBoardSearch", () => {
+  it("sends only ownership filters to the daemon and keeps task filters local", () => {
+    const filters = {
+      owner: ["main"],
+      label: ["ui"],
+      blocked: true,
+      needs: true,
+      q: "sync",
+    } as const;
+    const search = boardSearchSchema.parse(filters);
+    expect(splitBoardSearch(search)).toEqual({ scope: undefined, filters });
+    expect(
+      splitBoardSearch({
+        ...search,
+        goal: "G-3",
+        goalVersion: 1,
+        milestone: "MS-2",
+      }),
+    ).toEqual({
+      scope: { goal: "G-3", goal_version: 1, milestone: "MS-2" },
+      filters,
+    });
+    expect(splitBoardSearch({ goal: "unassigned" }).scope).toEqual({
+      goal: "unassigned",
+    });
+    expect(splitBoardSearch({ goalVersion: 2 }).scope).toEqual({
+      goal_version: 2,
+    });
+    expect(splitBoardSearch({ milestone: "MS-1" }).scope).toEqual({
+      milestone: "MS-1",
+    });
   });
 });
 

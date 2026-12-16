@@ -2,7 +2,7 @@
 
 use axum::http::{Method, StatusCode};
 use fold_core::tasks::goals::GoalDecision;
-use fold_daemon::services::tasks::TaskError;
+use fold_daemon::services::tasks::{BoardFilter, TaskError};
 use serde_json::{Value, json};
 
 use crate::common::acceptance::{HUMAN, Harness};
@@ -100,6 +100,141 @@ async fn graph(h: &Harness) -> Value {
     h.call("frontend", "get_task_graph", json!({"include_done": true}))
         .await["tasks"]
         .take()
+}
+
+async fn board(h: &Harness, query: &str) -> Value {
+    let (status, board) = h
+        .http(Method::GET, &format!("{BASE}/board{query}"), None, HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{board}");
+    board
+}
+
+#[tokio::test]
+async fn board_uses_the_publishing_goal_version_and_leaves_shared_prerequisites_unassigned() {
+    let fake = FakeClaude::new("result");
+    let mut h = supervised(&fake).await;
+    connect_main(&mut h, &fake).await;
+    let mut standalone = plan("storage", "MS-1", 1, 0);
+    standalone["candidate"]["scope"] = Value::Null;
+    h.call(MAIN, "create_task_plan", standalone).await;
+    let (status, receipt) = approve(&h, "storage").await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+
+    for (name, version, milestone, revision) in [
+        ("queue", 1, "MS-1", 0),
+        ("encrypt", 2, "MS-1", 1),
+        ("sync", 2, "MS-2", 0),
+    ] {
+        if milestone == "MS-1" {
+            submit(&h, MAIN, version, &[]).await;
+            activate(&h, version).await;
+        }
+        let mut input = plan(name, milestone, version, revision);
+        input["tasks"][0]["needs"] = json!(["T-1"]);
+        h.call(MAIN, "create_task_plan", input).await;
+        let (status, receipt) = approve(&h, name).await;
+        assert_eq!(status, StatusCode::OK, "{receipt}");
+    }
+
+    let all = board(&h, "").await;
+    let unassigned = board(&h, "?goal=unassigned").await;
+    assert_eq!(unassigned["ownership"], all["ownership"]);
+    assert_eq!(unassigned["columns"][0]["total"], 0);
+    assert_eq!(unassigned["columns"][1]["total"], 1);
+    let shared = &unassigned["columns"][1]["cards"][0];
+    assert_eq!(shared["task"], "T-1");
+    assert_eq!(shared["blocks"], 3);
+    for key in ["goal", "goal_version", "milestone"] {
+        assert!(shared.get(key).is_none(), "{shared}");
+    }
+    let goal = board(&h, "?goal=G-1").await;
+    assert_eq!(goal["columns"][1]["total"], 0);
+    assert_eq!(goal["columns"][0]["total"], 3);
+    let waiting = &goal["columns"][0]["cards"];
+    for (index, id, version, milestone) in [
+        (0, "T-2", 1, "MS-1"),
+        (1, "T-3", 2, "MS-1"),
+        (2, "T-4", 2, "MS-2"),
+    ] {
+        let card = &waiting[index];
+        assert_eq!(card["task"], id);
+        assert_eq!(card["goal"], "G-1");
+        assert_eq!(card["goal_version"], version);
+        assert_eq!(card["milestone"], milestone);
+        assert_eq!(card["blocked_by"], json!(["T-1"]));
+    }
+    let version = board(&h, "?goal_version=2").await;
+    assert_eq!(version["columns"][0]["total"], 2);
+    let intersection = board(&h, "?goal=G-1&goal_version=2&milestone=MS-1").await;
+    assert_eq!(intersection["columns"][0]["total"], 1);
+    assert_eq!(intersection["columns"][0]["cards"][0]["task"], "T-3");
+    let empty = board(&h, "?goal=unassigned&milestone=MS-1").await;
+    assert_eq!(empty["ownership"], all["ownership"]);
+    assert!(
+        empty["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|column| column["total"] == 0)
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn board_applies_ownership_before_counting_and_limiting_done_cards() {
+    let mut h = Harness::start_without_leads().await;
+    h.make_main(PERSONAL).await;
+    for (name, version, milestone, count) in [("store", 1, "MS-1", 1), ("sync", 2, "MS-2", 21)] {
+        submit(&h, PERSONAL, version, &[]).await;
+        activate(&h, version).await;
+        let mut input = plan(name, milestone, version, 0);
+        input["candidate"]["approval"] = json!("Confirm the offline settings.");
+        input["tasks"] = Value::Array(
+            (1..=count)
+                .map(|n| json!({
+                    "key":format!("setting-{n}"), "kind":"human",
+                    "title":format!("Confirm {name} setting {n}"), "description":"Verify the setting."
+                }))
+                .collect(),
+        );
+        let receipt = h.call(PERSONAL, "create_task_plan", input).await;
+        for task in receipt["tasks"].as_array().unwrap() {
+            h.call(PERSONAL, "complete_task", json!({"id":task["id"]}))
+                .await;
+        }
+    }
+
+    let scopes = json!([
+        {"goal":"G-1", "goal_version":1, "milestone":"MS-1"},
+        {"goal":"G-1", "goal_version":2, "milestone":"MS-2"}
+    ]);
+    let all = board(&h, "").await;
+    assert_eq!(all["ownership"], scopes);
+    let done = &all["columns"][4];
+    assert_eq!(done["total"], 22);
+    assert_eq!(done["cards"].as_array().unwrap().len(), 20);
+    assert_eq!(done["cards"][19]["task"], "T-3");
+
+    let old = h
+        .handle
+        .tasks
+        .board_in(BoardFilter {
+            milestone: Some("MS-1".parse().unwrap()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(old.columns[4].total, 1);
+    assert_eq!(old.columns[4].cards[0].id.to_string(), "T-1");
+    let historical = board(&h, "?goal=G-1&goal_version=1").await;
+    assert_eq!(historical["ownership"], scopes);
+    assert_eq!(historical["columns"][4]["total"], 1);
+    assert_eq!(historical["columns"][4]["cards"][0]["task"], "T-1");
+    let current = board(&h, "?milestone=MS-2").await;
+    assert_eq!(current["columns"][4]["total"], 21);
+    assert_eq!(current["columns"][4]["cards"], done["cards"]);
+    h.stop().await;
 }
 
 #[tokio::test]
@@ -210,6 +345,12 @@ async fn personal_terminal_consent_publishes_one_plan_without_impersonating_the_
     assert_eq!(decision["action"], "terminal_consent");
     assert_eq!(decision["actor"], PERSONAL);
     assert_eq!(decision["tasks"], published["tasks"]);
+    let board = board(&h, "").await;
+    let card = &board["columns"][1]["cards"][0];
+    assert_eq!(card["task"], "T-1");
+    assert_eq!(card["goal"], "G-1");
+    assert_eq!(card["goal_version"], 1);
+    assert_eq!(card["milestone"], "MS-1");
     h.refused(
         PERSONAL,
         "create_task_plan",

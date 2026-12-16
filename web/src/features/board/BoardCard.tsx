@@ -2,7 +2,14 @@ import * as RadixPopover from "@radix-ui/react-popover";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
 import { CornerDownLeft, GitMerge, GitPullRequest } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { BoardCard as BoardCardData } from "@/api/board";
 import { keys } from "@/api/keys";
 import { HrefLink } from "@/app/HrefLink";
@@ -332,6 +339,7 @@ export function BoardCard({
   const box = useRef<HTMLDivElement>(null);
   const [boundary, setBoundary] = useState<Element | null>(null);
   const href = taskPath(slug, card.task, filters);
+  const ownershipId = useId();
   const inside = (target: EventTarget | null) =>
     target instanceof Node && box.current?.contains(target) === true;
   const shown = withPeek && open;
@@ -378,11 +386,18 @@ export function BoardCard({
           <HrefLink
             href={href}
             draggable={false}
+            aria-describedby={card.goal ? ownershipId : undefined}
             className="font-title text-16 leading-tight font-semibold wrap-anywhere text-text outline-none after:absolute after:inset-0 after:rounded-m"
           >
             {card.title}
           </HrefLink>
           <MetaLine card={card} />
+          {card.goal ? (
+            <p id={ownershipId} className="text-13 text-text-2 tabular-nums">
+              Goal <Id>{card.goal}</Id> v{card.goal_version} · Milestone{" "}
+              <Id>{card.milestone}</Id>
+            </p>
+          ) : null}
           {chips.map((chip) => (
             // A long chip, such as a list of blockers, wraps inside the card; its ids stay whole.
             <Chip

@@ -12,7 +12,7 @@ use fold_core::{
 };
 use fold_store::tasks::reopens::TaskReopen;
 use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -25,6 +25,7 @@ use super::reviews::{
     IntegrationQueuePlace, IntegrationWait, ReviewPlanWait, ReviewVerdict, queue_fields,
 };
 use crate::daemon::AppState;
+use crate::http::error::ApiQuery;
 use crate::services::reviews::{IntegrationQueue, QueuedBoard};
 use crate::services::tasks::{self as service, ItemContent};
 
@@ -276,6 +277,17 @@ fn ids(ids: &[TaskId]) -> Vec<String> {
 pub struct BoardCard {
     #[schema(example = "T-12")]
     pub task: String,
+    /// Goal of the milestone plan that published this task. Unassigned cards omit all three ownership fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, nullable = false, example = "G-7")]
+    pub goal: Option<String>,
+    /// The goal version at publication, even after a replacement is approved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, nullable = false)]
+    pub goal_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, nullable = false, example = "MS-2")]
+    pub milestone: Option<String>,
     pub title: String,
     pub status: TaskStatus,
     pub blocked: bool,
@@ -449,6 +461,9 @@ impl BoardCard {
     fn new(card: service::BoardCard, queue: &IntegrationQueue) -> Self {
         Self {
             task: card.id.to_string(),
+            goal: card.owner.map(|owner| owner.goal.to_string()),
+            goal_version: card.owner.map(|owner| owner.goal_version),
+            milestone: card.owner.map(|owner| owner.milestone.to_string()),
             title: card.title.to_string(),
             status: card.status.into(),
             blocked: card.blocked,
@@ -484,14 +499,27 @@ pub struct BoardColumn {
     pub status: TaskStatus,
     /// Backlog to Review hold every task in number order. Done holds the most recently completed tasks, newest first.
     pub cards: Vec<BoardCard>,
-    /// Every task with this status. In the Done column it can exceed the number of cards.
+    /// Every matching task with this status. In the Done column it can exceed the number of cards.
     pub total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct BoardOwnership {
+    #[schema(example = "G-7")]
+    pub goal: String,
+    pub goal_version: u32,
+    #[schema(example = "MS-2")]
+    pub milestone: String,
 }
 
 /// The five columns in board order: backlog, todo, in_progress, review, done. Archived tasks are left out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct BoardView {
     pub columns: Vec<BoardColumn>,
+    /// Distinct scopes on all unarchived tasks before filtering and the Done limit, sorted by goal, version and milestone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub ownership: Vec<BoardOwnership>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -1410,14 +1438,28 @@ fn label_names(names: &[String]) -> Result<Vec<LabelName>, ApiError> {
         .collect()
 }
 
-/// The board read model.
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct BoardParams {
+    /// A goal id such as G-7, or `unassigned` for tasks without an owner.
+    goal: Option<String>,
+    /// The approved goal version that published the task.
+    #[param(minimum = 1)]
+    goal_version: Option<u32>,
+    /// A milestone id such as MS-2.
+    milestone: Option<String>,
+}
+
+/// The board read model. All supplied filters must match. The Done limit applies after filtering.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/board",
     operation_id = "get_board",
-    params(("slug" = String, Path, description = "The project slug")),
+    params(("slug" = String, Path, description = "The project slug"), BoardParams),
     responses(
         (status = 200, description = "The five columns in order", body = BoardView),
+        (status = 400, description = "`invalid_id` or `invalid_request`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
@@ -1426,13 +1468,35 @@ fn label_names(names: &[String]) -> Result<Vec<LabelName>, ApiError> {
 pub async fn board(
     State(state): State<AppState>,
     project: Project,
+    ApiQuery(params): ApiQuery<BoardParams>,
 ) -> Result<Json<BoardView>, ApiError> {
+    if params.goal_version == Some(0) {
+        return Err(ApiError::invalid_request("goal_version must be positive"));
+    }
+    let filter = service::BoardFilter {
+        goal: match params.goal.as_deref() {
+            None => service::BoardGoal::All,
+            Some("unassigned") => service::BoardGoal::Unassigned,
+            Some(goal) => service::BoardGoal::Id(id(goal)?),
+        },
+        goal_version: params.goal_version,
+        milestone: params.milestone.as_deref().map(id).transpose()?,
+    };
     let QueuedBoard { board, queue } = project
         .0
         .reviews(&state.registry)
-        .board_with_queue(&project.0.tasks)
+        .board_with_queue(&project.0.tasks, filter)
         .await?;
     Ok(Json(BoardView {
+        ownership: board
+            .ownership
+            .into_iter()
+            .map(|owner| BoardOwnership {
+                goal: owner.goal.to_string(),
+                goal_version: owner.goal_version,
+                milestone: owner.milestone.to_string(),
+            })
+            .collect(),
         columns: board
             .columns
             .into_iter()

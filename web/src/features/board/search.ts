@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { BoardScope } from "@/api/board";
+import { parseId } from "@/format/ids";
 
 /** The longest name or search text the address keeps; a longer one is dropped. */
 export const MAX_TEXT_LENGTH = 200;
@@ -34,6 +36,23 @@ const names = z.unknown().transform(readNames).optional();
  * `label` and `owner` hold every ticked entry; one bare value reads as a list of one, and an `agent` param is left out.
  */
 export const boardSearchSchema = z.object({
+  goal: z
+    .string()
+    .refine((id) => id === "unassigned" || parseId(id)?.kind === "goal")
+    .optional()
+    .catch(undefined),
+  goalVersion: z
+    .number()
+    .int()
+    .positive()
+    .max(4_294_967_295)
+    .optional()
+    .catch(undefined),
+  milestone: z
+    .string()
+    .refine((id) => parseId(id)?.kind === "milestone")
+    .optional()
+    .catch(undefined),
   label: names,
   owner: names,
   blocked: flag,
@@ -43,9 +62,26 @@ export const boardSearchSchema = z.object({
 
 export type BoardSearch = z.infer<typeof boardSearchSchema>;
 
+/** Ownership selects the daemon's Done window. Only the remaining filters reduce its column totals to visible cards. */
+export function splitBoardSearch({
+  goal,
+  goalVersion,
+  milestone,
+  ...filters
+}: BoardSearch) {
+  const scope: BoardScope | undefined =
+    goal || goalVersion || milestone
+      ? { goal, goal_version: goalVersion, milestone }
+      : undefined;
+  return { scope, filters };
+}
+
 /** The search with every unset filter removed, so an unfiltered board has a clean URL. */
 export function cleanSearch(search: BoardSearch): BoardSearch {
   const clean: BoardSearch = {};
+  if (search.goal) clean.goal = search.goal;
+  if (search.goalVersion) clean.goalVersion = search.goalVersion;
+  if (search.milestone) clean.milestone = search.milestone;
   const label = readNames(search.label);
   if (label) clean.label = label;
   const owner = readNames(search.owner);

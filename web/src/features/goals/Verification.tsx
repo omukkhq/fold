@@ -145,16 +145,22 @@ export function MilestoneStatus({
           <span>Missing: {milestone.missing.join(", ")}</span>
         )}
       </div>
-      {milestone.tasks.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-8">
-          Owned tasks:
-          {milestone.tasks.map((task) => (
-            <Id key={task} href={idHref(slug, "task", task)}>
-              {task}
-            </Id>
-          ))}
-        </div>
-      )}
+      <div
+        role="group"
+        aria-label={`Owned tasks for ${milestone.id}`}
+        className="flex flex-wrap items-center gap-x-8"
+      >
+        {milestone.tasks.length ? "Owned tasks:" : "No owned tasks"}
+        {milestone.tasks.map((task) => (
+          <Id
+            key={task}
+            href={idHref(slug, "task", task)}
+            className="inline-flex items-center max-sm:min-h-44"
+          >
+            {task}
+          </Id>
+        ))}
+      </div>
     </>
   );
 }
@@ -222,9 +228,22 @@ export function CriterionProof({
   }
   return (
     <div className="flex flex-col gap-6 text-14">
-      <div className="flex flex-wrap items-baseline gap-x-10 gap-y-4 text-text-2">
-        <State value={row.state} />
-        {latest && !inspect && <References slug={slug} evidence={latest} />}
+      <div
+        role="group"
+        aria-label={`Proof status for ${item.key}`}
+        className="flex flex-wrap items-baseline gap-x-10 gap-y-4 text-text-2"
+      >
+        <span>
+          Current verdict: <State value={row.state} />
+        </span>
+        {latest && !inspect && (
+          <>
+            <span>
+              Latest record by <PersonName name={latest.actor} />
+            </span>
+            <References slug={slug} evidence={latest} />
+          </>
+        )}
         {current && !row.ready && <span>Waiting for required work.</span>}
       </div>
       <div className="flex flex-wrap gap-6">

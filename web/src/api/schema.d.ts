@@ -440,7 +440,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The board read model. */
+        /** The board read model. All supplied filters must match. The Done limit applies after filtering. */
         get: operations["get_board"];
         put?: never;
         post?: never;
@@ -3062,6 +3062,16 @@ export interface components {
             edits_after_version: boolean | null;
             /** @description The flow test state of a feature parent whose children are all Done; left out for any other task. */
             flow_test_state?: components["schemas"]["FlowTestState"];
+            /**
+             * @description Goal of the milestone plan that published this task. Unassigned cards omit all three ownership fields.
+             * @example G-7
+             */
+            goal?: string;
+            /**
+             * Format: int32
+             * @description The goal version at publication, even after a replacement is approved.
+             */
+            goal_version?: number;
             /** @description The held tasks this task waits on, directly or through other open tasks, as public task ids sorted by number. Calculated on each read; left out when none. */
             held_by?: string[];
             hold: components["schemas"]["HoldMark"] | null;
@@ -3073,6 +3083,8 @@ export interface components {
              * @description How many messages name the task.
              */
             messages: number;
+            /** @example MS-2 */
+            milestone?: string;
             /** @description Every direct prerequisite, as public task ids. */
             needs: string[];
             proposal: components["schemas"]["BoardProposal"] | null;
@@ -3096,7 +3108,7 @@ export interface components {
             status: components["schemas"]["TaskStatus"];
             /**
              * Format: int32
-             * @description Every task with this status. In the Done column it can exceed the number of cards.
+             * @description Every matching task with this status. In the Done column it can exceed the number of cards.
              */
             total: number;
         };
@@ -3112,6 +3124,14 @@ export interface components {
             review: number;
             /** Format: int32 */
             todo: number;
+        };
+        BoardOwnership: {
+            /** @example G-7 */
+            goal: string;
+            /** Format: int32 */
+            goal_version: number;
+            /** @example MS-2 */
+            milestone: string;
         };
         BoardProposal: {
             /** @description The integration checks of the current version failed, so the proposal is back with its author until a new version. */
@@ -3141,6 +3161,8 @@ export interface components {
         /** @description The five columns in board order: backlog, todo, in_progress, review, done. Archived tasks are left out. */
         BoardView: {
             columns: components["schemas"]["BoardColumn"][];
+            /** @description Distinct scopes on all unarchived tasks before filtering and the Done limit, sorted by goal, version and milestone. */
+            ownership?: components["schemas"]["BoardOwnership"][];
         };
         /** @description The running check runs to cancel: give exactly one of `run`, `task` and `all`. */
         CancelCheckRunsBody: {
@@ -11005,7 +11027,14 @@ export interface operations {
     };
     get_board: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description A goal id such as G-7, or `unassigned` for tasks without an owner. */
+                goal?: string;
+                /** @description The approved goal version that published the task. */
+                goal_version?: number;
+                /** @description A milestone id such as MS-2. */
+                milestone?: string;
+            };
             header?: never;
             path: {
                 /** @description The project slug */
@@ -11022,6 +11051,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BoardView"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */

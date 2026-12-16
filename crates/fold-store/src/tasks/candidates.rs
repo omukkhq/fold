@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use fold_core::{GoalId, MessageId, MilestoneId, TaskId, Timestamp};
 use sqlx::SqliteConnection;
 
@@ -10,6 +12,14 @@ pub struct MilestoneScope {
     pub goal_version: u32,
     pub milestone: MilestoneId,
     pub expected_plan_revision: u32,
+}
+
+/// The scope of the publication that created a task, independent of later approvals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TaskOwner {
+    pub goal: GoalId,
+    pub goal_version: u32,
+    pub milestone: MilestoneId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +281,36 @@ pub async fn owners(conn: &mut SqliteConnection) -> Result<Vec<(TaskId, Mileston
         Ok((task, milestone_id(row.milestone)?))
     })
     .collect()
+}
+
+/// Only the tasks on a sealed milestone receipt belong to it, not their prerequisites.
+pub(super) async fn board_owners(
+    conn: &mut SqliteConnection,
+) -> Result<BTreeMap<TaskId, TaskOwner>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT p.task_number, g.number AS "goal!: i64", c.goal_version AS "goal_version!: i64",
+                  d.milestone_number AS "milestone!: i64"
+           FROM plan_decisions d
+           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
+           JOIN goals g ON g.id = c.goal_id
+           JOIN plan_candidate_tasks p ON p.name = d.name AND p.version = d.version
+           JOIN tasks t ON t.number = p.task_number
+           WHERE d.milestone_number IS NOT NULL AND t.archived_at IS NULL"#
+    )
+    .fetch_all(conn)
+    .await?;
+    let mut owners = BTreeMap::new();
+    for row in rows {
+        let task = TaskId::try_from_db(row.task_number)
+            .ok_or(StoreError::Corrupt("plan_candidate_tasks.task_number"))?;
+        let owner = TaskOwner {
+            goal: GoalId::try_from_db(row.goal).ok_or(StoreError::Corrupt("goals.number"))?,
+            goal_version: count(row.goal_version, "plan_candidates.goal_version")?,
+            milestone: milestone_id(row.milestone)?,
+        };
+        owners.insert(task, owner);
+    }
+    Ok(owners)
 }
 
 /// Only an approval replaces the active graph, not a new draft or a return.

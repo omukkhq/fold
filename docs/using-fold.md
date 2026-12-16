@@ -36,6 +36,8 @@ In a personal session, approve each plan in the terminal. With supervised main, 
 
 For milestone work, check the active goal version and the milestone's plan revision. A new approved goal version or a competing plan publication can invalidate a pending plan. Open its receipt before trying again. Completed tasks alone do not prove a required criterion.
 
+Open the board from a goal version or a milestone to see the tasks its plans published. The board keeps that version in the link, even when a newer version is active. A dependency on another plan's task does not transfer ownership. Select **Unassigned work** to see tasks without a goal. The Done column shows the most recent completions within the selected scope.
+
 ## Verify a goal
 
 Inspect **Goals** to see required criteria, optional criteria, outstanding work and the next action. When a milestone's tasks finish, main or a signed-in person can use **Link check** or **Link flow test**. Choose the exact run or recorded test and explain what it proves. The target describes where to verify the result. Matching text alone does not count. Agents other than main can recommend a result in a message, but cannot certify it.

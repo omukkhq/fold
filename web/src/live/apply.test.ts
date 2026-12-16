@@ -232,6 +232,71 @@ describe("patch rules", () => {
     },
   );
 
+  it.each([
+    ev("milestone.plan_published", { data: { goal: "G-2", version: 3 } }),
+    guarded({ kind: "snapshot", seq: 1, workspaces: [] }),
+  ])(
+    "still reads the board after $kind followed by a cached status change",
+    async (frame) => {
+      const queryKey = keys.board(slug);
+      client.setQueryData(queryKey, board());
+      applyEvent(client, slug, frame);
+      applyEvent(
+        client,
+        slug,
+        ev("task.status_changed", {
+          task: "T-1",
+          data: { from: "todo", to: "done" },
+        }),
+      );
+      const published = {
+        task: "T-3",
+        goal: "G-2",
+        goal_version: 3,
+        milestone: "MS-1",
+      };
+      const next = await client.query({
+        queryKey,
+        staleTime: Infinity,
+        queryFn: () => ({ columns: [{ status: "todo", cards: [published] }] }),
+      });
+      expect(next.columns[0]?.cards).toContainEqual(published);
+    },
+  );
+
+  it.each([
+    ev("task.status_changed", {
+      task: "T-1",
+      data: { from: "todo", to: "done" },
+    }),
+    ev("task.blocked_changed", {
+      task: "T-1",
+      data: { blocked: true, blocked_by: ["T-2"] },
+    }),
+    ev("milestone.plan_published"),
+    ev("plan.decided", { data: { action: "approve_and_publish" } }),
+    guarded({ kind: "snapshot", seq: 1, workspaces: [] }),
+  ])(
+    "refreshes every cached scope of this project on $kind $type even without a cached project board",
+    (frame) => {
+      const scope = { goal: "G-2", goal_version: 1 };
+      const mine = keys.boardScope(slug, scope);
+      const standalone = keys.boardScope(slug, { goal: "unassigned" });
+      const theirs = keys.boardScope("other", scope);
+      const old = {
+        columns: [{ status: "done", total: 25, cards: [{ task: "T-8" }] }],
+      };
+      for (const key of [mine, standalone, theirs])
+        client.setQueryData(key, old);
+      applyEvent(client, slug, frame);
+      expect(client.getQueryState(mine)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(standalone)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(theirs)?.isInvalidated).toBe(false);
+      expect(client.getQueryData(mine)).toEqual(old);
+      expect(client.getQueryData(keys.board(slug))).toBeUndefined();
+    },
+  );
+
   it("moves a card between cached columns with no refetch", () => {
     client.setQueryData(keys.board(slug), board());
     applyEvent(

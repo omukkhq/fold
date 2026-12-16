@@ -1004,6 +1004,53 @@ describe("goal verification", () => {
     };
   }
 
+  it("keeps a replacement milestone separate from the active version's work and proof", async () => {
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: replacement },
+      [`GET ${subject}/progress`]: { body: passed },
+      [`GET ${base}/milestones/MS-2/plans`]: {
+        body: { revision: 0, plans: [] },
+      },
+    });
+    open("goals/G-7?version=3&milestone=MS-2");
+    await screen.findByRole("heading", { name: "Store edits" });
+    expect(
+      screen
+        .getByRole("link", { name: /Open filtered board for G-7 v3 · MS-2/ })
+        .getAttribute("href"),
+    ).toBe("/p/demo/board?goal=G-7&goalVersion=3&milestone=MS-2");
+    expect(
+      screen.getByRole("link", { name: "Back to G-7 v3" }).getAttribute("href"),
+    ).toBe("/p/demo/goals/G-7?version=3");
+    expect(screen.getByText(/no owned tasks or proof/)).toBeTruthy();
+    expect(screen.getByText(/Target: Tablet/)).toBeTruthy();
+    expect(
+      screen.queryByRole("region", { name: "Goal verification" }),
+    ).toBeNull();
+    expect(screen.queryByRole("link", { name: "T-24" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Inspect proof/ })).toBeNull();
+  });
+
+  it("links to a blocked milestone's prerequisite without attributing its work or proof to the blocked milestone", async () => {
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: approved },
+      [`GET ${subject}/progress`]: { body: progress },
+      [`GET ${base}/milestones/MS-3/plans`]: {
+        body: { revision: 0, plans: [] },
+      },
+    });
+    open("goals/G-7?version=1&milestone=MS-3");
+    await screen.findByText("No owned tasks");
+    expect(screen.getByText("Blocked")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "T-24" })).toBeNull();
+    expect(screen.queryByText("Missing proof")).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "MS-2 store" }).getAttribute("href"),
+    ).toBe("/p/demo/goals/G-7?version=1&milestone=MS-2");
+  });
+
   it("shows the active contract's regression beside its achievement, not the replacement's criteria", async () => {
     const regression = {
       ...entry,
@@ -1411,6 +1458,9 @@ describe("goal verification", () => {
         ...shellRoutes(["demo"]),
         [`GET ${subject}`]: { body: approved },
         [`GET ${subject}/progress`]: () => ({ body: current }),
+        [`GET ${base}/milestones/MS-2/plans`]: {
+          body: { revision: 0, plans: [] },
+        },
         [`POST ${proof}`]: () => {
           const correction = {
             ...entry,
@@ -1469,6 +1519,24 @@ describe("goal verification", () => {
       await click("Inspect proof for restart");
       expect(screen.getByText(entry.note)).toBeTruthy();
       expect(screen.getByText("Restart fails.")).toBeTruthy();
+      await userEvent.click(screen.getByRole("link", { name: "MS-2" }));
+      await screen.findByRole("heading", { name: "Store edits" });
+      const verdict = within(
+        screen.getByRole("group", { name: "Proof status for restart" }),
+      );
+      expect(
+        verdict.getByText(invalidate ? "Invalidated" : "Regressed"),
+      ).toBeTruthy();
+      expect(verdict.getByText("@tanim")).toBeTruthy();
+      expect(verdict.getByRole("link", { name: "r14" })).toBeTruthy();
+      if (invalidate) expect(verdict.getByText("Invalidates #1")).toBeTruthy();
+      else expect(verdict.getByRole("link", { name: "RQ-8" })).toBeTruthy();
+      await click("Inspect proof for restart");
+      const history = within(
+        screen.getByRole("list", { name: "Proof for restart" }),
+      );
+      expect(history.getByText("Restart fails.")).toBeTruthy();
+      expect(history.getByText(entry.note)).toBeTruthy();
       expect(calls.find((call) => call.method === "POST")?.body).toEqual({
         ...(invalidate
           ? { invalidate: 1 }
@@ -1506,8 +1574,13 @@ describe("goal verification", () => {
       [`GET ${subject}`]: ({ search }) => ({
         body: search.has("version") ? previous : replacement,
       }),
-      [`GET ${subject}/progress`]: () =>
-        fail ? errorReply(503, "daemon_unavailable") : { body: current },
+      [`GET ${subject}/progress`]: ({ search }) =>
+        fail || search.get("version") !== "1"
+          ? errorReply(503, "daemon_unavailable")
+          : { body: current },
+      [`GET ${base}/milestones/MS-2/plans`]: {
+        body: { revision: 0, plans: [] },
+      },
     });
     open("goals/G-7?version=1");
     await screen.findByText("Could not load goal data");
@@ -1515,8 +1588,50 @@ describe("goal verification", () => {
     fail = false;
     await click("Retry");
     await screen.findByText(/Stale proof/);
+    expect(
+      screen
+        .getByRole("link", { name: "Open filtered board for G-7 v1" })
+        .getAttribute("href"),
+    ).toBe("/p/demo/board?goal=G-7&goalVersion=1");
     await click("Inspect proof for restart");
     expect(screen.getByText(entry.note)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", {
+        name: /Invalidate evidence|Link flow test|Report regression/,
+      }),
+    ).toBeNull();
+
+    await userEvent.click(screen.getByRole("link", { name: "MS-2" }));
+    await screen.findByRole("heading", { name: "Store edits" });
+    expect(
+      screen
+        .getByRole("link", { name: /Open filtered board for G-7 v1 · MS-2/ })
+        .getAttribute("href"),
+    ).toBe("/p/demo/board?goal=G-7&goalVersion=1&milestone=MS-2");
+    const tasks = within(
+      screen.getByRole("group", { name: "Owned tasks for MS-2" }),
+    );
+    expect(tasks.getByRole("link", { name: "T-24" }).getAttribute("href")).toBe(
+      "/p/demo/t/T-24",
+    );
+    const verdict = within(
+      screen.getByRole("group", { name: "Proof status for restart" }),
+    );
+    expect(verdict.getByText(/Stale proof/)).toBeTruthy();
+    expect(verdict.getByText("@main")).toBeTruthy();
+    expect(
+      verdict.getByRole("link", { name: "r12" }).getAttribute("href"),
+    ).toBe("/p/demo/repository?revision=r12");
+    await click("Inspect proof for restart");
+    const history = within(
+      screen.getByRole("list", { name: "Proof for restart" }),
+    );
+    expect(history.getByText(/#1 · Passed/)).toBeTruthy();
+    expect(history.getByText(entry.note)).toBeTruthy();
+    expect(verdict.getByText(/Stale proof/)).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "Back to G-7 v1" }).getAttribute("href"),
+    ).toBe("/p/demo/goals/G-7?version=1");
     expect(
       screen.queryByRole("button", {
         name: /Invalidate evidence|Link flow test|Report regression/,

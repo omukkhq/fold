@@ -226,6 +226,7 @@ async fn the_board_returns_five_columns_in_order_with_blocked_blocks_and_attenti
     let (status, board) = fx.send(Method::GET, "/board", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_declared("get", "/board", status, &board);
+    assert!(board.get("ownership").is_none());
     let statuses: Vec<&str> = board["columns"]
         .as_array()
         .unwrap()
@@ -292,6 +293,22 @@ async fn the_board_returns_five_columns_in_order_with_blocked_blocks_and_attenti
     assert_eq!(board["columns"][2]["cards"][0]["blocked"], false);
     assert_eq!(board["columns"][1]["cards"][0]["needs"], json!([]));
     assert_eq!(board["columns"][1]["total"], 1);
+}
+
+#[tokio::test]
+async fn the_board_rejects_malformed_ownership_filters() {
+    let fx = Fixture::new().await;
+    for (query, code) in [
+        ("goal=MS-1", "invalid_id"),
+        ("milestone=G-1", "invalid_id"),
+        ("goal_version=0", "invalid_request"),
+        ("goal_version=-1", "invalid_request"),
+    ] {
+        let (status, error) = fx.send(Method::GET, &format!("/board?{query}"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {error}");
+        assert_declared("get", "/board", status, &error);
+        assert_eq!(error["error"]["code"], code, "{query}");
+    }
 }
 
 #[tokio::test]

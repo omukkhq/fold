@@ -11,6 +11,10 @@ export const keys = {
   humans: () => ["@humans"] as const,
   project: (slug: string) => [slug, "project"] as const,
   board: (slug: string) => [slug, "board"] as const,
+  /** A board invalidation refreshes every scope; a patch of the full board does not describe the scoped Done windows. */
+  boardScopes: (slug: string) => [slug, "board", "scope"] as const,
+  boardScope: (slug: string, scope: object) =>
+    [slug, "board", "scope", scope] as const,
   goals: (slug: string) => [slug, "goals"] as const,
   goalProgress: (slug: string, goal: string, version?: number) =>
     version === undefined

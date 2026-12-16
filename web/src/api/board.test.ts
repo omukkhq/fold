@@ -46,6 +46,36 @@ describe("getBoard", () => {
 });
 
 describe("boardQuery", () => {
+  it("reads a scoped Done window without replacing the project board or other scopes", async () => {
+    const client = new QueryClient();
+    const latest = boardView([boardCard("T-60", { status: "done" })], {
+      done: 60,
+    });
+    client.setQueryData(keys.board("demo"), latest);
+    const scope = { goal: "G-2", goal_version: 3, milestone: "MS-4" };
+    const older = boardView([boardCard("T-1", { status: "done", ...scope })], {
+      done: 23,
+    });
+    daemon.on("GET /api/v1/projects/demo/board", ok(older));
+    expect(await client.query(boardQuery("demo", scope))).toEqual(older);
+    expect(daemon.calls[0]?.path).toBe(
+      "/api/v1/projects/demo/board?goal=G-2&goal_version=3&milestone=MS-4",
+    );
+    daemon.on("GET /api/v1/projects/demo/board", ok(boardView([])));
+    for (const other of [
+      { ...scope, goal_version: 1 },
+      { goal: "unassigned" },
+      { milestone: "MS-4" },
+      { goal_version: 2 },
+    ]) {
+      expect(await client.query(boardQuery("demo", other))).toEqual(
+        boardView([]),
+      );
+    }
+    expect(await client.query(boardQuery("demo", scope))).toEqual(older);
+    expect(await client.query(boardQuery("demo"))).toEqual(latest);
+  });
+
   it("caches the board under the board key and never goes stale by time", async () => {
     const board = boardView([boardCard("T-1")]);
     daemon.on("GET /api/v1/projects/demo/board", ok(board));

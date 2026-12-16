@@ -260,6 +260,7 @@ pub struct GraphTask {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardCard {
     pub id: TaskId,
+    pub owner: Option<tasks::candidates::TaskOwner>,
     pub title: TaskTitle,
     pub status: TaskStatus,
     pub blocked: bool,
@@ -301,14 +302,44 @@ pub struct BoardCard {
 pub struct BoardColumn {
     pub status: TaskStatus,
     pub cards: Vec<BoardCard>,
-    /// Every task with this status; more than `cards.len()` only in a Done column cut at [`BOARD_DONE_LIMIT`].
+    /// Every matching task with this status; more than `cards.len()` only in a Done column cut at [`BOARD_DONE_LIMIT`].
     pub total: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BoardGoal {
+    #[default]
+    All,
+    Unassigned,
+    Id(fold_core::GoalId),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BoardFilter {
+    pub goal: BoardGoal,
+    pub goal_version: Option<u32>,
+    pub milestone: Option<fold_core::MilestoneId>,
+}
+
+impl BoardFilter {
+    fn matches(self, owner: Option<tasks::candidates::TaskOwner>) -> bool {
+        let Some(owner) = owner else {
+            return !matches!(self.goal, BoardGoal::Id(_))
+                && self.goal_version.is_none()
+                && self.milestone.is_none();
+        };
+        (self.goal == BoardGoal::All || self.goal == BoardGoal::Id(owner.goal))
+            && self.goal_version.is_none_or(|v| v == owner.goal_version)
+            && self.milestone.is_none_or(|id| id == owner.milestone)
+    }
 }
 
 /// The five columns in board order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Board {
     pub columns: Vec<BoardColumn>,
+    /// All scopes on unarchived tasks, including cards outside this filter or the Done limit.
+    pub ownership: BTreeSet<tasks::candidates::TaskOwner>,
 }
 
 fn standing(summary: &ProposalSummary) -> ProposalStanding {
@@ -709,6 +740,11 @@ impl TaskService {
 
     /// The five columns in board order. Backlog to Review hold every task in number order; Done holds the [`BOARD_DONE_LIMIT`] most recently completed tasks, newest first, and counts the rest in `total`.
     pub async fn board(&self) -> Result<Board, TaskError> {
+        self.board_in(BoardFilter::default()).await
+    }
+
+    /// Apply ownership to cards and column totals, never to the graph that determines their status, holds and dependencies.
+    pub async fn board_in(&self, filter: BoardFilter) -> Result<Board, TaskError> {
         let mut snapshot = tasks::board_snapshot(self.store.read()).await?;
         let mut conn = self
             .store
@@ -725,9 +761,6 @@ impl TaskService {
             .filter_map(|loaded| Some((loaded.task, flow_test_state(&loaded.container)?)))
             .collect();
         drop(conn);
-        let ids: Vec<TaskId> = snapshot.tasks.iter().map(|row| row.id).collect();
-        let stalled = stalled_tasks(self.live.as_ref());
-        let mut attention = attention(&self.store, &ids, &stalled).await?;
         let statuses: BTreeMap<TaskId, TaskStatus> = snapshot
             .tasks
             .iter()
@@ -742,6 +775,18 @@ impl TaskService {
                 *blocks.entry(edge.needs).or_default() += 1;
             }
         }
+        let mut ownership = BTreeSet::new();
+        for &owner in snapshot.owners.values() {
+            ownership.insert(owner);
+        }
+        if filter != BoardFilter::default() {
+            snapshot
+                .tasks
+                .retain(|row| filter.matches(snapshot.owners.get(&row.id).copied()));
+        }
+        let ids: Vec<TaskId> = snapshot.tasks.iter().map(|row| row.id).collect();
+        let stalled = stalled_tasks(self.live.as_ref());
+        let mut attention = attention(&self.store, &ids, &stalled).await?;
         let mut columns: Vec<BoardColumn> = TaskStatus::ALL
             .iter()
             .map(|status| BoardColumn {
@@ -770,6 +815,7 @@ impl TaskService {
                     .map(|p| p.id),
             );
             let card = BoardCard {
+                owner: snapshot.owners.get(&row.id).copied(),
                 areas_conflict: card_areas_conflict(&labels, &areas),
                 blocked_by: needs
                     .iter()
@@ -824,7 +870,7 @@ impl TaskService {
                 column.cards.truncate(BOARD_DONE_LIMIT);
             }
         }
-        Ok(Board { columns })
+        Ok(Board { columns, ownership })
     }
 }
 

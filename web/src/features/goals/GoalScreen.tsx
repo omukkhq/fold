@@ -32,6 +32,7 @@ import {
   ProgressSummary,
 } from "./Verification";
 import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
+import { Link } from "@tanstack/react-router";
 
 const LINK = cn(
   "inline-flex items-center gap-6 rounded-s text-14 text-accent hover:underline max-sm:min-h-44",
@@ -52,17 +53,38 @@ interface ExactProgress {
   milestones: Map<string, GoalProgress["milestones"][number]>;
 }
 
-/** A replacement can show the active version's totals, never borrow its proofs. */
-function useProgress(slug: string, { summary }: GoalVersion) {
+function BoardLink({
+  slug,
+  value,
+  milestone,
+}: Detail & { milestone?: string }) {
+  const { goal, version } = value.summary;
+  return (
+    <Link
+      className={LINK}
+      to="/p/$slug/board"
+      params={{ slug }}
+      search={{ goal, goalVersion: version, milestone }}
+      aria-label={`Open filtered board for ${goal} v${String(version)}${milestone ? ` · ${milestone}` : ""}`}
+    >
+      Open filtered board
+    </Link>
+  );
+}
+
+/** Only the goal overview may show active totals beside a replacement draft. */
+function useProgress(
+  slug: string,
+  { summary }: GoalVersion,
+  subject: "goal" | "milestone",
+) {
   const { goal, version, review } = summary;
   const approved = review.decision === "approve";
+  const overview =
+    !approved && subject === "goal" ? review.active_version : null;
   const read = useQuery({
-    ...goalProgressQuery(
-      slug,
-      goal,
-      approved ? version : (review.active_version ?? version),
-    ),
-    enabled: approved || review.active_version !== null,
+    ...goalProgressQuery(slug, goal, overview ?? version),
+    enabled: approved || overview !== null,
   });
   const data = approved ? read.data : undefined;
   const exact = useMemo(() => {
@@ -278,20 +300,23 @@ function MilestoneInfo({
 
 function Milestone({ slug, value, id }: Detail & { id: string }) {
   const { summary, draft, milestone_ids } = value;
-  const progress = useProgress(slug, value);
+  const progress = useProgress(slug, value, "milestone");
   const item = draft.milestones.find((row) => milestone_ids[row.key] === id);
   if (!item)
     return <MissingPanel slug={slug} missing={{ kind: "milestone", id }} />;
   const selected = new Set(item.criteria);
   return (
     <>
-      <HrefLink
-        className={cn(LINK, "self-start")}
-        href={goalPath(slug, summary.goal, summary.version)}
-      >
-        <ArrowLeft size={14} aria-hidden="true" /> Back to {summary.goal} v
-        {summary.version}
-      </HrefLink>
+      <div className="flex flex-wrap items-center justify-between gap-8">
+        <HrefLink
+          className={LINK}
+          href={goalPath(slug, summary.goal, summary.version)}
+        >
+          <ArrowLeft size={14} aria-hidden="true" /> Back to {summary.goal} v
+          {summary.version}
+        </HrefLink>
+        <BoardLink slug={slug} value={value} milestone={id} />
+      </div>
       <header className="flex flex-col gap-6">
         <div className={NOTE}>
           Milestone{" "}
@@ -302,7 +327,13 @@ function Milestone({ slug, value, id }: Detail & { id: string }) {
         <p>Goal: {summary.outcome}</p>
         <ActiveVersion slug={slug} value={value} />
       </header>
-      <ProgressSummary slug={slug} read={progress.read} />
+      {progress.read.isEnabled ? (
+        <ProgressSummary slug={slug} read={progress.read} />
+      ) : (
+        <p className={NOTE}>
+          This version has no owned tasks or proof. It has not been approved.
+        </p>
+      )}
       <Card>
         <MilestoneInfo
           slug={slug}
@@ -341,13 +372,14 @@ function Goal({
   const { goal, version, review } = summary;
   const latest = useQuery({ ...goalQuery(slug, goal), enabled: pinned });
   const last = pinned ? latest.data?.summary.version : version;
-  const progress = useProgress(slug, value);
+  const progress = useProgress(slug, value, "goal");
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-8">
         <HrefLink href={projectPath(slug, "goals")} className={LINK}>
           <ArrowLeft size={14} aria-hidden="true" /> All goals
         </HrefLink>
+        <BoardLink slug={slug} value={value} />
         <HrefLink href={projectPath(slug, "plan-reviews")} className={LINK}>
           Plan reviews
         </HrefLink>

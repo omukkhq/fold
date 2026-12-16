@@ -2,7 +2,7 @@ import { queryOptions } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import { unwrap } from "./result";
-import type { components } from "./schema";
+import type { components, paths } from "./schema";
 
 type Schemas = components["schemas"];
 
@@ -25,21 +25,28 @@ export type BoardCard = Schemas["BoardCard"];
 
 export type BoardColumn = Schemas["BoardColumn"];
 export type Board = Schemas["BoardView"];
+export type BoardScope = NonNullable<
+  paths["/api/v1/projects/{slug}/board"]["get"]["parameters"]["query"]
+>;
 
-export function getBoard(slug: string, signal?: AbortSignal): Promise<Board> {
+export function getBoard(
+  slug: string,
+  signal?: AbortSignal,
+  scope?: BoardScope,
+): Promise<Board> {
   return unwrap(
     api.GET("/api/v1/projects/{slug}/board", {
       signal,
-      params: { path: { slug } },
+      params: { path: { slug }, query: scope },
     }),
   );
 }
 
 /** The event stream keeps the board fresh, so a cached answer never goes stale by time. */
-export const boardQuery = (slug: string) =>
+export const boardQuery = (slug: string, scope?: BoardScope) =>
   queryOptions({
-    queryKey: keys.board(slug),
-    queryFn: ({ signal }) => getBoard(slug, signal),
+    queryKey: scope ? keys.boardScope(slug, scope) : keys.board(slug),
+    queryFn: ({ signal }) => getBoard(slug, signal, scope),
     staleTime: Infinity,
   });
 
