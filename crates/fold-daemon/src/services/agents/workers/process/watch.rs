@@ -3,7 +3,6 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use fold_core::accounts::AccountName;
-use fold_core::agent_changes::may_write_files;
 use fold_core::events::types;
 use fold_core::roles::MCP_UNAVAILABLE;
 use fold_core::turn_errors::MODEL_UNREACHABLE_TURNS;
@@ -16,19 +15,18 @@ use tokio::process::{Child, ChildStdout};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
-use super::super::output::{
-    LineEffect, RowChange, TurnError, effect_of, fold_unreachable, micro_usd,
-};
+use super::super::output::{Activity, LineEffect, Request, RowChange, ToolEvent, TurnError};
 use super::lines::Lines;
 use super::resume;
 use super::stop::stopped_event;
-use super::{Inner, Input, Process, Supervisor, lock};
+use super::{Control, Inner, Input, Process, Supervisor, lock};
 use crate::services::agents::AgentError;
-use crate::services::agents::claude::{ClaudeMessage, ContentBlock, UserContent};
 use crate::services::agents::workers::code_of;
 use crate::services::events::{BusMessage, EventBuffer};
 use crate::services::projects::file_clock_now;
 use crate::services::tasks::notify_ended_requester_in_tx;
+
+mod claude;
 
 /// How long the reader waits for one more line after the process ended.
 const LAST_LINES: Duration = Duration::from_millis(200);
@@ -97,28 +95,30 @@ impl Supervisor {
 
     /// A process the daemon lets go of at its stop changes no row: the interrupted turn's result would make a working worker look idle, and the next start resumes the worker by the state it had.
     async fn on_line(&self, process: &Process, line: &str, detached: bool) {
-        let Ok(message) = ClaudeMessage::parse(line) else {
-            tracing::debug!(agent = %process.agent, "a worker wrote a line that is not JSON");
+        let Ok((session, output)) = claude::decode(line, process.resumed) else {
+            tracing::debug!(agent = %process.agent, "a worker wrote an invalid output line");
             return;
         };
-        if process.confined {
-            self.track_tool_calls(&process.agent, &message);
+        let LineEffect {
+            step,
+            activity,
+            change,
+            request,
+        } = output;
+        if process.confined
+            && let Activity::Tools { calls, .. } = &activity
+        {
+            self.track_tool_calls(&process.agent, calls);
         }
         if !detached {
             self.inner.streams.line(
                 &process.agent,
                 process.generation,
                 self.inner.clock.now(),
-                &message,
+                activity,
             );
         }
-        let LineEffect {
-            step,
-            mut change,
-            reply,
-            permission,
-        } = effect_of(&message);
-        if let Some(went) = resume::session_signal(&message, process.resumed) {
+        if let Some(went) = session {
             let first = process.session.send_if_modified(|seen| {
                 let first = seen.is_none();
                 if first {
@@ -130,29 +130,20 @@ impl Supervisor {
             if first && went {
                 lock(&self.inner.resumed_own_work).remove(&process.agent);
             }
-            // A lost session ran no turn, so its error result counts none.
-            if !went {
-                change = RowChange::None;
+        }
+        match request {
+            Some(Request::Unsupported(id)) => {
+                if let Some(run) = lock(&self.inner.running)
+                    .get(&process.agent)
+                    .filter(|run| run.generation == process.generation)
+                {
+                    let _ = run.input.send(Input::Control(Control::Unsupported(id)));
+                }
             }
-        }
-        if !detached && fold_unreachable(&message) {
-            self.fail_unreachable(process).await;
-            return;
-        }
-        if let Some(reply) = reply
-            && let Ok(line) = reply.to_line()
-        {
-            let input = lock(&self.inner.running)
-                .get(&process.agent)
-                .map(|run| run.input.clone());
-            if let Some(input) = input {
-                let _ = input.send(Input::Line(line));
+            Some(Request::Permission(request)) if !detached => {
+                self.on_tool_request(process, request).await;
             }
-        }
-        if let Some(request) = permission
-            && !detached
-        {
-            self.on_tool_request(process, request).await;
+            Some(Request::Permission(_)) | None => {}
         }
         let id = process.id;
         let mut ended = None;
@@ -160,12 +151,15 @@ impl Supervisor {
         let written: Result<(), AgentError> = match change {
             _ if detached => Ok(()),
             RowChange::None => Ok(()),
+            RowChange::RegistrationFailed => {
+                self.fail_unreachable(process).await;
+                return;
+            }
             RowChange::TurnStarted { model } => self
                 .inner
                 .store
                 .write(async |tx| {
-                    let model = (!model.is_empty()).then_some(model.as_str());
-                    agents::set_worker_context(tx, id, model, None).await?;
+                    agents::set_worker_context(tx, id, model.as_deref(), None).await?;
                     agents::mark_worker_working(tx, id).await?;
                     Ok::<_, StoreError>(())
                 })
@@ -175,21 +169,11 @@ impl Supervisor {
                 self.record_context(process, tokens, model.as_deref()).await
             }
             RowChange::TurnEnded {
-                total_cost_usd,
-                usage,
+                totals,
                 windows,
                 error,
             } => {
                 ended = Some(windows);
-                let totals = TurnTotals {
-                    reported_micro_usd: micro_usd(total_cost_usd),
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                    cache_read_tokens: usage.cache_read_input_tokens,
-                    cache_write_tokens: usage.cache_creation_input_tokens,
-                    failed: error.is_some(),
-                    waited: error.as_ref().is_some_and(|error| error.wait.is_some()),
-                };
                 let _ =
                     process
                         .open_turns
@@ -228,29 +212,23 @@ impl Supervisor {
         }
     }
 
-    /// Notes each tool call of a confined worker's line that can write files where no guard looks ([`may_write_files`]) as it starts, from its `tool_use` block, and ends, from the `tool_result` block that names it, so a change of the project folder made meanwhile counts as the worker's.
-    fn track_tool_calls(&self, agent: &AgentName, message: &ClaudeMessage) {
+    /// Write attribution includes nested calls and continues while a detached process drains.
+    fn track_tool_calls(&self, agent: &AgentName, calls: &[ToolEvent]) {
         let windows = &self.inner.tool_windows;
-        match message {
-            ClaudeMessage::Assistant(assistant) => {
-                for block in &assistant.message.content {
-                    if let ContentBlock::ToolUse { id, name, .. } = block
-                        && may_write_files(name)
-                    {
-                        windows.open(agent, id, file_clock_now());
-                    }
+        for call in calls {
+            match call {
+                ToolEvent::Opened {
+                    id,
+                    may_write: true,
+                    ..
+                } => {
+                    windows.open(agent, id, file_clock_now());
                 }
+                ToolEvent::Opened {
+                    may_write: false, ..
+                } => {}
+                ToolEvent::Closed { id } => windows.close(agent, id, file_clock_now()),
             }
-            ClaudeMessage::User(user) => {
-                if let UserContent::Blocks(blocks) = &user.message.content {
-                    for block in blocks {
-                        if let ContentBlock::ToolResult { tool_use_id, .. } = block {
-                            windows.close(agent, tool_use_id, file_clock_now());
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
     }
 

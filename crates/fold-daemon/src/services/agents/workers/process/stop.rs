@@ -14,9 +14,8 @@ use fold_store::{SqliteConnection, StoreError, tasks};
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{Input, Running, Supervisor, lock};
+use super::{Control, Input, Running, Supervisor, lock};
 use crate::services::agents::AgentError;
-use crate::services::agents::claude::{ClaudeInput, OutgoingRequest};
 use crate::services::agents::workers::code_of;
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
@@ -441,13 +440,8 @@ impl Supervisor {
     pub(super) async fn terminate(&self, run: &Running, working: bool) {
         let timeouts = *lock(&self.inner.timeouts);
         if working {
-            let interrupt = ClaudeInput::ControlRequest {
-                request_id: self.request_id(),
-                request: OutgoingRequest::Interrupt,
-            };
-            if let Ok(line) = interrupt.to_line() {
-                let _ = run.input.send(Input::Line(line));
-            }
+            let interrupt = Control::Interrupt(self.request_id());
+            let _ = run.input.send(Input::Control(interrupt));
         }
         let _ = run.input.send(Input::Close);
         let mut exited = run.exited.clone();

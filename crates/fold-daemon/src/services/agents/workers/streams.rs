@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
-use fold_core::stall::{CallKind, OpenCall};
+use fold_core::stall::OpenCall;
 use fold_core::{AgentName, Timestamp};
 
-use crate::services::agents::claude::{ClaudeMessage, ContentBlock, UserContent};
+use super::output::{Activity, ToolEvent};
 use crate::support::lock;
 
 /// What the supervisor reads of each running worker process's output, by the service clock, for the stall rule: the time of its newest line and the calls of its own turn that have no result yet. A subagent's lines count as output, but only the worker's own calls open and end. It lives in memory only, so a daemon that starts again counts from its start.
@@ -20,7 +20,7 @@ struct Stream {
     /// The process the entry belongs to, so the end of an older process never removes a newer one's.
     generation: u64,
     last_output_at: Timestamp,
-    /// By Claude Code's id of the call.
+    /// By the runtime's id of the call.
     open: BTreeMap<String, OpenCall>,
 }
 
@@ -46,13 +46,13 @@ impl WorkerStreams {
         );
     }
 
-    /// The process `generation` of `agent` wrote `message` at `at`.
-    pub(crate) fn line(
+    /// Every output advances the clock, including activity within a nested call.
+    pub(super) fn line(
         &self,
         agent: &AgentName,
         generation: u64,
         at: Timestamp,
-        message: &ClaudeMessage,
+        activity: Activity,
     ) {
         let mut agents = lock(&self.agents);
         let Some(stream) = agents
@@ -62,29 +62,28 @@ impl WorkerStreams {
             return;
         };
         stream.last_output_at = stream.last_output_at.max(at);
-        match message {
-            ClaudeMessage::Assistant(assistant) if assistant.parent_tool_use_id.is_none() => {
-                for block in &assistant.message.content {
-                    if let ContentBlock::ToolUse { id, name, .. } = block {
-                        stream.open.entry(id.clone()).or_insert(OpenCall {
-                            kind: CallKind::of(name),
-                            since: at,
-                        });
-                    }
-                }
-            }
-            ClaudeMessage::User(user) if user.parent_tool_use_id.is_none() => {
-                if let UserContent::Blocks(blocks) = &user.message.content {
-                    for block in blocks {
-                        if let ContentBlock::ToolResult { tool_use_id, .. } = block {
-                            stream.open.remove(tool_use_id);
+        match activity {
+            Activity::Tools {
+                nested: false,
+                calls,
+            } => {
+                for call in calls {
+                    match call {
+                        ToolEvent::Opened { id, kind, .. } => {
+                            stream
+                                .open
+                                .entry(id)
+                                .or_insert(OpenCall { kind, since: at });
+                        }
+                        ToolEvent::Closed { id } => {
+                            stream.open.remove(&id);
                         }
                     }
                 }
             }
-            // A turn's result ends every call of the turn, also one whose result line never came.
-            ClaudeMessage::Result(_) => stream.open.clear(),
-            _ => {}
+            // Cancellation can leave a call without an individual close.
+            Activity::Settled => stream.open.clear(),
+            Activity::Output | Activity::Tools { nested: true, .. } => {}
         }
     }
 
@@ -127,27 +126,30 @@ impl WorkerStreams {
 
 #[cfg(test)]
 mod tests {
+    use fold_core::stall::CallKind;
+
     use super::*;
 
     fn at(millis: i64) -> Timestamp {
         Timestamp::from_millis(millis).unwrap()
     }
 
-    fn parse(line: &str) -> ClaudeMessage {
-        ClaudeMessage::parse(line).unwrap()
+    fn opened(id: &str, kind: CallKind, nested: bool) -> Activity {
+        Activity::Tools {
+            nested,
+            calls: vec![ToolEvent::Opened {
+                id: id.to_owned(),
+                kind,
+                may_write: true,
+            }],
+        }
     }
 
-    fn tool_use(id: &str, name: &str, parent: Option<&str>) -> ClaudeMessage {
-        let parent = parent.map_or("null".to_owned(), |parent| format!("\"{parent}\""));
-        parse(&format!(
-            r#"{{"type":"assistant","parent_tool_use_id":{parent},"message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{{}}}}]}}}}"#
-        ))
-    }
-
-    fn tool_result(id: &str) -> ClaudeMessage {
-        parse(&format!(
-            r#"{{"type":"user","parent_tool_use_id":null,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{id}","content":"ok"}}]}}}}"#
-        ))
+    fn closed(id: &str, nested: bool) -> Activity {
+        Activity::Tools {
+            nested,
+            calls: vec![ToolEvent::Closed { id: id.to_owned() }],
+        }
     }
 
     #[test]
@@ -163,9 +165,10 @@ mod tests {
                 open_call: None
             })
         );
-        streams.line(&agent, 1, at(10), &tool_use("a", "Bash", None));
-        streams.line(&agent, 1, at(20), &tool_use("b", "Task", None));
-        streams.line(&agent, 1, at(30), &tool_use("c", "Read", Some("b")));
+        streams.line(&agent, 1, at(10), opened("a", CallKind::Command, false));
+        streams.line(&agent, 1, at(20), opened("b", CallKind::Subagent, false));
+        streams.line(&agent, 1, at(25), opened("c", CallKind::Tool, true));
+        streams.line(&agent, 1, at(30), closed("a", true));
         let facts = streams.facts(&agent).unwrap();
         assert_eq!(facts.last_output_at, at(30));
         assert_eq!(
@@ -176,7 +179,7 @@ mod tests {
             }),
             "the oldest call; a subagent's own call opens nothing"
         );
-        streams.line(&agent, 1, at(40), &tool_result("a"));
+        streams.line(&agent, 1, at(40), closed("a", false));
         assert_eq!(
             streams.facts(&agent).unwrap().open_call,
             Some(OpenCall {
@@ -184,12 +187,10 @@ mod tests {
                 since: at(20)
             })
         );
-        streams.line(
-            &agent,
-            1,
-            at(50),
-            &parse(r#"{"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"s","total_cost_usd":0}"#),
-        );
+        streams.line(&agent, 1, at(45), closed("b", false));
+        assert_eq!(streams.facts(&agent).unwrap().open_call, None);
+        streams.line(&agent, 1, at(46), opened("d", CallKind::Tool, false));
+        streams.line(&agent, 1, at(50), Activity::Settled);
         assert_eq!(
             streams.facts(&agent),
             Some(StreamFacts {
@@ -201,18 +202,33 @@ mod tests {
     }
 
     #[test]
+    fn repeated_tool_frames_do_not_restart_the_stall_deadline() {
+        let streams = WorkerStreams::default();
+        let agent = AgentName::parse("web-worker").unwrap();
+        streams.started(&agent, 1, at(0));
+        streams.line(&agent, 1, at(10), opened("a", CallKind::Command, false));
+        streams.line(&agent, 1, at(20), opened("a", CallKind::Command, false));
+        streams.line(&agent, 1, at(30), Activity::Output);
+        streams.line(&agent, 1, at(15), closed("other", false));
+        let facts = streams.facts(&agent).unwrap();
+        assert_eq!(facts.last_output_at, at(30));
+        assert_eq!(facts.open_call.unwrap().since, at(10));
+    }
+
+    #[test]
     fn only_the_current_process_changes_the_stream() {
         let streams = WorkerStreams::default();
         let agent = AgentName::parse("web-worker").unwrap();
         streams.started(&agent, 1, at(0));
         streams.started(&agent, 2, at(5));
-        streams.line(&agent, 1, at(10), &tool_use("a", "Bash", None));
+        streams.line(&agent, 1, at(10), opened("a", CallKind::Command, false));
         assert_eq!(streams.facts(&agent).unwrap().open_call, None);
+        assert_eq!(streams.facts(&agent).unwrap().last_output_at, at(5));
         streams.ended(&agent, 1);
         assert!(streams.facts(&agent).is_some(), "an older end keeps it");
         streams.ended(&agent, 2);
         assert_eq!(streams.facts(&agent), None);
-        streams.line(&agent, 2, at(20), &tool_result("a"));
+        streams.line(&agent, 2, at(20), closed("a", false));
         assert_eq!(streams.facts(&agent), None);
     }
 

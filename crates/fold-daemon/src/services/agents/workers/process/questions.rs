@@ -18,10 +18,8 @@ use serde_json::{Value, json};
 
 use super::super::output::ToolRequest;
 use super::own_work::OwnWork;
-use super::{Input, Process, Supervisor, lock};
-use crate::services::agents::claude::{
-    ASK_USER_QUESTION, AskUserQuestion, ClaudeInput, PermissionDecision,
-};
+use super::{Control, Input, Process, Supervisor, lock};
+use crate::services::agents::claude::{ASK_USER_QUESTION, AskUserQuestion, PermissionDecision};
 use crate::services::agents::{AgentError, AgentService, main_actor};
 use crate::services::events::EventBuffer;
 use crate::services::messages::{MessageError, WorkerQuestion, ask_humans_in_tx};
@@ -85,15 +83,15 @@ impl Supervisor {
         request_id: &str,
         decision: PermissionDecision,
     ) {
-        let Ok(line) = ClaudeInput::permission(request_id, decision).to_line() else {
-            return;
-        };
         let input = lock(&self.inner.running)
             .get(agent)
             .filter(|run| run.generation == generation)
             .map(|run| run.input.clone());
         if let Some(input) = input {
-            let _ = input.send(Input::Line(line));
+            let _ = input.send(Input::Control(Control::Permission {
+                request_id: request_id.to_owned(),
+                decision,
+            }));
         }
     }
 

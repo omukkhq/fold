@@ -1,0 +1,82 @@
+use fold_core::stall::CallKind;
+use fold_core::turn_waits::TurnWait;
+use fold_store::agents::TurnTotals;
+use serde_json::{Value, json};
+
+/// The public part of a worker's output never includes a tool's input, its result or the worker's text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Step {
+    pub kind: &'static str,
+    pub tool: Option<String>,
+    pub text_length: Option<usize>,
+}
+
+impl Step {
+    pub(super) fn kind(kind: &'static str) -> Self {
+        Self {
+            kind,
+            tool: None,
+            text_length: None,
+        }
+    }
+
+    pub fn data(&self, agent: &str) -> Value {
+        let mut data = json!({"agent": agent, "step": self.kind});
+        if let Some(tool) = &self.tool {
+            data["tool"] = json!(tool);
+        }
+        if let Some(length) = self.text_length {
+            data["text_length"] = json!(length);
+        }
+        data
+    }
+}
+
+/// Nested calls can write files, but only the worker's own calls can hold its turn open for the stall rule.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Activity {
+    Output,
+    Tools { nested: bool, calls: Vec<ToolEvent> },
+    Settled,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ToolEvent {
+    Opened {
+        id: String,
+        kind: CallKind,
+        may_write: bool,
+    },
+    Closed {
+        id: String,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RowChange {
+    None,
+    RegistrationFailed,
+    TurnStarted {
+        model: Option<String>,
+    },
+    /// A model answered a request with this many tokens in its context.
+    Context {
+        tokens: u64,
+        model: Option<String>,
+    },
+    TurnEnded {
+        /// The cost is cumulative for the session, the tokens are this turn's alone.
+        totals: TurnTotals,
+        /// The context window of each model the process used, by model name.
+        windows: Vec<(String, u64)>,
+        error: Option<TurnError>,
+    },
+}
+
+/// The bounded error text belongs only on the worker's row, never in an event or log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnError {
+    pub text: String,
+    pub reached_model: bool,
+    pub wait: Option<TurnWait>,
+}

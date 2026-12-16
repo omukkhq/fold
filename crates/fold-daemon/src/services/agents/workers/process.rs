@@ -15,7 +15,9 @@ use tokio::task::JoinHandle;
 
 use super::WorkerStreams;
 use crate::push::PushTargets;
-use crate::services::agents::claude::{ClaudeVersion, LOCATION_ENV, env_value, transcript_path};
+use crate::services::agents::claude::{
+    ClaudeVersion, LOCATION_ENV, PermissionDecision, env_value, transcript_path,
+};
 use crate::services::events::EventBus;
 use crate::services::projects::ToolWindows;
 use crate::support::lock;
@@ -24,6 +26,7 @@ use watch::watch_done;
 
 mod account;
 mod asking;
+mod claude;
 mod conflict;
 mod dormant;
 mod fresh;
@@ -182,8 +185,19 @@ impl Default for StopTimeouts {
     }
 }
 
+/// A control never opens a turn, consumes an update note or waits for an account switch.
+enum Control {
+    Initialize(String),
+    Interrupt(String),
+    Unsupported(String),
+    Permission {
+        request_id: String,
+        decision: PermissionDecision,
+    },
+}
+
 enum Input {
-    Line(String),
+    Control(Control),
     Turn(String),
     /// A turn that goes to this process whatever account it runs with, because its switch did not happen.
     KeptTurn(String),
