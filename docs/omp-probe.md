@@ -1,0 +1,19 @@
+# Check an omp installation offline
+
+This diagnostic tests the standalone **omp 19.7.0** binary, not a fold worker. It neither enables omp in fold nor changes the default runtime. From the checkout on Linux x86-64, run:
+
+```sh
+scripts/build-gate.sh python3 -I scripts/omp_probe.py
+```
+
+The probe needs Python 3, `omp` on `PATH` and permission to create user, mount, PID and network namespaces. It fails rather than falling back to an ordinary session. It runs in an empty workspace with a temporary home, no network and no inherited credentials. Its trusted test extension supplies scripted replies in memory. The token figures are synthetic, not a price or a bill.
+
+## Observed on 19.7.0
+
+- RPC advertised a 1 MiB JSONL frame limit and a 64 MiB reassembly limit. Negotiation from v1 to v2 and recovery after a malformed line worked. **Live history is not durable history:** a 1,120,000-character reply arrived intact in ordered chunks, but only 500,000 characters, including a truncation notice, returned after restarting.
+- `ready` preceded extension UI traffic. After `set_host_tools`, an actual host call arrived before its tool-start event. A queued `followUp` ran in transcript order, but its `prompt_result` arrived **before** the first prompt's result. Match by ID, not position. Both completed before `session_settled`; `get_state` distinguished busy from settled. `/session` completed locally in its acknowledgement. Per-message usage added up to the session totals.
+- `abort` cancelled an outstanding host call before and after a private marker write. Both host cancellation and tool termination preceded settlement. A late reply did not replace the error, and cancellation did not undo the write.
+- `open_session` resumed the requested conversation across processes. User messages and tool results, including both cancellations, survived. Two empty assistant interruption records and transient error IDs did not. An unknown ID succeeded with `resumed: false` and empty history.
+- An extension could deny an ordinary write and could not answer again. Cancelling an RPC approval denied the write. Restricted-folder requests were not answerable by the extension even with UI enabled. With `--no-ui`, the write was refused without a dialog. In every case the decision was `approved: false` and a writable control file stayed unchanged. Closing stdin still required draining stdout before clean exit.
+
+A pass does **not** establish fold identity, permissions or claim renewal through host tools or private MCP. Human approval routing, background work after a prompt yields, detached job and service cleanup outside isolation, provider authentication and billing, and supervised recovery still need separate evidence. Do not use this probe to authorize production work.
