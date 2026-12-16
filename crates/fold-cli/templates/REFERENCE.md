@@ -234,7 +234,7 @@ Goals and plan reviews (each command takes `--json` for a JSON result):
 - `fld goal new [--file FILE]` and `fld goal revise G-1 [--file FILE]`: read the JSON object `{request_key, expected_goal_version, draft}` from a file, or from standard input with `-` or no file. Use 0 for a new goal or the exact version you read for a revision. The draft has the same fields as in `draft_goal` below.
 - `fld goal list [--after G-1] [--limit N]` lists the latest draft summaries. `fld goal show G-1 [--version N]` reads a version, the latest by default. `fld milestone show MS-1` reads the last goal version that included the milestone.
 - `fld goal submit G-1 --version 1` requests a human decision. Only a human calls `fld goal approve G-1 --version 1` or `fld goal return G-1 --version 1 --reason TEXT`.
-- `fld plan list` and `fld plan show NAME --version N` inspect plan reviews. The human chooses **Approve and publish** or **Request changes** for that exact version. Agents never call human decision commands.
+- `fld plan list` and `fld plan show NAME --version N` inspect plan reviews. The human runs `fld plan approve NAME --version N` to publish the reviewed tasks or `fld plan return NAME --version N --reason TEXT` to request changes. Agents never call human decision commands.
 
 Work in the project folder:
 

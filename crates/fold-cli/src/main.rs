@@ -106,10 +106,12 @@ enum Command {
     Worker(commands::worker::WorkerArgs),
     /// Manage the project's check runs: fld checks cancel stops one running run, every running run of a task with --task, or every running run of the project with --all
     Checks(commands::checks::ChecksArgs),
-    /// Draft, revise and inspect project goals; a draft starts no work
+    /// Draft, submit and decide exact goal versions; goal approval publishes no tasks
     Goal(commands::goals::GoalArgs),
-    /// Inspect a milestone in its goal draft
+    /// Inspect a milestone in its goal
     Milestone(commands::goals::MilestoneArgs),
+    /// Inspect, approve and publish, or return an exact version of a main agent plan
+    Plan(commands::plans::PlanArgs),
     /// List main's revisions, newest first, as the web app's repository screen shows them: id and title, then the proposal, task and author or what the revision is, and the time in your local time zone with the Git commit
     Log(commands::log::LogArgs),
     /// Print what the project's supervised workers cost, from the values Claude Code reported: the total of all time, today and the last 7 days, the tokens, by role, by area and the top tasks; --since, --by and --task narrow it
@@ -166,6 +168,7 @@ fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
         Command::Resume(args) => ("resume", args.project()),
         Command::Goal(args) => ("goal", args.project()),
         Command::Milestone(args) => ("milestone", args.project()),
+        Command::Plan(args) => ("plan", args.project()),
         _ => return None,
     })
 }
@@ -286,6 +289,7 @@ fn run_as(
         Some(Command::Checks(args)) => commands::checks::run(&args, out).map_err(Failure::Remote),
         Some(Command::Goal(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Milestone(args)) => args.run(out).map_err(Failure::Remote),
+        Some(Command::Plan(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Log(args)) => commands::log::run_log(&args, out).map_err(Failure::Remote),
         Some(Command::Cost(args)) => commands::cost::run_cost(&args, out).map_err(Failure::Remote),
         Some(Command::Transcript(args)) => {
@@ -471,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn goal_commands_reject_mistyped_ids_and_zero_versions_or_page_sizes() {
+    fn goal_and_plan_commands_reject_invalid_ids_names_versions_and_page_sizes() {
         for args in [
             &["fld", "goal", "show", "MS-1"][..],
             &["fld", "goal", "revise", "G-01"],
@@ -479,6 +483,10 @@ mod tests {
             &["fld", "goal", "list", "--after", "T-1"],
             &["fld", "goal", "list", "--limit", "0"],
             &["fld", "goal", "show", "G-1", "--version", "0"],
+            &["fld", "plan", "show", "changes", "--version", "0"],
+            &["fld", "plan", "approve", "a/b", "--version", "1"],
+            &["fld", "plan", "list", "--after", "a&limit=1"],
+            &["fld", "plan", "list", "--limit", "0"],
         ] {
             assert_eq!(
                 parse_kind(run_with(args).0),
@@ -656,6 +664,18 @@ mod tests {
                 "milestone",
                 "show",
                 "MS-1",
+                "--project",
+                project,
+                "--socket",
+                socket,
+            ],
+            vec![
+                "fld",
+                "plan",
+                "approve",
+                "offline",
+                "--version",
+                "1",
                 "--project",
                 project,
                 "--socket",

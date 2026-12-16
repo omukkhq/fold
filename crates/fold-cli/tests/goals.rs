@@ -7,9 +7,13 @@ use serde_json::{Value, json};
 use crate::common::{DaemonGuard, Host, daemons, feed};
 
 async fn run(host: &Host, args: &[&str], input: Option<&Value>) -> Output {
+    run_as(host, "ana", args, input).await
+}
+
+async fn run_as(host: &Host, human: &str, args: &[&str], input: Option<&Value>) -> Output {
     let mut child = host
         .fold(args, &host.root)
-        .env("FOLD_HUMAN", "ana")
+        .env("FOLD_HUMAN", human)
         .spawn()
         .unwrap();
     if let Some(request) = input {
@@ -132,6 +136,86 @@ async fn goal_revisions_keep_the_original_and_its_milestone_readable() {
     let page: Value = serde_json::from_str(&last).unwrap();
     assert_eq!(page["goals"][0]["goal"], "G-2");
     assert!(page["next"].is_null());
+    guard.stop().await;
+}
+
+#[tokio::test]
+async fn goal_review_uses_the_current_human_and_the_version_they_read() {
+    let host = Host::new().await;
+    let mut request = json!({
+        "request_key": "draft", "expected_goal_version": 0,
+        "draft": {
+            "outcome": "Recover edits", "rationale": "", "constraints": [], "exclusions": [],
+            "criteria": [{"key":"C1", "required":true, "proof":"check", "expect":"Edits survive restart", "target":"disk"}],
+            "milestones": [{"key":"save", "outcome":"Save edits", "criteria":["C1"], "needs":[]}]
+        }
+    });
+    let new = run(&host, &["goal", "new"], Some(&request)).await;
+    let guard = DaemonGuard(daemons(&host.default_socket()));
+    success(new);
+    let submit = [
+        "goal",
+        "submit",
+        "G-1",
+        "--version",
+        "1",
+        "--request-key",
+        "submit-first",
+    ];
+    let submitted = success(run(&host, &submit, None).await);
+    assert!(submitted.contains("submitted by @ana"), "{submitted}");
+    assert_eq!(success(run(&host, &submit, None).await), submitted);
+    let returned = success(
+        run_as(
+            &host,
+            "bea",
+            &[
+                "goal",
+                "return",
+                "G-1",
+                "--version",
+                "1",
+                "--reason",
+                "Cover\nreconnect",
+            ],
+            None,
+        )
+        .await,
+    );
+    assert!(returned.contains("returned by @bea"), "{returned}");
+    assert!(returned.contains("reason: Cover\\nreconnect"), "{returned}");
+
+    request["expected_goal_version"] = json!(1);
+    request["request_key"] = json!("revised");
+    request["draft"]["outcome"] = json!("Recover edits on reconnect");
+    success(run(&host, &["goal", "revise", "G-1"], Some(&request)).await);
+    success(run(&host, &["goal", "submit", "G-1", "--version", "2"], None).await);
+    let approve = [
+        "goal",
+        "approve",
+        "G-1",
+        "--version",
+        "2",
+        "--reason",
+        "Checked",
+        "--json",
+    ];
+    let approved = success(run_as(&host, "bea", &approve, None).await);
+    let answer: Value = serde_json::from_str(&approved).unwrap();
+    let review = &answer["summary"]["review"];
+    assert_eq!(review["decision"], "approve");
+    assert_eq!(review["active_version"], 2);
+    assert_eq!(review["submitted_by"], "human:ana");
+    assert_eq!(review["decided_by"], "human:bea");
+    assert_eq!(review["reason"], "Checked");
+    assert_eq!(
+        success(run_as(&host, "bea", &approve, None).await),
+        approved
+    );
+    let shown = success(run(&host, &["goal", "show", "G-1"], None).await);
+    assert!(shown.contains("approved by @bea"), "{shown}");
+    let list = success(run(&host, &["goal", "list"], None).await);
+    assert!(list.contains("active v2"), "{list}");
     guard.stop().await;
 }
 

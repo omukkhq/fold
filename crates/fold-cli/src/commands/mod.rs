@@ -10,6 +10,7 @@ pub mod goals;
 pub mod log;
 pub mod notify;
 pub mod pause;
+pub mod plans;
 pub mod project_reset;
 pub mod record;
 pub mod remote;

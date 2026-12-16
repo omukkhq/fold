@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use fold_core::tasks::goals::{CriterionDraft, GoalDraft, MilestoneDraft, Object};
+use fold_core::tasks::goals::{CriterionDraft, GoalDecision, GoalDraft, MilestoneDraft, Object};
 use fold_core::{FoldError, GoalId, MilestoneId, Timestamp, codes};
 use hyper::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::remote::{RemoteError, refusal, request_project_with};
 use crate::output::{self, Item, escape_control};
@@ -34,7 +35,25 @@ enum GoalCommand {
         #[command(flatten)]
         input: Input,
     },
-    /// Show a goal draft with its criteria and milestone outline
+    /// Submit the exact latest draft for a human decision
+    Submit(ReviewTarget),
+    /// Activate a submitted goal version without approving any milestone plan
+    Approve {
+        #[command(flatten)]
+        target: ReviewTarget,
+        /// Record an explanation with the approval
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Return a submitted version for revision, explaining what must change
+    Return {
+        #[command(flatten)]
+        target: ReviewTarget,
+        /// What must change in the replacement draft
+        #[arg(long)]
+        reason: String,
+    },
+    /// Show a goal version with its review, criteria and milestone outline
     Show {
         /// The goal to read, such as G-1
         goal: GoalId,
@@ -42,7 +61,7 @@ enum GoalCommand {
         #[arg(long, value_name = "N")]
         version: Option<NonZeroU32>,
     },
-    /// List the latest draft of each goal in goal number order
+    /// List the latest version and review status of each goal in goal number order
     List {
         /// Continue after this goal, such as G-25
         #[arg(long, value_name = "GOAL")]
@@ -51,6 +70,45 @@ enum GoalCommand {
         #[arg(long, value_name = "N", default_value = "25")]
         limit: NonZeroU32,
     },
+}
+
+#[derive(Args, Debug)]
+struct ReviewTarget {
+    /// The goal to review, such as G-1
+    goal: GoalId,
+    /// The exact version you inspected with `fld goal show`
+    #[arg(long, value_name = "N")]
+    version: NonZeroU32,
+    /// Retry key; defaults to a stable key for this goal, version and action
+    #[arg(long, value_name = "KEY")]
+    request_key: Option<String>,
+}
+
+impl ReviewTarget {
+    fn send(
+        &self,
+        options: &Options,
+        decision: Option<(GoalDecision, Option<&str>)>,
+        out: &mut impl Write,
+    ) -> Result<(), RemoteError> {
+        let goal = self.goal;
+        let version = self.version;
+        let action = decision.map_or("submit", |(action, _)| action.as_str());
+        let (endpoint, mut body) = match decision {
+            Some((action, reason)) => ("decision", json!({"action": action, "reason": reason})),
+            None => ("submit", json!({})),
+        };
+        body["request_key"] = self.request_key.as_deref().map_or_else(
+            || Value::String(format!("fld:{goal}:v{version}:{action}")),
+            Value::from,
+        );
+        options.request(
+            &format!("goals/{goal}/versions/{version}/{endpoint}"),
+            Some(&body),
+            out,
+            goal_lines,
+        )
+    }
 }
 
 #[derive(Args, Debug)]
@@ -78,16 +136,16 @@ enum MilestoneCommand {
 }
 
 #[derive(Args, Debug)]
-struct Options {
+pub(super) struct Options {
     /// Print the daemon's answer as JSON
     #[arg(long, global = true)]
-    json: bool,
+    pub(super) json: bool,
     /// Unix socket of the daemon; overrides daemon.toml (default $XDG_RUNTIME_DIR/fold/fold.sock)
     #[arg(long, global = true)]
-    socket: Option<PathBuf>,
+    pub(super) socket: Option<PathBuf>,
     /// The project directory or a directory inside it; defaults to the current directory
     #[arg(long, value_name = "DIR", global = true)]
-    project: Option<PathBuf>,
+    pub(super) project: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -136,7 +194,17 @@ impl Input {
 }
 
 impl Options {
-    fn request<T: DeserializeOwned>(
+    pub(super) fn with_paths(&self, mut command: String) -> String {
+        for (flag, path) in [(" --project ", &self.project), (" --socket ", &self.socket)] {
+            if let Some(path) = path {
+                command.push_str(flag);
+                command.push_str(&output::shell_quote(path));
+            }
+        }
+        command
+    }
+
+    pub(super) fn request<T: DeserializeOwned>(
         &self,
         action: &str,
         body: Option<&Value>,
@@ -185,6 +253,17 @@ impl GoalArgs {
                 out,
                 goal_lines,
             ),
+            GoalCommand::Submit(target) => target.send(&self.options, None, out),
+            GoalCommand::Approve { target, reason } => target.send(
+                &self.options,
+                Some((GoalDecision::Approve, reason.as_deref())),
+                out,
+            ),
+            GoalCommand::Return { target, reason } => target.send(
+                &self.options,
+                Some((GoalDecision::Return, Some(reason))),
+                out,
+            ),
             GoalCommand::Show { goal, version } => {
                 let action = match version {
                     Some(version) => format!("goals/{goal}?version={version}"),
@@ -200,21 +279,12 @@ impl GoalArgs {
                 self.options.request(&action, None, out, |page: GoalPage| {
                     let mut lines: Vec<_> = page.goals.iter().map(GoalSummary::headline).collect();
                     if lines.is_empty() {
-                        lines.push("No goal drafts on this page".to_owned());
+                        lines.push("No goals on this page".to_owned());
                     }
                     if let Some(next) = page.next {
-                        let mut command =
-                            format!("more: fld goal list --after {next} --limit {limit}");
-                        for (flag, path) in [
-                            (" --project ", &self.options.project),
-                            (" --socket ", &self.options.socket),
-                        ] {
-                            if let Some(path) = path {
-                                command.push_str(flag);
-                                command.push_str(&output::shell_quote(path));
-                            }
-                        }
-                        lines.push(command);
+                        lines.push(self.options.with_paths(format!(
+                            "more: fld goal list --after {next} --limit {limit}"
+                        )));
                     }
                     Ok(lines)
                 })
@@ -268,16 +338,65 @@ struct GoalSummary {
     outcome: String,
     created_by: String,
     created_at: Timestamp,
+    review: GoalReview,
+}
+
+#[derive(Deserialize)]
+struct GoalReview {
+    active_version: Option<u32>,
+    submitted_by: Option<String>,
+    submitted_at: Option<Timestamp>,
+    decision: Option<GoalDecision>,
+    decided_by: Option<String>,
+    decided_at: Option<Timestamp>,
+    reason: Option<String>,
+}
+
+impl GoalReview {
+    fn state(&self) -> &'static str {
+        match self.decision {
+            Some(GoalDecision::Approve) => "approved",
+            Some(GoalDecision::Return) => "returned",
+            None if self.submitted_by.is_some() => "submitted",
+            None => "draft",
+        }
+    }
+
+    fn details(&self, goal: &mut Item) {
+        if let (Some(actor), Some(at)) = (&self.submitted_by, self.submitted_at) {
+            goal.detail(format_args!(
+                "submitted by {} · {}",
+                output::person(&escape_control(actor)),
+                output::local_time(at)
+            ));
+        }
+        if let (Some(actor), Some(at)) = (&self.decided_by, self.decided_at) {
+            goal.detail(format_args!(
+                "{} by {} · {}",
+                self.state(),
+                output::person(&escape_control(actor)),
+                output::local_time(at)
+            ));
+        }
+        if let Some(reason) = &self.reason {
+            goal.detail(format_args!("reason: {}", escape_control(reason)));
+        }
+    }
 }
 
 impl GoalSummary {
     fn headline(&self) -> String {
-        format!(
-            "{} v{}  {}",
+        let mut line = format!(
+            "{} v{}  {} · {}",
             self.goal,
             self.version,
-            escape_control(&self.outcome)
-        )
+            escape_control(&self.outcome),
+            self.review.state()
+        );
+        if let Some(active) = self.review.active_version {
+            let _ = write!(line, " · active v{active}");
+        }
+        line
     }
 }
 
@@ -339,6 +458,7 @@ fn goal_lines(version: GoalVersion) -> Result<Vec<String>, RemoteError> {
         output::local_time(summary.created_at),
         output::person(&escape_control(&summary.owner)),
     ));
+    summary.review.details(&mut goal);
     let draft = &version.draft;
     if !draft.rationale.is_empty() {
         goal.detail(format_args!("why: {}", escape_control(&draft.rationale)));

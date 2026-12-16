@@ -10,9 +10,16 @@ Run these commands inside your project:
 | `fld resume` | Resume workers stopped by a project pause. |
 | `fld goal new` | Save a [goal draft](#goal-drafts) from a JSON file or standard input. It starts no work. |
 | `fld goal revise G-1` | Save a complete new draft version without changing the earlier ones. |
-| `fld goal show G-1` | Read the latest draft, or an earlier one with `--version 1`. |
-| `fld goal list` | List the latest draft of each goal in goal number order. `--limit` sets the page size (default 25, capped at 100); `--after G-1` continues after a goal. |
+| `fld goal show G-1` | Read the latest version, or an earlier one with `--version 1`, including its decision and the currently active version. |
+| `fld goal list` | List the latest version of each goal in goal number order. `--limit` sets the page size (default 25, capped at 100); `--after G-1` continues after a goal. |
+| `fld goal submit G-1 --version 1` | Submit this version for a [goal decision](#goal-decisions). |
+| `fld goal approve G-1 --version 1` | Activate this goal version. No tasks are published. |
+| `fld goal return G-1 --version 1 --reason "Add a recovery check"` | Ask for a replacement goal version. |
 | `fld milestone show MS-1` | Read the milestone, its prerequisites and its criteria in the most recent goal version that included it. |
+| `fld plan list` | List the latest version of each [plan](#plan-decisions) by name. Add `--pending-only` to see just the plans awaiting a decision. |
+| `fld plan show offline --version 1` | Inspect the frozen tasks, scope and decision for this exact version. |
+| `fld plan approve offline --version 1` | Approve the reviewed version and publish its tasks together. |
+| `fld plan return offline --version 1 --reason "Split storage from sync"` | Ask the main agent for changes without publishing any tasks. |
 | `fld worker restart <name>` | Start a worker again in a new Claude Code session, for example when its session is broken. It keeps its name, claims and workers. |
 | `fld account add\|list\|use\|update\|remove` | Manage the Claude subscriptions that projects run on; `default` is Claude Code's own login. |
 | `fld record` | Record your own changes in the project folder on main. It asks first when the change empties a tracked file, adds 10 or more empty files, or holds a worker's files; `--yes` skips the question. |
@@ -43,12 +50,9 @@ A project pause stops workers; approved proposals can still integrate.
 
 ## Goal drafts
 
-Run these commands as the project owner. They save and show drafts only: they
-do not approve goals, publish plans or start tasks. Add `--json` to print the
-daemon's answer, including the goal version and milestone IDs.
+Run `fld goal`, `fld milestone` and `fld plan` as the project owner. Use `--project DIR` to select a project, `--socket PATH` to select the daemon and `--json` to print its answer. Saving a draft starts no work.
 
-Save a request like this as `goal.json` and run `fld goal new --file goal.json`,
-or pipe the same JSON into `fld goal new`:
+Save a request like this as `goal.json` and run `fld goal new --file goal.json`, or pipe the same JSON into `fld goal new`:
 
 ```json
 {
@@ -69,14 +73,25 @@ or pipe the same JSON into `fld goal new`:
 }
 ```
 
-Include every field. Use `[]` for empty lists. A criterion's `proof` is
-`check`, `flow` or `human`. A milestone names criterion keys in `criteria`
-and prerequisite milestone keys in `needs`. Keep the same key for the same
-milestone across versions so it keeps its `MS-` ID.
+Include every field. Use `[]` for empty lists. A criterion's `proof` is `check`, `flow` or `human`. A milestone names criterion keys in `criteria` and prerequisite milestone keys in `needs`. Keep the same key for the same milestone across versions so it keeps its `MS-` ID.
 
-For a revision, read `fld goal show G-1`, set `expected_goal_version` to the
-version you read, choose a new `request_key` and edit the full draft. Run
-`fld goal revise G-1 --file goal.json`. If someone else revised the goal
-first, read their version and reconcile the changes before trying again.
-If a reply was lost, retry the same command with the same key and content
-to get the saved version without creating another one.
+For a revision, read `fld goal show G-1`, set `expected_goal_version` to the version you read, choose a new `request_key` and edit the full draft. Run `fld goal revise G-1 --file goal.json`. If someone else revised the goal first, read their version and reconcile the changes before trying again. If a reply was lost, retry the same command with the same key and content to get the saved version without creating another one.
+
+## Goal decisions
+
+Submit the latest draft with `fld goal submit G-1 --version 1`. It needs at least one required criterion and one milestone. Read the submitted version with `fld goal show G-1 --version 1` before you decide. Either approve it with `fld goal approve G-1 --version 1` or explain what to change with `fld goal return G-1 --version 1 --reason "Add a recovery check"`.
+
+Use `--request-key KEY` on submit, approve or return to make a retry with the same key and content. To change submitted work, revise the goal and submit the new version. An approved version stays active until its replacement is approved. Approval sets the outcome; it does not approve any plan or publish any tasks.
+
+## Plan decisions
+
+With supervised main, a message saying yes does not publish a plan. Run `fld plan list --pending-only` to find the plan name and version. The list shows 25 plans at a time; `--limit` sets the page size up to 100. Follow the printed command or pass `--after NAME` with the same project and filter to continue after that name.
+
+Run `fld plan show offline --version 1` to check the exact tasks, their dependencies, holds, models and review requirements. For a milestone plan, check the goal version and the milestone's starting plan revision too. Then choose **one** action:
+
+- `fld plan approve offline --version 1` publishes the graph and shows which task ID each plan key received.
+- `fld plan return offline --version 1 --reason "Split storage from sync"` records what needs to change. The replacement needs its own review.
+
+If the plan has changed, read the new version before deciding. If the reply was lost, show the same version again to recover the decision and task IDs. Retrying the same decision does not publish the tasks twice.
+
+With personal main, continue to approve individual plans in the terminal. A milestone plan published that way records terminal consent, not a signed-in person's decision. Each plan is separate from the goal's approval.

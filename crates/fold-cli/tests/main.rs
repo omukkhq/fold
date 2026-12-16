@@ -11,6 +11,9 @@ pub mod invariants;
 #[path = "../benches/support/report.rs"]
 pub mod report;
 #[cfg(test)]
+#[path = "../../fold-daemon/tests/common/roles.rs"]
+pub mod roles;
+#[cfg(test)]
 #[path = "../benches/support/targets.rs"]
 pub mod targets;
 
@@ -46,6 +49,7 @@ mod log;
 mod mcp_relay;
 mod news;
 mod notify;
+mod plans;
 mod remote;
 mod restart;
 #[cfg(feature = "dev-seed")]
