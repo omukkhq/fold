@@ -19,9 +19,27 @@ export function planPath(slug: string, name: string): string {
   return projectPath(slug, "plans", name);
 }
 
+/** Pin a milestone to the version that defined its prerequisites, even if a later draft removes it. */
+export function goalPath(
+  slug: string,
+  goal: string,
+  version?: number,
+  milestone?: string,
+): string {
+  const path = projectPath(slug, "goals", goal);
+  if (version === undefined) return path;
+  const query = new URLSearchParams({ version: String(version) });
+  if (milestone !== undefined) query.set("milestone", milestone);
+  return withQuery(path, query);
+}
+
 /** The screen of a public id; a changeset, a checkpoint and a workspace open as the diff of that state against its base, which the diff screen resolves from `to` alone. */
 export function idHref(slug: string, kind: IdKind, id: string): string {
   switch (kind) {
+    case "goal":
+      return goalPath(slug, id);
+    case "milestone":
+      return projectPath(slug, "milestones", id);
     case "task":
       return projectPath(slug, "t", id);
     case "proposal":

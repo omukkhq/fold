@@ -11,6 +11,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import { boardCards, boardQuery } from "@/api/board";
+import { goalQuery, goalsQuery, milestoneQuery } from "@/api/goals";
+import { parseTypedId } from "@/format/ids";
 import { proposalListQuery, requestsQuery } from "@/api/queries";
 import { controlClasses } from "@/components/form/Field";
 import { ID_CLASSES } from "@/components/id/idStyles";
@@ -58,6 +60,23 @@ function useSuggestions(
   const paths = active?.mark === "@";
   const people = usePeople(paths ? slug : null);
   const board = useQuery({ ...boardQuery(slug), enabled: items });
+  const goals = useInfiniteQuery({ ...goalsQuery(slug), enabled: items });
+  // Resolve exact IDs outside the loaded pages without fetching every goal.
+  const typed = items ? parseTypedId(active.query) : null;
+  const outsideList =
+    typed?.kind === "goal" &&
+    goals.isSuccess &&
+    !goals.data.pages.some((page) =>
+      page.goals.some((entry) => entry.goal === typed.text),
+    );
+  const goal = useQuery({
+    ...goalQuery(slug, typed?.text ?? ""),
+    enabled: outsideList,
+  });
+  const milestone = useQuery({
+    ...milestoneQuery(slug, typed?.text ?? ""),
+    enabled: typed?.kind === "milestone",
+  });
   const proposals = useInfiniteQuery({
     ...proposalListQuery(slug),
     enabled: items,
@@ -77,25 +96,47 @@ function useSuggestions(
   });
   if (active === null) return [];
   if (active.mark === "#") {
-    return itemSuggestions(active.query, {
-      tasks: board.data
-        ? boardCards(board.data).map((c) => ({ id: c.task, title: c.title }))
-        : undefined,
-      proposals: proposals.data
-        ? mergePages(proposals.data.pages).map((p) => ({
-            id: p.id,
-            title: p.title,
-          }))
-        : undefined,
-      requests: requests.data?.map((r) => ({
-        id: r.id,
-        title: r.title ?? r.excerpt,
-      })),
-      revisions: revisions.data?.items.map((r) => ({
-        id: r.id,
-        title: r.title ?? "",
-      })),
-    });
+    const version = milestone.data;
+    const match = version?.draft.milestones.find(
+      (m) => version.milestone_ids[m.key] === typed?.text,
+    );
+    return itemSuggestions(
+      typed?.kind === "milestone" || typed?.kind === "goal"
+        ? typed.text
+        : active.query,
+      {
+        goals:
+          outsideList && goal.data
+            ? [{ id: typed.text, title: goal.data.draft.outcome }]
+            : goals.data?.pages.flatMap((page) =>
+                page.goals.map((entry) => ({
+                  id: entry.goal,
+                  title: entry.outcome,
+                })),
+              ),
+        milestones:
+          match && typed
+            ? [{ id: typed.text, title: match.outcome }]
+            : undefined,
+        tasks: board.data
+          ? boardCards(board.data).map((c) => ({ id: c.task, title: c.title }))
+          : undefined,
+        proposals: proposals.data
+          ? mergePages(proposals.data.pages).map((p) => ({
+              id: p.id,
+              title: p.title,
+            }))
+          : undefined,
+        requests: requests.data?.map((r) => ({
+          id: r.id,
+          title: r.title ?? r.excerpt,
+        })),
+        revisions: revisions.data?.items.map((r) => ({
+          id: r.id,
+          title: r.title ?? "",
+        })),
+      },
+    );
   }
   const entries = query?.workspace == null ? tree.data : workspaceTree.data;
   const files = query && entries ? pathSuggestions(query, entries) : [];

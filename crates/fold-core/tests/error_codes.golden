@@ -233,3 +233,5 @@ workspace_setup_failed
 workspace_setup_timed_out
 workspace_cleanup_failed
 workspace_cleanup_timed_out
+goal_version_stale
+goal_request_conflict

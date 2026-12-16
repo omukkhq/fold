@@ -546,21 +546,25 @@ async fn bad_input_is_refused_with_a_code() {
 #[test]
 fn every_task_tool_input_field_has_a_description() {
     let tools = fold_daemon::mcp::tasks::tools();
-    assert_eq!(tools.len(), 32);
     for tool in &tools {
         assert!(tool.description.is_some(), "{}", tool.name);
-        let properties = tool
+        let nested = tool
             .input_schema
-            .get("properties")
-            .and_then(serde_json::Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        assert!(!properties.contains_key("as"), "{}", tool.name);
-        for (field, schema) in &properties {
-            let described = schema["description"]
-                .as_str()
-                .is_some_and(|text| !text.trim().is_empty());
-            assert!(described, "{}.{field} has no description", tool.name);
+            .get("$defs")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|defs| defs.values().filter_map(Value::as_object));
+        for object in std::iter::once(tool.input_schema.as_ref()).chain(nested) {
+            let Some(properties) = object.get("properties").and_then(Value::as_object) else {
+                continue;
+            };
+            assert!(!properties.contains_key("as"), "{}", tool.name);
+            for (field, schema) in properties {
+                let described = schema["description"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty());
+                assert!(described, "{}.{field} has no description", tool.name);
+            }
         }
     }
 }

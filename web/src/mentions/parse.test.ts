@@ -14,6 +14,15 @@ import {
 const texts = (found: Mention[]) => found.map((m) => m.text);
 
 describe("findMentions", () => {
+  it("links goals and milestones but leaves code and malformed IDs alone", () => {
+    const parts = splitMentions("#G-7 #MS-2 `#MS-4` #G-0 #MS-01");
+    expect(
+      parts.flatMap(({ mention }) =>
+        mention ? [mentionHref("demo", mention)] : [],
+      ),
+    ).toEqual(["/p/demo/goals/G-7", "/p/demo/milestones/MS-2"]);
+  });
+
   it("finds every item kind after # with exact spans", () => {
     const text = "#T-12 #P-3 #RQ-2 #r17 #ws-9 #ck-88 #m-210 #C-40";
     const found = findMentions(text);

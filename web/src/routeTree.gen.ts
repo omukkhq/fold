@@ -18,12 +18,15 @@ import { Route as PSlugAgentsRouteImport } from './routes/p.$slug.agents'
 import { Route as PSlugBoardRouteImport } from './routes/p.$slug.board'
 import { Route as PSlugChecksRouteImport } from './routes/p.$slug.checks'
 import { Route as PSlugDiffRouteImport } from './routes/p.$slug.diff'
+import { Route as PSlugGoalsRouteImport } from './routes/p.$slug.goals'
 import { Route as PSlugMessagesRouteImport } from './routes/p.$slug.messages'
 import { Route as PSlugProposalsRouteImport } from './routes/p.$slug.proposals'
 import { Route as PSlugRepositoryRouteImport } from './routes/p.$slug.repository'
 import { Route as PSlugRequestsRouteImport } from './routes/p.$slug.requests'
 import { Route as PSlugSettingsRouteImport } from './routes/p.$slug.settings'
 import { Route as PSlugBatchesIdRouteImport } from './routes/p.$slug.batches.$id'
+import { Route as PSlugGoalsGoalRouteImport } from './routes/p.$slug.goals_.$goal'
+import { Route as PSlugMilestonesIdRouteImport } from './routes/p.$slug.milestones.$id'
 import { Route as PSlugPlansNameRouteImport } from './routes/p.$slug.plans.$name'
 import { Route as PSlugProposalsIdRouteImport } from './routes/p.$slug.proposals_.$id'
 import { Route as PSlugRequestsIdRouteImport } from './routes/p.$slug.requests_.$id'
@@ -76,6 +79,11 @@ const PSlugDiffRoute = PSlugDiffRouteImport.update({
   path: '/diff',
   getParentRoute: () => PSlugRoute,
 } as any)
+const PSlugGoalsRoute = PSlugGoalsRouteImport.update({
+  id: '/goals',
+  path: '/goals',
+  getParentRoute: () => PSlugRoute,
+} as any)
 const PSlugMessagesRoute = PSlugMessagesRouteImport.update({
   id: '/messages',
   path: '/messages',
@@ -104,6 +112,16 @@ const PSlugSettingsRoute = PSlugSettingsRouteImport.update({
 const PSlugBatchesIdRoute = PSlugBatchesIdRouteImport.update({
   id: '/batches/$id',
   path: '/batches/$id',
+  getParentRoute: () => PSlugRoute,
+} as any)
+const PSlugGoalsGoalRoute = PSlugGoalsGoalRouteImport.update({
+  id: '/goals_/$goal',
+  path: '/goals/$goal',
+  getParentRoute: () => PSlugRoute,
+} as any)
+const PSlugMilestonesIdRoute = PSlugMilestonesIdRouteImport.update({
+  id: '/milestones/$id',
+  path: '/milestones/$id',
   getParentRoute: () => PSlugRoute,
 } as any)
 const PSlugPlansNameRoute = PSlugPlansNameRouteImport.update({
@@ -147,12 +165,15 @@ export interface FileRoutesByFullPath {
   '/p/$slug/board': typeof PSlugBoardRoute
   '/p/$slug/checks': typeof PSlugChecksRoute
   '/p/$slug/diff': typeof PSlugDiffRoute
+  '/p/$slug/goals': typeof PSlugGoalsRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
   '/p/$slug/repository': typeof PSlugRepositoryRoute
   '/p/$slug/requests': typeof PSlugRequestsRoute
   '/p/$slug/settings': typeof PSlugSettingsRoute
   '/p/$slug/batches/$id': typeof PSlugBatchesIdRoute
+  '/p/$slug/goals/$goal': typeof PSlugGoalsGoalRoute
+  '/p/$slug/milestones/$id': typeof PSlugMilestonesIdRoute
   '/p/$slug/plans/$name': typeof PSlugPlansNameRoute
   '/p/$slug/proposals/$id': typeof PSlugProposalsIdRoute
   '/p/$slug/requests/$id': typeof PSlugRequestsIdRoute
@@ -170,12 +191,15 @@ export interface FileRoutesByTo {
   '/p/$slug/board': typeof PSlugBoardRoute
   '/p/$slug/checks': typeof PSlugChecksRoute
   '/p/$slug/diff': typeof PSlugDiffRoute
+  '/p/$slug/goals': typeof PSlugGoalsRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
   '/p/$slug/repository': typeof PSlugRepositoryRoute
   '/p/$slug/requests': typeof PSlugRequestsRoute
   '/p/$slug/settings': typeof PSlugSettingsRoute
   '/p/$slug/batches/$id': typeof PSlugBatchesIdRoute
+  '/p/$slug/goals/$goal': typeof PSlugGoalsGoalRoute
+  '/p/$slug/milestones/$id': typeof PSlugMilestonesIdRoute
   '/p/$slug/plans/$name': typeof PSlugPlansNameRoute
   '/p/$slug/proposals/$id': typeof PSlugProposalsIdRoute
   '/p/$slug/requests/$id': typeof PSlugRequestsIdRoute
@@ -194,12 +218,15 @@ export interface FileRoutesById {
   '/p/$slug/board': typeof PSlugBoardRoute
   '/p/$slug/checks': typeof PSlugChecksRoute
   '/p/$slug/diff': typeof PSlugDiffRoute
+  '/p/$slug/goals': typeof PSlugGoalsRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
   '/p/$slug/repository': typeof PSlugRepositoryRoute
   '/p/$slug/requests': typeof PSlugRequestsRoute
   '/p/$slug/settings': typeof PSlugSettingsRoute
   '/p/$slug/batches/$id': typeof PSlugBatchesIdRoute
+  '/p/$slug/goals_/$goal': typeof PSlugGoalsGoalRoute
+  '/p/$slug/milestones/$id': typeof PSlugMilestonesIdRoute
   '/p/$slug/plans/$name': typeof PSlugPlansNameRoute
   '/p/$slug/proposals_/$id': typeof PSlugProposalsIdRoute
   '/p/$slug/requests_/$id': typeof PSlugRequestsIdRoute
@@ -219,12 +246,15 @@ export interface FileRouteTypes {
     | '/p/$slug/board'
     | '/p/$slug/checks'
     | '/p/$slug/diff'
+    | '/p/$slug/goals'
     | '/p/$slug/messages'
     | '/p/$slug/proposals'
     | '/p/$slug/repository'
     | '/p/$slug/requests'
     | '/p/$slug/settings'
     | '/p/$slug/batches/$id'
+    | '/p/$slug/goals/$goal'
+    | '/p/$slug/milestones/$id'
     | '/p/$slug/plans/$name'
     | '/p/$slug/proposals/$id'
     | '/p/$slug/requests/$id'
@@ -242,12 +272,15 @@ export interface FileRouteTypes {
     | '/p/$slug/board'
     | '/p/$slug/checks'
     | '/p/$slug/diff'
+    | '/p/$slug/goals'
     | '/p/$slug/messages'
     | '/p/$slug/proposals'
     | '/p/$slug/repository'
     | '/p/$slug/requests'
     | '/p/$slug/settings'
     | '/p/$slug/batches/$id'
+    | '/p/$slug/goals/$goal'
+    | '/p/$slug/milestones/$id'
     | '/p/$slug/plans/$name'
     | '/p/$slug/proposals/$id'
     | '/p/$slug/requests/$id'
@@ -265,12 +298,15 @@ export interface FileRouteTypes {
     | '/p/$slug/board'
     | '/p/$slug/checks'
     | '/p/$slug/diff'
+    | '/p/$slug/goals'
     | '/p/$slug/messages'
     | '/p/$slug/proposals'
     | '/p/$slug/repository'
     | '/p/$slug/requests'
     | '/p/$slug/settings'
     | '/p/$slug/batches/$id'
+    | '/p/$slug/goals_/$goal'
+    | '/p/$slug/milestones/$id'
     | '/p/$slug/plans/$name'
     | '/p/$slug/proposals_/$id'
     | '/p/$slug/requests_/$id'
@@ -351,6 +387,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PSlugDiffRouteImport
       parentRoute: typeof PSlugRoute
     }
+    '/p/$slug/goals': {
+      id: '/p/$slug/goals'
+      path: '/goals'
+      fullPath: '/p/$slug/goals'
+      preLoaderRoute: typeof PSlugGoalsRouteImport
+      parentRoute: typeof PSlugRoute
+    }
     '/p/$slug/messages': {
       id: '/p/$slug/messages'
       path: '/messages'
@@ -391,6 +434,20 @@ declare module '@tanstack/react-router' {
       path: '/batches/$id'
       fullPath: '/p/$slug/batches/$id'
       preLoaderRoute: typeof PSlugBatchesIdRouteImport
+      parentRoute: typeof PSlugRoute
+    }
+    '/p/$slug/goals_/$goal': {
+      id: '/p/$slug/goals_/$goal'
+      path: '/goals/$goal'
+      fullPath: '/p/$slug/goals/$goal'
+      preLoaderRoute: typeof PSlugGoalsGoalRouteImport
+      parentRoute: typeof PSlugRoute
+    }
+    '/p/$slug/milestones/$id': {
+      id: '/p/$slug/milestones/$id'
+      path: '/milestones/$id'
+      fullPath: '/p/$slug/milestones/$id'
+      preLoaderRoute: typeof PSlugMilestonesIdRouteImport
       parentRoute: typeof PSlugRoute
     }
     '/p/$slug/plans/$name': {
@@ -444,12 +501,15 @@ interface PSlugRouteChildren {
   PSlugBoardRoute: typeof PSlugBoardRoute
   PSlugChecksRoute: typeof PSlugChecksRoute
   PSlugDiffRoute: typeof PSlugDiffRoute
+  PSlugGoalsRoute: typeof PSlugGoalsRoute
   PSlugMessagesRoute: typeof PSlugMessagesRoute
   PSlugProposalsRoute: typeof PSlugProposalsRoute
   PSlugRepositoryRoute: typeof PSlugRepositoryRoute
   PSlugRequestsRoute: typeof PSlugRequestsRoute
   PSlugSettingsRoute: typeof PSlugSettingsRoute
   PSlugBatchesIdRoute: typeof PSlugBatchesIdRoute
+  PSlugGoalsGoalRoute: typeof PSlugGoalsGoalRoute
+  PSlugMilestonesIdRoute: typeof PSlugMilestonesIdRoute
   PSlugPlansNameRoute: typeof PSlugPlansNameRoute
   PSlugProposalsIdRoute: typeof PSlugProposalsIdRoute
   PSlugRequestsIdRoute: typeof PSlugRequestsIdRoute
@@ -464,12 +524,15 @@ const PSlugRouteChildren: PSlugRouteChildren = {
   PSlugBoardRoute: PSlugBoardRoute,
   PSlugChecksRoute: PSlugChecksRoute,
   PSlugDiffRoute: PSlugDiffRoute,
+  PSlugGoalsRoute: PSlugGoalsRoute,
   PSlugMessagesRoute: PSlugMessagesRoute,
   PSlugProposalsRoute: PSlugProposalsRoute,
   PSlugRepositoryRoute: PSlugRepositoryRoute,
   PSlugRequestsRoute: PSlugRequestsRoute,
   PSlugSettingsRoute: PSlugSettingsRoute,
   PSlugBatchesIdRoute: PSlugBatchesIdRoute,
+  PSlugGoalsGoalRoute: PSlugGoalsGoalRoute,
+  PSlugMilestonesIdRoute: PSlugMilestonesIdRoute,
   PSlugPlansNameRoute: PSlugPlansNameRoute,
   PSlugProposalsIdRoute: PSlugProposalsIdRoute,
   PSlugRequestsIdRoute: PSlugRequestsIdRoute,

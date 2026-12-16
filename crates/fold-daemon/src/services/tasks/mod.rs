@@ -27,6 +27,7 @@ mod decisions;
 mod dependencies;
 mod drafts;
 mod flow_tests;
+mod goals;
 mod hold;
 mod lead_checks;
 mod leases;

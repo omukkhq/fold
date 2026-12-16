@@ -450,6 +450,13 @@ const SPECS: Record<EventType, Spec> = {
   "session.bind_refused": { icon: TriangleAlert, text: bindRefusedText },
   "agent.tag_added": { icon: Tag, text: fixed("added an agent tag") },
   "agent.tag_removed": { icon: Tag, text: fixed("removed an agent tag") },
+  "goal.drafted": {
+    icon: FilePen,
+    text: ({ data }) => {
+      const version = count(data.version);
+      return `drafted ${text(data.goal) ?? "a goal"}${version === null ? "" : ` v${String(version)}`}`;
+    },
+  },
   "task.created": {
     icon: CircleDot,
     text: (e) => `created ${taskOf(e)}`,

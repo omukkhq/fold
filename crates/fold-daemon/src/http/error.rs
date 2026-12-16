@@ -117,6 +117,8 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::WORKSPACE_NOT_ACTIVE
         | codes::HUMAN_REVIEW_ALREADY_SET
         | codes::STALE_VERSION
+        | codes::GOAL_VERSION_STALE
+        | codes::GOAL_REQUEST_CONFLICT
         | codes::CHANGES_REQUESTED
         | codes::NOT_APPROVED
         | codes::HUMAN_APPROVAL_MISSING

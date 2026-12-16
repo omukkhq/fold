@@ -11,6 +11,13 @@ export const keys = {
   humans: () => ["@humans"] as const,
   project: (slug: string) => [slug, "project"] as const,
   board: (slug: string) => [slug, "board"] as const,
+  goals: (slug: string) => [slug, "goals"] as const,
+  goal: (slug: string, goal: string) => [slug, "goal", goal] as const,
+  /** A numbered draft is immutable, unlike the latest goal and milestone reads. */
+  goalVersion: (slug: string, goal: string, version: number) =>
+    [slug, "goal-version", goal, version] as const,
+  milestones: (slug: string) => [slug, "milestone"] as const,
+  milestone: (slug: string, id: string) => [slug, "milestone", id] as const,
   task: (slug: string, task: string) => [slug, "task", task] as const,
   activity: (slug: string) => [slug, "activity"] as const,
   /** A comparison without `from` is a state against its base. `from` sits at index 2 and `to` at index 3 of both diff keys, where the event stream finds the diffs a change makes stale. */

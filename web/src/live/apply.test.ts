@@ -141,6 +141,21 @@ describe("domainOf", () => {
 });
 
 describe("patch rules", () => {
+  it("refreshes moving draft links without changing history or the board", () => {
+    applyEvent(
+      client,
+      slug,
+      ev("goal.drafted", { data: { goal: "G-2", version: 3 } }),
+    );
+    expect(refreshes(keys.goals(slug))).toBe(true);
+    expect(refreshes(keys.goal(slug, "G-2"))).toBe(true);
+    expect(refreshes(keys.milestone(slug, "MS-1"))).toBe(true);
+    expect(refreshes(keys.goalVersion(slug, "G-2", 2))).toBe(false);
+    expect(refreshes(keys.goal(slug, "G-1"))).toBe(false);
+    expect(refreshes(keys.board(slug))).toBe(false);
+    expect(refreshes(keys.tasks(slug))).toBe(false);
+  });
+
   it("moves a card between cached columns with no refetch", () => {
     client.setQueryData(keys.board(slug), board());
     applyEvent(
@@ -1671,6 +1686,25 @@ describe("ended workspaces", () => {
 });
 
 describe("invalidateProject", () => {
+  it("leaves a first load of an immutable goal version running through a gap", async () => {
+    const observer = new QueryObserver(client, {
+      queryKey: keys.goalVersion(slug, "G-7", 1),
+      staleTime: "static",
+      queryFn: () => Promise.resolve({ outcome: "Original draft" }),
+    });
+    const off = observer.subscribe(() => undefined);
+    try {
+      invalidateProject(client, slug);
+      await vi.waitFor(() => {
+        expect(observer.getCurrentResult().data?.outcome).toBe(
+          "Original draft",
+        );
+      });
+    } finally {
+      off();
+    }
+  });
+
   it("refetches every observed query of the project except the live workspace state", async () => {
     const fetched: string[] = [];
     const observe = (key: readonly unknown[]) => {
@@ -1687,6 +1721,9 @@ describe("invalidateProject", () => {
     const offs = [
       observe(keys.board(slug)),
       observe(keys.task(slug, "T-1")),
+      observe(keys.goals(slug)),
+      observe(keys.goal(slug, "G-2")),
+      observe(keys.milestone(slug, "MS-1")),
       observe(keys.workspaceLive(slug, "ws-1")),
       observe(keys.workerSteps(slug)),
       observe(keys.board("other")),
@@ -1695,12 +1732,18 @@ describe("invalidateProject", () => {
     await vi.waitFor(() => {
       expect(client.isFetching()).toBe(0);
     });
-    expect(fetched).toHaveLength(6);
+    expect(fetched).toHaveLength(offs.length);
     fetched.length = 0;
     invalidateProject(client, slug);
     await vi.waitFor(() => {
       expect(fetched.sort()).toEqual(
-        [keys.board(slug), keys.task(slug, "T-1")]
+        [
+          keys.board(slug),
+          keys.task(slug, "T-1"),
+          keys.goals(slug),
+          keys.goal(slug, "G-2"),
+          keys.milestone(slug, "MS-1"),
+        ]
           .map((k) => JSON.stringify(k))
           .sort(),
       );

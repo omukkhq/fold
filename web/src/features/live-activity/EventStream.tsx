@@ -1,3 +1,5 @@
+import { HrefLink } from "@/app/HrefLink";
+import { goalPath } from "@/routes/paths";
 import { CommitId } from "@/components/mono/CommitId";
 import { CodeText } from "@/components/code/CodeText";
 import { PersonName } from "@/people/PersonName";
@@ -77,7 +79,17 @@ export function EventStream({ slug }: { slug: string }) {
                   )}
                 />
                 <p className="min-w-0 wrap-break-word">
-                  <PersonName name={row.actor} /> <CodeText text={row.text} />
+                  <PersonName name={row.actor} />{" "}
+                  {row.draft ? (
+                    <HrefLink
+                      href={goalPath(slug, row.draft.goal, row.draft.version)}
+                      className={cn("text-accent hover:underline", focusRing)}
+                    >
+                      <CodeText text={row.text} />
+                    </HrefLink>
+                  ) : (
+                    <CodeText text={row.text} />
+                  )}
                   {row.commit === null ? null : " · "}
                   <CommitId commit={row.commit} />
                 </p>

@@ -219,6 +219,38 @@ describe("connectProject", () => {
     handle.stop();
   });
 
+  it("refreshes moving goal reads only on snapshots without a replay cursor", async () => {
+    const client = new QueryClient();
+    const moving = [
+      keys.goals("demo"),
+      keys.goal("demo", "G-2"),
+      keys.milestone("demo", "MS-4"),
+    ];
+    const other = [keys.goalVersion("demo", "G-2", 1), keys.goals("other")];
+    const transport: Transport = () =>
+      Promise.resolve(
+        (async function* () {
+          await Promise.resolve();
+          yield `data: ${JSON.stringify({ kind: "snapshot", seq: 5, workspaces: [] })}\n\n`;
+        })(),
+      );
+    for (const fresh of [true, false]) {
+      for (const key of [...moving, ...other]) client.setQueryData(key, {});
+      const handle = connectProject(
+        client,
+        "demo",
+        transport,
+        createLiveStatusStore(),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      handle.stop();
+      for (const key of moving)
+        expect(client.getQueryState(key)?.isInvalidated).toBe(fresh);
+      for (const key of other)
+        expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    }
+  });
+
   it("resumes after the last stored event when the project opens again", async () => {
     const client = new QueryClient();
     const cursors: (number | null)[] = [];

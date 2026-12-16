@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 119] = [
+const FOLD_TOOLS: [&str; 123] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -113,6 +113,10 @@ const FOLD_TOOLS: [&str; 119] = [
     "get_ready_tasks",
     "get_task",
     "list_decisions",
+    "draft_goal",
+    "get_goal",
+    "list_goals",
+    "get_milestone",
     "create_task",
     "create_task_plan",
     "publish_task_plan",
@@ -217,7 +221,7 @@ const FOLD_TOOLS: [&str; 119] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 221] = [
+const FOLD_ERROR_CODES: [&str; 223] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -255,6 +259,8 @@ const FOLD_ERROR_CODES: [&str; 221] = [
     "seed_exists",
     "doctor_checks_failed",
     "service_install_failed",
+    "goal_version_stale",
+    "goal_request_conflict",
     "task_not_found",
     "task_closed",
     "label_exists",
@@ -482,7 +488,10 @@ const INVALID_REQUEST_REASONS: [&str; 34] = [
     "evidence_too_long",
 ];
 
-const NON_TOOL_NAMES: [&str; 152] = [
+const NON_TOOL_NAMES: [&str; 155] = [
+    "expected_goal_version",
+    "request_key",
+    "milestone_ids",
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -681,6 +690,10 @@ fn role_sections(role: Role) -> &'static [&'static str] {
 fn role_steps(role: Role) -> &'static [&'static str] {
     match role {
         Role::Main => &[
+            "draft_goal",
+            "get_goal",
+            "list_goals",
+            "get_milestone",
             "define_area",
             "update_area",
             "create_label",

@@ -1,0 +1,291 @@
+import { X } from "lucide-react";
+import {
+  Controller,
+  useFieldArray,
+  useFormContext,
+  useWatch,
+} from "react-hook-form";
+import { Button, IconButton } from "@/components/button/Button";
+import {
+  Checkbox,
+  Select,
+  Textarea,
+  TextField,
+} from "@/components/form/controls";
+import type { GoalFields } from "./draft";
+
+const KEY_HINT =
+  "Start with a letter. Use up to 64 letters, digits, hyphens or underscores.";
+const KEY_PATTERN = "[A-Za-z][A-Za-z0-9_\\-]{0,63}";
+const SECTION = "flex min-w-0 flex-col gap-12";
+const ROW =
+  "flex min-w-0 flex-col gap-12 rounded-m p-14 inset-ring inset-ring-line";
+
+function fieldIndex(index: number) {
+  return String(index) as `${number}`;
+}
+
+function Remove({ label, onRemove }: { label: string; onRemove: () => void }) {
+  return (
+    <IconButton
+      aria-label={`Remove ${label}`}
+      onClick={onRemove}
+      className="max-sm:size-44"
+    >
+      <X size={16} aria-hidden="true" />
+    </IconButton>
+  );
+}
+
+function Boundaries({ name }: { name: "constraints" | "exclusions" }) {
+  const { control, register } = useFormContext<GoalFields>();
+  const { fields, append, remove } = useFieldArray({ control, name });
+  const label = name === "constraints" ? "Constraint" : "Exclusion";
+  return (
+    <section className={SECTION}>
+      <h3 className="font-title text-16 font-semibold">{label}s</h3>
+      {fields.map((field, index) => {
+        const title = `${label} ${String(index + 1)}`;
+        return (
+          <div
+            key={field.id}
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-6"
+          >
+            <Textarea
+              label={title}
+              rows={2}
+              {...register(`${name}.${fieldIndex(index)}.text`)}
+            />
+            <Remove
+              label={title}
+              onRemove={() => {
+                remove(index);
+              }}
+            />
+          </div>
+        );
+      })}
+      <Button
+        className="self-start max-sm:min-h-44"
+        onClick={() => {
+          append({ text: "" });
+        }}
+      >
+        Add {label.toLowerCase()}
+      </Button>
+    </section>
+  );
+}
+
+function Criteria() {
+  const { control, register } = useFormContext<GoalFields>();
+  const { fields, append, remove } = useFieldArray({
+    control,
+    name: "criteria",
+  });
+  return (
+    <section className={SECTION}>
+      <h3 className="font-title text-18 font-semibold">Success criteria</h3>
+      {fields.map((field, i) => (
+        <fieldset key={field.id} className={ROW}>
+          <legend className="sr-only">Criterion {i + 1}</legend>
+          <div className="flex items-start gap-8">
+            <div className="grid min-w-0 flex-1 gap-12 sm:grid-cols-2">
+              <TextField
+                label="Criterion key"
+                required
+                pattern={KEY_PATTERN}
+                hint={KEY_HINT}
+                {...register(`criteria.${fieldIndex(i)}.key`)}
+              />
+              <Select
+                label="Proof"
+                {...register(`criteria.${fieldIndex(i)}.proof`)}
+              >
+                <option value="check">Check</option>
+                <option value="flow">Flow</option>
+                <option value="human">Human</option>
+              </Select>
+            </div>
+            <Remove
+              label={`criterion ${String(i + 1)}`}
+              onRemove={() => {
+                remove(i);
+              }}
+            />
+          </div>
+          <Textarea
+            label="Expected result"
+            rows={2}
+            required
+            {...register(`criteria.${fieldIndex(i)}.expect`)}
+          />
+          <Textarea
+            label="Target"
+            hint="Where should this be verified?"
+            rows={1}
+            {...register(`criteria.${fieldIndex(i)}.target`)}
+          />
+          <Controller
+            control={control}
+            name={`criteria.${fieldIndex(i)}.required`}
+            render={({ field }) => (
+              <Checkbox
+                label="Required"
+                checked={field.value}
+                onCheckedChange={field.onChange}
+              />
+            )}
+          />
+        </fieldset>
+      ))}
+      <Button
+        className="self-start max-sm:min-h-44"
+        onClick={() => {
+          append({
+            key: "",
+            expect: "",
+            proof: "check",
+            required: true,
+            target: "",
+          });
+        }}
+      >
+        Add criterion
+      </Button>
+    </section>
+  );
+}
+
+/** Keep broken references visible after a rename or removal. Never silently narrow the scope. */
+function References({
+  label,
+  name,
+  choices,
+}: {
+  label: string;
+  name: `milestones.${number}.${"criteria" | "needs"}`;
+  choices: string[];
+}) {
+  const { control } = useFormContext<GoalFields>();
+  return (
+    <Controller
+      control={control}
+      name={name}
+      render={({ field }) => {
+        const available = new Set(choices.filter(Boolean));
+        const selected = field.value;
+        if (!available.size && !selected.length)
+          return <p className="text-14 text-text-2">{label}: none available</p>;
+        return (
+          <fieldset className="flex min-w-0 flex-wrap gap-12 wrap-anywhere">
+            <legend className="pb-6 font-title text-13 font-semibold text-text-2">
+              {label}
+            </legend>
+            {Array.from(new Set([...available, ...selected]), (key) => (
+              <Checkbox
+                key={key}
+                label={key}
+                checked={selected.includes(key)}
+                error={
+                  available.has(key)
+                    ? undefined
+                    : "Missing key. Clear or restore it."
+                }
+                onCheckedChange={(on) => {
+                  field.onChange(
+                    on
+                      ? [...selected, key]
+                      : selected.filter((item) => item !== key),
+                  );
+                }}
+              />
+            ))}
+          </fieldset>
+        );
+      }}
+    />
+  );
+}
+
+function Milestones() {
+  const { control, register } = useFormContext<GoalFields>();
+  const { fields, append, remove } = useFieldArray({
+    control,
+    name: "milestones",
+  });
+  const criteria = useWatch({ control, name: "criteria" }).map(
+    (row) => row.key,
+  );
+  const milestones = useWatch({ control, name: "milestones" }).map(
+    (row) => row.key,
+  );
+  return (
+    <section className={SECTION}>
+      <h3 className="font-title text-18 font-semibold">Milestones</h3>
+      <p className="text-14 text-text-2">
+        Keep a milestone’s key to preserve its ID across versions.
+      </p>
+      {fields.map((field, i) => (
+        <fieldset key={field.id} className={ROW}>
+          <legend className="sr-only">Milestone {i + 1}</legend>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-8">
+            <TextField
+              label="Milestone key"
+              required
+              pattern={KEY_PATTERN}
+              hint={KEY_HINT}
+              {...register(`milestones.${fieldIndex(i)}.key`)}
+            />
+            <Remove
+              label={`milestone ${String(i + 1)}`}
+              onRemove={() => {
+                remove(i);
+              }}
+            />
+          </div>
+          <Textarea
+            label="Milestone outcome"
+            rows={2}
+            required
+            {...register(`milestones.${fieldIndex(i)}.outcome`)}
+          />
+          <References
+            label="Criteria"
+            name={`milestones.${fieldIndex(i)}.criteria`}
+            choices={criteria}
+          />
+          <References
+            label="Prerequisites"
+            name={`milestones.${fieldIndex(i)}.needs`}
+            choices={milestones.filter((_, n) => n !== i)}
+          />
+        </fieldset>
+      ))}
+      <Button
+        className="self-start max-sm:min-h-44"
+        onClick={() => {
+          append({ key: "", outcome: "", criteria: [], needs: [] });
+        }}
+      >
+        Add milestone
+      </Button>
+    </section>
+  );
+}
+
+export function DraftFields() {
+  const { register } = useFormContext<GoalFields>();
+  return (
+    <>
+      <Textarea label="Outcome" rows={3} required {...register("outcome")} />
+      <Textarea label="Rationale" rows={2} {...register("rationale")} />
+      <div className="grid gap-16 md:grid-cols-2">
+        <Boundaries name="constraints" />
+        <Boundaries name="exclusions" />
+      </div>
+      <Criteria />
+      <Milestones />
+    </>
+  );
+}

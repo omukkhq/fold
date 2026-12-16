@@ -1,0 +1,76 @@
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { api } from "./client";
+import { keys } from "./keys";
+import { unwrap } from "./result";
+import type { components } from "./schema";
+
+type Schemas = components["schemas"];
+export type GoalDraft = Schemas["GoalDraftBody"];
+export type DraftGoal = Schemas["DraftGoalBody"];
+export type GoalVersion = Schemas["GoalVersionView"];
+type GoalPage = Schemas["GoalPageView"];
+
+export const goalsQuery = (slug: string) =>
+  infiniteQueryOptions({
+    queryKey: keys.goals(slug),
+    queryFn: ({ pageParam, signal }) =>
+      unwrap<GoalPage>(
+        api.GET("/api/v1/projects/{slug}/goals", {
+          signal,
+          params: { path: { slug }, query: { after: pageParam ?? undefined } },
+        }),
+      ),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page: GoalPage) => page.next,
+    staleTime: Infinity,
+  });
+
+export const goalQuery = (slug: string, goal: string, version?: number) =>
+  queryOptions({
+    queryKey:
+      version === undefined
+        ? keys.goal(slug, goal)
+        : keys.goalVersion(slug, goal, version),
+    queryFn: ({ signal }) =>
+      unwrap<GoalVersion>(
+        api.GET("/api/v1/projects/{slug}/goals/{goal}", {
+          signal,
+          params: { path: { slug, goal }, query: { version } },
+        }),
+      ),
+    staleTime: version === undefined ? Infinity : "static",
+  });
+
+/** The last version containing the milestone, not necessarily its goal's latest version. */
+export const milestoneQuery = (slug: string, id: string) =>
+  queryOptions({
+    queryKey: keys.milestone(slug, id),
+    queryFn: ({ signal }) =>
+      unwrap<GoalVersion>(
+        api.GET("/api/v1/projects/{slug}/milestones/{id}", {
+          signal,
+          params: { path: { slug, id } },
+        }),
+      ),
+    staleTime: Infinity,
+  });
+
+export function draftGoal(
+  slug: string,
+  goal: string | undefined,
+  body: DraftGoal,
+): Promise<GoalVersion> {
+  return goal === undefined
+    ? unwrap(
+        api.POST("/api/v1/projects/{slug}/goals", {
+          params: { path: { slug } },
+          body,
+        }),
+      )
+    : unwrap(
+        api.POST("/api/v1/projects/{slug}/goals/{goal}/versions", {
+          params: { path: { slug, goal } },
+          body,
+        }),
+      );
+}

@@ -2,6 +2,7 @@ import { projectPath } from "./paths";
 
 export type NavId =
   | "board"
+  | "goals"
   | "activity"
   | "proposals"
   | "requests"
@@ -19,9 +20,10 @@ export interface NavEntry {
 
 const BOARD: NavEntry = { id: "board", label: "Board", segment: "board" };
 
-/** The tabs in the order of the work: the board, what waits for review and answers, the agents and their check runs, then the history and the settings. */
+/** Board remains the project home; Goals is a separate destination. */
 export const NAV_ENTRIES: readonly NavEntry[] = [
   BOARD,
+  { id: "goals", label: "Goals", segment: "goals" },
   { id: "proposals", label: "Proposals", segment: "proposals" },
   { id: "requests", label: "Requests", segment: "requests" },
   { id: "messages", label: "Messages", segment: "messages" },
@@ -40,6 +42,7 @@ export function navPath(slug: string, entry: NavEntry): string {
 const SEGMENT_OWNER: Readonly<Record<string, NavId>> = {
   t: "board",
   plans: "board",
+  milestones: "goals",
   batches: "proposals",
   runs: "checks",
 };

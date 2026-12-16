@@ -53,6 +53,8 @@ export function applyPick(
 export type Group =
   | "people"
   | "tasks"
+  | "goals"
+  | "milestones"
   | "proposals"
   | "requests"
   | "revisions"
@@ -61,6 +63,8 @@ export type Group =
 export const GROUP_LABELS: Record<Group, string> = {
   people: "People",
   tasks: "Tasks",
+  goals: "Goals",
+  milestones: "Milestones",
   proposals: "Proposals",
   requests: "Requests",
   revisions: "Revisions",
@@ -86,13 +90,22 @@ export interface Item {
 
 export interface ItemSources {
   tasks?: readonly Item[];
+  goals?: readonly Item[];
+  milestones?: readonly Item[];
   proposals?: readonly Item[];
   requests?: readonly Item[];
   revisions?: readonly Item[];
 }
 
 const PER_GROUP = 5;
-const ITEM_GROUPS = ["tasks", "proposals", "requests", "revisions"] as const;
+const ITEM_GROUPS = [
+  "tasks",
+  "goals",
+  "milestones",
+  "proposals",
+  "requests",
+  "revisions",
+] as const;
 
 function matches(item: Item, query: string): boolean {
   const q = query.toLowerCase();

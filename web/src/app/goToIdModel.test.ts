@@ -33,6 +33,8 @@ describe("the Go to ID box", () => {
 
   it.each([
     ["t12", "/p/demo/t/T-12"],
+    ["#g12", "/p/demo/goals/G-12"],
+    ["ms2", "/p/demo/milestones/MS-2"],
     ["R17", "/p/demo/repository?revision=r17"],
     ["r-17", "/p/demo/repository?revision=r17"],
     ["rq12", "/p/demo/requests/RQ-12"],
@@ -80,6 +82,8 @@ describe("the Go to ID box", () => {
     "wt4",
     "i7",
     "T-0",
+    "G-00",
+    "MS-4294967296",
   ])("shows a message for %j and does not guess", (text) => {
     expect(resolveGoTo(text, "demo")).toEqual({
       kind: "invalid",

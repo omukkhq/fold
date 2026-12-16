@@ -32,6 +32,7 @@ use crate::services::tasks::{
     PlanContent, PublishMode, Published, RESULT_FAILED, RESULT_PASSED, ReopenFields, problem_json,
 };
 
+mod goals;
 pub mod requests;
 
 pub const GET_TASK_GRAPH: &str = "get_task_graph";
@@ -447,7 +448,7 @@ pub struct CreateLabelInput {
 }
 
 pub fn tools() -> Vec<Tool> {
-    vec![
+    let mut tools = vec![
         Tool::new(
             GET_TASK_GRAPH,
             "Read the task graph: every task that is not archived and not Done, or with include_done the Done tasks too, with its status, blocked flag, kind, labels, the tasks it needs and its claim holder, the reason of its hold when it is on hold, and held_by, the held tasks it waits on directly or through other open tasks, feature (true for a feature parent), and done_count, the number of Done tasks. A task without labels, needs, holder or held_by leaves that field out; pass detail full for every field on each task. No agent takes a human task or a task on hold.",
@@ -608,7 +609,9 @@ pub fn tools() -> Vec<Tool> {
             "Stop watching tasks that you watch with watch_tasks, or every task of your watch when tasks is left out. A watch with no task left ends without a last message.",
             schema_for_type::<UnwatchTasksInput>(),
         ),
-    ]
+    ];
+    tools.extend(goals::tools());
+    tools
 }
 
 fn id<T>(text: &str) -> Result<T, FoldError>
@@ -787,13 +790,16 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
     value
 }
 
-/// Runs a task or request tool as the session's worker. `None` when `tool` is neither.
+/// Runs a task, goal or request tool as the session's worker. `None` for other tools.
 pub async fn call(
     server: &FoldServer,
     tool: &str,
     arguments: &JsonObject,
 ) -> Result<Option<Value>, FoldError> {
     let actor = server.actor().await?;
+    if let Some(value) = goals::run(&server.tasks, tool, &actor, arguments).await? {
+        return Ok(Some(value));
+    }
     if let Some(value) = requests::run(server, tool, &actor, arguments).await? {
         return Ok(Some(value));
     }

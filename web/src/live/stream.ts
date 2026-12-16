@@ -13,8 +13,8 @@ export type Transport = (
 ) => Promise<AsyncIterable<string>>;
 
 export interface StreamHandlers {
-  /** The first frame of a connection arrived. */
-  onOpen(): void;
+  /** The first frame arrived. Without a resume cursor the server skips stored-event replay. */
+  onOpen(cursor: number | null): void;
   onEvent(event: EventEnvelope): void;
   /** The connection ended or went silent; a new attempt follows after `delayMs` unless `retry` comes first. */
   onDrop(delayMs: number): void;
@@ -129,7 +129,7 @@ export function startStream(options: StreamOptions): StreamHandle {
           for (const frame of parser.push(step.value)) {
             if (!healthy) {
               healthy = true;
-              handlers.onOpen();
+              handlers.onOpen(lastSeq);
             }
             if (frame.kind === "message") {
               accept(frame.data);

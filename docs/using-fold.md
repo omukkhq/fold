@@ -14,6 +14,16 @@ The main agent keeps a hand-off note in fold, so a new main session starts where
 
 To run a project on a server where nobody runs `fld claude`, set `supervised = true` under `[main]` in `.fold/config.toml`. fold then runs the main agent itself: it starts it with the daemon, and again for a message, a request, a ready main task, or a review that waits for it. The plan, the main agent's questions, and its changes to main come to you as messages in the web app, and fold refuses a main agent session in a terminal while the setting is on. The **Agents** screen stops it and starts it in a new session.
 
+## Draft a goal
+
+Open **Goals** and choose **New goal** to record an outcome before you plan the work. You can save the outcome alone, then add constraints, exclusions and the reason for the change. A criterion names what must happen and how to prove it: a check, a user flow or a person's confirmation. Mark the criteria that the outcome requires.
+
+Give each milestone a key and an outcome. Use the criterion keys to show what the milestone must prove. List the keys of its prerequisite milestones separately: display order alone does not make one milestone wait for another. For example, `sync` can depend on `recovery`, which proves that edits survive a restart.
+
+You or the main agent can save a new version. The goal keeps its ID, such as `G-7`. Keep a milestone's key to keep its ID, such as `MS-2`. You can still inspect earlier versions. If another person saved a version first, compare their changes with yours before you revise the latest version.
+
+Saving a draft does not approve the outcome, create tasks, or start agents. The board remains the place to follow task execution.
+
 ## The web interface
 
 Run `fld web` and open the link it prints in your browser to follow the project at **127.0.0.1:7420**. The link signs you in once and works for a few minutes. Every browser needs a sign-in, also on your own machine, so a program cannot act as you by only naming you in a request. This keeps out the agents that fold starts. The main agent that you run with `fld claude` in your own terminal runs as you and can sign in as you. The browser sends the sign-in cookie to every port of the same address, so a local development server that you open in the same browser can receive it.

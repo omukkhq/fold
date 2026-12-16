@@ -171,6 +171,7 @@ fn all_equals_the_plans_event_types() {
         "message.ask_reopened",
         "proposal.lane_refresh_ended",
         "flow_test.recorded",
+        "goal.drafted",
     ]);
     assert_eq!(declared, expected);
 }

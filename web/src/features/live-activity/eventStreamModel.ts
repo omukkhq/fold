@@ -15,6 +15,7 @@ export interface EventRow {
   emphasis: boolean;
   /** The Git commit of the revision an integration line names, once `git.committed` has reported it; null otherwise. */
   commit: string | null;
+  draft: { goal: string; version: number } | null;
 }
 
 /** The integration lines that show the commit of their revision. */
@@ -58,6 +59,12 @@ export function eventRows(
         icon: line.icon,
         text: line.text,
         emphasis: line.emphasis,
+        draft:
+          event.type === "goal.drafted" &&
+          typeof event.data.goal === "string" &&
+          typeof event.data.version === "number"
+            ? { goal: event.data.goal, version: event.data.version }
+            : null,
         commit:
           COMMIT_LINES.has(event.type) && event.revision !== null
             ? (commits.get(event.revision) ?? null)

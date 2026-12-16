@@ -189,7 +189,14 @@ async fn list_agents_shows_each_agent_with_its_tags_and_workers_in_registration_
 async fn any_other_tool_before_registration_names_register_agent() {
     let project = TestProject::new().await;
     let client = connect(&project).await;
-    for tool in ["claim_task", "send_message"] {
+    for tool in [
+        "claim_task",
+        "send_message",
+        "draft_goal",
+        "get_goal",
+        "list_goals",
+        "get_milestone",
+    ] {
         let error = call_err(&client, tool, json!({"name": "ui"})).await;
         assert_eq!(error["code"], "agent_not_registered", "{tool}");
         assert_eq!(error["hint"], "call register_agent", "{tool}");
@@ -352,6 +359,10 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "clear_hold",
             "watch_tasks",
             "unwatch_tasks",
+            "draft_goal",
+            "get_goal",
+            "list_goals",
+            "get_milestone",
             "create_request",
             "list_requests",
             "get_request",

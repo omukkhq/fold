@@ -249,6 +249,8 @@ define_codes! {
     WORKSPACE_SETUP_TIMED_OUT = "workspace_setup_timed_out",
     WORKSPACE_CLEANUP_FAILED = "workspace_cleanup_failed",
     WORKSPACE_CLEANUP_TIMED_OUT = "workspace_cleanup_timed_out",
+    GOAL_VERSION_STALE = "goal_version_stale",
+    GOAL_REQUEST_CONFLICT = "goal_request_conflict",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

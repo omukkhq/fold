@@ -22,6 +22,7 @@ const DOMAINS = new Set([
   "worker",
   "workers",
   "session",
+  "goal",
   "task",
   "label",
   "dependency",
@@ -425,6 +426,15 @@ function requesterEndKeys(slug: string): QueryKey[] {
   return [keys.requestAll(slug), keys.requests(slug), keys.needsYou(slug)];
 }
 
+/** A draft can move any milestone link; the event only identifies its goal. */
+function movingGoalReads(slug: string, goal?: unknown): QueryKey[] {
+  return [
+    keys.goals(slug),
+    keys.milestones(slug),
+    typeof goal === "string" ? keys.goal(slug, goal) : [slug, "goal"],
+  ];
+}
+
 function invalidationKeys(
   slug: string,
   type: string,
@@ -442,6 +452,8 @@ function invalidationKeys(
   const requestKey = request === null ? [] : [keys.request(slug, request)];
 
   switch (domain) {
+    case "goal":
+      return movingGoalReads(slug, event.data.goal);
     case "agent":
     case "session":
       return [
@@ -728,9 +740,10 @@ const STREAM_ONLY = new Set<unknown>([
   keys.workerSteps("")[1],
   keys.revisionTree("", "", "")[1],
   keys.revisionFile("", "", "")[1],
+  keys.goalVersion("", "", 1)[1],
 ]);
 
-/** Refetches every observed query of the project after stored events went missing. Live workspace state and worker steps come only from the stream, so they are left for the next frames; a revision's trees and files never change. */
+/** Refetches observed project reads after a gap, except stream-only state and immutable revision files, trees and goal versions. */
 export function invalidateProject(
   queryClient: QueryClient,
   slug: string,
@@ -832,9 +845,16 @@ export function applyEvent(
   queryClient: QueryClient,
   slug: string,
   event: EventEnvelope,
+  cursorless = false,
 ): void {
   if (event.kind === "snapshot") {
     applySnapshot(queryClient, slug, event.workspaces);
+    if (cursorless) {
+      // A GET may have completed before this first snapshot, with no replay to bridge the gap.
+      for (const queryKey of movingGoalReads(slug)) {
+        invalidateLive(queryClient, { queryKey });
+      }
+    }
     return;
   }
   if (event.kind === "workspace_changed") {

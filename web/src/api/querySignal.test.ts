@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentBarQuery } from "./agentBar";
 import { boardQuery } from "./board";
 import { projectCostQuery, taskCostQuery } from "./cost";
+import { goalQuery, goalsQuery, milestoneQuery } from "./goals";
 import { humansQuery } from "./humans";
 import { planOfTaskQuery, taskPlansQuery } from "./plans";
 import {
@@ -72,6 +73,10 @@ const LOG = { check: "test", from: 1, to: null, pattern: null };
 const QUERIES: [string, (client: QueryClient) => Promise<unknown>][] = [
   ["projectsQuery", (c) => c.query(projectsQuery(0))],
   ["projectQuery", (c) => c.query(projectQuery(S))],
+  ["goalsQuery", (c) => c.infiniteQuery(goalsQuery(S))],
+  ["goalQuery", (c) => c.query(goalQuery(S, "G-1"))],
+  ["goalQuery of a version", (c) => c.query(goalQuery(S, "G-1", 2))],
+  ["milestoneQuery", (c) => c.query(milestoneQuery(S, "MS-1"))],
   ["gitQuery", (c) => c.query(gitQuery(S))],
   ["stashQuery", (c) => c.query(stashQuery(S))],
   ["sessionQuery", (c) => c.query(sessionQuery())],

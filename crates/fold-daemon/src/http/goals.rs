@@ -1,0 +1,216 @@
+use axum::Json;
+use axum::extract::Path;
+use fold_core::tasks::goals::{GoalDraft, Object};
+use fold_core::{FoldError, GoalId, codes};
+use serde::Deserialize;
+use utoipa::{IntoParams, ToSchema};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use super::Project;
+use super::actor::Human;
+use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
+use super::tasks::id;
+use crate::daemon::AppState;
+use crate::goal_wire::{GoalDraftBody, GoalPageView, GoalVersionView};
+
+pub(super) fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_goals, create_goal))
+        .routes(routes!(get_goal))
+        .routes(routes!(revise_goal))
+        .routes(routes!(get_milestone))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+struct ListGoalsParams {
+    /// Return goals strictly after this goal id, such as G-1.
+    after: Option<String>,
+    /// Page size. Defaults to 25; values over 100 are capped at 100.
+    #[param(minimum = 1, default = 25)]
+    limit: Option<u32>,
+}
+
+/// The latest draft of each goal in ascending goal number order.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/goals",
+    operation_id = "list_goals",
+    params(("slug" = String, Path, description = "The project slug"), ListGoalsParams),
+    responses(
+        (status = 200, description = "One page of goal summaries", body = GoalPageView),
+        (status = 400, description = "`invalid_id` or `invalid_request`", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn list_goals(
+    Project(project): Project,
+    ApiQuery(params): ApiQuery<ListGoalsParams>,
+) -> Result<Json<GoalPageView>, ApiError> {
+    let after = params.after.as_deref().map(id).transpose()?;
+    let page = project.tasks.goals(after, params.limit).await?;
+    Ok(Json(page.into()))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+struct GetGoalParams {
+    /// A positive draft version. Omit for the latest.
+    #[param(minimum = 1)]
+    version: Option<u32>,
+}
+
+/// Read one immutable version of a goal.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/goals/{goal}",
+    operation_id = "get_goal",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+        GetGoalParams,
+    ),
+    responses(
+        (status = 200, description = "The requested draft", body = GoalVersionView),
+        (status = 400, description = "`invalid_id` or `invalid_request`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`: no such goal or version; `project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn get_goal(
+    Project(project): Project,
+    Path((_slug, goal)): Path<(String, String)>,
+    ApiQuery(params): ApiQuery<GetGoalParams>,
+) -> Result<Json<GoalVersionView>, ApiError> {
+    let version = project.tasks.goal(id(&goal)?, params.version).await?;
+    Ok(Json(version.into()))
+}
+
+/// Read the most recent goal version containing this milestone, even if a later draft removed it.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/milestones/{id}",
+    operation_id = "get_milestone",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The milestone id, such as MS-1"),
+    ),
+    responses(
+        (status = 200, description = "The containing draft", body = GoalVersionView),
+        (status = 400, description = "`invalid_id`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`: no such milestone; `project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn get_milestone(
+    Project(project): Project,
+    Path((_slug, milestone)): Path<(String, String)>,
+) -> Result<Json<GoalVersionView>, ApiError> {
+    let version = project.tasks.milestone(id(&milestone)?).await?;
+    Ok(Json(version.into()))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct DraftGoalBody {
+    /// If supplied, reject a changed session before saving. This does not identify the caller.
+    expected_human: Option<String>,
+    /// A unique key for this actor's write. Reuse it only to retry the identical request.
+    #[schema(min_length = 1, max_length = 128)]
+    request_key: String,
+    /// Zero for a new goal; the current version for a revision.
+    expected_goal_version: u32,
+    #[schema(value_type = GoalDraftBody)]
+    draft: Object<GoalDraft>,
+}
+
+async fn draft_goal(
+    Project(project): Project,
+    human: Human,
+    goal: Option<GoalId>,
+    body: DraftGoalBody,
+) -> Result<Json<GoalVersionView>, ApiError> {
+    if body
+        .expected_human
+        .as_deref()
+        .is_some_and(|name| name != human.0.as_str())
+    {
+        return Err(
+            FoldError::new(codes::AUTH_REQUIRED, "the signed-in person changed")
+                .with_hint("sign in again as the person who started the draft")
+                .into(),
+        );
+    }
+    let version = project
+        .tasks
+        .draft_goal(
+            &human.actor(),
+            goal,
+            body.expected_goal_version,
+            &body.request_key,
+            &body.draft.0,
+        )
+        .await?;
+    Ok(Json(version.into()))
+}
+
+/// Save the first draft. This creates no tasks and authorizes no work.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/goals",
+    operation_id = "create_goal",
+    params(("slug" = String, Path, description = "The project slug")),
+    request_body = DraftGoalBody,
+    responses(
+        (status = 200, description = "The first draft, including on an identical retry", body = GoalVersionView),
+        (status = 400, description = "`invalid_request` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`goal_request_conflict`: this actor already used the key for a different request", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn create_goal(
+    project: Project,
+    human: Human,
+    ApiJson(Object(body)): ApiJson<Object<DraftGoalBody>>,
+) -> Result<Json<GoalVersionView>, ApiError> {
+    draft_goal(project, human, None, body).await
+}
+
+/// Append a complete replacement draft without changing earlier versions.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/goals/{goal}/versions",
+    operation_id = "revise_goal",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+    ),
+    request_body = DraftGoalBody,
+    responses(
+        (status = 200, description = "The saved version, including on an identical retry", body = GoalVersionView),
+        (status = 400, description = "`invalid_id`, `invalid_request` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`: no such goal; `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`goal_version_stale`: the base version is out of date; `goal_request_conflict`: this actor already used the key for a different request", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn revise_goal(
+    project: Project,
+    human: Human,
+    Path((_slug, goal)): Path<(String, String)>,
+    ApiJson(Object(body)): ApiJson<Object<DraftGoalBody>>,
+) -> Result<Json<GoalVersionView>, ApiError> {
+    draft_goal(project, human, Some(id(&goal)?), body).await
+}

@@ -1,6 +1,7 @@
 pub mod clock;
 pub mod config;
 pub mod daemon;
+mod goal_wire;
 pub mod http;
 pub mod jobs;
 pub mod live;
