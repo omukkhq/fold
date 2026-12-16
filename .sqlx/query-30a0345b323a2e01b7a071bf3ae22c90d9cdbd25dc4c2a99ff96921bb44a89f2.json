@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_outcome_proof (goal_id, version, criterion_key, evidence_number)\n         SELECT g.id, ?2, json_extract(p.value, '$[0]'), json_extract(p.value, '$[1]')\n         FROM goals g CROSS JOIN json_each(?3) p WHERE g.number = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "30a0345b323a2e01b7a071bf3ae22c90d9cdbd25dc4c2a99ff96921bb44a89f2"
+}

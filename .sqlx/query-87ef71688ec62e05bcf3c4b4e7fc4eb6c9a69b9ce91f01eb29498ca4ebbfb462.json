@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT f.passed AS \"passed!: bool\", f.evidence, a.name AS \"agent?: String\",\n                  f.recorded_by_human AS \"human?: String\", f.created_at\n           FROM flow_tests f\n           JOIN tasks t ON t.id = f.task_id\n           LEFT JOIN agents a ON a.id = f.recorded_by_agent_id\n           WHERE t.number = ?1\n           ORDER BY f.id DESC",
+  "query": "SELECT f.passed AS \"passed!: bool\", f.evidence, a.name AS \"agent?: String\",\n                  f.recorded_by_human AS \"human?: String\", f.created_at, f.origin,\n                  r.number AS \"revision?: i64\"\n           FROM flow_tests f\n           JOIN tasks t ON t.id = f.task_id\n           LEFT JOIN agents a ON a.id = f.recorded_by_agent_id\n           LEFT JOIN flow_test_origins o ON o.origin = f.origin\n           LEFT JOIN flow_test_captures c ON c.id = o.capture_id\n           LEFT JOIN revisions r ON r.id = c.revision_id\n           WHERE t.number = ?1\n           ORDER BY f.id DESC",
   "describe": {
     "columns": [
       {
@@ -57,6 +57,28 @@
             "name": "created_at"
           }
         }
+      },
+      {
+        "name": "origin",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "flow_tests",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "name": "revision?: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "number"
+          }
+        }
       }
     ],
     "parameters": {
@@ -67,8 +89,10 @@
       false,
       true,
       true,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "ceaf2f1f8ce3b66f344b8b7a51dc6c9f4a0fff6d9e999a2ab9d428bf06856ca2"
+  "hash": "87ef71688ec62e05bcf3c4b4e7fc4eb6c9a69b9ce91f01eb29498ca4ebbfb462"
 }

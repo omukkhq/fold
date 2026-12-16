@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::common::acceptance::{Harness, main_copies_dir, read_tree};
 use serde_json::json;
+
+use crate::common::acceptance::{Harness, main_copies_dir, read_tree};
+use crate::flow_tests::{copy_report, ready_feature};
 
 const ENDPOINT: (&str, &str) = ("src/login.txt", "POST /login\n");
 
@@ -23,12 +25,14 @@ async fn acceptance_93_a_copy_of_main_keeps_its_revision_while_a_proposal_integr
     let mut harness = Harness::start_without_leads().await;
     harness.make_main("frontend").await;
     harness.lead_area("backend").await;
+    let feature = ready_feature(&harness, "Read the welcome page").await;
 
     let made = harness
         .call("frontend", "create_main_copy", json!({}))
         .await;
     assert_eq!(made["copy"], "r1-1", "{made}");
     assert_eq!(made["revision"], "r1");
+    assert!(made["origin"].as_str().is_some_and(|s| !s.is_empty()));
     assert_eq!(
         made["holds"],
         "no shared path of the project, and no other ignored file of the project, such as installed dependencies"
@@ -76,6 +80,7 @@ async fn acceptance_93_a_copy_of_main_keeps_its_revision_while_a_proposal_integr
         .call("frontend", "create_main_copy", json!({}))
         .await;
     assert_eq!(second["copy"], "r2-1", "{second}");
+    assert_ne!(second["origin"], made["origin"]);
     let mut newer = first.clone();
     newer.insert(ENDPOINT.0.to_owned(), ENDPOINT.1.as_bytes().to_vec());
     assert_eq!(
@@ -94,4 +99,22 @@ async fn acceptance_93_a_copy_of_main_keeps_its_revision_while_a_proposal_integr
         .refused("frontend", "remove_main_copy", json!({"copy": "r1-1"}))
         .await;
     assert_eq!(again["code"], "workspace_not_found", "{again}");
+
+    // The endpoint is unrelated. Neither an advance of main, another copy nor
+    // removing the tested files changes what the original test covered.
+    let result = harness
+        .call(
+            "frontend",
+            "record_flow_test",
+            copy_report(&feature, &made, true, "Read the welcome page offline"),
+        )
+        .await;
+    assert_eq!(result["done"], true, "{result}");
+    let view = harness
+        .call("frontend", "get_task", json!({"id": feature}))
+        .await;
+    let test = &view["flow_tests"][0];
+    assert_eq!(test["origin"], made["origin"]);
+    assert_eq!(test["revision"], "r1");
+    assert_eq!(test["current"], true);
 }

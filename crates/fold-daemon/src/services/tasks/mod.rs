@@ -27,6 +27,7 @@ mod claims;
 mod decisions;
 mod dependencies;
 mod drafts;
+mod evidence;
 mod flow_tests;
 mod goals;
 mod hold;
@@ -61,8 +62,13 @@ pub use drafts::{
     DraftPart, MAX_PLAN_NAME_CHARS, PlanContent, PlanDetail, PlanSummary, PublishMode, Published,
     problem_json,
 };
+pub use evidence::{
+    CriterionProgress, EvidenceSource, GoalEvidenceView, GoalProgress, LinkEvidence,
+    MilestoneProgress,
+};
 pub use flow_tests::{
-    FlowTestRecorded, MAX_EVIDENCE_CHARS, RESULT_FAILED, RESULT_PASSED, follow_ready_features,
+    FlowTestRecorded, FlowTestReport, FlowTestStart, MAX_EVIDENCE_CHARS, RESULT_FAILED,
+    RESULT_PASSED, follow_ready_features,
 };
 pub use fold_core::reviews::HumanReviewMark;
 pub(crate) use hold::agent_refusal;
@@ -831,6 +837,9 @@ async fn update_in_tx(
     unmark_main_task(tx, buffer, id, leaving_main, now).await?;
     if feature.is_some() {
         buffer.extend(recompute(tx, &[id], now).await?.events);
+        if row.status == TaskStatus::Done {
+            evidence::settle_changed(tx, buffer, &[id], now).await?;
+        }
     }
     crate::services::reviews::settle_plans(tx, buffer, now).await?;
     Ok(())

@@ -306,6 +306,73 @@ async fn replacing_a_pending_version_rejects_stale_submissions_and_decisions() {
 }
 
 #[tokio::test]
+async fn progress_is_versioned_and_evidence_requires_a_single_source_and_matching_session() {
+    let mut h = Harness::start_without_leads().await;
+    let goal = format!("{GOALS}/G-1");
+    let path = format!("{goal}/criteria/C3/evidence");
+    for (url, body) in [
+        (GOALS.to_owned(), draft("first", 0)),
+        (format!("{goal}/versions"), draft("second", 1)),
+    ] {
+        let (status, reply) = h.socket(Method::POST, &url, Some(&body)).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+    let progress = format!("{goal}/progress");
+    let (status, latest) = h.socket(Method::GET, &progress, None).await;
+    assert_eq!(status, StatusCode::OK, "{latest}");
+    assert_eq!(latest["version"], 2);
+    assert_eq!(latest["active"], false);
+    let earlier = h
+        .call(
+            "frontend",
+            "get_goal_progress",
+            json!({"goal":"G-1","version":"v1"}),
+        )
+        .await;
+    let (status, first) = h
+        .http(Method::GET, &format!("{progress}?version=1"), None, "ana")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["version"], 1);
+    assert_eq!(first, earlier);
+    let (status, error) = h
+        .socket(Method::GET, &format!("{progress}?version=latest"), None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    let mut request = json!({
+        "expected_human":"ana", "expected_goal_version":2, "request_key":"label",
+        "expected_scope":latest["criteria"][2]["scope"],
+        "note":"The label is hard to read.", "revision":"r1", "passed":false
+    });
+    let (status, error) = h.http(Method::POST, &path, Some(&request), "bea").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{error}");
+    assert_eq!(error["error"]["code"], "auth_required");
+    for (field, value) in [
+        ("actor", json!("human:bea")),
+        ("expected_scope", Value::Null),
+        ("task", json!("T-1")),
+        ("check", json!("cr-1")),
+        ("origin", json!("other")),
+        ("regression", json!("RQ-1")),
+        ("invalidate", json!(1)),
+        ("passed", Value::Null),
+        ("revision", Value::Null),
+    ] {
+        let mut mixed = request.clone();
+        mixed[field] = value;
+        let (status, error) = h.http(Method::POST, &path, Some(&mixed), "ana").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{mixed}: {error}");
+        assert_eq!(error["error"]["code"], "invalid_request");
+    }
+    request["revision"] = json!("T-1");
+    let (status, error) = h.http(Method::POST, &path, Some(&request), "ana").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(error["error"]["code"], "invalid_id");
+    assert_eq!(h.socket(Method::GET, &progress, None).await.1, latest);
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn writes_require_a_session_on_tcp_and_a_human_on_the_daemon_socket() {
     let mut h = Harness::start_without_leads().await;
     for (path, body) in [
@@ -318,6 +385,10 @@ async fn writes_require_a_session_on_tcp_and_a_human_on_the_daemon_socket() {
         (
             format!("{GOALS}/G-1/versions/1/decision"),
             json!({"request_key":"decide", "action":"approve"}),
+        ),
+        (
+            format!("{GOALS}/G-1/criteria/C3/evidence"),
+            json!({"request_key":"attest", "expected_goal_version":1, "expected_scope":"snapshot", "note":"Readable", "revision":"r1", "passed":true}),
         ),
     ] {
         for (app, code) in [

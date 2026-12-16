@@ -543,6 +543,45 @@ async fn bad_input_is_refused_with_a_code() {
     assert!(error["hint"].as_str().unwrap().contains("linked_task"));
 }
 
+#[tokio::test]
+async fn a_legacy_flow_report_gets_a_retest_instruction_not_a_pass_inferred_from_its_text() {
+    let fx = Fixture::new().await;
+    let client = fx.connect("frontend").await;
+    fx.make_main("frontend").await;
+    ok(
+        &client,
+        "create_task",
+        json!({"title": "Sign in", "feature": true}),
+    )
+    .await;
+    ok(
+        &client,
+        "create_task",
+        json!({"title": "Enable access", "kind": "human", "parent": "T-1"}),
+    )
+    .await;
+    ok(&client, "complete_task", json!({"id": "T-2"})).await;
+    for mut args in [
+        json!({}),
+        json!({"copy": "r1-1"}),
+        json!({"origin": "r1-1"}),
+    ] {
+        args["task"] = json!("T-1");
+        args["passed"] = json!(true);
+        args["evidence"] = json!("Signed in on r1 in r1-1");
+        let error = err(&client, "record_flow_test", args).await;
+        assert_eq!(error["code"], "flow_origin_invalid", "{error}");
+        let hint = error["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("create_main_copy") && hint.contains("retest"),
+            "{hint}"
+        );
+    }
+    let view = ok(&client, "get_task", json!({"id": "T-1"})).await;
+    assert_ne!(view["status"], "done", "{view}");
+    assert_eq!(view["flow_tests"], json!([]));
+}
+
 #[test]
 fn every_task_tool_input_field_has_a_description() {
     let tools = fold_daemon::mcp::tasks::tools();

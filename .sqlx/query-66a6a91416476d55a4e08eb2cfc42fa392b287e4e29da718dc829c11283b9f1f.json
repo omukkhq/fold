@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO flow_test_notices (task_id, completion_id) VALUES ((SELECT id FROM tasks WHERE number = ?), ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "66a6a91416476d55a4e08eb2cfc42fa392b287e4e29da718dc829c11283b9f1f"
+}

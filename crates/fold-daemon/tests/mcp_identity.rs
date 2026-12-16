@@ -195,6 +195,8 @@ async fn any_other_tool_before_registration_names_register_agent() {
         "draft_goal",
         "submit_goal",
         "get_goal",
+        "get_goal_progress",
+        "link_goal_evidence",
         "list_goals",
         "get_milestone",
     ] {
@@ -216,6 +218,29 @@ async fn any_other_tool_before_registration_names_register_agent() {
         error.data,
         Some(json!({"hint": "call tools/list to see the tools of this server"}))
     );
+}
+
+#[tokio::test]
+async fn goal_proof_cannot_impersonate_a_human_or_combine_sources() {
+    let project = TestProject::new().await;
+    let client = connect(&project).await;
+    call(&client, "register_agent", json!({"name":"frontend"})).await;
+    for mut args in [
+        json!({"revision":"r0", "passed":true}),
+        json!({"expected_human":"ana", "invalidate":1}),
+        json!({"task":"T-1", "check":"cr-1", "origin":"other"}),
+        json!({"revision":"r0", "regression":"RQ-1", "invalidate":1}),
+        json!({"revision":"r0"}),
+    ] {
+        args["goal"] = json!("G-1");
+        args["key"] = json!("C1");
+        args["expected_goal_version"] = json!("v1");
+        args["expected_scope"] = json!("snapshot");
+        args["request_key"] = json!("attempt");
+        args["note"] = json!("Checked restart");
+        let denied = call_err(&client, "link_goal_evidence", args).await;
+        assert_eq!(denied["code"], "invalid_request", "{denied}");
+    }
 }
 
 #[tokio::test]
@@ -364,6 +389,8 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "draft_goal",
             "submit_goal",
             "get_goal",
+            "get_goal_progress",
+            "link_goal_evidence",
             "list_goals",
             "get_milestone",
             "create_request",

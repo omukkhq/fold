@@ -688,6 +688,8 @@ async fn record_decision(
     {
         let event = NewEvent::new(types::MILESTONE_PLAN_PUBLISHED,by)?.data(json!({"plan":candidate.name,"version":candidate.version,"milestone":scope.milestone,"goal":scope.goal,"goal_version":scope.goal_version,"revision":u64::from(scope.expected_plan_revision)+1}))?;
         buffer.append(tx, &event, decision.at).await?;
+        super::evidence::settle_goal(tx, buffer, scope.goal, scope.goal_version, decision.at)
+            .await?;
     }
     Ok(())
 }

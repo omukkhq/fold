@@ -1,0 +1,206 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.number AS goal, e.version, e.criterion_key, e.number, e.actor, e.created_at,\n                      e.passed AS \"passed!: bool\", e.revision_number, e.check_number,\n                      t.number AS \"task?: i64\", e.origin, e.note, e.scope, e.request_key, e.regression, e.invalidates\n               FROM criterion_evidence e JOIN goals g ON g.id = e.goal_id\n               LEFT JOIN tasks t ON t.id = e.task_id WHERE e.actor = ? AND e.request_key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "goal",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "criterion_key",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "criterion_key"
+          }
+        }
+      },
+      {
+        "name": "number",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "actor",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "actor"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "passed!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "passed"
+          }
+        }
+      },
+      {
+        "name": "revision_number",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "revision_number"
+          }
+        }
+      },
+      {
+        "name": "check_number",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "check_number"
+          }
+        }
+      },
+      {
+        "name": "task?: i64",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "origin",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "name": "note",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "name": "scope",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "name": "request_key",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "request_key"
+          }
+        }
+      },
+      {
+        "name": "regression",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "regression"
+          }
+        }
+      },
+      {
+        "name": "invalidates",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "invalidates"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "232f33ab2a223b380113a0b1e68f248e6b74497515451aeb19ca5dfe85133987"
+}

@@ -15,11 +15,14 @@ use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::tasks::id;
 use crate::daemon::AppState;
 use crate::goal_wire::{GoalDecisionAction, GoalDraftBody, GoalPageView, GoalVersionView};
+use crate::services::tasks::{EvidenceSource, GoalProgress, LinkEvidence};
 
 pub(super) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_goals, create_goal))
         .routes(routes!(get_goal))
+        .routes(routes!(get_goal_progress))
+        .routes(routes!(link_goal_evidence))
         .routes(routes!(revise_goal))
         .routes(routes!(submit_goal))
         .routes(routes!(decide_goal))
@@ -96,6 +99,150 @@ async fn get_goal(
     Ok(Json(version.into()))
 }
 
+/// Read current verification and the immutable achievement, if any, for one goal version.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/goals/{goal}/progress",
+    operation_id = "get_goal_progress",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+        GetGoalParams,
+    ),
+    responses(
+        (status = 200, description = "Progress, evidence history and next action", body = GoalProgress),
+        (status = 400, description = "`invalid_id` or `invalid_request`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn get_goal_progress(
+    Project(project): Project,
+    Path((_slug, goal)): Path<(String, String)>,
+    ApiQuery(params): ApiQuery<GetGoalParams>,
+) -> Result<Json<GoalProgress>, ApiError> {
+    Ok(Json(
+        project
+            .tasks
+            .goal_progress(id(&goal)?, params.version)
+            .await?,
+    ))
+}
+
+/// Provide exactly one of task + check, task + origin, revision + passed,
+/// revision + regression, or invalidate alone.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct LinkGoalEvidenceBody {
+    /// Reject a changed session. This does not identify the caller.
+    expected_human: Option<String>,
+    /// The active approved version you inspected.
+    #[schema(minimum = 1)]
+    expected_goal_version: u32,
+    /// Opaque scope from this criterion in the progress report you inspected.
+    expected_scope: String,
+    /// Reuse only to retry this exact write.
+    #[schema(min_length = 1, max_length = 128)]
+    request_key: String,
+    /// Explain why this evidence applies to the criterion, or why it no longer applies.
+    #[schema(min_length = 1, max_length = 1000)]
+    note: String,
+    /// Task covered by the integration check or recorded flow.
+    task: Option<String>,
+    /// Integration check run id, such as cr-1.
+    check: Option<String>,
+    /// Exact origin of the recorded flow test.
+    origin: Option<String>,
+    /// Current head inspected for an attestation or regression.
+    revision: Option<String>,
+    /// Personal attestation of the verdict on a human criterion.
+    passed: Option<bool>,
+    /// Corrective request id, such as RQ-1.
+    regression: Option<String>,
+    /// Number of the latest association to invalidate.
+    #[schema(minimum = 1)]
+    invalidate: Option<u32>,
+}
+
+/// Append evidence as the signed-in person. Corrections never rewrite history.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/goals/{goal}/criteria/{key}/evidence",
+    operation_id = "link_goal_evidence",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+        ("key" = String, Path, description = "The criterion key in this goal version"),
+    ),
+    request_body = LinkGoalEvidenceBody,
+    responses(
+        (status = 200, description = "Progress including the recorded evidence", body = GoalProgress),
+        (status = 400, description = "`invalid_id`, `invalid_request`, `invalid_name` or `goal_evidence_invalid`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`goal_evidence_stale`, `goal_evidence_blocked`, `goal_version_stale`, `goal_not_approved` or `goal_request_conflict`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn link_goal_evidence(
+    Project(project): Project,
+    human: Human,
+    Path((_slug, goal, key)): Path<(String, String, String)>,
+    ApiJson(Object(body)): ApiJson<Object<LinkGoalEvidenceBody>>,
+) -> Result<Json<GoalProgress>, ApiError> {
+    check_session(&human, body.expected_human.as_deref())?;
+    let source = match (
+        body.task,
+        body.check,
+        body.origin,
+        body.revision,
+        body.passed,
+        body.regression,
+        body.invalidate,
+    ) {
+        (Some(task), Some(run), None, None, None, None, None) => EvidenceSource::Check {
+            task: id(&task)?,
+            run: id(&run)?,
+        },
+        (Some(task), None, Some(origin), None, None, None, None) => EvidenceSource::Flow {
+            task: id(&task)?,
+            origin,
+        },
+        (None, None, None, Some(revision), Some(passed), None, None) => EvidenceSource::Human {
+            revision: id(&revision)?,
+            passed,
+        },
+        (None, None, None, Some(revision), None, Some(request), None) => {
+            EvidenceSource::Regression {
+                revision: id(&revision)?,
+                request: id(&request)?,
+            }
+        }
+        (None, None, None, None, None, None, Some(number)) => EvidenceSource::Invalidate { number },
+        _ => {
+            return Err(ApiError::invalid_request(
+                "give only task and check, task and origin, revision and passed, revision and regression, or invalidate",
+            ));
+        }
+    };
+    let input = LinkEvidence {
+        key,
+        version: body.expected_goal_version,
+        expected_scope: body.expected_scope,
+        request_key: body.request_key,
+        note: body.note,
+        source,
+    };
+    Ok(Json(
+        project
+            .tasks
+            .link_goal_evidence(&human.actor(), id(&goal)?, input)
+            .await?,
+    ))
+}
+
 /// Read the most recent goal version containing this milestone, even if a later draft removed it.
 #[utoipa::path(
     get,
@@ -135,7 +282,7 @@ struct DraftGoalBody {
     draft: Object<GoalDraft>,
 }
 
-fn check_session(human: &Human, expected: Option<&str>) -> Result<(), ApiError> {
+pub(super) fn check_session(human: &Human, expected: Option<&str>) -> Result<(), ApiError> {
     if expected.is_some_and(|name| name != human.0.as_str()) {
         return Err(
             FoldError::new(codes::AUTH_REQUIRED, "the signed-in person changed")

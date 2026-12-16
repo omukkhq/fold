@@ -59,11 +59,14 @@ INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, kind) 
 INSERT INTO completions (task_id, kind, created_at) VALUES (3, 'human', 0);
 INSERT INTO task_reopens (task_id, completion_id, reopened_by_human, created_at) VALUES (3, (SELECT id FROM completions WHERE task_id = 3), 'ana', 0);
 INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, feature) VALUES (4, 4, 'four', 'ana', 0, 0, 1);
-INSERT INTO flow_tests (task_id, passed, evidence, recorded_by_human, created_at) VALUES (4, 1, 'the flow works', 'ana', 0);
+INSERT INTO flow_test_captures(id,revision_id,completion_id,captured_at,task_id,human) VALUES(1,1,(SELECT MAX(id) FROM completions),0,4,'ana');
+INSERT INTO flow_test_origins(origin,capture_id) VALUES('abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',1);
+INSERT INTO flow_tests(task_id,passed,evidence,recorded_by_human,created_at,origin) VALUES(4,1,'the flow works','ana',0,'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG');
+INSERT INTO flow_test_notices(task_id,completion_id) VALUES(4,(SELECT MAX(id) FROM completions));
 INSERT INTO goals (id, number, owner, created_at) VALUES (1, 1, 'human:ana', 0);
 INSERT INTO milestones (number, goal_id, key, created_at) VALUES (1, 1, 'start', 0), (2, 1, 'finish', 0);
 INSERT INTO goal_boundaries (goal_id, version, section, position, text) VALUES (1, 1, 'constraint', 1, 'offline');
-INSERT INTO goal_criteria (goal_id, version, key, position, required, proof, expect, target) VALUES (1, 1, 'C1', 1, 1, 'flow', 'works', '');
+INSERT INTO goal_criteria (goal_id, version, key, position, required, proof, expect, target) VALUES (1, 1, 'C1', 1, 1, 'human', 'works', '');
 INSERT INTO milestone_versions (goal_id, version, key, position, outcome) VALUES (1, 1, 'start', 1, 'start'), (1, 1, 'finish', 2, 'finish');
 INSERT INTO milestone_criteria (goal_id, version, milestone_key, position, criterion_key) VALUES (1, 1, 'finish', 1, 'C1');
 INSERT INTO milestone_needs (goal_id, version, milestone_key, position, needs_key) VALUES (1, 1, 'finish', 1, 'start');
@@ -74,9 +77,27 @@ INSERT INTO goal_review_receipts VALUES ('main', 'submit', 1, 1, NULL, 0), ('hum
 INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key) VALUES ('sample',1,'s','frontend',0,'[{\"key\":\"one\"}]',0,'sample');
 INSERT INTO plan_candidate_tasks(name,version,position,key,task_number) VALUES ('sample',1,1,'one',1);
 INSERT INTO plan_decisions(name,version,action,actor,created_at) VALUES ('sample',1,'approve_and_publish','human:ana',0);
+INSERT INTO goal_verification_notices VALUES (1,1,'C1','scope',0);
+INSERT INTO criterion_evidence(goal_id,version,criterion_key,number,actor,created_at,passed,revision_number,note,scope,request_key) VALUES (1,1,'C1',1,'human:ana',0,1,1,'verified','scope','proof');
+INSERT INTO milestone_verifications VALUES (1,1,'finish','scope',0);
+INSERT INTO goal_outcome_proof VALUES (1,1,'C1',1);
+INSERT INTO goal_outcomes VALUES (1,1,1,0);
+INSERT INTO agent_tags (agent_id,tag,created_at) VALUES (1,'main',0);
+INSERT INTO messages (id,number,thread_id,sender_kind,sender_human,body,created_at) VALUES (13,13,13,'human','ana','hello',0);
+INSERT INTO message_recipients (message_id,worker_id,addressed_as) VALUES (13,1,'agent');
+INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('ana','send-1',13);
 ";
 
-const APPEND_ONLY: [&str; 48] = [
+const APPEND_ONLY: [&str; 57] = [
+    "goal_verification_notices",
+    "flow_test_captures",
+    "flow_test_origins",
+    "flow_test_notices",
+    "criterion_evidence",
+    "milestone_verifications",
+    "goal_outcome_proof",
+    "goal_outcomes",
+    "main_conversations",
     "goal_submissions",
     "goal_decisions",
     "goal_review_receipts",
@@ -128,7 +149,12 @@ const APPEND_ONLY: [&str; 48] = [
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
-const WITHOUT_CREATED_AT: [&str; 17] = [
+const WITHOUT_CREATED_AT: [&str; 22] = [
+    "flow_test_captures",
+    "flow_test_origins",
+    "flow_test_notices",
+    "goal_outcome_proof",
+    "main_conversations",
     "plan_candidate_tasks",
     "review_batch_lines",
     "worker_question_messages",
@@ -193,12 +219,16 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "claims",
         "completions",
         "counters",
+        "criterion_evidence",
         "dependencies",
         "events",
         "failed_cleanups",
         "folder_runs_due",
         "folder_stash_conflicts",
         "folder_stash_drops",
+        "flow_test_captures",
+        "flow_test_notices",
+        "flow_test_origins",
         "flow_tests",
         "folder_stashes",
         "folder_unstash_conflicts",
@@ -207,8 +237,11 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "goal_boundaries",
         "goal_criteria",
         "goal_decisions",
+        "goal_outcome_proof",
+        "goal_outcomes",
         "goal_review_receipts",
         "goal_submissions",
+        "goal_verification_notices",
         "goal_versions",
         "goals",
         "handoffs",
@@ -217,6 +250,8 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "integration_requests",
         "integrations",
         "labels",
+        "main_conversations",
+        "main_copy_counters",
         "message_answers",
         "message_ask_closures",
         "message_ask_notices",
@@ -230,6 +265,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "messages",
         "milestone_criteria",
         "milestone_needs",
+        "milestone_verifications",
         "milestone_versions",
         "milestones",
         "notify_needs_you",

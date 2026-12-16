@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT capture_id FROM flow_test_origins WHERE origin = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "capture_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "flow_test_origins",
+            "name": "capture_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "322c3e8c6a2da274d47d4520fc8b76ac38994c1336fba220b95715ad01cafd49"
+}

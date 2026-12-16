@@ -1,0 +1,76 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.number AS \"task!: i64\",\n                  i.done_at IS NOT NULL AS \"ticked!: bool\",\n                  l.status AS \"child_status?: String\",\n                  d.created_at AS \"completed_at?: i64\",\n                  CASE WHEN d.integration_id IS NULL OR r.id IS NOT NULL THEN d.id END AS \"completion?: i64\",\n                  r.number AS \"revision?: i64\"\n           FROM checklist_items i\n           JOIN checklists c ON c.id = i.checklist_id\n           JOIN tasks t ON t.id = c.task_id\n           LEFT JOIN tasks l ON l.id = i.linked_task_id\n           LEFT JOIN completions d ON t.feature = 1 AND l.id IS NOT NULL\n              AND d.id = (SELECT MAX(id) FROM completions WHERE task_id = l.id)\n              AND NOT EXISTS (SELECT 1 FROM task_reopens WHERE completion_id = d.id)\n           LEFT JOIN integrations g ON g.id = d.integration_id AND g.result = 'succeeded'\n           LEFT JOIN revisions r ON r.id = g.revision_id\n           WHERE t.number IN (SELECT value FROM json_each(?1))\n           ORDER BY t.number, c.position, i.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "task!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "ticked!: bool",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "child_status?: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "completed_at?: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "completions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "completion?: i64",
+        "ordinal": 4,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "revision?: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "73abadaddb3c8e138ecd4e813dc154cde6337bd7acb26f0836a954ac948dbc0e"
+}

@@ -255,32 +255,6 @@ pub async fn revision(
     count(revision, "plan_decisions.expected_plan_revision")
 }
 
-/// Planning prerequisites require real work on this exact goal version. A deleted
-/// or archived task remains in the denominator, as does a task reopened later.
-pub async fn finished_milestones(
-    conn: &mut SqliteConnection,
-    goal: GoalId,
-    version: u32,
-) -> Result<Vec<MilestoneId>, StoreError> {
-    let goal = goal.to_db();
-    let version = i64::from(version);
-    sqlx::query_scalar!(
-        r#"SELECT d.milestone_number AS "milestone!: i64"
-           FROM goals g JOIN plan_candidates c ON c.goal_id = g.id
-           JOIN plan_decisions d ON d.name = c.name AND d.version = c.version
-           JOIN plan_candidate_tasks t ON t.name = d.name AND t.version = d.version
-           LEFT JOIN tasks a ON a.number = t.task_number AND a.status = 'done' AND a.archived_at IS NULL
-           WHERE g.number = ? AND c.goal_version = ? AND d.milestone_number IS NOT NULL
-           GROUP BY d.milestone_number HAVING COUNT(*) = COUNT(a.id)"#,
-        goal, version
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(milestone_id)
-    .collect()
-}
-
 /// Ownership survives a new goal version or a later plan for the same milestone.
 pub async fn owners(conn: &mut SqliteConnection) -> Result<Vec<(TaskId, MilestoneId)>, StoreError> {
     sqlx::query!(

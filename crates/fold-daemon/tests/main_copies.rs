@@ -5,12 +5,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fold_core::roles::Role;
+use fold_store::testing::execute;
 use fold_vcs::paths::RepoPath;
 use fold_vcs::shared::write_shared;
 use serde_json::{Value, json};
 
 use crate::common::acceptance::{Harness, main_copies_dir};
 use crate::common::roles::give_role;
+use crate::flow_tests::{copy_report, ready_feature};
 
 const MAIN: &str = "frontend";
 const DAY: Duration = Duration::from_millis(24 * 60 * 60 * 1000);
@@ -142,6 +144,88 @@ async fn copies_of_one_revision_get_the_next_numbers() {
 }
 
 #[tokio::test]
+async fn removing_every_copy_then_restarting_and_expiring_copies_never_reuses_a_name() {
+    let mut h = project().await;
+    let task = ready_feature(&h, "Read the welcome page").await;
+    let first = h.call(MAIN, "create_main_copy", json!({})).await;
+    h.call(MAIN, "remove_main_copy", json!({"copy": first["copy"]}))
+        .await;
+    assert!(listed(&h).is_empty());
+    let second = h.call(MAIN, "create_main_copy", json!({})).await;
+    assert_eq!(second["copy"], "r1-2");
+    h.call(MAIN, "remove_main_copy", json!({"copy": second["copy"]}))
+        .await;
+    h.restart().await;
+    let third = h.call(MAIN, "create_main_copy", json!({})).await;
+    assert_eq!(third["copy"], "r1-3");
+
+    advance(&h, DAY + MS);
+    let fourth = h.call(MAIN, "create_main_copy", json!({})).await;
+    assert_eq!(fourth["copy"], "r1-4");
+    assert_eq!(listed(&h), ["r1-4", "r1-4.created"]);
+    for old in [&first, &second, &third] {
+        let mut mixed = copy_report(&task, &fourth, true, "Read it");
+        mixed["origin"] = old["origin"].clone();
+        let error = h.refused(MAIN, "record_flow_test", mixed).await;
+        assert_eq!(error["code"], "flow_origin_invalid", "{error}");
+    }
+    // The expired files are gone, but the revision and the proof still belong to that test.
+    let result = h
+        .call(
+            MAIN,
+            "record_flow_test",
+            copy_report(&task, &third, true, "Read it"),
+        )
+        .await;
+    assert_eq!(result["done"], true, "{result}");
+    let view = h.call(MAIN, "get_task", json!({"id": task})).await;
+    assert_eq!(view["flow_tests"][0]["origin"], third["origin"]);
+}
+
+#[tokio::test]
+async fn failed_registration_discards_the_placed_files_and_spends_the_name_without_issuing_proof() {
+    let h = project().await;
+    execute(&h.handle.store, "CREATE TRIGGER reject_origin BEFORE INSERT ON flow_test_origins BEGIN SELECT RAISE(ABORT, 'registration failed'); END;").await;
+    h.refused(MAIN, "create_main_copy", json!({})).await;
+    assert!(listed(&h).is_empty());
+    let usable: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM flow_test_origins")
+        .fetch_one(h.handle.store.read())
+        .await
+        .unwrap();
+    assert_eq!(usable, 0);
+
+    execute(&h.handle.store, "DROP TRIGGER reject_origin").await;
+    assert_eq!(make(&h).await.0, "r1-2");
+}
+
+#[tokio::test]
+async fn startup_reserves_a_legacy_marker_before_sweeping_it_even_without_its_folder() {
+    let mut h = project().await;
+    let dir = copies(&h);
+    let task = ready_feature(&h, "Read the welcome page").await;
+    h.stop().await;
+    std::fs::create_dir_all(dir.join("r1-5")).unwrap();
+    std::fs::write(
+        dir.join("r1-5.created"),
+        h.project.now().as_millis().to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("r1-8.created"), "unreadable").unwrap();
+    h.start_again().await;
+    h.connect(MAIN).await;
+    let copy = h.call(MAIN, "create_main_copy", json!({})).await;
+    assert_eq!(copy["copy"], "r1-9");
+    assert_eq!(listed(&h), ["r1-5", "r1-5.created", "r1-9", "r1-9.created"]);
+
+    // A surviving pre-upgrade folder has a name but no authority to certify a test.
+    let mut legacy = copy_report(&task, &copy, true, "Read it");
+    legacy["copy"] = json!("r1-5");
+    let refused = h.refused(MAIN, "record_flow_test", legacy).await;
+    assert_eq!(refused["code"], "flow_origin_invalid", "{refused}");
+    assert_eq!(h.completions(&task).await, 0);
+}
+
+#[tokio::test]
 async fn a_failed_removal_names_the_path_and_keeps_the_time() {
     let h = project().await;
     let (copy, path) = make(&h).await;
@@ -178,11 +262,11 @@ async fn a_create_removes_the_copies_older_than_a_day_and_what_a_stopped_make_le
     let (newest, _) = make(&h).await;
     assert_eq!(
         (old.as_str(), young.as_str(), newest.as_str()),
-        ("r1-1", "r1-2", "r1-3")
+        ("r1-1", "r1-2", "r1-8")
     );
     assert_eq!(
         listed(&h),
-        ["notes.txt", "r1-2", "r1-2.created", "r1-3", "r1-3.created"]
+        ["notes.txt", "r1-2", "r1-2.created", "r1-8", "r1-8.created"]
     );
 }
 

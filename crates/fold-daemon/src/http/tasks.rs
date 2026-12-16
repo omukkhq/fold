@@ -5,6 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use fold_core::container::FlowTestState;
 use fold_core::policy::Starter;
+use fold_core::tasks::goals::Object;
 use fold_core::{
     CheckRunId, ChecklistItemId, ChecklistName, FoldError, IdParseError, LabelColor, LabelName,
     ProposalId, StepText, TaskDescription, TaskId, TaskTitle, Timestamp,
@@ -46,6 +47,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(send_back_task))
         .routes(routes!(back_to_todo))
         .routes(routes!(reopen_task))
+        .routes(routes!(start_flow_test))
         .routes(routes!(record_flow_test))
         .routes(routes!(set_hold, clear_hold))
         .routes(routes!(add_dependency))
@@ -681,7 +683,8 @@ pub struct TaskView {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schema(required = false)]
     pub feature: bool,
-    /// The flow tests of a feature parent, newest first; left out when there are none.
+    /// Flow test history, newest first, even after the feature mark is cleared.
+    /// Left out when there are no recorded tests.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
     pub flow_tests: Vec<TaskFlowTest>,
@@ -691,7 +694,8 @@ pub struct TaskView {
     pub flow_test_state: Option<FlowTestStateView>,
 }
 
-/// Where a feature parent stands on its flow test: `ready` when every child is Done and no test was recorded after the newest child completion, `failed` or `passed` by the newest test recorded after it.
+/// `ready` when every child is Done and no verdict covers the current work, otherwise
+/// `failed` or `passed` according to the latest applicable verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[schema(as = FlowTestState)]
@@ -723,6 +727,14 @@ pub enum FlowTestResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct TaskFlowTest {
     pub result: FlowTestResult,
+    /// The public reference to this exact test, null for a legacy result.
+    #[schema(required = true)]
+    pub origin: Option<String>,
+    /// The revision supplied at the start of the test, null for a legacy result.
+    #[schema(required = true)]
+    pub revision: Option<String>,
+    /// Only the latest verdict covering all current child completions is current.
+    pub current: bool,
     /// What the tester ran and saw.
     pub evidence: String,
     /// A worker, or `human:<name>`.
@@ -739,6 +751,9 @@ impl From<fold_store::tasks::flow_tests::FlowTestRow> for TaskFlowTest {
             } else {
                 FlowTestResult::Failed
             },
+            origin: row.origin,
+            revision: row.revision.map(|revision| revision.to_string()),
+            current: row.current,
             evidence: row.evidence,
             by: row
                 .agent
@@ -749,12 +764,33 @@ impl From<fold_store::tasks::flow_tests::FlowTestRow> for TaskFlowTest {
     }
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartFlowTestBody {
+    /// Reject a changed session before issuing the test reference. This does not identify the caller.
+    pub expected_human: Option<String>,
+}
+
+/// A test target for this feature and signed-in person. No files are created.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct FlowTestStartView {
+    /// Send this exact reference with the result.
+    pub origin: String,
+    /// The revision of main to verify.
+    pub revision: String,
+}
+
 /// The result of a flow test and its evidence.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RecordFlowTestBody {
-    /// True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed.
+    /// The reference returned by start_flow_test on this feature.
+    // Forward absent and malformed references to the same recoverable refusal as unknown ones.
+    #[schema(value_type = String, required = true, nullable = false)]
+    pub origin: Option<serde_json::Value>,
+    /// True when the whole user flow worked on the stated revision, false when a step failed.
     pub passed: bool,
-    /// The revision of the copy of main that was tested, and what the human ran and saw: not empty, at most 20000 characters.
+    /// What the person ran and saw: not empty, at most 20000 characters.
     pub evidence: String,
 }
 
@@ -1901,7 +1937,53 @@ pub async fn reopen_task(
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }
 
-/// Records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision; other integrations continue during the test, and the `evidence` names that revision. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one.
+/// Start a human flow test before exercising the feature. This captures the revision and
+/// completed work for the signed-in person without creating a checkout or running a command.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/tasks/{id}/flow-test-starts",
+    operation_id = "start_flow_test",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The feature parent, such as T-12"),
+    ),
+    request_body(content = Option<StartFlowTestBody>, description = "The person shown before starting the test"),
+    responses(
+        (status = 201, description = "The test reference and target revision", body = FlowTestStartView),
+        (status = 400, description = "`invalid_request`, `invalid_id` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required` or `auth_required` (the signed-in person changed)", body = ErrorEnvelope),
+        (status = 404, description = "`task_not_found`, `revision_not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived)", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn start_flow_test(
+    human: Human,
+    project: Project,
+    Path((_slug, task)): Path<(String, String)>,
+    body: Option<ApiJson<Object<StartFlowTestBody>>>,
+) -> Result<(StatusCode, Json<FlowTestStartView>), ApiError> {
+    if let Some(ApiJson(Object(body))) = body {
+        super::goals::check_session(&human, body.expected_human.as_deref())?;
+    }
+    let start = project
+        .0
+        .tasks
+        .start_flow_test(&human.0, id(&task)?)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(FlowTestStartView {
+            origin: start.origin,
+            revision: start.revision.to_string(),
+        }),
+    ))
+}
+
+/// Record the signed-in person's result against their exact test start. A pass can complete
+/// the parent only if the start covers every current child completion. An identical retry
+/// leaves history unchanged.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/tasks/{id}/flow-tests",
@@ -1913,10 +1995,10 @@ pub async fn reopen_task(
     request_body = RecordFlowTestBody,
     responses(
         (status = 200, description = "The feature parent with its flow tests", body = TaskView),
-        (status = 400, description = "`invalid_request` (the evidence is empty, `details.reason` `evidence_empty`, or too long, `evidence_too_long`), `invalid_id` or `invalid_name`", body = ErrorEnvelope),
+        (status = 400, description = "`flow_origin_invalid`, `invalid_request` (the evidence is empty, `details.reason` `evidence_empty`, or too long, `evidence_too_long`), `invalid_id` or `invalid_name`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`task_not_found` or `project_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived)", body = ErrorEnvelope),
+        (status = 409, description = "`flow_origin_stale` (children changed or a newer test was recorded), `flow_origin_conflict` (different report already stored), `task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived)", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )
@@ -1931,7 +2013,20 @@ pub async fn record_flow_test(
     project
         .0
         .tasks
-        .record_flow_test(&human.actor(), task, body.passed, &body.evidence)
+        .record_flow_test(
+            &human.actor(),
+            task,
+            service::FlowTestReport {
+                origin: body
+                    .origin
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default(),
+                copy: None,
+                passed: body.passed,
+                evidence: &body.evidence,
+            },
+        )
         .await?;
     Ok(Json(read_task(&project, task, Some(&human)).await?))
 }

@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id, r.number, c.completion_id, f.passed AS \"passed?: bool\", f.evidence AS \"evidence?: String\"\n           FROM flow_test_origins o\n           JOIN flow_test_captures c ON c.id = o.capture_id\n           JOIN revisions r ON r.id = c.revision_id\n           JOIN tasks t ON t.number = ?1\n           LEFT JOIN flow_tests f ON f.origin = o.origin AND f.task_id = t.id\n           WHERE o.origin = ?2 AND c.agent_id IS ?3 AND c.human IS ?4\n             AND (c.task_id IS NULL OR c.task_id = t.id)\n             AND ('r' || r.number || '-' || c.copy_number) IS ?5",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "flow_test_captures",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "number",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "completion_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "flow_test_captures",
+            "name": "completion_id"
+          }
+        }
+      },
+      {
+        "name": "passed?: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "flow_tests",
+            "name": "passed"
+          }
+        }
+      },
+      {
+        "name": "evidence?: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "flow_tests",
+            "name": "evidence"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "d595c2403ba6db6ad3e4f9aeadd361b3545b71e9aa4103b461f321f68c913b73"
+}

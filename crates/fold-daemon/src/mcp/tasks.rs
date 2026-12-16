@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
 
+use fold_core::container::FlowTestState;
 use fold_core::policy::UserWords;
 use fold_core::roles::check_model;
 use fold_core::tasks::decisions::DecisionLine;
@@ -25,8 +26,8 @@ use super::{full_detail, parse};
 use crate::services::agents::{AgentService, SessionContext};
 use crate::services::tasks::{
     ChecklistItemPatch, ClaimView, Claimed, CreateTask, CreatedAs, DecisionFilter, DetailEdge,
-    ItemContent, LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchNotify,
-    WatchView, item_content, model_change,
+    FlowTestReport, ItemContent, LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService,
+    WatchNotify, WatchView, item_content, model_change,
 };
 use crate::services::tasks::{
     PlanContent, PlanSource, PublishMode, Published, RESULT_FAILED, RESULT_PASSED, ReopenFields,
@@ -381,12 +382,20 @@ pub struct UpdateTaskInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
 pub struct RecordFlowTestInput {
     /// The feature parent that was tested, such as T-12.
     pub task: String,
-    /// True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed.
+    /// The exact copy name returned by create_main_copy, such as r812-1. Never a path.
+    // Let old clients reach flow_origin_invalid and its recovery hint, not a shape error.
+    #[schemars(with = "String", required)]
+    pub copy: Option<Value>,
+    /// The opaque origin returned alongside copy by that same create_main_copy.
+    #[schemars(with = "String", required)]
+    pub origin: Option<Value>,
+    /// True when the whole user flow worked on the preview stack in that copy, false when a step failed.
     pub passed: bool,
-    /// The revision of the copy of main that you tested, and what you ran and what you saw: the steps of the flow and the result of each, not empty, at most 20000 characters. A failed test names the step that failed.
+    /// What you ran and saw: the steps of the flow and the result of each, not empty, at most 20000 characters. A failed test names the step that failed.
     pub evidence: String,
 }
 
@@ -470,7 +479,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_TASK,
-            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), for a feature parent feature true and its flow_tests (result, by, at and evidence, newest first), for a no_proposal task its reports and lead checks, and waits_for: what the task waits for (kind, item, since, next, position), or null. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
+            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), for a feature parent feature true and flow_test_state when all children are Done (ready, failed or passed), flow_tests even after the feature mark is removed (result, by, at, evidence, origin, revision and current, newest first), for a no_proposal task its reports and lead checks, and waits_for: what the task waits for (kind, item, since, next, position), or null. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
             schema_for_type::<GetTaskInput>(),
         ),
         Tool::new(
@@ -600,7 +609,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             RECORD_FLOW_TEST,
-            "Main agent only (or a human in the web interface): record the result of a flow test of a feature parent, that is, a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision (other integrations continue during the test). A feature parent whose children are all Done waits for a passed flow test: a test that passed and was recorded strictly later than the newest completion of its children completes it, and a failed test keeps it open, so create a fix child under it, and test again when the fix is Done. The result names the task, the result (passed or failed) and done, true when the pass completed the parent. The evidence is the revision of the copy of main that you tested and the steps you ran and what you saw: not empty, at most 20000 characters; fold keeps it on the task and puts none of it in an event. Refusals: main_agent_required (any other agent; a lead or a worker sends the result to the main agent), task_not_found, task_closed (archived), task_not_feature_parent, feature_children_not_done (a child is not Done, or the parent has no child), invalid_request (empty or too long evidence).",
+            "Main agent only. After all children are Done, test the feature's whole user flow in an isolated copy of main, inspect the subagent's report and pass copy and origin from that exact create_main_copy call. A pass can complete the feature only if the copy covers every current child completion. Unrelated integrations are harmless. For flow_origin_invalid or flow_origin_stale, read get_task, create a fresh copy and retest. Retry an uncertain submission unchanged: a different report for the same test is flow_origin_conflict. Evidence is the steps and what you saw, 1–20000 characters; it stays out of events. Returns task, result (passed or failed) and done. After a failure fix the work and retest. Stop the preview and remove_main_copy even on failure. Humans start and record their own tests in the web app.",
             schema_for_type::<RecordFlowTestInput>(),
         ),
         Tool::new(
@@ -772,7 +781,16 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
     }
     if detail.feature {
         value["feature"] = json!(true);
-        value["flow_tests"] = json!(detail
+        if let Some(state) = detail.flow_test_state {
+            value["flow_test_state"] = json!(match state {
+                FlowTestState::Ready => "ready",
+                FlowTestState::Failed => "failed",
+                FlowTestState::Passed => "passed",
+            });
+        }
+    }
+    if detail.feature || !detail.flow_tests.is_empty() {
+        value["flow_tests"] = Value::Array(detail
             .flow_tests
             .iter()
             .map(|test| json!({
@@ -780,6 +798,9 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
                 "by": test.agent.clone().or_else(|| test.human.as_ref().map(|human| format!("human:{human}"))),
                 "at": test.created_at,
                 "evidence": test.evidence,
+                "origin": test.origin,
+                "revision": test.revision,
+                "current": test.current,
             }))
             .collect::<Vec<_>>());
     }
@@ -1683,7 +1704,20 @@ async fn record_flow_test(
     let input: RecordFlowTestInput = parse(arguments)?;
     let recorded = server
         .tasks
-        .record_flow_test(actor, id(&input.task)?, input.passed, &input.evidence)
+        .record_flow_test(
+            actor,
+            id(&input.task)?,
+            FlowTestReport {
+                origin: input
+                    .origin
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                copy: input.copy.as_ref().and_then(Value::as_str),
+                passed: input.passed,
+                evidence: &input.evidence,
+            },
+        )
         .await
         .map_err(from_task)?;
     let result = if recorded.passed {

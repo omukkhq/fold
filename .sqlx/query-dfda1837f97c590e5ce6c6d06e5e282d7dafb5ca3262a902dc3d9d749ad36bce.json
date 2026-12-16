@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.source_cutoff AS \"cutoff!: i64\" FROM criterion_evidence e JOIN goals g ON g.id = e.goal_id\n           WHERE g.number = ? AND e.version = ? AND e.criterion_key = ? AND e.regression IS NOT NULL\n           ORDER BY e.number DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "cutoff!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "criterion_evidence",
+            "name": "source_cutoff"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "dfda1837f97c590e5ce6c6d06e5e282d7dafb5ca3262a902dc3d9d749ad36bce"
+}

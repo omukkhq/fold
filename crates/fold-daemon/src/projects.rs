@@ -1061,7 +1061,9 @@ impl Projects {
             }
             if let Some(dir) = &self.main_copies {
                 handle.main_copies.keep_in(dir.join(&row.slug));
-                tokio::spawn(Arc::clone(&handle.main_copies).sweep(handle.clock.now()));
+                tokio::spawn(
+                    Arc::clone(&handle.main_copies).sweep(handle.store.clone(), handle.clock.now()),
+                );
             }
             if let Err(error) = handle.agents().restore_push_targets().await {
                 tracing::error!(project = %row.slug, code = code_of(&error), "could not restore the kept inbox sockets");

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO milestone_verifications (goal_id, version, milestone_key, scope, created_at)\n         VALUES ((SELECT id FROM goals WHERE number = ?1), ?2,\n                 (SELECT m.key FROM milestones m JOIN goals g ON g.id = m.goal_id WHERE g.number = ?1 AND m.number = ?3), ?4, ?5)\n         ON CONFLICT (goal_id, version, milestone_key, scope) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "e68b8508d2caede057727f6eae9c793b870dd83a2349d553b4e0d0be3e32dad4"
+}

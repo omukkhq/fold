@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM flow_test_notices n JOIN tasks t ON t.id = n.task_id\n               WHERE t.number = ? AND n.completion_id IS ?\n           ) AS \"sent!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "sent!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "18b22e97adf82d741bcf1ecf0a9ffb38677655ad983afb95f741478c0e01f197"
+}

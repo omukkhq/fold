@@ -7,6 +7,21 @@ pub mod reviews;
 pub mod tasks;
 pub mod workspaces;
 
+/// 32 bytes from the OS random source as URL-safe base64, for secrets and opaque references.
+fn random_secret() -> Result<String, fold_core::FoldError> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let mut secret = [0_u8; 32];
+    getrandom::fill(&mut secret).map_err(|error| {
+        fold_core::FoldError::new(
+            fold_core::codes::INTERNAL_ERROR,
+            format!("the OS random source failed: {error}"),
+        )
+    })?;
+    Ok(URL_SAFE_NO_PAD.encode(secret))
+}
+
 /// The error a fired failpoint returns, as a crash at that point would stop the command.
 #[cfg(feature = "failpoints")]
 pub(crate) fn fired(name: &str) -> fold_core::FoldError {

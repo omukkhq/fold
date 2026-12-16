@@ -16,6 +16,8 @@ pub struct TaskHistory {
     pub review_plan: bool,
     /// A request's card draft needs the task.
     pub request_need: bool,
+    /// A human start, ready-to-test notice or result belongs to this task.
+    pub flow_test: bool,
 }
 
 impl TaskHistory {
@@ -28,6 +30,7 @@ impl TaskHistory {
             || self.turn
             || self.review_plan
             || self.request_need
+            || self.flow_test
     }
 }
 
@@ -41,7 +44,10 @@ pub async fn history(conn: &mut SqliteConnection, task: TaskId) -> Result<TaskHi
                   EXISTS (SELECT 1 FROM task_reports r WHERE r.task_id = t.id) AS "report!: bool",
                   EXISTS (SELECT 1 FROM worker_turns x WHERE x.task_id = t.id) AS "turn!: bool",
                   EXISTS (SELECT 1 FROM review_plan_members m WHERE m.task_id = t.id) AS "review_plan!: bool",
-                  EXISTS (SELECT 1 FROM request_draft_card_needs n WHERE n.task_id = t.id) AS "request_need!: bool"
+                  EXISTS (SELECT 1 FROM request_draft_card_needs n WHERE n.task_id = t.id) AS "request_need!: bool",
+                  (EXISTS (SELECT 1 FROM flow_test_captures c WHERE c.task_id = t.id)
+                   OR EXISTS (SELECT 1 FROM flow_test_notices n WHERE n.task_id = t.id)
+                   OR EXISTS (SELECT 1 FROM flow_tests f WHERE f.task_id = t.id)) AS "flow_test!: bool"
            FROM tasks t WHERE t.number = ?"#,
         number
     )
@@ -56,6 +62,7 @@ pub async fn history(conn: &mut SqliteConnection, task: TaskId) -> Result<TaskHi
         turn: row.turn,
         review_plan: row.review_plan,
         request_need: row.request_need,
+        flow_test: row.flow_test,
     }))
 }
 

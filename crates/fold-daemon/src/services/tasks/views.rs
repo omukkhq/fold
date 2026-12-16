@@ -223,7 +223,7 @@ pub struct TaskDetail {
     pub reopen_allowed: bool,
     /// The task is a feature parent: it is Done only after a flow test passed.
     pub feature: bool,
-    /// The flow tests of a feature parent, newest first; empty for any other task.
+    /// Flow tests, newest first, independent of the current feature mark.
     pub flow_tests: Vec<FlowTestRow>,
     /// See [`BoardCard::flow_test_state`].
     pub flow_test_state: Option<FlowTestState>,
@@ -368,8 +368,8 @@ impl TaskService {
         let feature = loaded.container.feature;
         let state = flow_test_state(&loaded.container);
         let facts = loaded.facts;
-        let flow_tests = if feature {
-            tasks::flow_tests::list(&mut tx, id).await?
+        let flow_tests = if loaded.container.newest_flow_test.is_some() {
+            tasks::flow_tests::list(&mut tx, id, state).await?
         } else {
             Vec::new()
         };

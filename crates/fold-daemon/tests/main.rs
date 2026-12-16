@@ -109,6 +109,8 @@ mod acceptance_94_setup_and_cleanup_across_a_folders_life;
 mod acceptance_95_goal_drafts;
 mod acceptance_96_goal_decisions;
 mod acceptance_97_supervised_plans;
+mod acceptance_98_flow_origins;
+mod acceptance_99_goal_evidence;
 mod acceptance_9_offline;
 mod accounts;
 #[cfg(feature = "failpoints")]
@@ -191,6 +193,7 @@ mod gc;
 mod git_commits;
 mod goal_decisions;
 mod goal_drafts;
+mod goal_evidence;
 mod handoffs;
 mod http_agents;
 mod http_assets;

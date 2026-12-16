@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE impacted(number) AS (\n               SELECT value FROM json_each(?) WHERE EXISTS (SELECT 1 FROM plan_candidate_tasks)\n               UNION\n               SELECT t.number FROM impacted x JOIN tasks n ON n.number = x.number\n               JOIN dependencies d ON d.needs_task_id = n.id JOIN tasks t ON t.id = d.task_id\n           )\n           SELECT DISTINCT g.number, c.goal_version AS \"version!: i64\"\n           FROM plan_candidate_tasks m JOIN plan_candidates c ON c.name = m.name AND c.version = m.version\n           JOIN goals g ON g.id = c.goal_id\n           WHERE m.task_number IN (SELECT number FROM impacted)\n             AND c.goal_version = (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve')\n           ORDER BY g.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "goal_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "74a2c22cdeb5590190896cf0020b7dba7c39c6e4aac9abf2a596ee9816af6f90"
+}

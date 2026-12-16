@@ -1,13 +1,12 @@
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use fold_core::policy::{self, TokenUse};
 use fold_core::{Clock, FoldError, HostPaths, HumanName, Timestamp, WebTokenId, codes};
 use fold_store::projects::{self, NewWebSession, WebTokenEntry, WebTokenRow};
 use fold_store::{Store, StoreError};
 
 use super::ProjectError;
+use crate::services::random_secret;
 
 /// How long a use leaves `last_used_at` of a session and its token alone, so checking a session on every request is not a write on every request.
 pub const WEB_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
@@ -17,18 +16,6 @@ pub const DEFAULT_SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 
 
 /// How long a sign-in link from `fld web` can be opened: long enough to open it in a browser, short enough that a copy found later is useless.
 pub const SIGN_IN_LINK_LIFETIME: Duration = Duration::from_secs(5 * 60);
-
-/// 32 bytes from the OS random source as URL-safe base64, which a cookie value takes unquoted.
-fn random_secret() -> Result<String, FoldError> {
-    let mut secret = [0_u8; 32];
-    getrandom::fill(&mut secret).map_err(|error| {
-        FoldError::new(
-            codes::INTERNAL_ERROR,
-            format!("the OS random source failed: {error}"),
-        )
-    })?;
-    Ok(URL_SAFE_NO_PAD.encode(secret))
-}
 
 /// The lookup finds a row by its hash; this comparison is the constant-time one `blake3::Hash` provides, so the match does not rest on SQLite's byte comparison.
 fn hash_matches(

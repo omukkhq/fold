@@ -40,7 +40,7 @@ impl TaskService {
     ///
     /// A Done code task (a kind other than human) reopens only with `fields`: the reason (defect, how found, evidence) and the corrected description. `check_code_reopen` refuses a missing reason part (`task_reopen_reason_missing`), a description that changes no text outside its Decisions section (`task_reopen_description_unchanged`) and one without a new dated entry that has a source (`task_reopen_decision_missing`). The same transaction stores the reason in the reopen row and the description on the task (`task.updated`), and when the task is ready again it tells the lead of its area, else the main agent, so a task worker can start on it; the old completion, integration and proposal stay in history, and the next proposal of the task is allowed. A human task takes no `fields`: any of them is refused with `invalid_request`.
     ///
-    /// A task that is not Done is refused with `task_not_done`, and an archived task with `task_closed`. A linked child of a Done task is refused with `task_closed` and `details.reason` `done_parent`, and nothing changes: the container rule completed the parent with the child, and a Done task's checklists are locked. A parent whose children are all Done is refused with `task_closed` and `details.reason` `completed_by_children`, and nothing changes: the container rule would complete it again in the same transaction.
+    /// A task that is not Done is refused with `task_not_done`, and an archived task with `task_closed`. A linked child of a Done task is refused with `task_closed` and `details.reason` `done_parent`: a Done task's checklists are locked. A parent completed by its children, or one the container rule would immediately complete again, is refused with `task_closed` and `details.reason` `completed_by_children`.
     pub async fn reopen_task(
         &self,
         actor: &Actor,
@@ -169,7 +169,7 @@ fn reopen_reason(
     Ok(Some(reason))
 }
 
-/// The linked checklist items that point at `task`, each with its owner, which a reopen unticks, or the refusal of the reopen: `task_not_found`, `task_closed` for an archived task, `task_not_done` for an open one, `task_closed` with `details.reason` `done_parent` for a linked child of a Done task, and `task_closed` with `details.reason` `completed_by_children` for a task that the container rule would complete again in the reopen's own recompute, because its children are still Done.
+/// The linked items a reopen would untick, or the same refusal the command and its availability in task details must both honor.
 pub(super) async fn items_a_reopen_unticks(
     conn: &mut SqliteConnection,
     task: TaskId,
@@ -210,19 +210,19 @@ pub(super) async fn items_a_reopen_unticks(
             .into());
         }
     }
-    let mut container = tasks::load_facts(&mut *conn, &[task])
+    let mut loaded = tasks::load_facts(&mut *conn, &[task])
         .await?
         .pop()
-        .ok_or_else(|| task_not_found(task))?
-        .container;
-    container.completed = false;
-    if completes_by_children(&container) {
+        .ok_or_else(|| task_not_found(task))?;
+    // A historical pass with no recorded origin cannot complete new work, but the completion it already earned still stands.
+    loaded.container.completed = false;
+    if loaded.completed_by_children || completes_by_children(&loaded.container) {
         return Err(FoldError::new(
             codes::TASK_CLOSED,
             format!("{task} is done by its children, which are all done"),
         )
         .with_details([("reason", json!("completed_by_children")), ("task", json!(task))])
-        .with_hint("the task's children did its work, so a reopen would complete it again; create a new task for the missing work with create_task")
+        .with_hint("keep the completed children's work and create a new task for the missing work with create_task")
         .into());
     }
     Ok(owners)

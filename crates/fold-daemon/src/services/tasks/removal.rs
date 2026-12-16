@@ -90,6 +90,7 @@ async fn delete_in_tx(
             (history.turn, "turn"),
             (history.review_plan, "review_plan"),
             (history.request_need, "request_need"),
+            (history.flow_test, "flow_test"),
         ]
         .into_iter()
         .filter_map(|(present, name)| present.then_some(name))

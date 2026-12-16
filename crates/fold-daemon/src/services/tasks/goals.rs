@@ -40,6 +40,8 @@ impl TaskService {
             .write(async |tx| {
                 let starter = starter_of(tx, actor).await?;
                 policy::can_draft_goal(&starter).map_err(FoldError::from)?;
+                super::evidence::require_unused_key(tx.conn(), author.as_str(), request_key)
+                    .await?;
                 if let Some((id, version, command)) =
                     goals::receipt(tx.conn(), author.as_str(), request_key).await?
                 {
@@ -141,6 +143,7 @@ impl TaskService {
                     }
                 };
                 let actor = author.as_str();
+                super::evidence::require_unused_key(tx.conn(), actor, request_key).await?;
                 if let Some((id, revision, recorded)) =
                     goals::receipt(tx.conn(), actor, request_key).await?
                 {
@@ -339,7 +342,7 @@ async fn require_latest(
     Ok(())
 }
 
-fn conflict(goal: GoalId, version: u32) -> FoldError {
+pub(super) fn conflict(goal: GoalId, version: u32) -> FoldError {
     FoldError::new(
         codes::GOAL_REQUEST_CONFLICT,
         format!("this request key already identifies {goal} version {version}"),
@@ -365,7 +368,7 @@ fn not_pending(goal: GoalId, version: u32, hint: &'static str) -> FoldError {
     .with_hint(hint)
 }
 
-async fn load(
+pub(super) async fn load(
     conn: &mut SqliteConnection,
     goal: GoalId,
     version: Option<u32>,

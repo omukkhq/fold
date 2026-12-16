@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO flow_test_captures (revision_id, completion_id, captured_at, copy_number, agent_id)\n         VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "9d1559b004a7733cf7ff883351502ab3192f70b0c13ab436edf9bed864663dc7"
+}

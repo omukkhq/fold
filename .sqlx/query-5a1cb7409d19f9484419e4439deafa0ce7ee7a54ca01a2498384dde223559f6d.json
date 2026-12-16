@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.capture_id FROM flow_test_origins o JOIN flow_tests f ON f.origin = o.origin\n             JOIN tasks t ON t.id = f.task_id WHERE o.origin = ? AND t.number = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "capture_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "flow_test_origins",
+            "name": "capture_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5a1cb7409d19f9484419e4439deafa0ce7ee7a54ca01a2498384dde223559f6d"
+}

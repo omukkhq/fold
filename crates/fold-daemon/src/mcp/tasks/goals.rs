@@ -10,11 +10,13 @@ use super::id;
 use crate::goal_wire::{GoalDraftBody, GoalPageView, GoalVersionView};
 use crate::mcp::error::from_task;
 use crate::mcp::parse;
-use crate::services::tasks::TaskService;
+use crate::services::tasks::{EvidenceSource, LinkEvidence, TaskService};
 
 const DRAFT_GOAL: &str = "draft_goal";
 const SUBMIT_GOAL: &str = "submit_goal";
 const GET_GOAL: &str = "get_goal";
+const GET_GOAL_PROGRESS: &str = "get_goal_progress";
+const LINK_GOAL_EVIDENCE: &str = "link_goal_evidence";
 const LIST_GOALS: &str = "list_goals";
 const GET_MILESTONE: &str = "get_milestone";
 
@@ -78,7 +80,95 @@ struct GetMilestoneInput {
     id: String,
 }
 
-pub(super) fn tools() -> [Tool; 5] {
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+struct GetGoalProgressInput {
+    /// The goal, such as G-1.
+    goal: String,
+    /// Exact version to inspect. Defaults to the latest, which may not be active.
+    #[serde(default, deserialize_with = "crate::mcp::args::optional_version")]
+    version: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+struct LinkGoalEvidenceInput {
+    /// The goal, such as G-1.
+    goal: String,
+    /// Criterion key from this goal version, such as C1.
+    key: String,
+    /// Active approved version inspected with get_goal_progress.
+    #[serde(deserialize_with = "crate::mcp::args::version")]
+    #[schemars(range(min = 1))]
+    expected_goal_version: u32,
+    /// Copy this criterion's scope from get_goal_progress. It binds the work and evidence you inspected.
+    expected_scope: String,
+    /// A unique key for this write. Reuse only to retry identical arguments.
+    #[schemars(length(min = 1, max = 128))]
+    request_key: String,
+    /// Explain why the result demonstrates the expected outcome on this target, or why it no longer applies.
+    #[schemars(length(min = 1, max = 1000))]
+    note: String,
+    /// Task covered by the integration check or recorded flow.
+    task: Option<String>,
+    /// Integration check run id, such as cr-1. Requires task.
+    check: Option<String>,
+    /// Exact origin of a recorded flow test. Requires task.
+    origin: Option<String>,
+    /// Current head at which the regression was observed. Requires regression.
+    revision: Option<String>,
+    /// Corrective request id, such as RQ-1. Requires revision.
+    regression: Option<String>,
+    /// Number of the latest evidence association to invalidate. Do not include source fields.
+    #[schemars(range(min = 1))]
+    invalidate: Option<u32>,
+}
+
+impl LinkGoalEvidenceInput {
+    fn into_link(self) -> Result<LinkEvidence, FoldError> {
+        let source = match (
+            self.task,
+            self.check,
+            self.origin,
+            self.revision,
+            self.regression,
+            self.invalidate,
+        ) {
+            (Some(task), Some(run), None, None, None, None) => EvidenceSource::Check {
+                task: id(&task)?,
+                run: id(&run)?,
+            },
+            (Some(task), None, Some(origin), None, None, None) => EvidenceSource::Flow {
+                task: id(&task)?,
+                origin,
+            },
+            (None, None, None, Some(revision), Some(request), None) => EvidenceSource::Regression {
+                revision: id(&revision)?,
+                request: id(&request)?,
+            },
+            (None, None, None, None, None, Some(number)) => EvidenceSource::Invalidate { number },
+            _ => return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "give only task and check, task and origin, revision and regression, or invalidate",
+            )
+            .with_hint(
+                "inspect get_goal_progress; human attestations cannot be submitted by an agent",
+            )),
+        };
+        Ok(LinkEvidence {
+            version: self.expected_goal_version,
+            expected_scope: self.expected_scope,
+            key: self.key,
+            request_key: self.request_key,
+            note: self.note,
+            source,
+        })
+    }
+}
+
+pub(super) fn tools() -> [Tool; 7] {
     [
         Tool::new(
             DRAFT_GOAL,
@@ -94,6 +184,16 @@ pub(super) fn tools() -> [Tool; 5] {
             GET_GOAL,
             "Read a goal at its latest or a specified version: summary, complete draft and milestone_ids by local key. summary.review records this version's submission and decision; active_version is the currently approved version, not necessarily the latest.",
             schema_for_type::<GetGoalInput>(),
+        ),
+        Tool::new(
+            GET_GOAL_PROGRESS,
+            "Inspect milestone work, current criterion verdicts, evidence history, past achievement and the next action. Use the active approved version before linking proof.",
+            schema_for_type::<GetGoalProgressInput>(),
+        ),
+        Tool::new(
+            LINK_GOAL_EVIDENCE,
+            "Main agent only: certify an applicable integration check (task + check) or recorded flow (task + origin), report a regression (revision + regression), or invalidate the latest association (invalidate). No human sign-off or invalidation of human criteria. Returns progress. On stale proof read get_goal_progress and obtain fresh evidence.",
+            schema_for_type::<LinkGoalEvidenceInput>(),
         ),
         Tool::new(
             LIST_GOALS,
@@ -114,6 +214,19 @@ fn goal_id(text: &str) -> Result<GoalId, FoldError> {
 
 fn version_error(error: FoldError, tool: &str) -> FoldError {
     match error.code() {
+        codes::MAIN_AGENT_REQUIRED if tool == LINK_GOAL_EVIDENCE => error.with_hint(
+            "send the result, goal version and criterion key to main with send_message for review",
+        ),
+        codes::HUMAN_REQUIRED if tool == LINK_GOAL_EVIDENCE => error.with_hint(
+            "ask a human to inspect this criterion and record their own decision",
+        ),
+        codes::GOAL_VERSION_STALE if tool == LINK_GOAL_EVIDENCE => error.with_hint(
+            "read get_goal for the active version, then get_goal_progress before reassessing the proof",
+        ),
+        codes::GOAL_REQUEST_CONFLICT if tool == LINK_GOAL_EVIDENCE => error.with_hint(
+            "inspect get_goal_progress and use a new request_key for a different link",
+        ),
+        _ if tool == LINK_GOAL_EVIDENCE => error,
         codes::GOAL_VERSION_STALE => error.with_hint(
             "call get_goal without version and compare the latest version before trying again",
         ),
@@ -167,6 +280,23 @@ pub(super) async fn run(
         GET_GOAL => {
             let input: GetGoalInput = parse(arguments)?;
             tasks.goal(goal_id(&input.id)?, input.version).await
+        }
+        GET_GOAL_PROGRESS => {
+            let input: GetGoalProgressInput = parse(arguments)?;
+            let progress = tasks
+                .goal_progress(goal_id(&input.goal)?, input.version)
+                .await
+                .map_err(|error| version_error(from_task(error), tool))?;
+            return Ok(Some(json!(progress)));
+        }
+        LINK_GOAL_EVIDENCE => {
+            let input: LinkGoalEvidenceInput = parse(arguments)?;
+            let goal = goal_id(&input.goal)?;
+            let progress = tasks
+                .link_goal_evidence(actor, goal, input.into_link()?)
+                .await
+                .map_err(|error| version_error(from_task(error), tool))?;
+            return Ok(Some(json!(progress)));
         }
         LIST_GOALS => {
             let input: ListGoalsInput = parse(arguments)?;

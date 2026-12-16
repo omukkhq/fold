@@ -27,6 +27,7 @@ mod counters;
 mod dependencies;
 mod ended_proposals_page;
 mod events;
+mod evidence;
 mod flow_tests_schema;
 mod folder_runs;
 mod folder_stashes_schema;

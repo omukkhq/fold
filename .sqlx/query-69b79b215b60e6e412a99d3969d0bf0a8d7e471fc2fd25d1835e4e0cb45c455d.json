@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO flow_test_origins (origin, capture_id) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "69b79b215b60e6e412a99d3969d0bf0a8d7e471fc2fd25d1835e4e0cb45c455d"
+}
