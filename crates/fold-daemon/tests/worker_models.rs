@@ -17,6 +17,7 @@ pub const MAIN: &str = "frontend";
 pub const LEAD: &str = "web-lead";
 /// The model the `result` fixture reports at each turn start.
 const REPORTED: &str = "claude-haiku-5-5";
+const DISABLE_ADVISOR: &str = "CLAUDE_CODE_DISABLE_ADVISOR_TOOL";
 const RUNNING_HINT: &str = "the running lead keeps its model until its next restart; to change it, call stop_worker for it, then start_worker with model to resume it; else message the lead";
 
 pub async fn worker(h: &Harness, agent: &str) -> WorkerProcessRow {
@@ -69,6 +70,10 @@ pub fn write_config(h: &Harness, text: &str) {
 pub async fn project(version: Option<ClaudeVersion>) -> (FakeClaude, Harness) {
     let mut fake = FakeClaude::new("result");
     fake.launcher.claude_version = version;
+    project_with(fake).await
+}
+
+async fn project_with(fake: FakeClaude) -> (FakeClaude, Harness) {
     let h = Harness::start_with_launcher(fake.launcher.clone()).await;
     h.make_main(MAIN).await;
     h.call(MAIN, "create_label", json!({"name": "ui", "color": "sage"}))
@@ -359,6 +364,101 @@ async fn the_advisor_reaches_the_settings_of_a_claude_code_that_takes_it_and_nev
         assert_eq!(advisor_of(&run).as_deref(), expected, "{version:?}");
         assert!(!run.has("--advisor"), "{:?}", run.args);
     }
+}
+
+#[tokio::test]
+async fn an_advisor_opt_out_overrides_inherited_settings_only_for_its_own_role() {
+    let mut fake = FakeClaude::new("result");
+    fake.launcher.claude_version = Some(ClaudeVersion::new(2, 1, 337));
+    fake.launcher.env.push((DISABLE_ADVISOR.into(), "0".into()));
+    let (fake, mut h) = project_with(fake).await;
+    let parent = std::env::var_os(DISABLE_ADVISOR);
+    let settings = Path::new(h.root()).join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let inherited = r#"{"advisorModel":"opus"}"#;
+    std::fs::write(&settings, inherited).unwrap();
+    write_config(&h, "[roles.area_lead]\nadvisor_enabled = false\n");
+    h.call(
+        MAIN,
+        "update_area",
+        json!({"name": "web", "advisor": "fable", "model": "sonnet"}),
+    )
+    .await;
+    lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
+    let lead = fake.runs_of(LEAD).remove(0);
+    assert_eq!(lead.env[DISABLE_ADVISOR], "1");
+    assert_eq!(advisor_of(&lead), None);
+    assert!(!lead.has("--advisor"));
+    assert_eq!(lead.flag("--model"), Some("sonnet"));
+
+    let started = h
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"]}),
+        )
+        .await;
+    let name = started["worker"]["name"].as_str().unwrap();
+    let worker = until_runs(&fake, name, 1).await.remove(0);
+    assert_eq!(worker.env[DISABLE_ADVISOR], "0");
+    assert_eq!(advisor_of(&worker).as_deref(), Some("fable"));
+    assert_eq!(worker.flag("--model"), Some("sonnet"));
+    assert_eq!(std::env::var_os(DISABLE_ADVISOR), parent);
+    assert_eq!(std::fs::read_to_string(settings).unwrap(), inherited);
+}
+
+#[tokio::test]
+async fn the_advisor_switch_is_read_again_at_restart_and_resume() {
+    let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 337))).await;
+    let start = json!({"role": "area_lead", "area": "web", "model": "opus"});
+    lead_after_its_turn(&fake, &mut h, start.clone()).await;
+    let off = "[roles.area_lead]\nadvisor_enabled = false\n";
+    write_config(&h, off);
+    let first = fake.runs_of(LEAD).remove(0);
+    assert_eq!(advisor_of(&first).as_deref(), Some(DEFAULT_ADVISOR));
+    restart(&h).await;
+    let runs = until_runs(&fake, LEAD, 2).await;
+    assert_eq!(runs[1].env[DISABLE_ADVISOR], "1");
+    assert_eq!(advisor_of(&runs[1]), None);
+    assert_eq!(runs[1].flag("--model"), Some("opus"));
+    until_state(&h, LEAD, WorkerState::Idle).await;
+
+    stop(&h).await;
+    write_config(
+        &h,
+        "[roles.area_lead]\nadvisor_enabled = true\nadvisor = \"fable\"\n",
+    );
+    h.call(MAIN, "start_worker", start.clone()).await;
+    let runs = until_runs(&fake, LEAD, 3).await;
+    assert!(runs[2].has("--resume"));
+    assert_eq!(
+        runs[2].env.get(DISABLE_ADVISOR),
+        first.env.get(DISABLE_ADVISOR)
+    );
+    assert_eq!(advisor_of(&runs[2]).as_deref(), Some("fable"));
+    until_state(&h, LEAD, WorkerState::Idle).await;
+
+    stop(&h).await;
+    write_config(&h, off);
+    h.call(MAIN, "start_worker", start).await;
+    let runs = until_runs(&fake, LEAD, 4).await;
+    assert!(runs[3].has("--resume"));
+    assert_eq!(runs[3].env[DISABLE_ADVISOR], "1");
+    assert_eq!(advisor_of(&runs[3]), None);
+    assert!(!runs[3].has("--advisor"));
+}
+
+#[tokio::test]
+async fn enabling_the_role_advisor_does_not_override_a_host_disable() {
+    let mut fake = FakeClaude::new("result");
+    fake.launcher.claude_version = Some(ClaudeVersion::new(2, 1, 337));
+    fake.launcher.env.push((DISABLE_ADVISOR.into(), "1".into()));
+    let (fake, mut h) = project_with(fake).await;
+    write_config(&h, "[roles.area_lead]\nadvisor_enabled = true\n");
+    lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
+    let run = fake.runs_of(LEAD).remove(0);
+    assert_eq!(run.env[DISABLE_ADVISOR], "1");
+    assert_eq!(advisor_of(&run).as_deref(), Some(DEFAULT_ADVISOR));
 }
 
 #[tokio::test]

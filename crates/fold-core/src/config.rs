@@ -89,6 +89,9 @@ pub struct RoleConfig {
     /// The advisor model, a model name like `model`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisor: Option<String>,
+    /// False disables the advisor for this role, even when the area or Claude Code sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<CacheTtl>,
     /// Only for the short-lived roles.
@@ -157,6 +160,7 @@ mod handoff_value {
 pub struct RoleSettings {
     pub model: Option<String>,
     pub advisor: Option<String>,
+    pub advisor_enabled: bool,
     pub cache_ttl: CacheTtl,
     /// `None` for a long-lived role, which never stops for being idle.
     pub idle_minutes: Option<u64>,
@@ -292,6 +296,7 @@ impl ProjectConfig {
         RoleSettings {
             model: section.model,
             advisor: section.advisor,
+            advisor_enabled: section.advisor_enabled.unwrap_or(true),
             cache_ttl: section.cache_ttl.unwrap_or(role.default_cache_ttl()),
             idle_minutes: (!role.is_long_lived())
                 .then(|| section.idle_minutes.unwrap_or(DEFAULT_IDLE_MINUTES)),
@@ -616,6 +621,18 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
                     Some(model) if plain_word(model) => {}
                     _ => return Err(refused(&name, "must be a model name such as sonnet")),
                 },
+                "advisor_enabled" => match value.as_bool() {
+                    None => return Err(refused(&name, "must be true or false")),
+                    Some(false) if fields.contains_key("advisor") => {
+                        return Err(refused(
+                            &name,
+                            &format!(
+                                "cannot be false with {section}.advisor; remove {section}.advisor or set advisor_enabled = true"
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
+                },
                 "cache_ttl" => {
                     if value.as_str().and_then(CacheTtl::parse).is_none() {
                         return Err(refused(&name, "must be \"1h\" or \"5m\""));
@@ -924,6 +941,39 @@ mod tests {
     }
 
     #[test]
+    fn advisor_enabled_is_optional_per_role_and_round_trips_without_changing_legacy_settings() {
+        let config = ProjectConfig::from_toml(
+            "[roles.reviewer]\nadvisor_enabled = false\nmodel = \"opus\"\n\
+              [roles.task_worker]\nadvisor_enabled = true\nadvisor = \"fable\"\n\
+              [roles.area_lead]\nadvisor = \"opus\"\n",
+        )
+        .unwrap();
+        let reviewer = config.role(Role::Reviewer);
+        assert!(!reviewer.advisor_enabled);
+        assert_eq!(reviewer.model.as_deref(), Some("opus"));
+        assert!(config.role(Role::TaskWorker).advisor_enabled);
+        assert!(config.role(Role::AreaLead).advisor_enabled);
+        assert!(config.role(Role::ReviewLead).advisor_enabled);
+        let written = toml::to_string(&config).unwrap();
+        assert_eq!(ProjectConfig::from_toml(&written).unwrap(), config);
+        assert_eq!(config.roles["area_lead"].advisor_enabled, None);
+    }
+
+    #[test]
+    fn a_disabled_advisor_cannot_name_an_advisor_in_the_same_role() {
+        let error = ProjectConfig::from_toml(
+            "[roles.reviewer]\nadvisor_enabled = false\nadvisor = \"opus\"\n",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), codes::INVALID_CONFIG);
+        assert_eq!(
+            error.details().unwrap()["key"],
+            "roles.reviewer.advisor_enabled"
+        );
+        assert!(error.message().contains("remove roles.reviewer.advisor"));
+    }
+
+    #[test]
     fn the_review_lead_hands_off_earlier_than_an_area_lead_without_a_handoff_at() {
         let config = ProjectConfig::from_toml("").unwrap();
         assert_eq!(
@@ -1043,6 +1093,14 @@ mod tests {
             (
                 "[roles.task_worker]\nadvisor = 3",
                 "roles.task_worker.advisor",
+            ),
+            (
+                "[roles.reviewer]\nadvisor_enabled = \"false\"",
+                "roles.reviewer.advisor_enabled",
+            ),
+            (
+                "[roles.main]\nadvisor_enabled = 0",
+                "roles.main.advisor_enabled",
             ),
             (
                 "[roles.task_worker]\ncache_ttl = \"2h\"",

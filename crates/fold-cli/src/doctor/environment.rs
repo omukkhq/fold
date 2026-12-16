@@ -292,6 +292,16 @@ pub(crate) fn advisor_verdict(report: &DaemonReport) -> Check {
     }
 }
 
+/// The host check reports Claude Code's capabilities; a project can opt out independently.
+pub(super) fn disabled_advisors(config: &fold_core::ProjectConfig) -> impl Iterator<Item = Check> {
+    config.roles.iter().filter(|(_, settings)| settings.advisor_enabled == Some(false)).map(|(role, _)| {
+         Check::ok(
+             ADVISOR_NAME,
+             format!("roles.{role}.advisor_enabled is false: advisor off for this role at its next start, restart or resume"),
+         )
+     })
+}
+
 /// The sign-in variables that `terminal` sets and the workers' environment lacks, as a clause of the check's message; empty when it lacks none.
 fn lacking(environment: &WorkerEnvironment, terminal: &BTreeSet<String>) -> String {
     let workers = sign_in_names(environment.sign_in_variables.iter().map(String::as_str));
@@ -386,7 +396,7 @@ pub(crate) fn model_names_verdict(models: &[(String, String)]) -> Check {
         return Check::ok(
             MODELS_NAME,
             match models.len() {
-                0 => "no role or area names a model or an advisor".to_owned(),
+                0 => "no applicable model or advisor names to check".to_owned(),
                 1 => "the one model name has a form claude takes".to_owned(),
                 count => format!("all {count} model names have a form claude takes"),
             },

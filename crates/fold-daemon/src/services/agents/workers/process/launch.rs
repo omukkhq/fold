@@ -119,8 +119,7 @@ impl Supervisor {
         .map(str::to_owned);
         let launcher = lock(&self.inner.launcher).clone();
         let advisor = resolve_advisor(row.role, area_profile.as_ref(), &role_settings)
-            .filter(|_| advisor_supported(launcher.claude_version))
-            .map(str::to_owned);
+            .filter(|_| advisor_supported(launcher.claude_version));
         let account = match config.account.as_ref() {
             None => None,
             Some(name) => match account_token(&launcher, name).await {
@@ -149,7 +148,7 @@ impl Supervisor {
             &launcher,
             row,
             &settings,
-            advisor.as_deref(),
+            advisor,
             area_instructions,
         )
         .await;
@@ -239,6 +238,11 @@ impl Supervisor {
                 .env_remove(START_DIR_ENV)
                 .current_dir(self.inner.paths.root()),
         };
+        // Omitting advisorModel alone would still allow the user's Claude settings to supply it.
+        // Override only this child, after the launcher environment; never undo a host-wide disable.
+        if !settings.advisor_enabled {
+            command.env("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "1");
+        }
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

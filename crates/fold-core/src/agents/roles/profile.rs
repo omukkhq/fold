@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
-use super::model::first_set;
 use super::{check_model, is_command_word};
 use crate::agents::AreaName;
 use crate::config::RoleSettings;
@@ -65,13 +64,17 @@ impl AreaProfile {
 }
 
 impl RoleSettings {
-    /// The settings a worker of an area gets: the area's model, advisor and MCP servers where the profile sets them, the role's otherwise, and the area's denied commands after the project's. The area's model and advisor come before the role's, the order of [`super::resolve_model`] and [`super::resolve_advisor`].
+    /// The area's model, advisor (unless the role disabled it) and MCP servers where the profile sets them, the role's otherwise, and the area's denied commands after the project's.
     #[must_use]
     pub fn with_area(mut self, profile: &AreaProfile) -> Self {
-        self.model =
-            first_set([profile.model.as_deref(), self.model.as_deref()]).map(str::to_owned);
-        self.advisor =
-            first_set([profile.advisor.as_deref(), self.advisor.as_deref()]).map(str::to_owned);
+        if let Some(model) = &profile.model {
+            self.model = Some(model.clone());
+        }
+        if self.advisor_enabled
+            && let Some(advisor) = &profile.advisor
+        {
+            self.advisor = Some(advisor.clone());
+        }
         if let Some(mcp) = &profile.mcp {
             self.mcp = Some(mcp.clone());
         }

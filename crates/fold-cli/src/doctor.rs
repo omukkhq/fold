@@ -1107,9 +1107,18 @@ fn project_checks(
     }
     checks.push(claude_files_check(root));
     checks.push(role_prompts_check(&paths));
-    let config = project_config(&paths);
-    checks.push(models_check(&config, &facts));
-    checks.extend(human_review_all_check(&config));
+    match project_config(&paths) {
+        Ok(config) => {
+            checks.push(models_check(&config, &facts));
+            checks.extend(environment::disabled_advisors(&config));
+            checks.extend(human_review_all_check(&config));
+        }
+        Err(error) => checks.push(Check::fail(
+            "config",
+            output::escape_control(error.message()),
+            "fix .fold/config.toml, then run fld doctor again",
+        )),
+    }
     if let Some(stored) = &facts.preflight {
         let main_file = stored
             .main_tree
@@ -1560,17 +1569,27 @@ fn role_prompts_check(paths: &ProjectPaths) -> Check {
     )
 }
 
-/// `.fold/config.toml` as the daemon reads it. A configuration that cannot be read gives the defaults: the daemon refuses it with its own error.
-fn project_config(paths: &ProjectPaths) -> ProjectConfig {
-    std::fs::read_to_string(paths.config())
-        .ok()
-        .and_then(|text| ProjectConfig::from_toml(&text).ok())
-        .unwrap_or_default()
+/// A missing config uses the defaults; a refused role setting must not look like the default.
+fn project_config(paths: &ProjectPaths) -> Result<ProjectConfig, FoldError> {
+    match std::fs::read_to_string(paths.config()) {
+        Ok(text) => ProjectConfig::from_toml(&text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(ProjectConfig::default()),
+        Err(error) => Err(FoldError::new(
+            codes::INVALID_CONFIG,
+            format!("cannot read .fold/config.toml: {error}"),
+        )),
+    }
 }
 
 /// The models and advisors that `.fold/config.toml` gives the roles and that the area profiles name.
 fn models_check(config: &ProjectConfig, facts: &DatabaseFacts) -> Check {
     let roles = config.roles.iter();
+    let uses_area_advisor = [Role::AreaLead, Role::TaskWorker].iter().any(|role| {
+        config
+            .roles
+            .get(role.as_str())
+            .is_none_or(|settings| settings.advisor_enabled != Some(false))
+    });
     let models: Vec<(String, String)> = roles
         .clone()
         .filter_map(|(role, settings)| Some((format!("roles.{role}"), settings.model.clone()?)))
@@ -1590,6 +1609,7 @@ fn models_check(config: &ProjectConfig, facts: &DatabaseFacts) -> Check {
             facts
                 .area_advisors
                 .iter()
+                .filter(|_| uses_area_advisor)
                 .map(|(area, advisor)| (format!("advisor of area {area}"), advisor.clone())),
         )
         .collect();

@@ -32,7 +32,7 @@ pub fn default_advisor(role: Role) -> Option<&'static str> {
 }
 
 /// The first value that is set: the one place that decides which level of a model or advisor wins, from the highest level to the lowest.
-pub(super) fn first_set<'a>(levels: impl IntoIterator<Item = Option<&'a str>>) -> Option<&'a str> {
+fn first_set<'a>(levels: impl IntoIterator<Item = Option<&'a str>>) -> Option<&'a str> {
     levels.into_iter().flatten().next()
 }
 
@@ -53,12 +53,15 @@ pub fn resolve_model<'a>(
     ])
 }
 
-/// The advisor to pass to Claude Code: the advisor of the area's profile, `[roles.<role>].advisor`, then the built-in default of the role. A task has no advisor.
+/// Unless the role disables the advisor, take the area's advisor, `[roles.<role>].advisor`, then the built-in default. A task has no advisor.
 pub fn resolve_advisor<'a>(
     role: Role,
     area: Option<&'a AreaProfile>,
     role_config: &'a RoleSettings,
 ) -> Option<&'a str> {
+    if !role_config.advisor_enabled {
+        return None;
+    }
     first_set([
         area.and_then(|profile| profile.advisor.as_deref()),
         role_config.advisor.as_deref(),
@@ -191,6 +194,29 @@ mod tests {
             resolve_advisor(Role::Reviewer, None, &bare),
             Some(DEFAULT_ADVISOR)
         );
+    }
+
+    #[test]
+    fn disabling_the_advisor_ignores_the_area_and_default_but_keeps_model_precedence() {
+        let area = profile(Some("area"), Some("area-advisor"));
+        for role in Role::ALL {
+            let config = settings(
+                role,
+                &format!(
+                    "[roles.{}]\nadvisor_enabled = false\nmodel = \"role\"\n",
+                    role.as_str()
+                ),
+            );
+            assert_eq!(resolve_advisor(role, None, &config), None);
+            assert_eq!(resolve_advisor(role, Some(&area), &config), None);
+            assert_eq!(
+                resolve_model(role, None, None, Some(&area), &config),
+                Some("area")
+            );
+            let merged = config.with_area(&area);
+            assert_eq!(merged.model.as_deref(), Some("area"));
+            assert_eq!(merged.advisor, None);
+        }
     }
 
     #[test]

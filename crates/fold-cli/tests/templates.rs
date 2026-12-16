@@ -497,7 +497,9 @@ const INVALID_REQUEST_REASONS: [&str; 34] = [
     "evidence_too_long",
 ];
 
-const NON_TOOL_NAMES: [&str; 155] = [
+const NON_TOOL_NAMES: [&str; 158] = [
+    "expected_scope",
+    "flow_test_state",
     "expected_goal_version",
     "request_key",
     "milestone_ids",
@@ -533,6 +535,7 @@ const NON_TOOL_NAMES: [&str; 155] = [
     "clear_instructions",
     "clear_model",
     "clear_advisor",
+    "advisor_enabled",
     "requested_model",
     "clear_mcp",
     "deny_commands",
@@ -2239,6 +2242,7 @@ fn config_keys() -> BTreeSet<(String, String)> {
         RoleConfig {
             model: Some("sonnet".to_owned()),
             advisor: Some("opus".to_owned()),
+            advisor_enabled: Some(true),
             cache_ttl: Some(fold_core::roles::CacheTtl::FiveMinutes),
             idle_minutes: Some(1),
             mcp: Some(vec!["fold".to_owned()]),
