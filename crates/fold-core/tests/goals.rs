@@ -1,6 +1,6 @@
 use fold_core::codes;
 use fold_core::tasks::goals::{
-    CriterionDraft, GoalDraft, MilestoneDraft, ProofKind, check_request_key,
+    CriterionDraft, GoalDecision, GoalDraft, MilestoneDraft, ProofKind, check_request_key,
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -51,6 +51,55 @@ fn a_draft_can_be_incomplete_but_cannot_have_a_blank_outcome_or_expectation() {
     goal.validate().unwrap();
     goal.milestones[0].outcome = "\u{2003}".into();
     assert!(goal.validate().is_err());
+}
+
+#[test]
+fn submission_needs_a_required_criterion_and_a_milestone_but_not_one_link_per_criterion() {
+    let mut goal = draft();
+    goal.criteria.push(criterion("whole"));
+    assert_eq!(
+        goal.check_submission().unwrap_err().details().unwrap()["field"],
+        "milestones"
+    );
+    goal.milestones = vec![milestone("save"), milestone("restore")];
+    goal.criteria[0].required = false;
+    assert_eq!(
+        goal.check_submission().unwrap_err().details().unwrap()["field"],
+        "criteria"
+    );
+    goal.criteria[0].required = true;
+    goal.criteria.push(criterion("shared"));
+    for milestone in &mut goal.milestones {
+        milestone.criteria.push("shared".into());
+    }
+    goal.validate().unwrap();
+    goal.check_submission().unwrap();
+}
+
+#[test]
+fn returning_a_goal_requires_an_explanation_and_only_string_actions_are_valid() {
+    assert!(GoalDecision::Approve.check_reason(None).is_ok());
+    assert!(
+        GoalDecision::Return
+            .check_reason(Some("Define recovery"))
+            .is_ok()
+    );
+    for reason in [None, Some(""), Some("\n\u{2003}"), Some("reason\0hidden")] {
+        assert_eq!(
+            GoalDecision::Return
+                .check_reason(reason)
+                .unwrap_err()
+                .code(),
+            codes::INVALID_REQUEST
+        );
+    }
+    assert_eq!(
+        serde_json::from_value::<GoalDecision>(json!("return")).unwrap(),
+        GoalDecision::Return
+    );
+    for action in [json!("activate"), json!({"approve":null})] {
+        assert!(serde_json::from_value::<GoalDecision>(action).is_err());
+    }
 }
 
 #[test]

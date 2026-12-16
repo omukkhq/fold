@@ -184,6 +184,80 @@ pub fn can_draft_goal(starter: &Starter) -> Result<(), PolicyDenied> {
     })
 }
 
+/// Asking for review is not an approval, even when a human submits the draft.
+pub fn can_submit_goal(starter: &Starter) -> Result<(), PolicyDenied> {
+    let hint = match starter {
+        Starter::Human | Starter::MainAgent => return Ok(()),
+        Starter::Unsupervised => {
+            return Err(not_the_main_agent("ask the main agent to call submit_goal"));
+        }
+        Starter::ShortLived => THROUGH_YOUR_LEAD,
+        Starter::AreaLead(_) | Starter::ReviewLead => {
+            "call send_message to ask the main agent to call submit_goal"
+        }
+        Starter::System => "a person submits the goal in Goals or through the main agent",
+    };
+    Err(PolicyDenied {
+        code: codes::MAIN_AGENT_REQUIRED,
+        message: "only a human or the main agent can submit a goal for review",
+        hint,
+    })
+}
+
+pub fn can_decide_goal(starter: &Starter) -> Result<(), PolicyDenied> {
+    match starter {
+        Starter::Human => Ok(()),
+        _ => Err(PolicyDenied {
+            code: codes::HUMAN_REQUIRED,
+            message: "only a human can approve or return a goal",
+            hint: "a person reviews the submitted version in Goals and approves or returns it",
+        }),
+    }
+}
+
+/// An area lead may split existing work, but cannot prepare new scope as the main agent.
+pub fn can_prepare_plan(starter: &Starter) -> Result<(), PolicyDenied> {
+    let hint = match starter {
+        Starter::MainAgent => return Ok(()),
+        Starter::Unsupervised => {
+            return Err(not_the_main_agent(
+                "ask the main agent to prepare or inspect the plan",
+            ));
+        }
+        Starter::AreaLead(_) | Starter::ReviewLead => {
+            "call send_message to ask the main agent to prepare or inspect the plan"
+        }
+        Starter::ShortLived => THROUGH_YOUR_LEAD,
+        Starter::Human => "ask the main agent to prepare the plan, then review that version",
+        Starter::System => "the main agent prepares the plan for a person to review",
+    };
+    Err(PolicyDenied {
+        code: codes::MAIN_AGENT_REQUIRED,
+        message: "only the main agent can act as the author of a plan candidate",
+        hint,
+    })
+}
+
+pub fn can_decide_plan(starter: &Starter) -> Result<(), PolicyDenied> {
+    let hint = match starter {
+        Starter::Human => return Ok(()),
+        Starter::MainAgent => {
+            "ask a person to review this exact plan version and approve it or request changes"
+        }
+        Starter::Unsupervised => "ask the main agent to present the plan to a person for review",
+        Starter::AreaLead(_) | Starter::ReviewLead => {
+            "call send_message to ask the main agent to present the plan to a person for review"
+        }
+        Starter::ShortLived => THROUGH_YOUR_LEAD,
+        Starter::System => "a person reviews the plan and approves it or requests changes",
+    };
+    Err(PolicyDenied {
+        code: codes::HUMAN_REQUIRED,
+        message: "only a human can decide a submitted plan",
+        hint,
+    })
+}
+
 /// The main agent or a human publishes a whole plan; an area lead can split only the tasks and parents of its own area.
 pub fn can_publish_task_plan(
     starter: &Starter,
@@ -558,6 +632,90 @@ mod tests {
         let denied = can_draft_goal(&Starter::System).unwrap_err();
         assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED);
         assert!(denied.hint().contains("a person"));
+    }
+
+    #[test]
+    fn main_can_submit_but_only_a_person_decides_a_goal() {
+        assert_eq!(can_submit_goal(&Starter::Human), Ok(()));
+        assert_eq!(can_submit_goal(&Starter::MainAgent), Ok(()));
+        assert_eq!(can_decide_goal(&Starter::Human), Ok(()));
+        for (starter, code, hint) in [
+            (
+                Starter::Unsupervised,
+                codes::ORCHESTRATOR_REQUIRED,
+                "submit_goal",
+            ),
+            (
+                Starter::AreaLead(area("web")),
+                codes::MAIN_AGENT_REQUIRED,
+                "submit_goal",
+            ),
+            (
+                Starter::ReviewLead,
+                codes::MAIN_AGENT_REQUIRED,
+                "submit_goal",
+            ),
+            (
+                Starter::ShortLived,
+                codes::MAIN_AGENT_REQUIRED,
+                "your area lead",
+            ),
+            (Starter::System, codes::MAIN_AGENT_REQUIRED, "a person"),
+        ] {
+            let denied = can_submit_goal(&starter).unwrap_err();
+            assert_eq!(denied.code(), code);
+            assert!(denied.hint().contains(hint));
+            assert_eq!(
+                can_decide_goal(&starter).unwrap_err().code(),
+                codes::HUMAN_REQUIRED
+            );
+        }
+        assert_eq!(
+            can_decide_goal(&Starter::MainAgent).unwrap_err().code(),
+            codes::HUMAN_REQUIRED
+        );
+    }
+
+    #[test]
+    fn preparing_a_plan_never_gives_its_author_the_decision() {
+        assert_eq!(can_prepare_plan(&Starter::MainAgent), Ok(()));
+        assert_eq!(can_decide_plan(&Starter::Human), Ok(()));
+        let denied = can_prepare_plan(&Starter::Human).unwrap_err();
+        assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED);
+        assert!(denied.hint().contains("ask the main agent"));
+        let denied = can_decide_plan(&Starter::MainAgent).unwrap_err();
+        assert_eq!(denied.code(), codes::HUMAN_REQUIRED);
+        assert!(denied.hint().contains("ask a person"));
+        for (starter, code, hint) in [
+            (
+                Starter::Unsupervised,
+                codes::ORCHESTRATOR_REQUIRED,
+                "ask the main agent",
+            ),
+            (
+                Starter::AreaLead(area("web")),
+                codes::MAIN_AGENT_REQUIRED,
+                "send_message",
+            ),
+            (
+                Starter::ReviewLead,
+                codes::MAIN_AGENT_REQUIRED,
+                "send_message",
+            ),
+            (
+                Starter::ShortLived,
+                codes::MAIN_AGENT_REQUIRED,
+                "your area lead",
+            ),
+            (Starter::System, codes::MAIN_AGENT_REQUIRED, "a person"),
+        ] {
+            let denied = can_prepare_plan(&starter).unwrap_err();
+            assert_eq!(denied.code(), code);
+            assert!(denied.hint().contains(hint));
+            let denied = can_decide_plan(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::HUMAN_REQUIRED);
+            assert!(denied.hint().contains(hint));
+        }
     }
 
     #[test]

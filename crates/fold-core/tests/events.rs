@@ -172,6 +172,11 @@ fn all_equals_the_plans_event_types() {
         "proposal.lane_refresh_ended",
         "flow_test.recorded",
         "goal.drafted",
+        "goal.submitted",
+        "goal.decided",
+        "plan.staged",
+        "plan.decided",
+        "milestone.plan_published",
     ]);
     assert_eq!(declared, expected);
 }

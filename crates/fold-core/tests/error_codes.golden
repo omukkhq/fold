@@ -235,3 +235,10 @@ workspace_cleanup_failed
 workspace_cleanup_timed_out
 goal_version_stale
 goal_request_conflict
+goal_not_pending
+goal_not_approved
+milestone_blocked
+plan_version_stale
+plan_request_conflict
+plan_decision_conflict
+plan_approval_required

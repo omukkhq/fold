@@ -80,6 +80,36 @@ impl TryFrom<String> for ProofKind {
     }
 }
 
+super::define_names!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case", try_from = "String")]
+    pub enum GoalDecision {
+        Approve = "approve",
+        Return = "return",
+    }
+);
+
+impl TryFrom<String> for GoalDecision {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value).ok_or("action must be approve or return")
+    }
+}
+
+impl GoalDecision {
+    pub fn check_reason(self, reason: Option<&str>) -> Result<(), FoldError> {
+        if reason.is_some_and(|text| text.trim().is_empty() || text.contains('\0'))
+            || (self == Self::Return && reason.is_none())
+        {
+            return Err(FoldError::new(codes::INVALID_REQUEST, "invalid goal decision reason")
+                .with_detail("field", json!("reason"))
+                .with_hint("explain what needs to change when returning a goal; omit the reason only for approval"));
+        }
+        Ok(())
+    }
+}
+
 /// Both lists refer to keys in this version. The order of milestones implies no dependencies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,6 +154,26 @@ impl<'a> CheckedDraft<'a> {
 }
 
 impl GoalDraft {
+    /// The saved draft already has valid links. Required criteria can apply to the whole goal
+    /// or to several milestones, so submission does not require one link per criterion.
+    pub fn check_submission(&self) -> Result<(), FoldError> {
+        if !self.criteria.iter().any(|criterion| criterion.required) {
+            return Err(invalid(
+                "criteria",
+                "missing_required",
+                "save a draft with at least one required criterion before submitting it",
+            ));
+        }
+        if self.milestones.is_empty() {
+            return Err(invalid(
+                "milestones",
+                "empty",
+                "save a draft with at least one milestone before submitting it",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<CheckedDraft<'_>, FoldError> {
         if self.outcome.trim().is_empty() {
             return Err(invalid(

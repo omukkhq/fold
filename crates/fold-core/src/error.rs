@@ -251,6 +251,13 @@ define_codes! {
     WORKSPACE_CLEANUP_TIMED_OUT = "workspace_cleanup_timed_out",
     GOAL_VERSION_STALE = "goal_version_stale",
     GOAL_REQUEST_CONFLICT = "goal_request_conflict",
+    GOAL_NOT_PENDING = "goal_not_pending",
+    GOAL_NOT_APPROVED = "goal_not_approved",
+    MILESTONE_BLOCKED = "milestone_blocked",
+    PLAN_VERSION_STALE = "plan_version_stale",
+    PLAN_REQUEST_CONFLICT = "plan_request_conflict",
+    PLAN_DECISION_CONFLICT = "plan_decision_conflict",
+    PLAN_APPROVAL_REQUIRED = "plan_approval_required",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

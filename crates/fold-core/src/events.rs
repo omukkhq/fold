@@ -201,6 +201,11 @@ define_event_types! {
     PROPOSAL_LANE_REFRESH_ENDED = "proposal.lane_refresh_ended",
     FLOW_TEST_RECORDED = "flow_test.recorded",
     GOAL_DRAFTED = "goal.drafted",
+    GOAL_SUBMITTED = "goal.submitted",
+    GOAL_DECIDED = "goal.decided",
+    PLAN_STAGED = "plan.staged",
+    PLAN_DECIDED = "plan.decided",
+    MILESTONE_PLAN_PUBLISHED = "milestone.plan_published",
 }
 
 /// The event types by which main or a human changes the plan or a decision, which the next main session sees when they follow the newest hand-off note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.
@@ -220,6 +225,8 @@ pub const MAIN_SINCE_NOTE_TYPES: &[EventType] = &[
     types::AREA_UPDATED,
     types::TASK_REOPENED,
     types::FLOW_TEST_RECORDED,
+    types::GOAL_DECIDED,
+    types::PLAN_DECIDED,
 ];
 
 /// The `kind` in the data of an `integration.succeeded` event of a direct change from the main workspace.

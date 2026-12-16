@@ -15,6 +15,7 @@ pub mod dag;
 pub mod decisions;
 pub mod goals;
 pub mod holds;
+pub mod milestones;
 mod plan;
 mod plan_keys;
 pub mod readiness;
