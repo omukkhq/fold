@@ -16,6 +16,7 @@ pub mod workers_support;
 #[cfg(test)]
 pub mod workspaces_support;
 
+mod acceptance_100_main_conversations;
 mod acceptance_10_requests;
 mod acceptance_11_main_agent;
 mod acceptance_12_main_direct_change;

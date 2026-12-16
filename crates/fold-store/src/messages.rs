@@ -383,6 +383,119 @@ pub async fn find(
     .transpose()
 }
 
+/// The canonical message of one person's submission, including the original
+/// body and parent used for the idempotency check.
+pub async fn main_receipt(
+    conn: &mut SqliteConnection,
+    human: &HumanName,
+    submission_id: &str,
+) -> Result<Option<MessageRow>, StoreError> {
+    let name = human.as_str();
+    let number = sqlx::query_scalar!(
+        r#"SELECT message_number AS "number!: i64" FROM main_conversations
+           WHERE human = ? AND submission_id = ?"#,
+        name,
+        submission_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(number) = number else {
+        return Ok(None);
+    };
+    get(
+        conn,
+        message_id(number, "main_conversations.message_number")?,
+    )
+    .await
+}
+
+pub async fn record_main_receipt(
+    tx: &mut WriteTx,
+    human: &HumanName,
+    submission_id: &str,
+    message: MessageId,
+) -> Result<(), StoreError> {
+    let name = human.as_str();
+    let number = message.to_db();
+    sqlx::query!(
+        "INSERT INTO main_conversations (human, submission_id, message_number) VALUES (?, ?, ?)",
+        name,
+        submission_id,
+        number
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+pub async fn main_thread(
+    conn: &mut SqliteConnection,
+    thread: MessageId,
+) -> Result<bool, StoreError> {
+    let number = thread.to_db();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM main_conversations WHERE message_number = ?) AS "direct!: bool""#,
+        number
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Outstanding conversation sends survive delivery, acknowledgment and restarts.
+pub async fn pending_main_count(executor: impl SqliteExecutor<'_>) -> Result<u64, StoreError> {
+    let count =
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!: i64" FROM pending_main_messages"#)
+            .fetch_one(executor)
+            .await?;
+    u64::try_from(count).map_err(|_| StoreError::Corrupt("pending_main_messages"))
+}
+
+/// An explicit recovery action is needed only until the failed send is answered.
+pub async fn main_message_pending(
+    executor: impl SqliteExecutor<'_>,
+    message: MessageId,
+) -> Result<bool, StoreError> {
+    let number = message.to_db();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM pending_main_messages WHERE number = ?) AS "pending!: bool""#,
+        number
+    ).fetch_one(executor).await?)
+}
+
+/// Next distinct direct turn of this process. A new process starts with no
+/// cursor and checks for committed replies, not the previous push timestamps.
+pub async fn next_main_message(
+    executor: impl SqliteExecutor<'_>,
+    agent: &AgentName,
+    after: Option<MessageId>,
+) -> Result<Option<OwedMessage>, StoreError> {
+    let name = agent.as_str();
+    let after = after.map_or(0, MessageId::to_db);
+    let row = sqlx::query!(
+        r#"SELECT p.number AS "number!: i64", p.thread_id AS "thread!: i64", p.human AS "human!: String"
+           FROM pending_main_messages p JOIN agents a ON a.id = p.agent_id
+           WHERE a.name = ?1 AND p.number > ?2
+           ORDER BY p.number LIMIT 1"#,
+        name,
+        after
+    )
+    .fetch_optional(executor)
+    .await?;
+    row.map(|row| {
+        Ok(OwedMessage {
+            agent: agent.clone(),
+            message: message_id(row.number, "messages.number")?,
+            thread: message_id(row.thread, "messages.thread_id")?,
+            task: None,
+            sender: Sender::Human(
+                HumanName::parse(&row.human)
+                    .map_err(|_| StoreError::Corrupt("main_conversations.human"))?,
+            ),
+        })
+    })
+    .transpose()
+}
+
 /// The thread of the request's messages: the thread its first message started. `None` before anyone wrote about the request.
 pub async fn request_thread(
     conn: &mut SqliteConnection,
@@ -476,6 +589,8 @@ pub struct InboxRow {
     pub worker: WorkerName,
     pub addressed_as: AddressedAs,
     pub delivered_at: Option<Timestamp>,
+    /// Dispatched individually by the supervised main, never batched into another notice.
+    pub main_conversation: bool,
     pub message: MessageRow,
 }
 
@@ -487,7 +602,8 @@ pub async fn inbox(
     let ids = id_list(worker_ids)?;
     let rows = sqlx::query!(
         r#"SELECT r.id AS "row!: i64", rw.name AS recipient, r.addressed_as, r.delivered_at,
-                  m.number
+                  m.number, EXISTS(SELECT 1 FROM main_conversations c
+                      WHERE c.message_number = m.number) AS "direct!: bool"
            FROM message_recipients r
            JOIN workers rw ON rw.id = r.worker_id
            JOIN messages m ON m.id = r.message_id
@@ -514,6 +630,7 @@ pub async fn inbox(
                 .into_row(Vec::new(), asked)?;
             Ok(InboxRow {
                 row: row.row,
+                main_conversation: row.direct,
                 worker: WorkerName::parse(&row.recipient)
                     .map_err(|_| StoreError::Corrupt("workers.name"))?,
                 addressed_as: row
@@ -604,6 +721,7 @@ pub async fn owed_to_stopped(
            LEFT JOIN tasks t ON t.id = m.task_id
            WHERE p.state IN ('stopped', 'failed') AND (?1 IS NULL OR g.name = ?1)
              AND r.addressed_as IN ('agent', 'worker') AND m.sender_kind <> 'fold'
+             AND NOT EXISTS (SELECT 1 FROM main_conversations c WHERE c.message_number = m.number)
              AND r.delivered_at IS NULL AND r.acked_at IS NULL AND r.pushed_at IS NULL
              AND r.forwarded_at IS NULL
              AND NOT (m.no_reply = 1 AND EXISTS (
@@ -831,6 +949,8 @@ pub async fn unread_count(
 /// Which threads a listing returns. Every set field must match some message of the thread.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadFilter {
+    /// Only threads started by a direct send to supervised main.
+    pub main: bool,
     /// The agent sent or received a message of the thread.
     pub agent: Option<AgentName>,
     pub task: Option<TaskId>,
@@ -848,6 +968,7 @@ pub struct ThreadFilter {
 pub struct ThreadHead {
     pub thread: MessageId,
     pub last: MessageId,
+    pub main: bool,
 }
 
 /// Up to `limit` threads that match, newest message first.
@@ -860,13 +981,17 @@ pub async fn thread_page(
     let task = filter.task.map(TaskId::to_db);
     let proposal = filter.proposal.map(ProposalId::to_db);
     let awaiting = filter.awaiting_human;
+    let main = filter.main;
     let before = filter.before.map(MessageId::to_db);
     let limit = i64::from(limit);
     let human = filter.human.as_ref().map(HumanName::as_str);
     let rows = sqlx::query!(
-        r#"SELECT m.thread_id AS "thread!: i64", MAX(m.number) AS "last!: i64"
+        r#"SELECT m.thread_id AS "thread!: i64", MAX(m.number) AS "last!: i64",
+                  c.message_number IS NOT NULL AS "direct!: bool"
            FROM messages m
-           WHERE (?1 IS NULL OR EXISTS (
+           LEFT JOIN main_conversations c ON c.message_number = m.thread_id
+           WHERE (NOT ?8 OR c.message_number IS NOT NULL)
+             AND (?1 IS NULL OR EXISTS (
                      SELECT 1 FROM messages x JOIN tasks t ON t.id = x.task_id
                      WHERE x.thread_id = m.thread_id AND t.number = ?1))
              AND (?2 IS NULL OR EXISTS (
@@ -906,7 +1031,8 @@ pub async fn thread_page(
         awaiting,
         before,
         limit,
-        human
+        human,
+        main
     )
     .fetch_all(conn)
     .await?;
@@ -915,6 +1041,7 @@ pub async fn thread_page(
             Ok(ThreadHead {
                 thread: message_id(row.thread, "messages.thread_id")?,
                 last: message_id(row.last, "messages.number")?,
+                main: row.direct,
             })
         })
         .collect()
@@ -966,13 +1093,19 @@ pub async fn threads_awaiting_human(
 pub async fn thread_awaits_human(
     executor: impl SqliteExecutor<'_>,
     thread: MessageId,
+    human: Option<&HumanName>,
 ) -> Result<Option<bool>, StoreError> {
     let thread = thread.to_db();
+    let human = human.map(HumanName::as_str);
     Ok(sqlx::query_scalar!(
         r#"SELECT MAX(NOT EXISTS (SELECT 1 FROM worker_question_messages w WHERE w.message_id = q.id))
                       AS "closable: bool"
-           FROM open_human_questions q WHERE q.thread_id = ?"#,
-        thread
+           FROM open_human_questions q WHERE q.thread_id = ?1
+             AND (?2 IS NULL OR EXISTS (
+                 SELECT 1 FROM message_recipients r WHERE r.message_id = q.id
+                   AND (r.human = ?2 OR r.addressed_as = 'humans')))"#,
+        thread,
+        human
     )
     .fetch_one(executor)
     .await?)

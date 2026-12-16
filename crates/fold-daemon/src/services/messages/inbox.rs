@@ -544,7 +544,8 @@ async fn to_carry(
     Ok(undelivered(without_digest(conn, worker, inbox).await?))
 }
 
-/// The rows of `inbox`, rows of `worker`, without those that wait in a main agent's digest. The main agent gets a message marked `no_reply` in its digest of notices that need no action, so nothing carries it and no count that starts, keeps or blocks a turn counts it: it stays unread until `get_inbox` or `get_thread`.
+/// Excludes digest notices and direct conversation turns from generic wakes.
+/// The supervisor dispatches direct sends individually, even after an inbox read.
 async fn without_digest(
     conn: &mut SqliteConnection,
     worker: &WorkerRow,
@@ -555,7 +556,7 @@ async fn without_digest(
         .holds_main;
     Ok(inbox
         .into_iter()
-        .filter(|row| !(main && row.message.no_reply))
+        .filter(|row| !(main && (row.message.no_reply || row.main_conversation)))
         .collect())
 }
 

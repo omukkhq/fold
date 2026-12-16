@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS(SELECT 1 FROM main_conversations WHERE message_number = ?) AS \"direct!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "direct!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6e3d995daca0f3f00c7ef9ecad4abcec352b4e33fba598f82b5f807b3aa1f9de"
+}

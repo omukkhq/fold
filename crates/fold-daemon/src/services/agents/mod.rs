@@ -338,7 +338,30 @@ impl AgentService {
         let written = self
             .store
             .write(async |tx| {
-                register_agent_in(tx, &mut buffer, session_id, name, tags, origin, now).await
+                let registered =
+                    register_agent_in(tx, &mut buffer, session_id, name, tags, origin, now).await?;
+                // A direct send can establish the main identity before the
+                // first process (notably during a pause). Check on the writer:
+                // that send can race the preflight above. A tagless outside
+                // session must not silently bind it and bypass the main gate.
+                if !interactive_main
+                    && ctx.peer == SessionPeer::Unsupervised
+                    && ctx.agent.is_none()
+                    && registered.0.tags.iter().any(Tag::is_main)
+                    && fold_store::messages::next_main_message(tx.conn(), name, None)
+                        .await?
+                        .is_some()
+                {
+                    return Err(FoldError::new(
+                        codes::MAIN_SUPERVISED,
+                        "this identity has conversations waiting for supervised main",
+                    )
+                    .with_hint(
+                        "talk to main in Messages or start an explicit interactive main session",
+                    )
+                    .into());
+                }
+                Ok::<_, AgentError>(registered)
             })
             .await;
         let (registered, started_at) = match written {

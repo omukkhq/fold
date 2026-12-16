@@ -335,6 +335,14 @@ impl Supervisor {
                     .into());
                 }
                 refuse_while_paused(tx).await?;
+                if row.role == Role::Main
+                    && !matches!(queue, Turn::Limits)
+                    && agents::worker_held(tx.conn(), row.id).await?
+                {
+                    return Err(FoldError::new(codes::WORKER_BUSY, "a human stopped main")
+                        .with_hint("a human must start main again from Agents")
+                        .into());
+                }
                 let owed = OwnWork::read(tx.conn(), &row, &ENDED).await?;
                 let rest = match tells {
                     Tells::Answer if !owed.is_empty() => return Ok(None),

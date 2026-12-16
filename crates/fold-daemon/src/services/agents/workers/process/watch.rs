@@ -222,6 +222,9 @@ impl Supervisor {
             && !waits
         {
             self.after_turn(&process.agent, &windows).await;
+            if !process.confined {
+                tokio::spawn(self.clone().offer_main_message());
+            }
         }
     }
 
@@ -360,6 +363,11 @@ impl Supervisor {
                         }
                     }
                     (Some(error), None) => {
+                        if !process.confined
+                            && let Some(row) = agents::find_worker_process(tx.conn(), agent).await?
+                        {
+                            self.note_main_failure(process.generation, row.turns);
+                        }
                         let failed = agents::record_turn_error(
                             tx,
                             id,

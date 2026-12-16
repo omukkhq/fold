@@ -217,6 +217,11 @@ impl Supervisor {
             self.inner.push.clear_stdin(agent);
             return switched.map(|_| Some((false, Vec::new())));
         }
+        // Unlike ordinary notices, direct sends that arrived during the
+        // switch wait in the project database, not the old stdin sink.
+        if row.role == fold_core::Role::Main {
+            tokio::spawn(self.clone().offer_main_message());
+        }
         Ok(Some((true, std::mem::take(&mut *lock(&held)))))
     }
 

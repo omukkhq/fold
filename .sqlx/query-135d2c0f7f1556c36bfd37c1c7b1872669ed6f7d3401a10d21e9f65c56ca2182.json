@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.number AS \"number!: i64\", p.thread_id AS \"thread!: i64\", p.human AS \"human!: String\"\n           FROM pending_main_messages p JOIN agents a ON a.id = p.agent_id\n           WHERE a.name = ?1 AND p.number > ?2\n           ORDER BY p.number LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "thread!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "thread_id"
+          }
+        }
+      },
+      {
+        "name": "human!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "main_conversations",
+            "name": "human"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "135d2c0f7f1556c36bfd37c1c7b1872669ed6f7d3401a10d21e9f65c56ca2182"
+}

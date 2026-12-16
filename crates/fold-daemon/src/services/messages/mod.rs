@@ -24,12 +24,14 @@ use crate::services::events::{EventBuffer, EventBus};
 use crate::services::fired;
 
 mod asks;
+mod direct;
 mod forward;
 mod inbox;
 mod threads;
 
 pub use asks::{ASK_NOTICE_WAIT, AskStatus, DismissScope, OpenAskView};
 pub(crate) use asks::{asked_proposals, not_open as ask_not_open};
+pub use direct::{MainState, MainStatus};
 pub(crate) use forward::{
     forward_in_tx, tell_actor_in_tx, tell_deputy_and_main_about_request_in_tx, tell_lead_in_tx,
     tell_main_in_tx, tell_review_decider_in_tx, tell_review_lead_and_main_in_tx,
@@ -450,18 +452,6 @@ impl MessageService {
                             .unwrap_or_default();
                     inbox::append_acknowledged(tx, &mut buffer, actor, &changed, now).await?;
                 }
-                // A human who writes in a thread has read what came before in it.
-                if let Actor::Human { name } = actor {
-                    let changed = fold_store::messages::acknowledge_human(
-                        tx,
-                        name,
-                        view.thread,
-                        Some(view.id),
-                        now,
-                    )
-                    .await?;
-                    inbox::append_acknowledged(tx, &mut buffer, actor, &changed, now).await?;
-                }
                 #[cfg(feature = "failpoints")]
                 fail::fail_point!("send_message_in_transaction", |_| Err(fired(
                     "send_message_in_transaction"
@@ -624,6 +614,15 @@ async fn write_message(
     buffer: &mut EventBuffer,
     draft: Draft<'_>,
 ) -> Result<MessageView, MessageError> {
+    write_with_receipt(tx, buffer, draft, None).await
+}
+
+async fn write_with_receipt(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    draft: Draft<'_>,
+    main_submission: Option<(&HumanName, &str)>,
+) -> Result<MessageView, MessageError> {
     let by_human = matches!(draft.sender, Sender::Human(_));
     let joined = draft.parent.map(|parent| parent.thread).or(draft.join);
     let open_before: Vec<MessageId> = match joined.filter(|_| by_human) {
@@ -705,6 +704,10 @@ async fn write_message(
         "reply_to": reply_to.map(|parent| parent.to_string()),
         "recipients": names,
     });
+    if let Some((human, submission_id)) = main_submission {
+        messages::record_main_receipt(tx, human, submission_id, id).await?;
+        data["main_conversation"] = json!(true);
+    }
     if let Some(request) = draft.request {
         data["request"] = json!(request.to_string());
     }
@@ -736,6 +739,13 @@ async fn write_message(
         event = event.proposal(proposal);
     }
     buffer.append(tx, &event, draft.now).await?;
+    // A human who writes in a thread has read what came before in it.
+    if joined.is_some()
+        && let Actor::Human { name } = draft.actor
+    {
+        let changed = messages::acknowledge_human(tx, name, thread, Some(id), draft.now).await?;
+        inbox::append_acknowledged(tx, buffer, draft.actor, &changed, draft.now).await?;
+    }
     Ok(MessageView {
         id,
         thread,

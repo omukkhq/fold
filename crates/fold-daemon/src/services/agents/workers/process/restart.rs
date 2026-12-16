@@ -196,8 +196,12 @@ impl Supervisor {
             (Some(turn), Some(more)) => Some(format!("{turn}\n\n{more}")),
             (turn, more) => turn.or(more),
         };
+        let idle_main = current.role == Role::Main && turn.is_none();
         if let Some(watch) = self.launch(&current, true, turn).await? {
             tokio::spawn(self.clone().restart_lost(agent.clone(), watch, lost));
+            if idle_main {
+                tokio::spawn(self.clone().offer_main_message());
+            }
         }
         self.tell_owed_since_start(agent).await;
         Ok(())

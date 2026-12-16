@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT message_number AS \"number!: i64\" FROM main_conversations\n           WHERE human = ? AND submission_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "main_conversations",
+            "name": "message_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d8b4c95a8e39d0a207357ae249053d4168fc6015e84aa160c4a5ac31b6c33f60"
+}

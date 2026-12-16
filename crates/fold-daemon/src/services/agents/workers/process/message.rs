@@ -365,7 +365,12 @@ impl Supervisor {
         let waiting = match row.role {
             Role::TaskWorker => agents::tasks_awaiting_proposal(read, &[row.id]).await?,
             Role::Reviewer => agents::proposals_without_verdict(read, &[row.id]).await?,
-            Role::AreaLead | Role::ReviewLead | Role::Main => return Ok(true),
+            Role::Main => {
+                return Ok(messages::next_main_message(read, agent, None)
+                    .await?
+                    .is_none());
+            }
+            Role::AreaLead | Role::ReviewLead => return Ok(true),
         };
         Ok(waiting.get(&row.id) == Some(&0))
     }

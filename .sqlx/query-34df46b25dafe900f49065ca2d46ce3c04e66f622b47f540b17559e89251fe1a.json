@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO main_conversations (human, submission_id, message_number) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "34df46b25dafe900f49065ca2d46ce3c04e66f622b47f540b17559e89251fe1a"
+}

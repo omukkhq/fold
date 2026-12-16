@@ -78,6 +78,57 @@ async fn a_thread_root_names_itself_as_its_thread() {
 }
 
 #[tokio::test]
+async fn main_receipts_bind_sender_and_worker_and_only_a_direct_reply_settles_a_send() {
+    let project = seeded().await;
+    let store = project.store();
+    for sql in [
+        "INSERT INTO messages (id,number,thread_id,sender_kind,sender_human,body,created_at)
+         VALUES (2,2,2,'human','ana','question',0),(3,3,3,'human','ana','another question',0)",
+        "INSERT INTO message_recipients (message_id,worker_id,addressed_as,acked_at)
+         VALUES (2,1,'agent',1),(3,1,'agent',1)",
+    ] {
+        exec(store, sql).await.unwrap();
+    }
+    let receipt = "INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('ana','first',2)";
+    assert!(exec(store, receipt).await.is_err(), "not the main agent");
+    exec(
+        store,
+        "INSERT INTO agent_tags (agent_id,tag,created_at) VALUES (1,'main',0)",
+    )
+    .await
+    .unwrap();
+    assert!(exec(store, "INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('bob','first',2)").await.is_err());
+    exec(store, receipt).await.unwrap();
+    assert!(exec(store, "INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('ana','first',3)").await.is_err());
+    assert_append_only(store, "main_conversations").await;
+    for sql in [
+        "INSERT INTO messages (id,number,thread_id,reply_to,sender_kind,sender_worker_id,body,created_at)
+         VALUES (4,4,2,2,'worker',1,'reply for Bob',2)",
+        "INSERT INTO message_recipients (message_id,human,addressed_as) VALUES (4,'bob','human')",
+    ] {
+        exec(store, sql).await.unwrap();
+    }
+    assert_eq!(
+        fold_store::messages::pending_main_count(store.read())
+            .await
+            .unwrap(),
+        1
+    );
+    exec(
+        store,
+        "INSERT INTO message_recipients (message_id,human,addressed_as) VALUES (4,'ana','human')",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fold_store::messages::pending_main_count(store.read())
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn messages_refuse_update_and_delete() {
     let project = seeded().await;
     assert_append_only(project.store(), "messages").await;

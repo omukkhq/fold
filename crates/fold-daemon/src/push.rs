@@ -1358,6 +1358,11 @@ async fn deliver_events(
         if !is_pushed(&event) || targets.is_empty() {
             continue;
         }
+        // The supervisor delivers each direct send as its own turn, including
+        // those the ordinary inbox has already shown during an earlier turn.
+        if event.event_type == types::MESSAGE_SENT && event.data["main_conversation"] == true {
+            continue;
+        }
         let loaded = match push_input(&store, &event).await {
             Ok(loaded) => loaded,
             Err(error) => {
