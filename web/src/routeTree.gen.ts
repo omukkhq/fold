@@ -20,6 +20,7 @@ import { Route as PSlugChecksRouteImport } from './routes/p.$slug.checks'
 import { Route as PSlugDiffRouteImport } from './routes/p.$slug.diff'
 import { Route as PSlugGoalsRouteImport } from './routes/p.$slug.goals'
 import { Route as PSlugMessagesRouteImport } from './routes/p.$slug.messages'
+import { Route as PSlugPlanReviewsRouteImport } from './routes/p.$slug.plan-reviews'
 import { Route as PSlugProposalsRouteImport } from './routes/p.$slug.proposals'
 import { Route as PSlugRepositoryRouteImport } from './routes/p.$slug.repository'
 import { Route as PSlugRequestsRouteImport } from './routes/p.$slug.requests'
@@ -33,6 +34,7 @@ import { Route as PSlugRequestsIdRouteImport } from './routes/p.$slug.requests_.
 import { Route as PSlugRunsIdRouteImport } from './routes/p.$slug.runs.$id'
 import { Route as PSlugTTaskRouteImport } from './routes/p.$slug.t.$task'
 import { Route as PSlugTNewRouteImport } from './routes/p.$slug.t.new'
+import { Route as PSlugPlanReviewsNameVersionRouteImport } from './routes/p.$slug.plan-reviews_.$name.$version'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -87,6 +89,11 @@ const PSlugGoalsRoute = PSlugGoalsRouteImport.update({
 const PSlugMessagesRoute = PSlugMessagesRouteImport.update({
   id: '/messages',
   path: '/messages',
+  getParentRoute: () => PSlugRoute,
+} as any)
+const PSlugPlanReviewsRoute = PSlugPlanReviewsRouteImport.update({
+  id: '/plan-reviews',
+  path: '/plan-reviews',
   getParentRoute: () => PSlugRoute,
 } as any)
 const PSlugProposalsRoute = PSlugProposalsRouteImport.update({
@@ -154,6 +161,12 @@ const PSlugTNewRoute = PSlugTNewRouteImport.update({
   path: '/t/new',
   getParentRoute: () => PSlugRoute,
 } as any)
+const PSlugPlanReviewsNameVersionRoute =
+  PSlugPlanReviewsNameVersionRouteImport.update({
+    id: '/plan-reviews_/$name/$version',
+    path: '/plan-reviews/$name/$version',
+    getParentRoute: () => PSlugRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -167,6 +180,7 @@ export interface FileRoutesByFullPath {
   '/p/$slug/diff': typeof PSlugDiffRoute
   '/p/$slug/goals': typeof PSlugGoalsRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
+  '/p/$slug/plan-reviews': typeof PSlugPlanReviewsRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
   '/p/$slug/repository': typeof PSlugRepositoryRoute
   '/p/$slug/requests': typeof PSlugRequestsRoute
@@ -180,6 +194,7 @@ export interface FileRoutesByFullPath {
   '/p/$slug/runs/$id': typeof PSlugRunsIdRoute
   '/p/$slug/t/$task': typeof PSlugTTaskRoute
   '/p/$slug/t/new': typeof PSlugTNewRoute
+  '/p/$slug/plan-reviews/$name/$version': typeof PSlugPlanReviewsNameVersionRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -193,6 +208,7 @@ export interface FileRoutesByTo {
   '/p/$slug/diff': typeof PSlugDiffRoute
   '/p/$slug/goals': typeof PSlugGoalsRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
+  '/p/$slug/plan-reviews': typeof PSlugPlanReviewsRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
   '/p/$slug/repository': typeof PSlugRepositoryRoute
   '/p/$slug/requests': typeof PSlugRequestsRoute
@@ -206,6 +222,7 @@ export interface FileRoutesByTo {
   '/p/$slug/runs/$id': typeof PSlugRunsIdRoute
   '/p/$slug/t/$task': typeof PSlugTTaskRoute
   '/p/$slug/t/new': typeof PSlugTNewRoute
+  '/p/$slug/plan-reviews/$name/$version': typeof PSlugPlanReviewsNameVersionRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -220,6 +237,7 @@ export interface FileRoutesById {
   '/p/$slug/diff': typeof PSlugDiffRoute
   '/p/$slug/goals': typeof PSlugGoalsRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
+  '/p/$slug/plan-reviews': typeof PSlugPlanReviewsRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
   '/p/$slug/repository': typeof PSlugRepositoryRoute
   '/p/$slug/requests': typeof PSlugRequestsRoute
@@ -233,6 +251,7 @@ export interface FileRoutesById {
   '/p/$slug/runs/$id': typeof PSlugRunsIdRoute
   '/p/$slug/t/$task': typeof PSlugTTaskRoute
   '/p/$slug/t/new': typeof PSlugTNewRoute
+  '/p/$slug/plan-reviews_/$name/$version': typeof PSlugPlanReviewsNameVersionRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -248,6 +267,7 @@ export interface FileRouteTypes {
     | '/p/$slug/diff'
     | '/p/$slug/goals'
     | '/p/$slug/messages'
+    | '/p/$slug/plan-reviews'
     | '/p/$slug/proposals'
     | '/p/$slug/repository'
     | '/p/$slug/requests'
@@ -261,6 +281,7 @@ export interface FileRouteTypes {
     | '/p/$slug/runs/$id'
     | '/p/$slug/t/$task'
     | '/p/$slug/t/new'
+    | '/p/$slug/plan-reviews/$name/$version'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -274,6 +295,7 @@ export interface FileRouteTypes {
     | '/p/$slug/diff'
     | '/p/$slug/goals'
     | '/p/$slug/messages'
+    | '/p/$slug/plan-reviews'
     | '/p/$slug/proposals'
     | '/p/$slug/repository'
     | '/p/$slug/requests'
@@ -287,6 +309,7 @@ export interface FileRouteTypes {
     | '/p/$slug/runs/$id'
     | '/p/$slug/t/$task'
     | '/p/$slug/t/new'
+    | '/p/$slug/plan-reviews/$name/$version'
   id:
     | '__root__'
     | '/'
@@ -300,6 +323,7 @@ export interface FileRouteTypes {
     | '/p/$slug/diff'
     | '/p/$slug/goals'
     | '/p/$slug/messages'
+    | '/p/$slug/plan-reviews'
     | '/p/$slug/proposals'
     | '/p/$slug/repository'
     | '/p/$slug/requests'
@@ -313,6 +337,7 @@ export interface FileRouteTypes {
     | '/p/$slug/runs/$id'
     | '/p/$slug/t/$task'
     | '/p/$slug/t/new'
+    | '/p/$slug/plan-reviews_/$name/$version'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -399,6 +424,13 @@ declare module '@tanstack/react-router' {
       path: '/messages'
       fullPath: '/p/$slug/messages'
       preLoaderRoute: typeof PSlugMessagesRouteImport
+      parentRoute: typeof PSlugRoute
+    }
+    '/p/$slug/plan-reviews': {
+      id: '/p/$slug/plan-reviews'
+      path: '/plan-reviews'
+      fullPath: '/p/$slug/plan-reviews'
+      preLoaderRoute: typeof PSlugPlanReviewsRouteImport
       parentRoute: typeof PSlugRoute
     }
     '/p/$slug/proposals': {
@@ -492,6 +524,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PSlugTNewRouteImport
       parentRoute: typeof PSlugRoute
     }
+    '/p/$slug/plan-reviews_/$name/$version': {
+      id: '/p/$slug/plan-reviews_/$name/$version'
+      path: '/plan-reviews/$name/$version'
+      fullPath: '/p/$slug/plan-reviews/$name/$version'
+      preLoaderRoute: typeof PSlugPlanReviewsNameVersionRouteImport
+      parentRoute: typeof PSlugRoute
+    }
   }
 }
 
@@ -503,6 +542,7 @@ interface PSlugRouteChildren {
   PSlugDiffRoute: typeof PSlugDiffRoute
   PSlugGoalsRoute: typeof PSlugGoalsRoute
   PSlugMessagesRoute: typeof PSlugMessagesRoute
+  PSlugPlanReviewsRoute: typeof PSlugPlanReviewsRoute
   PSlugProposalsRoute: typeof PSlugProposalsRoute
   PSlugRepositoryRoute: typeof PSlugRepositoryRoute
   PSlugRequestsRoute: typeof PSlugRequestsRoute
@@ -516,6 +556,7 @@ interface PSlugRouteChildren {
   PSlugRunsIdRoute: typeof PSlugRunsIdRoute
   PSlugTTaskRoute: typeof PSlugTTaskRoute
   PSlugTNewRoute: typeof PSlugTNewRoute
+  PSlugPlanReviewsNameVersionRoute: typeof PSlugPlanReviewsNameVersionRoute
 }
 
 const PSlugRouteChildren: PSlugRouteChildren = {
@@ -526,6 +567,7 @@ const PSlugRouteChildren: PSlugRouteChildren = {
   PSlugDiffRoute: PSlugDiffRoute,
   PSlugGoalsRoute: PSlugGoalsRoute,
   PSlugMessagesRoute: PSlugMessagesRoute,
+  PSlugPlanReviewsRoute: PSlugPlanReviewsRoute,
   PSlugProposalsRoute: PSlugProposalsRoute,
   PSlugRepositoryRoute: PSlugRepositoryRoute,
   PSlugRequestsRoute: PSlugRequestsRoute,
@@ -539,6 +581,7 @@ const PSlugRouteChildren: PSlugRouteChildren = {
   PSlugRunsIdRoute: PSlugRunsIdRoute,
   PSlugTTaskRoute: PSlugTTaskRoute,
   PSlugTNewRoute: PSlugTNewRoute,
+  PSlugPlanReviewsNameVersionRoute: PSlugPlanReviewsNameVersionRoute,
 }
 
 const PSlugRouteWithChildren = PSlugRoute._addFileChildren(PSlugRouteChildren)

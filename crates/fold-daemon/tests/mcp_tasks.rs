@@ -891,6 +891,95 @@ async fn a_plan_refuses_misspelled_review_fields_instead_of_omitting_the_gate() 
 }
 
 #[tokio::test]
+async fn a_bad_candidate_never_falls_back_to_an_ordinary_publication_or_draft_part() {
+    let fx = Fixture::new().await;
+    let main = fx.connect("planner").await;
+    fx.make_main("planner").await;
+    let candidate = json!({
+        "name": "offline", "expected_version": 0, "request_key": "offline-1",
+        "summary": "Keep edits offline"
+    });
+    let tasks = json!([{"key":"store", "title":"Store edits", "description":"Write to disk"}]);
+    let mut forged = candidate.clone();
+    forged["approved_by"] = json!("human:ana");
+    let refusal = err(
+        &main,
+        "create_task",
+        json!({"title":"Store", "candidate": forged}),
+    )
+    .await;
+    assert_eq!(refusal["code"], "invalid_request");
+    assert_eq!(refusal["details"]["field"], "candidate.approved_by");
+
+    let mut incomplete = candidate.clone();
+    incomplete["scope"] = json!({"goal":"G-1", "goal_version":1, "milestone":"MS-1"});
+    let refusal = err(
+        &main,
+        "create_task_plan",
+        json!({"tasks":tasks, "candidate":incomplete}),
+    )
+    .await;
+    assert_eq!(refusal["code"], "invalid_request");
+    assert_eq!(
+        refusal["details"]["field"],
+        "candidate.scope.expected_plan_revision"
+    );
+
+    let refusal = err(
+        &main,
+        "create_task_plan",
+        json!({"tasks":tasks, "draft":"offline", "candidate":candidate}),
+    )
+    .await;
+    assert_eq!(refusal["code"], "invalid_request");
+    assert_eq!(
+        ok(&main, "get_task_plan", json!({})).await["plans"],
+        json!([])
+    );
+
+    ok(
+        &main,
+        "create_task_plan",
+        json!({"tasks":tasks, "draft":"offline"}),
+    )
+    .await;
+    let refusal = err(
+        &main,
+        "publish_task_plan",
+        json!({
+            "draft":"offline", "candidate":candidate, "summary":"Different work", "approval":"yes"
+        }),
+    )
+    .await;
+    assert_eq!(refusal["code"], "invalid_request");
+    assert!(fx.tasks.graph(true).await.unwrap().tasks.is_empty());
+}
+
+#[tokio::test]
+async fn candidate_recovery_is_for_main_and_never_ignores_a_version_or_filter() {
+    let fx = Fixture::new().await;
+    let lead = fx.connect("lead").await;
+    give_role(fx.project.store(), "lead", Role::AreaLead, None).await;
+    let error = err(&lead, "get_plan_candidate", json!({})).await;
+    assert_eq!(error["code"], "main_agent_required");
+    assert!(error["hint"].as_str().unwrap().contains("get_task_plan"));
+
+    let main = fx.connect("planner").await;
+    fx.make_main("planner").await;
+    for args in [
+        json!({"version":1}),
+        json!({"name":"offline", "milestone":"MS-1"}),
+        json!({"name":"offline", "limit":1}),
+        json!({"milestone":"MS-1", "pending_only":true}),
+    ] {
+        assert_eq!(
+            err(&main, "get_plan_candidate", args).await["code"],
+            "invalid_request"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_plan_links_existing_work_and_validates_named_human_review() {
     let fx = Fixture::new().await;
     let name = HumanName::parse("ana").unwrap();

@@ -71,6 +71,42 @@ describe("eventRows", () => {
     expect(rows[0]?.seq).toBe(EVENT_LIMIT + 4);
   });
 
+  it("links decisions to the reviewed version, not a goal version named in a plan", () => {
+    const goal = { goal: "G-2", version: 3 };
+    const plan = { plan: "sync", version: 7 };
+    const rows = eventRows(
+      [
+        event(1, { type: "goal.submitted", data: goal }),
+        event(2, {
+          type: "goal.decided",
+          data: { ...goal, action: "approve" },
+        }),
+        event(3, { type: "plan.staged", data: plan }),
+        event(4, {
+          type: "plan.decided",
+          data: { ...plan, action: "request_changes" },
+        }),
+        event(5, {
+          type: "milestone.plan_published",
+          data: {
+            ...plan,
+            goal: goal.goal,
+            goal_version: goal.version,
+            milestone: "MS-2",
+          },
+        }),
+      ],
+      NOW,
+    );
+    expect(rows.map(({ subject, text }) => [subject, text])).toEqual([
+      [plan, "published sync v7 for MS-2"],
+      [plan, "requested changes to sync v7"],
+      [plan, "submitted sync v7 for plan review"],
+      [goal, "approved G-2 v3"],
+      [goal, "submitted G-2 v3 for approval"],
+    ]);
+  });
+
   it("gives an unknown type the generic line", () => {
     const unknown = { ...event(1), type: "future.thing" };
     expect(eventRows([unknown], NOW)[0]?.text).toBe("event future.thing");

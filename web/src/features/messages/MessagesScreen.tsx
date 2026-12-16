@@ -16,6 +16,7 @@ import { useState } from "react";
 import { keys } from "@/api/keys";
 import { answerAsk, sendMessage, type NewMessage } from "@/api/messages";
 import { olderNotListed } from "@/api/pages";
+import { pendingPlansQuery } from "@/api/planCandidates";
 import {
   messagesQuery,
   needsYouQuery,
@@ -23,6 +24,7 @@ import {
   threadQuery,
 } from "@/api/queries";
 import { HrefLink } from "@/app/HrefLink";
+import { Count } from "@/components/badge/Chip";
 import { buttonClasses } from "@/components/button/buttonStyles";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
@@ -33,6 +35,7 @@ import { Tooltip } from "@/components/overlay/Tooltip";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { Skeleton } from "@/components/states/Skeleton";
+import { projectPath } from "@/routes/paths";
 import { ChatList } from "./ChatList";
 import { answeredKeys } from "./answered";
 import { ChatPanel } from "./ChatPanel";
@@ -72,6 +75,7 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const you = useQuery(sessionQuery()).data?.human ?? null;
+  const plans = useQuery(pendingPlansQuery(slug)).data;
   const [feedback, setFeedback] = useState(false);
   const [query, setQuery] = useState("");
   const send = useMutation({
@@ -205,6 +209,16 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
               {chatCount(shown.length)}
             </p>
           </div>
+          <HrefLink
+            href={projectPath(slug, "plan-reviews")}
+            className={cn(
+              "inline-flex items-center gap-6 self-start rounded-s text-14 font-semibold text-accent hover:underline max-sm:min-h-44",
+              focusRing,
+            )}
+          >
+            Plan reviews
+            {plans?.length ? <Count value={plans.length} /> : null}
+          </HrefLink>
         </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-8 pt-4 pb-16">
           {shown.length === 0 ? (
@@ -279,7 +293,8 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
         )}
         {open ? (
           <ChatPanel
-            key={`${open.key} ${search.thread ?? ""}`}
+            key={`${slug} ${open.key} ${search.thread ?? ""}`}
+            plans={plans}
             slug={slug}
             chat={open}
             link={search.thread}

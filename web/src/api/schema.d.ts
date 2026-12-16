@@ -834,7 +834,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The latest draft of each goal in ascending goal number order. */
+        /** The latest version of each goal and its review status in ascending goal number order. */
         get: operations["list_goals"];
         put?: never;
         /** Save the first draft. This creates no tasks and authorizes no work. */
@@ -879,6 +879,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve the exact submitted version or return it for revision. Approval does not publish a plan. */
+        post: operations["decide_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ask a human to review the latest version. This does not approve the goal or publish work. */
+        post: operations["submit_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/labels": {
         parameters: {
             query?: never;
@@ -891,6 +925,57 @@ export interface paths {
         put?: never;
         /** Creates a label that tasks can carry. */
         post: operations["create_label"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/main/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The latest version of each plan in ascending plan name order. */
+        get: operations["list_plan_candidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/main/plans/{name}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The complete plan as frozen, including any decision on this exact version. */
+        get: operations["get_plan_candidate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/main/plans/{name}/versions/{version}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish this exact frozen graph or return it for changes. A retry returns the prior receipt. */
+        post: operations["decide_plan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -923,6 +1008,23 @@ export interface paths {
         };
         /** Read the most recent goal version containing this milestone, even if a later draft removed it. */
         get: operations["get_milestone"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The published revision and latest versions of plans for this milestone. */
+        get: operations["list_milestone_plans"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3691,6 +3793,15 @@ export interface components {
             /** @description The fold version the daemon runs, such as `0.3.0`. */
             version: string;
         };
+        DecideGoalBody: {
+            action: components["schemas"]["GoalDecisionAction"];
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Required when returning a goal for revision. */
+            reason?: string | null;
+            /** @description Reuse only to retry this exact decision. */
+            request_key: string;
+        };
         DecisionEntry: {
             by: string;
             /**
@@ -3896,7 +4007,7 @@ export interface components {
             workspace: string | null;
         };
         /** @enum {string} */
-        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted";
+        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published";
         /**
          * @description `needs`: this task needs the other task. `needed_by`: the other task needs this one.
          * @enum {string}
@@ -4235,6 +4346,28 @@ export interface components {
             /** @description How many ignored paths no worker sees, `unseen` and the rest. */
             unseen_count: number;
         };
+        FrozenStep: {
+            checklist: string | null;
+            text: string;
+        };
+        /** @description The exact command the human sees, including the area resolved from the task's labels. */
+        FrozenTask: {
+            area: string | null;
+            checklist: components["schemas"]["FrozenStep"][];
+            description: string;
+            feature: boolean;
+            hold: string | null;
+            key: string;
+            kind: string;
+            labels: string[];
+            main_approves: boolean;
+            model: string | null;
+            needs: string[];
+            parent: string | null;
+            review_reason: string | null;
+            reviewer: string | null;
+            title: string;
+        };
         /**
          * @description The gates in the order the integration procedure checks them.
          * @enum {string}
@@ -4429,6 +4562,8 @@ export interface components {
             push_on_integrate: boolean;
             pushed: components["schemas"]["GitPushed"] | null;
         };
+        /** @enum {string} */
+        GoalDecisionAction: "approve" | "return";
         /** @description The complete draft, not a patch. A draft grants no authority to start work. */
         GoalDraftBody: {
             /** @description Boundaries the work must respect. */
@@ -4451,6 +4586,29 @@ export interface components {
         };
         /** @enum {string} */
         GoalProofKind: "check" | "flow" | "human";
+        GoalReviewView: {
+            /**
+             * Format: int32
+             * @description The currently approved version of this goal, even when viewing a replacement draft.
+             */
+            active_version: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            decided_at: number | null;
+            /** @description Authenticated human who decided this version. */
+            decided_by: string | null;
+            decision: components["schemas"]["GoalDecisionAction"] | null;
+            reason: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            submitted_at: number | null;
+            /** @description Actor who submitted this exact version for review. */
+            submitted_by: string | null;
+        };
         GoalSummaryView: {
             /**
              * Format: int64
@@ -4464,6 +4622,7 @@ export interface components {
             outcome: string;
             /** @description The actor who created the goal. */
             owner: string;
+            review: components["schemas"]["GoalReviewView"];
             /** Format: int32 */
             version: number;
         };
@@ -5108,6 +5267,14 @@ export interface components {
             /** @description A result that can be demonstrated independently. */
             outcome: string;
         };
+        MilestonePlansView: {
+            plans: components["schemas"]["PlanCandidateSummary"][];
+            /**
+             * Format: int32
+             * @description Current published revision; zero until the first publication.
+             */
+            revision: number;
+        };
         ModelCost: {
             /** Format: int64 */
             cost_micro_usd: number;
@@ -5497,6 +5664,73 @@ export interface components {
          * @enum {string}
          */
         PersonAction: "restart_worker" | "message_worker";
+        PlanCandidatePage: {
+            /** @description Pass as after with the same project and filter. Null on the last page. */
+            next: string | null;
+            plans: components["schemas"]["PlanCandidateSummary"][];
+        };
+        PlanCandidateSummary: {
+            author: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            created_at: number;
+            decision: components["schemas"]["PlanDecisionView"] | null;
+            /**
+             * Format: int32
+             * @description A newer version makes this one read-only.
+             */
+            latest_version: number;
+            name: string;
+            /** @description Whether the project required human review of all proposal tasks at preparation. */
+            review_all: boolean;
+            scope: components["schemas"]["PlanScopeView"] | null;
+            source_draft: string | null;
+            summary: string;
+            thread: string | null;
+            /** Format: int32 */
+            version: number;
+        };
+        PlanCandidateView: {
+            summary: components["schemas"]["PlanCandidateSummary"];
+            /** @description Frozen tasks in plan order, not the current contents of a mutable draft. */
+            tasks: components["schemas"]["FrozenTask"][];
+        };
+        /** @enum {string} */
+        PlanDecisionAction: "approve_and_publish" | "request_changes" | "terminal_consent";
+        PlanDecisionBody: {
+            action: components["schemas"]["PlanReviewAction"];
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Required when requesting changes; omit when approving. */
+            reason?: string | null;
+        };
+        PlanDecisionView: {
+            action: components["schemas"]["PlanDecisionAction"];
+            actor: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at: number;
+            reason: string | null;
+            /** @description The original publication receipt; empty for a return. */
+            tasks: components["schemas"]["PublishedPlanTask"][];
+        };
+        /** @enum {string} */
+        PlanReviewAction: "approve_and_publish" | "request_changes";
+        /** @description The exact goal and milestone plan revision this candidate was prepared against. */
+        PlanScopeView: {
+            /** Format: int32 */
+            expected_plan_revision: number;
+            /** @example G-1 */
+            goal: string;
+            /** Format: int32 */
+            goal_version: number;
+            /** @example MS-1 */
+            milestone: string;
+        };
         /** @description A task a published plan created, by the plan-local key it had in the draft. */
         PlanTaskLink: {
             /** @example T-12 */
@@ -5936,6 +6170,11 @@ export interface components {
             tree: string;
             /** Format: int32 */
             version: number;
+        };
+        PublishedPlanTask: {
+            /** @example T-12 */
+            id: string;
+            key: string;
         };
         /** @description One path whose merge conflicted. */
         PullConflict: {
@@ -7264,6 +7503,12 @@ export interface components {
              * @description The unacknowledged messages of the agent's worker, without those it sent itself.
              */
             unread: number;
+        };
+        SubmitGoalBody: {
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Reuse only to retry this exact submission. */
+            request_key: string;
         };
         SubmittedReview: {
             /** @description The new comments in order. */
@@ -13079,6 +13324,194 @@ export interface operations {
             };
         };
     };
+    decide_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+                /** @description The exact submitted version to decide */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideGoalBody"];
+            };
+        };
+        responses: {
+            /** @description The reviewed version and recorded decision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_version_stale`, `goal_not_pending` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    submit_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+                /** @description The exact draft version to submit */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitGoalBody"];
+            };
+        };
+        responses: {
+            /** @description The submitted version and review status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_version_stale`, `goal_not_pending` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_labels: {
         parameters: {
             query?: never;
@@ -13237,6 +13670,265 @@ export interface operations {
             };
         };
     };
+    list_plan_candidates: {
+        parameters: {
+            query?: {
+                /** @description Only plans awaiting a decision. Defaults to false. */
+                pending_only?: boolean;
+                /** @description Continue strictly after this plan name. */
+                after?: string;
+                /** @description Page size. Defaults to 25; values over 100 are capped at 100. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of plans */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCandidatePage"];
+                };
+            };
+            /** @description `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_plan_candidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The plan name */
+                name: string;
+                /** @description The plan version */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The frozen plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCandidateView"];
+                };
+            };
+            /** @description `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such plan version; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    decide_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The plan name */
+                name: string;
+                /** @description The version reviewed */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanDecisionBody"];
+            };
+        };
+        responses: {
+            /** @description The decided version and its publication receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCandidateView"];
+                };
+            };
+            /** @description `invalid_request`, `invalid_name` or `invalid_draft` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`, `task_not_found`, `label_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle` or `goal_not_approved` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_messages: {
         parameters: {
             query?: {
@@ -13350,6 +14042,85 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such milestone; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_milestone_plans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The milestone id, such as MS-1 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The milestone's plans */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MilestonePlansView"];
                 };
             };
             /** @description `invalid_id` */

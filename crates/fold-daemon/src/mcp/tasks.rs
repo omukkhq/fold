@@ -29,9 +29,11 @@ use crate::services::tasks::{
     WatchView, item_content, model_change,
 };
 use crate::services::tasks::{
-    PlanContent, PublishMode, Published, RESULT_FAILED, RESULT_PASSED, ReopenFields, problem_json,
+    PlanContent, PlanSource, PublishMode, Published, RESULT_FAILED, RESULT_PASSED, ReopenFields,
+    problem_json,
 };
 
+pub mod candidates;
 mod goals;
 pub mod requests;
 
@@ -43,6 +45,7 @@ pub const CREATE_TASK: &str = "create_task";
 pub const CREATE_TASK_PLAN: &str = "create_task_plan";
 pub const PUBLISH_TASK_PLAN: &str = "publish_task_plan";
 pub const GET_TASK_PLAN: &str = "get_task_plan";
+pub const GET_PLAN_CANDIDATE: &str = "get_plan_candidate";
 pub const DISCARD_TASK_PLAN: &str = "discard_task_plan";
 pub const UPDATE_TASK: &str = "update_task";
 pub const DELETE_TASK: &str = "delete_task";
@@ -179,6 +182,8 @@ pub struct CreateTaskInput {
     /// True marks the new task as a feature parent: its acceptance is a whole user flow, so after every child is Done it waits for a passed flow test (record_flow_test) before it is Done. Only the main agent, a human or the lead of the task's area (the task carries its label) may set it (main_agent_required). Leave it out for an ordinary task.
     #[serde(default)]
     pub feature: bool,
+    /// Required for supervised main only. Stages one task with key task; other roles leave this out.
+    pub candidate: Option<candidates::CandidateInput>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -306,9 +311,11 @@ pub struct PlannedTaskInput {
 pub struct CreateTaskPlanInput {
     /// Between 1 and 100 tasks with their dependencies, parent links, human review marks and holds. Only the main agent, a human or the lead of each task's area may publish them or add them to a draft. Any refusal leaves the entire call uncreated.
     pub tasks: Vec<PlannedTaskInput>,
-    /// The name of a draft plan, one line of 1 to 80 characters such as billing-v2. The tasks then go into that draft instead of the graph, and no agent sees them until publish_task_plan; the first call with a new name creates the draft. Needs and parents may name the keys of other parts of the same draft, and every key is unique in the draft. Leave it out to publish the tasks at once.
+    /// Add a part to a draft instead of publishing. Give its name, one line of 1 to 80 characters such as billing-v2. The first call creates the draft. Needs and parents may name keys in other parts, and every key is unique in the draft.
     #[serde(default)]
     pub draft: Option<String>,
+    /// Required for supervised main and milestone plans. Leave out for a draft part; pass it to publish_task_plan instead.
+    pub candidate: Option<candidates::CandidateInput>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -317,15 +324,17 @@ pub struct CreateTaskPlanInput {
 pub struct PublishTaskPlanInput {
     /// The draft to publish, by the name create_task_plan gave it.
     pub draft: String,
-    /// Set it to true before the user's OK: the call checks the whole draft, creates nothing and gives the task count and the problems, with ready true when there are none. Then show the user the plan summary. Leave it out to publish, which you do only after the user's OK.
+    /// Set it to true before the user's OK: the call checks the whole draft, creates nothing and gives the task count and the problems, with ready true when there are none. Then show the user the plan summary. In a personal session, leave it out to publish, which you do only after the user's OK. Supervised main leaves it out to stage a candidate for a human decision.
     #[serde(default)]
     pub dry_run: bool,
-    /// What the plan does, in a few lines, stored on the plan record. Needed unless dry_run.
+    /// What the plan does, in a few lines. Required unless dry_run or supplied in candidate.
     #[serde(default)]
     pub summary: Option<String>,
-    /// The user's words that approved the plan, stored on the plan record. Needed unless dry_run.
+    /// The user's words for terminal publication. Required unless dry_run or supplied in candidate. Never authorizes supervised publication.
     #[serde(default)]
     pub approval: Option<String>,
+    /// Required for supervised main and milestone publication. The whole draft is checked and frozen together.
+    pub candidate: Option<candidates::CandidateInput>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -471,23 +480,28 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CREATE_TASK,
-            "Create a task, with its dependencies and its parent link in the same step. A refused dependency, such as a cycle, creates nothing. Pass kind no_proposal for work that changes no project file, and kind human for work only a person can do. Pass model only when the task's complexity needs another model for its task worker.",
+            "Create a task with its dependencies and parent link atomically. Supervised main must pass candidate: this stages the task for human approval instead of creating it. Use create_task_plan for personal milestone work. Pass kind no_proposal for work that changes no project file, and kind human for work only a person can do. Pass model only when the task's complexity needs a different model.",
             schema_for_type::<CreateTaskInput>(),
         ),
         Tool::new(
             CREATE_TASK_PLAN,
-            "Publish an approved plan atomically: create all tasks, dependencies, parent links, human review marks, holds and plain checklist items before workers receive ready notices. Each task has kind proposal, no_proposal or human. A refusal creates nothing. Re-read the graph before retrying an uncertain result. With draft, the tasks go into that draft plan instead, as one part of up to 100 tasks. A draft is no work yet, so add its parts before the user's OK; publish_task_plan checks and publishes the whole draft.",
+            "Prepare up to 100 tasks with dependencies, parent links, human review marks, holds and checklist items. Supervised main must pass candidate and gets awaiting_approval, not task ids. Personal main publishes after terminal consent; for milestone plans pass candidate with scope and approval. Area leads publish in their own area without candidate. Recover an uncertain result with get_plan_candidate or, without candidate, get_task_graph. With draft, add a part without publishing; use publish_task_plan for the whole draft.",
             schema_for_type::<CreateTaskPlanInput>(),
         ),
         Tool::new(
             PUBLISH_TASK_PLAN,
-            "Publish a draft plan of up to 1000 tasks in one step: check the whole draft, then create every task, dependency, parent link, human review mark, hold and checklist item, and store the plan record with the summary and the approval. Any problem creates nothing and keeps the draft (invalid_draft lists the problems). Call it with dry_run true before the user's OK to check the whole draft: it creates nothing and gives the task count and the problems. Then show the user the plan summary. Call it without dry_run, with summary and the user's words as approval, only after the user's OK to publish. The same planners as for create_task_plan may publish.",
+            "Check a draft of up to 1000 tasks for atomic publication. Call with dry_run true before the user's OK: it creates nothing and gives the task count and the problems. Then show the user the plan summary. Supervised main passes candidate to stage for human review; approval text cannot publish it. For terminal publication call without dry_run, with summary and the user's words as approval, only after the user's OK. For milestone work include candidate.scope in both calls; personal main must return the preview's draft_digest in candidate.draft_digest. If the draft changes, preview it and ask again. A refusal keeps the draft.",
             schema_for_type::<PublishTaskPlanInput>(),
         ),
         Tool::new(
             GET_TASK_PLAN,
             "Read a plan by name: a draft with its planned tasks (feature true on a feature parent), or a published plan with its summary, approval and the task each key created. Leave name out to list the plans you can see.",
             schema_for_type::<GetTaskPlanInput>(),
+        ),
+        Tool::new(
+            GET_PLAN_CANDIDATE,
+            "Main agent only. Read a frozen candidate by name and optional version, including frozen_tasks, decision and published key-to-id mapping. With milestone alone, read its plan history and revision. With neither, list latest summaries; pass next as after for another page. Read before retrying a lost result. This tool cannot approve work.",
+            schema_for_type::<candidates::GetPlanCandidateInput>(),
         ),
         Tool::new(
             DISCARD_TASK_PLAN,
@@ -821,6 +835,7 @@ async fn run(
         CREATE_TASK_PLAN => create_task_plan(server, actor, arguments).await?,
         PUBLISH_TASK_PLAN => publish_task_plan(server, actor, arguments).await?,
         GET_TASK_PLAN => get_task_plan(server, actor, arguments).await?,
+        GET_PLAN_CANDIDATE => candidates::get(&server.tasks, actor, arguments).await?,
         DISCARD_TASK_PLAN => discard_task_plan(server, actor, arguments).await?,
         UPDATE_TASK => update_task(server, actor, arguments).await?,
         DELETE_TASK => delete_task(server, actor, arguments).await?,
@@ -993,16 +1008,51 @@ async fn create_task(
         description: TaskDescription::new(input.description.unwrap_or_default()),
         labels: label_names(&input.labels)?,
     };
-    let needs = input
-        .needs
-        .iter()
-        .map(|need| id(need))
-        .collect::<Result<Vec<TaskId>, _>>()?;
     let parent = input.parent.as_deref().map(id).transpose()?;
     let kind = match input.kind.as_deref() {
         Some(kind) => kind.parse::<TaskKind>()?,
         None => TaskKind::Proposal,
     };
+    if let Some(candidate) = input.candidate {
+        if !tasks.supervised_main(actor).await.map_err(from_task)? {
+            return Err(FoldError::new(
+                codes::MAIN_NOT_SUPERVISED,
+                "only supervised main stages a single task with create_task",
+            )
+            .with_hint("omit candidate for ordinary work; for milestone work, main uses create_task_plan with candidate.scope"));
+        }
+        let mut models = BTreeMap::new();
+        if let Some(model) = input.model {
+            check_model(&model)?;
+            models.insert("task".to_owned(), model);
+        }
+        let task = PlannedTask {
+            key: "task".to_owned(),
+            title: create.title,
+            description: create.description,
+            labels: create.labels,
+            needs: input
+                .needs
+                .iter()
+                .map(|need| id(need).map(PlanRef::Existing))
+                .collect::<Result<_, _>>()?,
+            parent: parent.map(PlanRef::Existing),
+            kind,
+            feature: input.feature,
+            human_review: None,
+            hold: None,
+            checklist: Vec::new(),
+            main_approves: false,
+        };
+        return candidates::prepare(
+            server,
+            actor,
+            PlanSource::Direct(vec![task], models),
+            candidate,
+        )
+        .await;
+    }
+    let needs = task_ids(&input.needs)?;
     let view = tasks
         .create_task_of_kind(
             actor,
@@ -1016,7 +1066,7 @@ async fn create_task(
             input.model.as_deref(),
         )
         .await
-        .map_err(from_task)?;
+        .map_err(candidates::publication_error)?;
     Ok(json!({"id": view.id, "status": view.status.as_str()}))
 }
 
@@ -1026,6 +1076,11 @@ async fn create_task_plan(
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: CreateTaskPlanInput = parse(arguments)?;
+    if input.draft.is_some() && input.candidate.is_some() {
+        return Err(FoldError::new(codes::INVALID_REQUEST, "a draft part cannot include a candidate")
+            .with_detail("field", json!("candidate"))
+            .with_hint("add parts without candidate, then call publish_task_plan with candidate for the entire draft"));
+    }
     let models = planned_models(&input.tasks, input.draft.is_some())?;
     let plan = planned_tasks(input.tasks)?;
     if let Some(draft) = input.draft {
@@ -1040,18 +1095,25 @@ async fn create_task_plan(
         }
         return Ok(value);
     }
-    let registry = server
-        .reviews
-        .as_ref()
-        .and_then(crate::services::reviews::ReviewService::registry);
+    if let Some(candidate) = input.candidate {
+        return candidates::prepare(server, actor, PlanSource::Direct(plan, models), candidate)
+            .await;
+    }
     let created = server
         .tasks
-        .create_task_plan(actor, plan, &models, registry)
+        .create_task_plan(actor, plan, &models, plan_registry(server))
         .await
-        .map_err(from_task)?;
+        .map_err(candidates::publication_error)?;
     Ok(
         json!({"tasks": created.into_iter().map(|(key, task)| json!({"key": key, "id": task.id, "status": task.status.as_str()})).collect::<Vec<_>>()}),
     )
+}
+
+fn plan_registry(server: &FoldServer) -> Option<&fold_store::Store> {
+    server
+        .reviews
+        .as_ref()
+        .and_then(crate::services::reviews::ReviewService::registry)
 }
 
 /// The model of each planned task that names one, by its key, each checked with `check_model`. A draft keeps no model, so a draft part with a model is refused whole.
@@ -1138,6 +1200,11 @@ async fn publish_task_plan(
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: PublishTaskPlanInput = parse(arguments)?;
+    if let Some(candidate) = input.candidate {
+        let candidate = candidate.for_draft(input.dry_run, input.summary, input.approval)?;
+        return candidates::prepare(server, actor, PlanSource::Draft(&input.draft), candidate)
+            .await;
+    }
     let mode = if input.dry_run {
         PublishMode::DryRun
     } else {
@@ -1146,27 +1213,30 @@ async fn publish_task_plan(
             approval: input.approval.as_deref().unwrap_or_default(),
         }
     };
-    let registry = server
-        .reviews
-        .as_ref()
-        .and_then(crate::services::reviews::ReviewService::registry);
     let published = server
         .tasks
-        .publish_task_plan(actor, &input.draft, mode, registry)
+        .publish_task_plan(actor, &input.draft, mode, plan_registry(server))
         .await
         .map_err(from_task)?;
     Ok(match published {
-        Published::DryRun { tasks, problems } => json!({
-            "draft": input.draft,
-            "tasks": tasks,
-            "ready": problems.is_empty(),
-            "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
-        }),
+        Published::DryRun { tasks, problems } => plan_preview(Some(&input.draft), tasks, &problems),
         Published::Created(created) => json!({
             "plan": input.draft,
             "tasks": created.into_iter().map(|(key, id, status)| json!({"key": key, "id": id, "status": status.as_str()})).collect::<Vec<_>>(),
         }),
     })
+}
+
+fn plan_preview(draft: Option<&str>, tasks: usize, problems: &[FoldError]) -> Value {
+    let mut value = json!({
+        "tasks": tasks,
+        "ready": problems.is_empty(),
+        "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
+    });
+    if let Some(name) = draft {
+        value["draft"] = json!(name);
+    }
+    value
 }
 
 async fn get_task_plan(

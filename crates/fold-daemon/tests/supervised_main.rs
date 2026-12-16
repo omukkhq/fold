@@ -23,7 +23,7 @@ fn supervise(harness: &Harness, on: bool) {
 }
 
 /// A project whose setting has fold run the main agent, after a daemon start ran it: `main` is idle after its first turn, and [`HUMAN`] is a human of the project.
-async fn supervised(fake: &FakeClaude) -> Harness {
+pub(crate) async fn supervised(fake: &FakeClaude) -> Harness {
     let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
     fold_daemon::services::projects::ensure_human(
         harness.project.registry(),
@@ -64,7 +64,7 @@ async fn reply(harness: &Harness, message: &str, body: &str) -> String {
 }
 
 /// A session of the supervised main's own adapter, from inside the process tree of its newest run.
-async fn connect_main(harness: &mut Harness, fake: &FakeClaude) {
+pub(crate) async fn connect_main(harness: &mut Harness, fake: &FakeClaude) {
     let run = fake.runs_of(MAIN).pop().expect("the supervised main runs");
     harness.connect_under(MAIN, run.pid).await;
 }
@@ -202,7 +202,7 @@ async fn a_daemon_start_runs_the_supervised_main_with_its_role_and_the_main_tag(
     assert_eq!(refused["code"], "worker_start_denied", "{refused}");
 }
 
-async fn main_worker(harness: &Harness) -> fold_store::agents::WorkerRow {
+pub(crate) async fn main_worker(harness: &Harness) -> fold_store::agents::WorkerRow {
     let store = &harness.handle.store;
     let agent = fold_store::agents::find_agent(store.read(), &AgentName::parse(MAIN).unwrap())
         .await
@@ -273,6 +273,107 @@ async fn a_message_to_the_stopped_supervised_main_resumes_it_once() {
     );
     until_state(&harness, MAIN, WorkerState::Idle).await;
     assert_eq!(fake.runs_of(MAIN).len(), 2, "one start for the message");
+}
+
+async fn submit_goal(harness: &mut Harness, fake: &FakeClaude) {
+    connect_main(harness, fake).await;
+    harness.call(MAIN, "draft_goal", json!({
+        "request_key":"draft", "expected_goal_version":0,
+        "draft":{
+            "outcome":"Keep edits offline", "rationale":"", "constraints":[], "exclusions":[],
+            "criteria":[{"key":"edit","required":true,"proof":"flow","expect":"Keep edits after restart","target":"local"}],
+            "milestones":[{"key":"save","outcome":"Save locally","criteria":["edit"],"needs":[]}]
+        }
+    })).await;
+    harness
+        .call(
+            MAIN,
+            "submit_goal",
+            json!({"goal":"G-1","expected_goal_version":1,"request_key":"submit"}),
+        )
+        .await;
+    harness.disconnect(MAIN).await;
+}
+
+async fn approve_goal(harness: &Harness) {
+    let (status, body) = http(
+        harness,
+        Method::POST,
+        "/goals/G-1/versions/1/decision",
+        Some(json!({"action":"approve", "request_key":"accept"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_goal_decision_resumes_stopped_main_once_without_a_task() {
+    let fake = FakeClaude::new("result");
+    let mut harness = supervised(&fake).await;
+    submit_goal(&mut harness, &fake).await;
+    stop_by_fold(&harness).await;
+    approve_goal(&harness).await;
+    approve_goal(&harness).await;
+    let run = until_told(&fake, UNREAD_TURN).await;
+    assert!(run.has("--resume"));
+    until_state(&harness, MAIN, WorkerState::Idle).await;
+    assert_eq!(fake.runs_of(MAIN).len(), 2);
+    assert!(harness.handle.tasks.list(true).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_returned_plan_resumes_stopped_main_without_ready_work() {
+    let fake = FakeClaude::new("result");
+    let mut harness = supervised(&fake).await;
+    connect_main(&mut harness, &fake).await;
+    harness.call(MAIN, "create_task", json!({
+        "title":"Search everything", "description":"Match all fields.",
+        "candidate":{"name":"search","expected_version":0,"request_key":"preview","summary":"Search the board."}
+    })).await;
+    harness.disconnect(MAIN).await;
+    stop_by_fold(&harness).await;
+    let (status, body) = http(
+        &harness,
+        Method::POST,
+        "/main/plans/search/versions/1/decision",
+        Some(json!({"action":"request_changes","reason":"Search titles only"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = until_told(&fake, UNREAD_TURN).await;
+    assert!(run.has("--resume"));
+    until_state(&harness, MAIN, WorkerState::Idle).await;
+    assert_eq!(fake.runs_of(MAIN).len(), 2);
+}
+
+#[tokio::test]
+async fn the_unread_goal_decision_waits_for_project_resume() {
+    let fake = FakeClaude::new("result");
+    let mut harness = supervised(&fake).await;
+    submit_goal(&mut harness, &fake).await;
+    stop_by_fold(&harness).await;
+    let (status, body) = http(&harness, Method::POST, "/pause", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    approve_goal(&harness).await;
+    assert_eq!(fake.runs_of(MAIN).len(), 1);
+    let (status, body) = http(&harness, Method::POST, "/resume", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = until_told(&fake, UNREAD_TURN).await;
+    assert!(run.has("--resume"));
+    assert_eq!(fake.runs_of(MAIN).len(), 2);
+}
+
+#[tokio::test]
+async fn a_goal_decision_cannot_override_a_human_stop() {
+    let fake = FakeClaude::new("result");
+    let mut harness = supervised(&fake).await;
+    submit_goal(&mut harness, &fake).await;
+    stop(&harness).await;
+    approve_goal(&harness).await;
+    harness.restart().await;
+    assert!(held(&harness).await);
+    assert_eq!(worker(&harness, MAIN).await.state, WorkerState::Stopped);
+    assert_eq!(fake.runs_of(MAIN).len(), 1);
 }
 
 #[tokio::test]
@@ -382,6 +483,121 @@ async fn the_plan_waits_for_a_human_reply_in_its_thread() {
         "the idle main gets the reply as its next turn"
     );
     assert_eq!(fake.runs_of(MAIN).len(), 1);
+}
+
+#[tokio::test]
+async fn terminal_consent_belongs_to_the_interactive_session_not_the_stopped_main_row() {
+    let fake = FakeClaude::new("result");
+    let mut h = supervised(&fake).await;
+    connect_main(&mut h, &fake).await;
+    supervise(&h, false);
+    let single = json!({"title": "Index", "description": "Index the board."});
+    let direct =
+        json!({"tasks": [{"key":"filter", "title":"Filter", "description":"Filter cards."}]});
+    h.call(MAIN, "create_task_plan", json!({
+        "draft":"search", "tasks":[{"key":"query", "title":"Search", "description":"Search cards."}]
+    })).await;
+    let publish = json!({"draft":"search", "summary":"Add search", "approval":"Go ahead"});
+    for (tool, args) in [
+        ("create_task", &single),
+        ("create_task_plan", &direct),
+        ("publish_task_plan", &publish),
+    ] {
+        let refusal = h.refused(MAIN, tool, args.clone()).await;
+        assert_eq!(refusal["code"], "plan_approval_required", "{refusal}");
+    }
+    h.disconnect(MAIN).await;
+    stop(&h).await;
+    h.connect_tagged(MAIN, &["main"]).await;
+
+    let actor = h
+        .handle
+        .agents()
+        .actor_of(&main_worker(&h).await)
+        .await
+        .unwrap();
+    assert!(h.handle.tasks.supervised_main(&actor).await.unwrap());
+    let mut stage_single = single.clone();
+    stage_single["candidate"] = json!({
+        "name":"index", "expected_version":0, "request_key":"index", "summary":"Index"
+    });
+    let refused = h.refused(MAIN, "create_task", stage_single).await;
+    assert_eq!(refused["code"], "main_not_supervised", "{refused}");
+    let indexed = h.call(MAIN, "create_task", single).await;
+    assert_eq!(indexed["id"], "T-1");
+    let filtered = h.call(MAIN, "create_task_plan", direct).await;
+    assert_eq!(filtered["tasks"][0]["id"], "T-2");
+    let searched = h.call(MAIN, "publish_task_plan", publish).await;
+    assert_eq!(searched["tasks"][0]["id"], "T-3");
+}
+
+#[tokio::test]
+async fn only_supervised_main_is_barred_from_approving_its_own_request_version() {
+    let fake = FakeClaude::new("result");
+    let mut h = supervised(&fake).await;
+    connect_main(&mut h, &fake).await;
+    h.lead_area("frontend").await;
+    for (requester, drafter, expected) in [
+        ("frontend", MAIN, "T-1"),
+        (MAIN, "frontend", "T-2"),
+        (MAIN, MAIN, "T-3"),
+    ] {
+        let request = h
+            .call(requester, "create_request", json!({"body":"Add search"}))
+            .await;
+        let id = &request["id"];
+        h.call(
+            drafter,
+            "claim_request",
+            json!({"id":id, "kind":"feature", "title":"Search"}),
+        )
+        .await;
+        h.call(
+            drafter,
+            "submit_request_draft",
+            json!({
+                "id":id, "cards":[{"key":"query", "title":"Search", "description":"Search cards."}]
+            }),
+        )
+        .await;
+        let approve = json!({"id":id, "expected_version":1});
+        if requester == drafter {
+            let refusal = h
+                .refused(MAIN, "approve_request_draft", approve.clone())
+                .await;
+            assert_eq!(refusal["code"], "plan_approval_required", "{refusal}");
+            h.disconnect(MAIN).await;
+            supervise(&h, false);
+            stop(&h).await;
+            h.connect_tagged(MAIN, &["main"]).await;
+        }
+        let approved = h.call(requester, "approve_request_draft", approve).await;
+        assert_eq!(approved["tasks"], json!([expected]));
+    }
+}
+
+#[tokio::test]
+async fn a_frozen_draft_is_still_hidden_from_another_areas_lead() {
+    let fake = FakeClaude::new("result");
+    let mut h = supervised(&fake).await;
+    h.lead_area("frontend").await;
+    connect_main(&mut h, &fake).await;
+    h.call(MAIN, "create_task_plan", json!({
+        "draft":"private", "tasks":[{"key":"query", "title":"Search", "description":"Search cards.", "labels":["main"]}]
+    })).await;
+    let staged = h.call(MAIN, "publish_task_plan", json!({
+        "draft":"private",
+        "candidate":{"name":"search", "expected_version":0, "request_key":"search", "summary":"Search"}
+    })).await;
+    assert_eq!(staged["state"], "awaiting_approval");
+    let part = json!({
+        "draft":"private", "tasks":[{"key":"filter", "title":"Filter", "description":"Filter cards.", "labels":Harness::work_labels()}]
+    });
+    let publish = json!({"draft":"private", "summary":"Filter", "approval":"Go ahead"});
+    for (tool, args) in [("create_task_plan", part), ("publish_task_plan", publish)] {
+        let refusal = h.refused("frontend", tool, args).await;
+        assert_eq!(refusal["code"], "not_found", "{refusal}");
+    }
 }
 
 #[tokio::test]

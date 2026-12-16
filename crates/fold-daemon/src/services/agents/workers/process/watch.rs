@@ -519,6 +519,7 @@ impl Supervisor {
         self.clone().give_owed_conflicts().await;
         self.clone().resume_owed_messages().await;
         self.clone().resume_owed_ask_notices().await;
+        self.clone().catch_up_main().await;
         self.resume_pending().await;
     }
 }

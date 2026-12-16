@@ -39,6 +39,7 @@ impl TaskService {
         let created = self
             .store
             .write(async |tx| {
+                self.require_direct_authority(tx, actor).await?;
                 let starter = starter_of(tx, actor).await?;
                 let created = insert_plan_in_tx(
                     tx,

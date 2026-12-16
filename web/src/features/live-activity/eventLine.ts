@@ -111,10 +111,17 @@ function workspaceOf(event: DurableEvent): string {
   return event.workspace ?? "a workspace";
 }
 
-function requestOf(event: DurableEvent): string {
-  const request = text(event.data.request) ?? "a request";
+function subjectOf(
+  event: DurableEvent,
+  kind: "goal" | "plan" | "request",
+): string {
+  const subject = text(event.data[kind]) ?? `a ${kind}`;
   const version = count(event.data.version);
-  return version === null ? request : `${request} v${String(version)}`;
+  return version === null ? subject : `${subject} v${String(version)}`;
+}
+
+function requestOf(event: DurableEvent): string {
+  return subjectOf(event, "request");
 }
 
 function batchOf(event: DurableEvent): string {
@@ -452,10 +459,58 @@ const SPECS: Record<EventType, Spec> = {
   "agent.tag_removed": { icon: Tag, text: fixed("removed an agent tag") },
   "goal.drafted": {
     icon: FilePen,
-    text: ({ data }) => {
-      const version = count(data.version);
-      return `drafted ${text(data.goal) ?? "a goal"}${version === null ? "" : ` v${String(version)}`}`;
+    text: (e) => `drafted ${subjectOf(e, "goal")}`,
+  },
+  "goal.submitted": {
+    icon: ClipboardCheck,
+    text: (e) => `submitted ${subjectOf(e, "goal")} for approval`,
+  },
+  "goal.decided": {
+    icon: ClipboardCheck,
+    text: (e) => {
+      const goal = subjectOf(e, "goal");
+      switch (e.data.action) {
+        case "approve":
+          return `approved ${goal}`;
+        case "return":
+          return `returned ${goal} for changes`;
+        default:
+          return `reviewed ${goal}`;
+      }
     },
+    look: (e) =>
+      e.data.action === "approve"
+        ? { icon: Check, emphasis: true }
+        : { icon: ClipboardCheck, emphasis: false },
+  },
+  "plan.staged": {
+    icon: ListChecks,
+    text: (e) => `submitted ${subjectOf(e, "plan")} for plan review`,
+  },
+  "plan.decided": {
+    icon: ClipboardCheck,
+    text: (e) => {
+      const plan = subjectOf(e, "plan");
+      switch (e.data.action) {
+        case "approve_and_publish":
+          return `approved and published ${plan}`;
+        case "request_changes":
+          return `requested changes to ${plan}`;
+        case "terminal_consent":
+          return `published ${plan} with terminal consent`;
+        default:
+          return `reviewed ${plan}`;
+      }
+    },
+    look: (e) =>
+      e.data.action === "approve_and_publish"
+        ? { icon: Check, emphasis: true }
+        : { icon: ClipboardCheck, emphasis: false },
+  },
+  "milestone.plan_published": {
+    icon: Milestone,
+    text: (e) =>
+      `published ${subjectOf(e, "plan")} for ${text(e.data.milestone) ?? "a milestone"}`,
   },
   "task.created": {
     icon: CircleDot,

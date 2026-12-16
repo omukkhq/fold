@@ -7,6 +7,8 @@ import type { components } from "./schema";
 type Schemas = components["schemas"];
 export type GoalDraft = Schemas["GoalDraftBody"];
 export type DraftGoal = Schemas["DraftGoalBody"];
+export type SubmitGoal = Schemas["SubmitGoalBody"];
+export type DecideGoal = Schemas["DecideGoalBody"];
 export type GoalVersion = Schemas["GoalVersionView"];
 type GoalPage = Schemas["GoalPageView"];
 
@@ -38,7 +40,7 @@ export const goalQuery = (slug: string, goal: string, version?: number) =>
           params: { path: { slug, goal }, query: { version } },
         }),
       ),
-    staleTime: version === undefined ? Infinity : "static",
+    staleTime: Infinity,
   });
 
 /** The last version containing the milestone, not necessarily its goal's latest version. */
@@ -72,5 +74,33 @@ export function draftGoal(
           params: { path: { slug, goal } },
           body,
         }),
+      );
+}
+
+export function reviewGoal(
+  slug: string,
+  goal: string,
+  version: number,
+  body: SubmitGoal | DecideGoal,
+): Promise<GoalVersion> {
+  const params = { path: { slug, goal, version } };
+  return "action" in body
+    ? unwrap(
+        api.POST(
+          "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/decision",
+          {
+            params,
+            body,
+          },
+        ),
+      )
+    : unwrap(
+        api.POST(
+          "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/submit",
+          {
+            params,
+            body,
+          },
+        ),
       );
 }

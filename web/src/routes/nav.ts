@@ -43,6 +43,7 @@ const SEGMENT_OWNER: Readonly<Record<string, NavId>> = {
   t: "board",
   plans: "board",
   milestones: "goals",
+  "plan-reviews": "goals",
   batches: "proposals",
   runs: "checks",
 };

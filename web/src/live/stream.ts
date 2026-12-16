@@ -66,6 +66,10 @@ export function startStream(options: StreamOptions): StreamHandle {
       return;
     }
     if (parsed.kind === "snapshot") {
+      // A resumed stream must replay every stored event up to the snapshot's cursor.
+      if (lastSeq !== null && parsed.seq > lastSeq) {
+        handlers.onResync();
+      }
       lastSeq = Math.max(lastSeq ?? 0, parsed.seq);
       handlers.onEvent(parsed);
       return;

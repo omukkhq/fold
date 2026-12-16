@@ -33,6 +33,8 @@ describe("activeNav", () => {
     ["/p/demo/plans/billing-v2", "board"],
     ["/p/demo/goals/G-7", "goals"],
     ["/p/demo/milestones/MS-2", "goals"],
+    ["/p/demo/plan-reviews", "goals"],
+    ["/p/demo/plan-reviews/queue/3", "goals"],
     ["/p/demo/activity", "activity"],
     ["/p/demo/proposals", "proposals"],
     ["/p/demo/proposals/P-3", "proposals"],

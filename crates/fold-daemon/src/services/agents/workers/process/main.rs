@@ -176,6 +176,15 @@ impl Supervisor {
 
     /// Starts or resumes the supervised main for an event that sends it a notice, while its process does not run: a request, a ready task of `main`, a review it must act on, or a message when fold never started it yet; a message to a stopped main starts it through the messages it owes. The notice texts are its turn. A paused project, a setting that is off and an interactive main session start nothing.
     pub(super) async fn wake_main(self, event: std::sync::Arc<Event>) {
+        // A human decision commits a Fold inbox notice, not an ordinary sender's message
+        // that starts a worker to reply. Catch up from the inbox without pushing a second
+        // turn to a running main. The message itself handles a first start.
+        if (event.event_type == types::GOAL_DECIDED || event.event_type == types::PLAN_DECIDED)
+            && event.actor.is_human()
+        {
+            self.catch_up_main_if_registered(false).await;
+            return;
+        }
         // A pause stops the supervised main too, and the resume of a pause starts it with what waits for it.
         if !is_pushed(&event)
             || event.event_type == types::PROJECT_PAUSED
@@ -260,6 +269,10 @@ impl Supervisor {
 
     /// After a daemon start, the resume of a pause or fold's stop of the main: when the setting lets fold run the main agent, its process does not run and no human's stop holds it, starts it with the work that waits for it, the first time even when nothing waits, so the humans see it on the Agents screen.
     pub(super) async fn catch_up_main(self) {
+        self.catch_up_main_if_registered(true).await;
+    }
+
+    async fn catch_up_main_if_registered(self, allow_first_start: bool) {
         let caught = async {
             let config = load_config(&self.inner.paths).await?;
             if !config.main.supervised {
@@ -276,6 +289,7 @@ impl Supervisor {
                     Some(turn) => Some(turn),
                     None => return Ok(()),
                 },
+                None if !allow_first_start => return Ok(()),
                 // The agent can hold messages from the time an interactive session was the main agent.
                 None => {
                     let agent = self.main_agent().await?;

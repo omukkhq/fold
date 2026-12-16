@@ -23,6 +23,8 @@ const DOMAINS = new Set([
   "workers",
   "session",
   "goal",
+  "plan",
+  "milestone",
   "task",
   "label",
   "dependency",
@@ -373,7 +375,7 @@ function versionKeys(slug: string, event: StoredEvent): QueryKey[] {
     : [];
 }
 
-/** A published plan has no event of its own: its tasks are created with it, and a deleted task leaves its plan. */
+/** Task events also cover plans published without staging a candidate. */
 const PLAN_CHANGES: ReadonlySet<string> = new Set([
   "task.created",
   "task.deleted",
@@ -426,13 +428,26 @@ function requesterEndKeys(slug: string): QueryKey[] {
   return [keys.requestAll(slug), keys.requests(slug), keys.needsYou(slug)];
 }
 
-/** A draft can move any milestone link; the event only identifies its goal. */
-function movingGoalReads(slug: string, goal?: unknown): QueryKey[] {
-  return [
+/** Drafts move the latest goal and milestone links. Approval changes active_version on every version, including earlier decisions. */
+function goalReads(
+  slug: string,
+  goal?: unknown,
+  draftOnly = false,
+): QueryKey[] {
+  const reads: QueryKey[] = [
     keys.goals(slug),
     keys.milestones(slug),
     typeof goal === "string" ? keys.goal(slug, goal) : [slug, "goal"],
   ];
+  if (!draftOnly) {
+    reads.push(
+      typeof goal === "string"
+        ? keys.goalVersions(slug, goal)
+        : [slug, "goal-version"],
+      keys.planCandidates(slug),
+    );
+  }
+  return reads;
 }
 
 function invalidationKeys(
@@ -453,7 +468,17 @@ function invalidationKeys(
 
   switch (domain) {
     case "goal":
-      return movingGoalReads(slug, event.data.goal);
+      return goalReads(slug, event.data.goal, type === "goal.drafted");
+    case "plan":
+    case "milestone":
+      return [
+        keys.planCandidates(slug),
+        keys.needsYou(slug),
+        ...(type === "milestone.plan_published" ||
+        (type === "plan.decided" && event.data.action === "approve_and_publish")
+          ? [board, keys.taskList(slug), keys.taskPlans(slug)]
+          : []),
+      ];
     case "agent":
     case "session":
       return [
@@ -740,10 +765,9 @@ const STREAM_ONLY = new Set<unknown>([
   keys.workerSteps("")[1],
   keys.revisionTree("", "", "")[1],
   keys.revisionFile("", "", "")[1],
-  keys.goalVersion("", "", 1)[1],
 ]);
 
-/** Refetches observed project reads after a gap, except stream-only state and immutable revision files, trees and goal versions. */
+/** Refetches observed project reads after a gap, except stream-only state and immutable revision files and trees. */
 export function invalidateProject(
   queryClient: QueryClient,
   slug: string,
@@ -851,7 +875,7 @@ export function applyEvent(
     applySnapshot(queryClient, slug, event.workspaces);
     if (cursorless) {
       // A GET may have completed before this first snapshot, with no replay to bridge the gap.
-      for (const queryKey of movingGoalReads(slug)) {
+      for (const queryKey of goalReads(slug)) {
         invalidateLive(queryClient, { queryKey });
       }
     }

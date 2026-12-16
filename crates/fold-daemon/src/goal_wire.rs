@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use fold_core::tasks::goals::GoalDraft;
+use fold_core::tasks::goals::{GoalDecision, GoalDraft};
 use fold_core::{GoalId, MilestoneId, Timestamp};
-use fold_store::tasks::goals::{GoalPage, GoalSummary, GoalVersion};
+use fold_store::tasks::goals::{GoalPage, GoalReview, GoalSummary, GoalVersion};
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -65,6 +65,50 @@ struct MilestoneDraftBody {
     needs: Vec<String>,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GoalDecisionAction {
+    Approve,
+    Return,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct GoalReviewView {
+    /// The currently approved version of this goal, even when viewing a replacement draft.
+    #[schema(required = true)]
+    active_version: Option<u32>,
+    /// Actor who submitted this exact version for review.
+    #[schema(required = true)]
+    submitted_by: Option<String>,
+    /// UTC milliseconds.
+    #[schema(value_type = Option<i64>, required = true)]
+    submitted_at: Option<Timestamp>,
+    #[schema(value_type = Option<GoalDecisionAction>, required = true)]
+    decision: Option<GoalDecision>,
+    /// Authenticated human who decided this version.
+    #[schema(required = true)]
+    decided_by: Option<String>,
+    /// UTC milliseconds.
+    #[schema(value_type = Option<i64>, required = true)]
+    decided_at: Option<Timestamp>,
+    #[schema(required = true)]
+    reason: Option<String>,
+}
+
+impl From<GoalReview> for GoalReviewView {
+    fn from(review: GoalReview) -> Self {
+        Self {
+            active_version: review.active_version,
+            submitted_by: review.submitted_by,
+            submitted_at: review.submitted_at,
+            decision: review.decision,
+            decided_by: review.decided_by,
+            decided_at: review.decided_at,
+            reason: review.reason,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 struct GoalSummaryView {
     #[schema(value_type = String, example = "G-1")]
@@ -78,6 +122,7 @@ struct GoalSummaryView {
     /// UTC milliseconds.
     #[schema(value_type = i64)]
     created_at: Timestamp,
+    review: GoalReviewView,
 }
 
 impl From<GoalSummary> for GoalSummaryView {
@@ -89,6 +134,7 @@ impl From<GoalSummary> for GoalSummaryView {
             outcome: summary.outcome,
             created_by: summary.created_by,
             created_at: summary.created_at,
+            review: summary.review.into(),
         }
     }
 }

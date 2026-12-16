@@ -783,7 +783,16 @@ pub(crate) async fn send_from_fold_in_tx(
     body: &MessageBody,
     now: Timestamp,
 ) -> Result<MessageView, MessageError> {
-    write_from_fold(tx, buffer, recipients, links, body, false, now).await
+    write_notice(
+        tx,
+        buffer,
+        (&Actor::System, recipients),
+        links,
+        body,
+        (false, None),
+        now,
+    )
+    .await
 }
 
 /// [`send_from_fold_in_tx`] for a message marked `no_reply`, which reaches a main agent in its digest of notices that need no action and any other recipient as any message.
@@ -795,25 +804,58 @@ pub(crate) async fn send_no_reply_from_fold_in_tx(
     body: &MessageBody,
     now: Timestamp,
 ) -> Result<MessageView, MessageError> {
-    write_from_fold(tx, buffer, recipients, links, body, true, now).await
+    write_notice(
+        tx,
+        buffer,
+        (&Actor::System, recipients),
+        links,
+        body,
+        (true, None),
+        now,
+    )
+    .await
 }
 
-async fn write_from_fold(
+/// Main stages the plan so human replies reach its author. Fold reports the decision.
+pub(crate) async fn plan_notice_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
+    author: Option<&WorkerName>,
     recipients: Vec<Recipient>,
+    thread: Option<MessageId>,
+    body: &MessageBody,
+    now: Timestamp,
+) -> Result<MessageId, MessageError> {
+    let actor = author.map_or(Actor::System, worker_actor);
+    let notice = write_notice(
+        tx,
+        buffer,
+        (&actor, recipients),
+        (None, None),
+        body,
+        (false, thread),
+        now,
+    )
+    .await?;
+    Ok(notice.thread)
+}
+
+async fn write_notice(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    (actor, recipients): (&Actor, Vec<Recipient>),
     links: (impl Into<Option<TaskId>>, Option<ProposalId>),
     body: &MessageBody,
-    no_reply: bool,
+    (no_reply, join): (bool, Option<MessageId>),
     now: Timestamp,
 ) -> Result<MessageView, MessageError> {
     let draft = Draft {
-        actor: &Actor::System,
-        sender: &Sender::Fold,
+        actor,
+        sender: &Sender::of(actor),
         task: links.0.into(),
         proposal: links.1,
         request: None,
-        join: None,
+        join,
         parent: None,
         body,
         choices: None,

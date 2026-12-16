@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 123] = [
+const FOLD_TOOLS: [&str; 125] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -114,6 +114,8 @@ const FOLD_TOOLS: [&str; 123] = [
     "get_task",
     "list_decisions",
     "draft_goal",
+    "submit_goal",
+    "get_plan_candidate",
     "get_goal",
     "list_goals",
     "get_milestone",
@@ -221,7 +223,7 @@ const FOLD_TOOLS: [&str; 123] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 223] = [
+const FOLD_ERROR_CODES: [&str; 230] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -261,6 +263,13 @@ const FOLD_ERROR_CODES: [&str; 223] = [
     "service_install_failed",
     "goal_version_stale",
     "goal_request_conflict",
+    "goal_not_pending",
+    "goal_not_approved",
+    "milestone_blocked",
+    "plan_version_stale",
+    "plan_request_conflict",
+    "plan_decision_conflict",
+    "plan_approval_required",
     "task_not_found",
     "task_closed",
     "label_exists",
@@ -691,6 +700,8 @@ fn role_steps(role: Role) -> &'static [&'static str] {
     match role {
         Role::Main => &[
             "draft_goal",
+            "submit_goal",
+            "get_plan_candidate",
             "get_goal",
             "list_goals",
             "get_milestone",
@@ -2162,7 +2173,12 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 39] = [
+const REFERENCE_NAMES: [&str; 44] = [
+    "draft_digest",
+    "dry_run",
+    "expected_plan_revision",
+    "goal_version",
+    "pending_only",
     "one_at_a_time",
     "start_queued",
     "checked_at_integration",

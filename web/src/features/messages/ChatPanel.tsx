@@ -1,7 +1,7 @@
 import { PersonList, PersonName } from "@/people/PersonName";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import {
   ArrowLeft,
@@ -12,8 +12,10 @@ import {
 } from "lucide-react";
 import { HrefLink } from "@/app/HrefLink";
 import { markThreadRead } from "@/api/messages";
+import type { PlanSummary } from "@/api/planCandidates";
 import { sessionQuery } from "@/api/queries";
 import { IdLink } from "@/components/id/IdLink";
+import { useChatPlans } from "@/features/plan-reviews/ChatPlans";
 import type { IdKind } from "@/format/ids";
 import { failureText } from "@/format/failure";
 import { cn } from "@/lib/cn";
@@ -66,6 +68,7 @@ import {
 interface ChatPanelProps {
   slug: string;
   chat: AgentChat;
+  plans?: PlanSummary[];
   /** The thread or message the address names; the chat opens at it. */
   link?: string;
   now: number;
@@ -113,6 +116,7 @@ function SubjectLink({
 export function ChatPanel({
   slug,
   chat,
+  plans,
   link,
   now,
   open,
@@ -124,6 +128,7 @@ export function ChatPanel({
   const you = useQuery(sessionQuery()).data?.human ?? null;
   const messages = chatMessages(chat);
   const threadOf = threadsByMessage(chat);
+  const review = useChatPlans(slug, plans);
   const newest = messages.at(-1)?.id ?? null;
   const [anchor] = useState(() => chatAnchor(chat, link, open));
   const sets = chatSets(chat, open);
@@ -357,25 +362,28 @@ export function ChatPanel({
               (q) => q.message.id === item.message.id,
             );
             return (
-              <MessageItem
-                key={item.key}
-                slug={slug}
-                thread={thread}
-                message={item.message}
-                now={now}
-                you={you}
-                chosen={chosen.has(item.message.id)}
-                context={messageContext(item.message, thread)}
-                docked={queued < 0 ? null : queued === 0 ? "shown" : "queued"}
-                onDock={() => {
-                  cardHeading.current?.focus();
-                }}
-              />
+              <Fragment key={item.key}>
+                <MessageItem
+                  slug={slug}
+                  thread={thread}
+                  message={item.message}
+                  now={now}
+                  you={you}
+                  chosen={chosen.has(item.message.id)}
+                  context={messageContext(item.message, thread)}
+                  docked={queued < 0 ? null : queued === 0 ? "shown" : "queued"}
+                  onDock={() => {
+                    cardHeading.current?.focus();
+                  }}
+                />
+                {review.cardsFor(item.message.id)}
+              </Fragment>
             );
           })}
         </ol>
       </div>
 
+      {review.dialog}
       {left === null ? null : (
         <p
           role="status"

@@ -29,9 +29,11 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { pendingPlansQuery } from "@/api/planCandidates";
 import { needsYouQuery, sessionQuery } from "@/api/queries";
 import type { NeedsYouKind } from "@/api/workers";
 import { Count } from "@/components/badge/Chip";
+import { PlanRows } from "@/features/plan-reviews/PlanRows";
 import { ChecksFileChip } from "@/features/proposals/ChecksFileChip";
 import { Mono } from "@/components/mono/Mono";
 import { buttonClasses } from "@/components/button/buttonStyles";
@@ -357,6 +359,7 @@ function tabClasses(current: boolean): string {
 /** The top bar's one place for what waits for the human (Needs you) and the card moves since they last looked (Updates). Its gold count holds only what waits. */
 export function Inbox({ slug }: { slug: string }) {
   const needs = useQuery(needsYouQuery(slug));
+  const plans = useQuery(pendingPlansQuery(slug));
   const session = useQuery(sessionQuery());
   const feed = useFeed(slug);
   const status = useLiveStatus();
@@ -371,6 +374,8 @@ export function Inbox({ slug }: { slug: string }) {
   const agentChange = useAgentChangeChoices(slug);
   const items = itemsFor(needs.data ?? [], session.data?.human ?? null);
   const groups = needsYouGroups(slug, items, now);
+  const pending = plans.data?.length ?? 0;
+  const count = items.length + pending;
   const note = listNote(listState(needs), groups.length, {
     loading: "Loading what waits for you",
     failed: "Needs you could not load.",
@@ -415,7 +420,7 @@ export function Inbox({ slug }: { slug: string }) {
       open={shown}
       onOpenChange={(next) => {
         if (next) {
-          const first = inboxTab(items.length);
+          const first = inboxTab(count);
           setTab(first);
           if (first === "updates") showUpdates();
         } else if (tab === "updates") {
@@ -427,7 +432,7 @@ export function Inbox({ slug }: { slug: string }) {
       <RadixPopover.Trigger asChild>
         <button
           type="button"
-          aria-label={inboxLabel(items.length, unread)}
+          aria-label={inboxLabel(count, unread)}
           className={cn(
             buttonClasses("quiet", "md"),
             "shrink-0 max-wide:min-h-44 max-wide:px-10",
@@ -436,7 +441,7 @@ export function Inbox({ slug }: { slug: string }) {
         >
           <InboxIcon aria-hidden="true" size={16} className="wide:hidden" />
           <span className="max-wide:sr-only">Inbox</span>
-          {items.length > 0 ? <Count value={items.length} /> : null}
+          {count > 0 ? <Count value={count} /> : null}
         </button>
       </RadixPopover.Trigger>
       <RadixPopover.Portal>
@@ -466,7 +471,7 @@ export function Inbox({ slug }: { slug: string }) {
                 className={tabClasses(tab === "needs")}
               >
                 Needs you
-                {items.length > 0 ? <Count value={items.length} /> : null}
+                {count > 0 ? <Count value={count} /> : null}
               </RadixTabs.Trigger>
               <RadixTabs.Trigger
                 value="updates"
@@ -487,7 +492,24 @@ export function Inbox({ slug }: { slug: string }) {
                 insetFocusRing,
               )}
             >
-              {note !== null ? (
+              {plans.isError ? (
+                <PanelNote
+                  note={{ failed: true, text: "Plan reviews could not load." }}
+                  onRetry={() => void plans.refetch()}
+                  className="px-10 py-12"
+                />
+              ) : null}
+              {plans.data && pending > 0 ? (
+                <section aria-label="Plan reviews">
+                  <h3 className="px-10 pt-12 pb-4 font-title text-13 font-semibold text-text-2">
+                    Plan reviews
+                  </h3>
+                  <PlanRows slug={slug} plans={plans.data} onOpen={close} />
+                </section>
+              ) : null}
+              {note &&
+              (note.failed ||
+                (!pending && !plans.isError && !plans.isPending)) ? (
                 <PanelNote
                   note={note}
                   onRetry={() => void needs.refetch()}

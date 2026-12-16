@@ -14,6 +14,11 @@ export function withQuery(
   return text === "" ? path : `${path}?${text}`;
 }
 
+/** A decision opens only the version named by its link. */
+export function planReviewPath(slug: string, name: string, version: number) {
+  return projectPath(slug, "plan-reviews", name, String(version));
+}
+
 /** The view of a published plan, which lists the tasks it created. */
 export function planPath(slug: string, name: string): string {
   return projectPath(slug, "plans", name);

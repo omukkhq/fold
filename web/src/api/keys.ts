@@ -13,7 +13,9 @@ export const keys = {
   board: (slug: string) => [slug, "board"] as const,
   goals: (slug: string) => [slug, "goals"] as const,
   goal: (slug: string, goal: string) => [slug, "goal", goal] as const,
-  /** A numbered draft is immutable, unlike the latest goal and milestone reads. */
+  /** The draft is immutable, but its decision and the currently active version can change. */
+  goalVersions: (slug: string, goal: string) =>
+    [slug, "goal-version", goal] as const,
   goalVersion: (slug: string, goal: string, version: number) =>
     [slug, "goal-version", goal, version] as const,
   milestones: (slug: string) => [slug, "milestone"] as const,
@@ -98,6 +100,8 @@ export const keys = {
   taskReaders: (slug: string, task: string) =>
     [slug, "agents", "readers", task] as const,
   labels: (slug: string) => [slug, "labels"] as const,
+  /** Candidate lists, exact-version decisions and milestone plan history. */
+  planCandidates: (slug: string) => [slug, "plan-candidates"] as const,
   /** The prefix of the published plan reads; only a task created or deleted changes them. */
   taskPlans: (slug: string) => [slug, "task-plans"] as const,
   /** Under the plans prefix: the plan one task came from. */

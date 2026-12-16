@@ -68,6 +68,9 @@ async function renderInbox(
   const calls = stubFetch({
     "GET /api/v1/session": { body: { human, authenticated: true } },
     [`GET /api/v1/projects/${slug}/needs-you`]: { body: { items } },
+    [`GET /api/v1/projects/${slug}/main/plans`]: {
+      body: { plans: [], next: null },
+    },
     ...routes,
   });
   const client = new QueryClient({

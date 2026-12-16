@@ -219,22 +219,31 @@ describe("connectProject", () => {
     handle.stop();
   });
 
-  it("refreshes moving goal reads only on snapshots without a replay cursor", async () => {
+  it("refreshes goal decisions and plans on a cursorless snapshot or a gap, not after complete replay", async () => {
     const client = new QueryClient();
     const moving = [
       keys.goals("demo"),
       keys.goal("demo", "G-2"),
+      keys.goalVersion("demo", "G-2", 1),
       keys.milestone("demo", "MS-4"),
+      keys.planCandidates("demo"),
     ];
-    const other = [keys.goalVersion("demo", "G-2", 1), keys.goals("other")];
-    const transport: Transport = () =>
-      Promise.resolve(
-        (async function* () {
-          await Promise.resolve();
-          yield `data: ${JSON.stringify({ kind: "snapshot", seq: 5, workspaces: [] })}\n\n`;
-        })(),
-      );
-    for (const fresh of [true, false]) {
+    const other = [
+      keys.goalVersion("other", "G-2", 1),
+      keys.planCandidates("other"),
+    ];
+    for (const [seq, fresh] of [
+      [5, true],
+      [5, false],
+      [6, true],
+    ] as const) {
+      const transport: Transport = () =>
+        Promise.resolve(
+          (async function* () {
+            await Promise.resolve();
+            yield `data: ${JSON.stringify({ kind: "snapshot", seq, workspaces: [] })}\n\n`;
+          })(),
+        );
       for (const key of [...moving, ...other]) client.setQueryData(key, {});
       const handle = connectProject(
         client,

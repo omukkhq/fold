@@ -21,6 +21,7 @@ use crate::live::LiveState;
 use crate::services::workspaces::WorkspaceLocks;
 
 mod attention;
+mod candidates;
 mod checklists;
 mod claims;
 mod decisions;
@@ -43,6 +44,7 @@ mod waits;
 mod watches;
 
 pub use attention::{AttentionItem, AttentionKind, PersonAction, attention, stalled_tasks};
+pub use candidates::{FrozenStep, FrozenTask, PlanOptions, PlanPreview, PlanSource};
 pub use checklists::{
     ChecklistItemPatch, ChecklistItemView, ChecklistProgress, ChecklistView, ItemContent,
     NewChecklistItem, item_content,
@@ -227,6 +229,8 @@ pub struct TaskService {
     objects: Option<ObjectAccess>,
     /// The project's task watches; every clone of the service shares them.
     watches: TaskWatches,
+    /// Only the adapter admitted as interactive main carries its session into publication.
+    interactive_main: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -247,7 +251,14 @@ impl TaskService {
             ops: Arc::new(WorkspaceLocks::default()),
             objects: None,
             watches: TaskWatches::default(),
+            interactive_main: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_main_link(mut self, link: Option<&super::agents::MainLink>) -> Self {
+        self.interactive_main = link.map(|link| link.session_id);
+        self
     }
 
     /// Stores request attachments in the project's object store under the project's object lock, which garbage collection takes for its sweep.
@@ -347,6 +358,7 @@ impl TaskService {
         let id = self
             .store
             .write(async |tx| {
+                self.require_direct_authority(tx, actor).await?;
                 if created_as.feature {
                     require_feature_right(tx, actor, true, &input.labels).await?;
                 }

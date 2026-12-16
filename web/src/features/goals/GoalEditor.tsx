@@ -17,6 +17,7 @@ import { focusRing } from "@/lib/focus";
 import { PersonName } from "@/people/PersonName";
 import { humanActor } from "@/people/names";
 import { goalPath } from "@/routes/paths";
+import { rememberGoal } from "./cache";
 import {
   changedParts,
   fieldsOf,
@@ -60,15 +61,7 @@ function Editor({ slug, latest, human }: EditorProps & { human: string }) {
     networkMode: "always",
     mutationFn: (body: DraftGoal) => draftGoal(slug, goal, body),
     onSuccess: (saved) => {
-      const { goal, version } = saved.summary;
-      client.setQueryData(keys.goalVersion(slug, goal, version), saved);
-      // A receipt can predate the latest version. Do not put an old answer over a newer draft.
-      client.setQueryData<GoalVersion>(keys.goal(slug, goal), (current) =>
-        current && current.summary.version > version ? current : saved,
-      );
-      void client.invalidateQueries({ queryKey: keys.goal(slug, goal) });
-      void client.invalidateQueries({ queryKey: keys.goals(slug) });
-      void client.invalidateQueries({ queryKey: keys.milestones(slug) });
+      rememberGoal(client, slug, saved);
     },
     onError: (error) => {
       if (apiErrorCode(error) === "auth_required") {

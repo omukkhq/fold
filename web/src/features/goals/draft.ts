@@ -19,6 +19,11 @@ export function fieldsOf(draft?: GoalDraft): GoalFields {
   };
 }
 
+/** getRandomValues is also available on local network origins without TLS. */
+export function goalRequestKey(): string {
+  return crypto.getRandomValues(new Uint32Array(4)).join("-");
+}
+
 /** One key per submitted draft, not per click. A replay must also keep the original base version. */
 export function submission(
   fields: GoalFields,
@@ -39,8 +44,7 @@ export function submission(
     return previous;
   }
   return {
-    // getRandomValues is also available on local network origins without TLS.
-    request_key: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+    request_key: goalRequestKey(),
     expected_goal_version: version,
     expected_human: human,
     draft,

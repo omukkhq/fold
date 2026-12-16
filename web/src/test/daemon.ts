@@ -103,6 +103,10 @@ export class FakeDaemon {
     });
     this.on("GET /api/v1/projects/:slug/agents", ok({ agents: [] }));
     this.on(
+      "GET /api/v1/projects/:slug/main/plans",
+      ok({ plans: [], next: null }),
+    );
+    this.on(
       "GET /api/v1/projects/:slug/messages",
       ok({ items: [], next: null, total_awaiting_human: 0 }),
     );

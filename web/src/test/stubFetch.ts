@@ -114,6 +114,7 @@ export function shellRoutes(slugs: readonly string[]): Record<string, Route> {
       body: { items: [], next: null, total_awaiting_human: 0 },
     };
     routes[`GET ${base}/needs-you`] = { body: { items: [] } };
+    routes[`GET ${base}/main/plans`] = { body: { plans: [], next: null } };
   }
   return routes;
 }

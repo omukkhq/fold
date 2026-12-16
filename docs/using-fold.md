@@ -24,6 +24,14 @@ You or the main agent can save a new version. The goal keeps its ID, such as `G-
 
 Saving a draft does not approve the outcome, create tasks, or start agents. The board remains the place to follow task execution.
 
+## Decide a goal and its plans
+
+Submit a version when it has at least one required criterion and a milestone. A signed-in person can approve it or return it with a reason. Check the version and the changes to the outcome, constraints and criteria before approving. The active version stays in effect while you discuss or return a replacement. Approving a goal does not publish a plan.
+
+In a personal session, approve each plan in the terminal. With supervised main, open **Plan reviews** from **Goals**, **Messages** or **Needs you**. Inspect the exact tasks, dependencies, holds, checklists, model choices and review requirements. **Request changes** sends your reason to main without creating tasks. **Approve and publish** creates the reviewed tasks and shows their IDs. A message is not a plan decision.
+
+For milestone work, check the active goal version and the milestone's plan revision. A new approved goal version or a competing plan publication can invalidate a pending plan. Open its receipt before trying again. Completed tasks alone do not prove a required criterion.
+
 ## The web interface
 
 Run `fld web` and open the link it prints in your browser to follow the project at **127.0.0.1:7420**. The link signs you in once and works for a few minutes. Every browser needs a sign-in, also on your own machine, so a program cannot act as you by only naming you in a request. This keeps out the agents that fold starts. The main agent that you run with `fld claude` in your own terminal runs as you and can sign in as you. The browser sends the sign-in cookie to every port of the same address, so a local development server that you open in the same browser can receive it.

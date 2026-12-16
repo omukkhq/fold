@@ -15,6 +15,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GoalVersion } from "@/api/goals";
 import { keys } from "@/api/keys";
+import type { PlanSummary } from "@/api/planCandidates";
 import { createQueryClient } from "@/app/queryClient";
 import { createAppRouter } from "@/app/router";
 import { applyEvent } from "@/live/apply";
@@ -31,6 +32,15 @@ const first: GoalVersion = {
     owner: "human:tanim",
     created_by: "human:tanim",
     created_at: 1700000000000,
+    review: {
+      active_version: null,
+      submitted_by: null,
+      submitted_at: null,
+      decision: null,
+      decided_by: null,
+      decided_at: null,
+      reason: null,
+    },
   },
   draft: {
     outcome: "Save offline",
@@ -72,6 +82,64 @@ const second: GoalVersion = {
   },
   draft: { ...first.draft, outcome: "Save online", milestones: [] },
   milestone_ids: {},
+};
+
+const ready: GoalVersion = {
+  ...first,
+  draft: {
+    ...first.draft,
+    criteria: first.draft.criteria.map((row) => ({ ...row, required: true })),
+  },
+};
+const submitted: GoalVersion = {
+  ...ready,
+  summary: {
+    ...ready.summary,
+    review: {
+      ...ready.summary.review,
+      submitted_at: 1700000001000,
+      submitted_by: "human:tanim",
+    },
+  },
+};
+const approved: GoalVersion = {
+  ...submitted,
+  summary: {
+    ...submitted.summary,
+    review: {
+      ...submitted.summary.review,
+      active_version: 1,
+      decision: "approve",
+      decided_by: "human:ana",
+      decided_at: 1700000002000,
+    },
+  },
+};
+const replacement: GoalVersion = {
+  ...ready,
+  summary: {
+    ...second.summary,
+    version: 3,
+    review: {
+      ...submitted.summary.review,
+      active_version: 1,
+      submitted_by: "main",
+      submitted_at: 1700000003000,
+    },
+  },
+  draft: {
+    ...ready.draft,
+    outcome: second.draft.outcome,
+    rationale: "Fast connections",
+    exclusions: [],
+    constraints: ["Use a private server"],
+    criteria: ready.draft.criteria.map((row) => ({
+      ...row,
+      proof: "human",
+      target: "Tablet",
+    })),
+    milestones: ready.draft.milestones.map((row) => ({ ...row, needs: [] })),
+  },
 };
 
 function open(path: string) {
@@ -269,6 +337,12 @@ describe("goal drafts", () => {
       [`GET ${base}/goals/G-7`]: ({ search }) => ({
         body: search.has("version") ? original : current,
       }),
+      [`GET ${base}/milestones/MS-2/plans`]: {
+        body: { revision: 0, plans: [] },
+      },
+      [`GET ${base}/milestones/MS-3/plans`]: {
+        body: { revision: 0, plans: [] },
+      },
       [`POST ${base}/goals/G-7/versions`]: () => {
         current = {
           ...second,
@@ -366,6 +440,9 @@ describe("goal drafts", () => {
     stubFetch({
       ...shellRoutes(["demo"]),
       [`GET ${base}/milestones/MS-3`]: { body: first },
+      [`GET ${base}/milestones/MS-3/plans`]: {
+        body: { revision: 0, plans: [] },
+      },
       [`GET ${base}/goals/G-7`]: { body: second },
     });
     open("milestones/MS-3");
@@ -422,5 +499,422 @@ describe("goal drafts", () => {
     open("goals/G-7?version=4");
     await screen.findByText("Goal G-7 v4 not found");
     expect(screen.queryByText("Save online")).toBeNull();
+  });
+});
+
+describe("goal review", () => {
+  const subject = `${base}/goals/G-7`;
+  const version = `${subject}/versions/1`;
+
+  it("reads a numbered decision even when it arrived before the draft receipt", async () => {
+    const draft: GoalVersion = {
+      ...ready,
+      summary: { ...ready.summary, version: 2, outcome: "Keep private edits" },
+      draft: { ...ready.draft, outcome: "Keep private edits" },
+    };
+    let current = ready;
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: () => ({ body: current }),
+      [`POST ${subject}/versions`]: () => {
+        current = {
+          ...draft,
+          summary: {
+            ...draft.summary,
+            review: { ...approved.summary.review, active_version: 2 },
+          },
+        };
+        applyEvent(client, "demo", {
+          kind: "event",
+          type: "goal.decided",
+          seq: 4,
+          actor: "human:ana",
+          task: null,
+          proposal: null,
+          workspace: null,
+          revision: null,
+          created_at: 1700000002000,
+          data: { goal: "G-7", version: 2, action: "approve" },
+        });
+        return { body: draft };
+      },
+    });
+    const client = open("goals/G-7");
+    await click("Revise goal");
+    fill("Outcome", draft.draft.outcome);
+    await click("Save draft");
+    await screen.findByText(/Active v2/);
+    await userEvent.click(await screen.findByRole("link", { name: "v2" }));
+    await screen.findByRole("link", { name: "Latest version" });
+    expect(
+      within(await screen.findByText(/Approved by/)).getByText("@ana"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Submit v2 for approval" }),
+    ).toBeNull();
+  });
+
+  it("explains incomplete drafts without offering a submit or decision", async () => {
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: first },
+    });
+    open("goals/G-7");
+    await screen.findByText(
+      /add at least one required criterion and one milestone/,
+    );
+    expect(
+      screen.queryByRole("button", { name: /Submit v|Approve goal/ }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Revise goal" })).toBeTruthy();
+  });
+
+  it("submits and approves the exact version, recovering each lost reply without creating tasks or changing the recorded actor", async () => {
+    let current = ready;
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: () => ({ body: current }),
+      [`POST ${version}/submit`]: () => {
+        if (current === submitted) return { body: submitted };
+        current = submitted;
+        throw new TypeError("Connection lost");
+      },
+      [`POST ${version}/decision`]: () => {
+        if (current === approved) return { body: approved };
+        current = approved;
+        throw new TypeError("Connection lost");
+      },
+    });
+    open("goals/G-7?version=1");
+    await click("Submit v1 for approval");
+    await click("Submit for approval · v1");
+    await click("Retry with same request");
+    await screen.findByText(/Awaiting approval · v1/);
+    await click("Approve goal v1");
+    await click("Approve goal · v1");
+    await click("Retry with same request");
+    await screen.findByText(/Active v1/);
+    expect(
+      within(await screen.findByText(/Approved by/)).getByText("@ana"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", {
+        name: /Approve goal|Return v1|Submit v1/,
+      }),
+    ).toBeNull();
+    const writes = calls.filter((call) => call.method !== "GET");
+    expect(writes.map((request) => request.path)).toEqual([
+      `${version}/submit`,
+      `${version}/submit`,
+      `${version}/decision`,
+      `${version}/decision`,
+    ]);
+    for (const index of [0, 2]) {
+      expect(writes[index]?.body).toHaveProperty(
+        "request_key",
+        expect.stringMatching(/\S/),
+      );
+    }
+    expect(writes[0]?.body).toMatchObject({ expected_human: "tanim" });
+    expect(writes[0]?.body).not.toHaveProperty("action");
+    expect(writes[1]?.body).toEqual(writes[0]?.body);
+    expect(writes[2]?.body).toMatchObject({
+      expected_human: "tanim",
+      action: "approve",
+    });
+    expect(writes[3]?.body).toEqual(writes[2]?.body);
+  });
+
+  it("compares against the active version first, allows another base and keeps the original approval after return", async () => {
+    let current = replacement;
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${base}/goals`]: { body: { goals: [current.summary], next: null } },
+      [`GET ${subject}`]: ({ search }) => ({
+        body:
+          search.get("version") === "1"
+            ? approved
+            : search.get("version") === "2"
+              ? second
+              : current,
+      }),
+      [`POST ${subject}/versions/3/decision`]: () => {
+        current = {
+          ...current,
+          summary: {
+            ...current.summary,
+            review: {
+              ...current.summary.review,
+              decision: "return",
+              reason: "Keep storage local",
+              decided_by: "human:tanim",
+              decided_at: 1700000004000,
+            },
+          },
+        };
+        return { body: current };
+      },
+    });
+    open("goals");
+    const goal = await screen.findByRole("link", { name: /Save online/ });
+    expect(within(goal).getByText("Awaiting approval · v3")).toBeTruthy();
+    expect(within(goal).getByText("Active v1")).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "Plan reviews" }).getAttribute("href"),
+    ).toBe("/p/demo/plan-reviews");
+    await userEvent.click(goal);
+    const diff = within(
+      await screen.findByRole("region", { name: "Version comparison" }),
+    );
+    await diff.findByText("Criterion restart · Proof");
+    expect(diff.getByText("Changes from v1 to v3")).toBeTruthy();
+    const text = diff.getByRole("heading", {
+      name: "Milestone sync · Prerequisites",
+    }).parentElement?.textContent;
+    expect(text).toContain("v1 − store");
+    expect(text).toContain("v3 + (empty)");
+    expect(diff.getByText("Remote queue")).toBeTruthy();
+    expect(diff.getByText("Use a private server")).toBeTruthy();
+    expect(diff.getByText("Tablet")).toBeTruthy();
+    fireEvent.change(
+      diff.getByRole("spinbutton", { name: "Compare with version" }),
+      { target: { value: "2" } },
+    );
+    await click("Compare");
+    await diff.findByText("Criterion restart · Requirement");
+    expect(diff.queryByText("Outcome")).toBeNull();
+    await click("Return v3 for changes");
+    const confirm = screen.getByRole("button", {
+      name: "Return for changes · v3",
+    });
+    fill("Reason for return", "   ");
+    expect(confirm).toHaveProperty("disabled", true);
+    fill("Reason for return", "  Keep storage local  ");
+    await userEvent.click(confirm);
+    await screen.findByText(/Returned v3/);
+    expect(screen.getByText("Keep storage local")).toBeTruthy();
+    expect(calls.filter((call) => call.method !== "GET")).toMatchObject([
+      {
+        path: `${subject}/versions/3/decision`,
+        body: {
+          action: "return",
+          reason: "Keep storage local",
+          expected_human: "tanim",
+        },
+      },
+    ]);
+    await userEvent.click(screen.getByRole("link", { name: "Active v1" }));
+    await screen.findByRole("heading", { name: "Save offline" });
+    expect(
+      within(screen.getByText(/Approved by/)).getByText("@ana"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Approve goal|Return v1/ }),
+    ).toBeNull();
+  });
+
+  it.each(["event", "refusal"])(
+    "does not apply an open decision to a replacement after a stale %s",
+    async (source) => {
+      let current = submitted;
+      const calls = stubFetch({
+        ...shellRoutes(["demo"]),
+        [`GET ${subject}`]: ({ search }) => ({
+          body: search.has("version") ? submitted : current,
+        }),
+        [`POST ${version}/decision`]: errorReply(409, "goal_version_stale"),
+      });
+      const client = open("goals/G-7?version=1");
+      await click("Return v1 for changes");
+      fill("Reason for return", "Check the data policy");
+      current = second;
+      if (source === "event") {
+        act(() => {
+          applyEvent(client, "demo", {
+            kind: "event",
+            type: "goal.drafted",
+            seq: 2,
+            actor: "main",
+            task: null,
+            proposal: null,
+            workspace: null,
+            revision: null,
+            created_at: 1700000000020,
+            data: { goal: "G-7", version: 2 },
+          });
+        });
+      } else {
+        await click("Return for changes · v1");
+      }
+      await screen.findByText(/no longer waiting for this action/);
+      expect(screen.getByDisplayValue("Check the data policy")).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Return for changes · v1" }),
+      ).toBeNull();
+      await click("Dismiss");
+      await screen.findByText(/This is a past version/);
+      expect(
+        screen.queryByRole("button", { name: /Approve goal|Return v1/ }),
+      ).toBeNull();
+      expect(calls.filter((call) => call.method !== "GET")).toHaveLength(
+        source === "event" ? 0 : 1,
+      );
+    },
+  );
+
+  it.each(["numbered", "latest"])(
+    "preserves a return reason and lets the reviewer retry a failed %s refresh inside the dialog",
+    async (source) => {
+      let fail = false;
+      let current = submitted;
+      const calls = stubFetch({
+        ...shellRoutes(["demo"]),
+        [`GET ${subject}`]: () =>
+          fail ? errorReply(503, "daemon_unavailable") : { body: current },
+        [`POST ${version}/decision`]: () => {
+          current = {
+            ...submitted,
+            summary: {
+              ...submitted.summary,
+              review: {
+                ...submitted.summary.review,
+                decision: "return",
+                decided_by: "human:tanim",
+                decided_at: 1700000002000,
+                reason: "Keep storage local",
+              },
+            },
+          };
+          return { body: current };
+        },
+      });
+      const client = open("goals/G-7?version=1");
+      await click("Return v1 for changes");
+      fill("Reason for return", "Keep storage local");
+      const dialog = within(screen.getByRole("dialog"));
+      const confirm = dialog.getByRole("button", {
+        name: "Return for changes · v1",
+      });
+      fail = true;
+      await act(async () => {
+        await client.invalidateQueries({
+          queryKey:
+            source === "numbered"
+              ? keys.goalVersion("demo", "G-7", 1)
+              : keys.goal("demo", "G-7"),
+        });
+      });
+      const retry = await dialog.findByRole("button", { name: "Retry" });
+      expect(confirm).toHaveProperty("disabled", true);
+      expect(dialog.getByDisplayValue("Keep storage local")).toHaveProperty(
+        "disabled",
+        false,
+      );
+      expect(calls.some((call) => call.method === "POST")).toBe(false);
+      fail = false;
+      await userEvent.click(retry);
+      await waitFor(() => {
+        expect(confirm).toHaveProperty("disabled", false);
+      });
+      await userEvent.click(confirm);
+      await screen.findByText(/Returned v1/);
+      expect(calls.filter((call) => call.method === "POST")).toMatchObject([
+        {
+          path: `${version}/decision`,
+          body: { action: "return", reason: "Keep storage local" },
+        },
+      ]);
+    },
+  );
+
+  it("drops an unconfirmed decision when the signed-in person changes", async () => {
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: submitted },
+      [`POST ${version}/decision`]: () => {
+        throw new TypeError("Lost");
+      },
+    });
+    const client = open("goals/G-7");
+    await click("Approve goal v1");
+    fill("Reason (optional)", "Personal note");
+    await click("Approve goal · v1");
+    await screen.findByText("Action not confirmed");
+    act(() => {
+      client.setQueryData(keys.session(), {
+        human: "sasha",
+        authenticated: true,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await click("Approve goal v1");
+    expect(
+      screen.getByRole("textbox", { name: "Reason (optional)" }),
+    ).toHaveProperty("value", "");
+    expect(calls.filter((call) => call.method !== "GET")).toMatchObject([
+      {
+        body: { expected_human: "tanim", reason: "Personal note" },
+      },
+    ]);
+  });
+
+  it("refreshes the decision on an open numbered version and links to the milestone's exact plan review", async () => {
+    let current = submitted;
+    const plan: PlanSummary = {
+      name: "store",
+      version: 2,
+      latest_version: 2,
+      summary: "Persist after restart",
+      author: "main",
+      created_at: 1700000005000,
+      source_draft: null,
+      thread: null,
+      review_all: true,
+      decision: null,
+      scope: {
+        goal: "G-7",
+        goal_version: 1,
+        milestone: "MS-2",
+        expected_plan_revision: 1,
+      },
+    };
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: () => ({ body: current }),
+      [`GET ${base}/milestones/MS-2/plans`]: {
+        body: { revision: 1, plans: [plan] },
+      },
+    });
+    const client = open("goals/G-7?version=1");
+    await screen.findByRole("button", { name: "Approve goal v1" });
+    current = approved;
+    act(() => {
+      applyEvent(client, "demo", {
+        kind: "event",
+        type: "goal.decided",
+        seq: 3,
+        actor: "human:ana",
+        task: null,
+        proposal: null,
+        workspace: null,
+        revision: null,
+        created_at: 1700000002000,
+        data: { goal: "G-7", version: 1, action: "approve" },
+      });
+    });
+    await screen.findByText(/Approved by/);
+    expect(screen.queryByRole("button", { name: /Approve goal/ })).toBeNull();
+    await userEvent.click(screen.getByRole("link", { name: "MS-2" }));
+    const history = within(
+      await screen.findByRole("region", { name: "Plans for MS-2" }),
+    );
+    await history.findByRole("heading", {
+      name: /Milestone plans .*revision 1$/,
+    });
+    expect(
+      history.getByRole("link", { name: /store v2/ }).getAttribute("href"),
+    ).toBe("/p/demo/plan-reviews/store/2");
   });
 });

@@ -156,6 +156,44 @@ describe("patch rules", () => {
     expect(refreshes(keys.tasks(slug))).toBe(false);
   });
 
+  it.each(["goal.submitted", "goal.decided"])(
+    "%s refreshes decision history and plan eligibility without publishing work",
+    (type) => {
+      applyEvent(client, slug, ev(type, { data: { goal: "G-2", version: 3 } }));
+      expect(refreshes(keys.goals(slug))).toBe(true);
+      expect(refreshes(keys.goal(slug, "G-2"))).toBe(true);
+      expect(refreshes(keys.goalVersion(slug, "G-2", 3))).toBe(true);
+      expect(refreshes(keys.goalVersion(slug, "G-2", 1))).toBe(true);
+      expect(refreshes(keys.goalVersion(slug, "G-1", 1))).toBe(false);
+      expect(refreshes(keys.milestone(slug, "MS-1"))).toBe(true);
+      expect(refreshes(keys.planCandidates(slug))).toBe(true);
+      expect(refreshes(keys.board(slug))).toBe(false);
+      expect(refreshes(keys.tasks(slug))).toBe(false);
+    },
+  );
+
+  it.each([
+    ["plan.staged", null, false],
+    ["plan.decided", "request_changes", false],
+    ["plan.decided", "approve_and_publish", true],
+    ["milestone.plan_published", null, true],
+  ] as const)(
+    "%s (%s) refreshes candidates and refreshes published work only on publication",
+    (type, action, published) => {
+      applyEvent(
+        client,
+        slug,
+        ev(type, { data: { plan: "sync", version: 2, action } }),
+      );
+      expect(refreshes(keys.planCandidates(slug))).toBe(true);
+      expect(refreshes(keys.planCandidates("other"))).toBe(false);
+      expect(refreshes(keys.needsYou(slug))).toBe(true);
+      expect(refreshes(keys.board(slug))).toBe(published);
+      expect(refreshes(keys.taskPlans(slug))).toBe(published);
+      expect(refreshes(keys.taskList(slug))).toBe(published);
+    },
+  );
+
   it("moves a card between cached columns with no refetch", () => {
     client.setQueryData(keys.board(slug), board());
     applyEvent(
@@ -1686,25 +1724,6 @@ describe("ended workspaces", () => {
 });
 
 describe("invalidateProject", () => {
-  it("leaves a first load of an immutable goal version running through a gap", async () => {
-    const observer = new QueryObserver(client, {
-      queryKey: keys.goalVersion(slug, "G-7", 1),
-      staleTime: "static",
-      queryFn: () => Promise.resolve({ outcome: "Original draft" }),
-    });
-    const off = observer.subscribe(() => undefined);
-    try {
-      invalidateProject(client, slug);
-      await vi.waitFor(() => {
-        expect(observer.getCurrentResult().data?.outcome).toBe(
-          "Original draft",
-        );
-      });
-    } finally {
-      off();
-    }
-  });
-
   it("refetches every observed query of the project except the live workspace state", async () => {
     const fetched: string[] = [];
     const observe = (key: readonly unknown[]) => {
@@ -1723,6 +1742,8 @@ describe("invalidateProject", () => {
       observe(keys.task(slug, "T-1")),
       observe(keys.goals(slug)),
       observe(keys.goal(slug, "G-2")),
+      observe(keys.goalVersion(slug, "G-2", 1)),
+      observe(keys.planCandidates(slug)),
       observe(keys.milestone(slug, "MS-1")),
       observe(keys.workspaceLive(slug, "ws-1")),
       observe(keys.workerSteps(slug)),
@@ -1742,6 +1763,8 @@ describe("invalidateProject", () => {
           keys.task(slug, "T-1"),
           keys.goals(slug),
           keys.goal(slug, "G-2"),
+          keys.goalVersion(slug, "G-2", 1),
+          keys.planCandidates(slug),
           keys.milestone(slug, "MS-1"),
         ]
           .map((k) => JSON.stringify(k))

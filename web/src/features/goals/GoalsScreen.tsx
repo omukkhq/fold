@@ -10,9 +10,9 @@ import { formatDateTime } from "@/format/time";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import { PersonName } from "@/people/PersonName";
-import { goalPath } from "@/routes/paths";
+import { goalPath, projectPath } from "@/routes/paths";
 import { GoalEditor } from "./GoalEditor";
-import { GoalLoadState, PAGE, TITLE } from "./presentation";
+import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
 
 export function GoalsScreen({ slug }: { slug: string }) {
   const list = useInfiniteQuery(goalsQuery(slug));
@@ -26,7 +26,18 @@ export function GoalsScreen({ slug }: { slug: string }) {
             create tasks.
           </p>
         </div>
-        <GoalEditor slug={slug} />
+        <div className="flex flex-wrap items-center gap-12">
+          <HrefLink
+            href={projectPath(slug, "plan-reviews")}
+            className={cn(
+              "rounded-s text-14 text-accent hover:underline",
+              focusRing,
+            )}
+          >
+            Plan reviews
+          </HrefLink>
+          <GoalEditor slug={slug} />
+        </div>
       </header>
       {list.isPending ? <Skeleton /> : null}
       <GoalLoadState read={list} />
@@ -53,7 +64,13 @@ export function GoalsScreen({ slug }: { slug: string }) {
                     </h2>
                     <div className="flex flex-wrap gap-x-12 gap-y-4 text-14 wrap-anywhere text-text-2">
                       <Id className="text-accent">{item.goal}</Id>
-                      <span>Draft v{item.version}</span>
+                      <span>{versionLabel(item, item.version)}</span>
+                      {item.review.active_version !== null &&
+                        item.review.active_version !== item.version && (
+                          <span className="font-semibold text-ok">
+                            Active v{item.review.active_version}
+                          </span>
+                        )}
                       <span>
                         Owner: <PersonName name={item.owner} />
                       </span>

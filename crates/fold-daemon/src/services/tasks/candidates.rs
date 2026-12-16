@@ -1,0 +1,693 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use fold_core::events::types;
+use fold_core::policy::Starter;
+use fold_core::roles::{Role, check_model};
+use fold_core::tasks::goals::check_request_key;
+use fold_core::tasks::{PlannedTask, check_draft_plan, check_task_plan};
+use fold_core::{
+    Actor, AgentActor, AreaName, FoldError, HumanName, LabelName, MessageId, MilestoneId, NewEvent,
+    Timestamp, WorkerName, codes, policy,
+};
+use fold_store::tasks::candidates::{self as store, MilestoneScope, PlanCandidate, PlanDecision};
+use fold_store::tasks::plans::{self, Publication};
+use fold_store::{SqliteConnection, Store, StoreError, WriteTx, agents, projects, tasks};
+use serde_json::json;
+
+use super::plans::{PlanGate, insert_plan_in_tx};
+use super::{ReviewAll, TaskError, TaskService, area_labels, drafts};
+use crate::services::agents::{starter_in, starter_of};
+use crate::services::events::EventBuffer;
+
+mod frozen;
+mod notices;
+mod scope;
+
+pub use frozen::{FrozenStep, FrozenTask};
+
+pub struct PlanOptions {
+    pub name: String,
+    pub expected_version: u32,
+    pub request_key: String,
+    pub summary: String,
+    pub scope: Option<MilestoneScope>,
+    pub thread: Option<MessageId>,
+    pub dry_run: bool,
+    pub approval: Option<String>,
+    pub draft_digest: Option<String>,
+}
+
+pub enum PlanSource<'a> {
+    Direct(Vec<PlannedTask>, BTreeMap<String, String>),
+    Draft(&'a str),
+}
+
+#[derive(Debug)]
+pub struct PlanPreview {
+    pub candidate: Option<PlanCandidate>,
+    pub problems: Vec<FoldError>,
+    pub tasks: usize,
+    pub draft_digest: Option<String>,
+}
+
+impl PlanPreview {
+    fn saved(candidate: PlanCandidate, tasks: usize) -> Self {
+        Self {
+            candidate: Some(candidate),
+            draft_digest: None,
+            problems: Vec::new(),
+            tasks,
+        }
+    }
+}
+
+async fn supervised_agent(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+) -> Result<Option<i64>, StoreError> {
+    let Actor::Agent(agent) = actor else {
+        return Ok(None);
+    };
+    Ok(agents::find_worker_process(conn, &agent.agent)
+        .await?
+        .filter(|row| row.role == Role::Main)
+        .map(|row| row.agent_id))
+}
+
+/// A frozen candidate's original publisher, not the human's current session.
+async fn supervised(conn: &mut SqliteConnection, actor: &Actor) -> Result<bool, StoreError> {
+    Ok(supervised_agent(conn, actor).await?.is_some())
+}
+
+impl TaskService {
+    /// A stopped main keeps its role. Only the live interactive connection bound to
+    /// that same agent may use terminal consent; a worker never inherits it.
+    pub(super) async fn supervised_in(
+        &self,
+        conn: &mut SqliteConnection,
+        actor: &Actor,
+    ) -> Result<bool, StoreError> {
+        let Some(agent_id) = supervised_agent(conn, actor).await? else {
+            return Ok(false);
+        };
+        let Some(session_id) = self.interactive_main else {
+            return Ok(true);
+        };
+        Ok(!agents::find_session(conn, session_id)
+            .await?
+            .is_some_and(|session| {
+                session.agent_id == Some(agent_id) && session.ended_at.is_none()
+            }))
+    }
+
+    /// The ordinary task, direct plan and named draft entry points all cross this gate.
+    pub(super) async fn require_direct_authority(
+        &self,
+        tx: &mut WriteTx,
+        actor: &Actor,
+    ) -> Result<(), TaskError> {
+        if self.supervised_in(tx.conn(), actor).await? {
+            return Err(FoldError::new(codes::PLAN_APPROVAL_REQUIRED,"supervised main needs a human decision on the exact plan")
+                .with_hint("pass candidate with name, expected_version, request_key and summary to stage the plan; wait for a human to approve it").into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn require_unfrozen(tx: &mut WriteTx, name: &str) -> Result<(), TaskError> {
+    if store::pending_draft(tx.conn(), name).await? {
+        return Err(FoldError::new(
+            codes::PLAN_APPROVAL_REQUIRED,
+            "this draft is awaiting a human decision",
+        )
+        .with_hint(
+            "ask the human to return the plan for changes before editing or discarding its draft",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn stale(latest: u32) -> FoldError {
+    FoldError::new(codes::PLAN_VERSION_STALE,"the plan version or its effective settings changed")
+        .with_detail("current_version",json!(latest))
+        .with_hint("open the latest plan and compare it with the version you reviewed; request a fresh preview if its settings changed")
+}
+
+fn missing() -> FoldError {
+    FoldError::new(codes::NOT_FOUND, "plan candidate not found")
+        .with_hint("list plan reviews and choose an existing plan and version")
+}
+
+fn invalid(hint: &'static str) -> FoldError {
+    FoldError::new(codes::INVALID_REQUEST, "invalid plan candidate").with_hint(hint)
+}
+
+fn conflict() -> FoldError {
+    FoldError::new(
+        codes::PLAN_DECISION_CONFLICT,
+        "the plan already has a different decision",
+    )
+    .with_hint("inspect the decision and task mapping for that exact version")
+}
+
+fn valid_name(name: &str) -> Result<(), FoldError> {
+    if name.is_empty()
+        || name.len() > 80
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(invalid(
+            "give the plan a name of 1 to 80 ASCII letters, numbers, underscores or hyphens",
+        ));
+    }
+    Ok(())
+}
+
+impl TaskService {
+    pub async fn supervised_main(&self, actor: &Actor) -> Result<bool, TaskError> {
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        Ok(self.supervised_in(&mut conn, actor).await?)
+    }
+
+    pub async fn require_plan_reader(&self, actor: &Actor) -> Result<(), TaskError> {
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let starter = starter_in(&mut conn, actor).await?;
+        policy::can_prepare_plan(&starter).map_err(FoldError::from)?;
+        Ok(())
+    }
+
+    pub async fn plan_candidate(
+        &self,
+        name: &str,
+        version: Option<u32>,
+    ) -> Result<PlanCandidate, TaskError> {
+        valid_name(name)?;
+        let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
+        let result = store::get(&mut tx, name, version)
+            .await?
+            .ok_or_else(missing)?;
+        tx.commit().await.map_err(StoreError::from)?;
+        Ok(result)
+    }
+
+    pub async fn plan_candidates(
+        &self,
+        pending_only: bool,
+        after: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<(Vec<PlanCandidate>, Option<String>), TaskError> {
+        let limit = crate::services::page_limit(limit, 100)?.unwrap_or(25);
+        if let Some(name) = after {
+            valid_name(name)?;
+        }
+        let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
+        let mut plans = store::list(&mut tx, pending_only, after, limit + 1).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        let more = plans.len() > limit as usize;
+        plans.truncate(limit as usize);
+        let next = plans.last().filter(|_| more).map(|p| p.name.clone());
+        Ok((plans, next))
+    }
+
+    pub async fn milestone_plans(
+        &self,
+        milestone: MilestoneId,
+    ) -> Result<(u32, Vec<PlanCandidate>), TaskError> {
+        let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
+        if tasks::goals::milestone_goal(&mut tx, milestone)
+            .await?
+            .is_none()
+        {
+            return Err(FoldError::new(codes::NOT_FOUND, "milestone not found")
+                .with_hint("choose a milestone from the goal outline")
+                .into());
+        }
+        let revision = store::revision(&mut tx, milestone).await?;
+        let plans = store::milestone_plans(&mut tx, milestone).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        Ok((revision, plans))
+    }
+
+    pub async fn prepare_plan(
+        &self,
+        actor: &Actor,
+        source: PlanSource<'_>,
+        options: PlanOptions,
+        registry: Option<&Store>,
+    ) -> Result<PlanPreview, TaskError> {
+        valid_name(&options.name)?;
+        check_request_key(&options.request_key)?;
+        if options.summary.trim().is_empty() {
+            return Err(invalid("give a summary of the entire plan").into());
+        }
+        let context = Context::read(self, registry).await?;
+        let mut buffer = EventBuffer::new();
+        let preview = self.store.write(async |tx| {
+            let starter = starter_of(tx, actor).await?;
+            policy::can_prepare_plan(&starter).map_err(FoldError::from)?;
+            let supervised = self.supervised_in(tx.conn(), actor).await?;
+            let author = actor.event_actor();
+            let areas = area_labels(tx.conn()).await?;
+            if !options.dry_run
+                && let Some(previous) = store::receipt(tx.conn(), author.as_str(), &options.request_key).await?
+            {
+                return replay(previous, &options, &source, &areas);
+            }
+            let latest = store::get(tx.conn(), &options.name, None).await?;
+            let base = latest.as_ref().map_or(0, |p| p.version);
+            if base != options.expected_version {
+                return Err(stale(base).into());
+            }
+            if let Some(old) = &latest {
+                if old.decision.as_ref().is_some_and(|d| d.action != "request_changes") {
+                    return Err(conflict().into());
+                }
+                if old.author != author.as_str() {
+                    return Err(invalid("choose a new plan name; this candidate belongs to another author").into());
+                }
+            }
+            let (plan, models, source_draft) = match source {
+                PlanSource::Direct(plan, models) => {
+                    if plan.len() > fold_core::tasks::MAX_PLAN_TASKS {check_task_plan(&plan)?;}
+                    if options.draft_digest.is_some() {
+                        return Err(invalid("only named drafts use a draft digest").into());
+                    }
+                    (plan, models, None)
+                }
+                PlanSource::Draft(name) => {
+                    let row = plans::find_plan(tx.conn(), name).await?.ok_or_else(|| drafts::plan_missing(name))?;
+                    let plan = drafts::visible_draft(tx.conn(), &starter, &areas, &row).await?;
+                    if !latest.as_ref().is_some_and(|p| p.source_draft.as_deref() == Some(name) && p.decision.is_none()) {
+                        require_unfrozen(tx, name).await?;
+                    }
+                    (plan, BTreeMap::new(), Some(name.to_owned()))
+                }
+            };
+            let count = plan.len();
+            let mut problems = context.problems(tx, &plan, &models, &areas, options.scope).await?;
+            if problems.is_empty() && (options.dry_run || supervised) {
+                let result = tx.preview(async |preview| {
+                    let mut discarded = EventBuffer::new();
+                    insert_plan_in_tx(preview, &mut discarded, actor, PlanGate::Publisher(&starter), &plan, context.review_all, context.now).await
+                }).await;
+                match result {
+                    Ok(_) => {}
+                    Err(TaskError::Fold(error)) => problems.push(error),
+                    Err(other) => return Err(other),
+                }
+            }
+            if !problems.is_empty() {
+                if options.dry_run {
+                    return Ok(PlanPreview { candidate: None, problems, tasks: count, draft_digest: None });
+                }
+                return Err(drafts::draft_refused(&options.name, &problems).into());
+            }
+            let command = serde_json::to_string(&frozen::freeze(&plan, &models, &areas))
+                .map_err(|_| StoreError::Invalid("plan command"))?;
+            let review_all = context.review_all != ReviewAll::Off;
+            let digest = source_draft.as_deref().map(|name| draft_digest(&command, review_all, name, &options));
+            if options.dry_run {
+                return Ok(PlanPreview { candidate: None, problems, tasks: count, draft_digest: digest });
+            }
+            if let Some(digest) = digest {
+                match options.draft_digest.as_deref() {
+                    None if !supervised => return Err(invalid("run publish_task_plan with candidate and dry_run true; include its draft_digest with terminal consent").into()),
+                    Some(value) if value != digest => return Err(FoldError::new(codes::PLAN_VERSION_STALE, "the previewed draft changed")
+                        .with_detail("reason", json!("draft_changed"))
+                        .with_hint("run publish_task_plan with dry_run true and review the new draft before approving").into()),
+                    _ => {}
+                }
+            }
+            let terminal = if supervised {None} else {
+                if options.scope.is_none() {
+                    return Err(invalid("personal main uses candidate for milestone work only; publish a standalone plan without candidate").into());
+                }
+                Some(options.approval.as_deref().filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| invalid("give the user's terminal approval for this exact plan"))?)
+            };
+            let version = base.checked_add(1).ok_or_else(|| invalid("choose a new plan name"))?;
+            let mut candidate = PlanCandidate {
+                name: options.name, version, latest_version: version, summary: options.summary,
+                author: author.to_string(), created_at: context.now, source_draft, scope: options.scope,
+                command, review_all, request_key: options.request_key, thread: options.thread,
+                supplied_thread: options.thread.is_some(), decision: None,
+            };
+            notices::stage(tx, &mut buffer, &mut candidate, &context.humans, supervised).await?;
+            store::insert(tx, &candidate).await?;
+            let event = NewEvent::new(types::PLAN_STAGED, author)?.data(json!({"plan":candidate.name,"version":version}))?;
+            buffer.append(tx, &event, context.now).await?;
+            if let Some(approval) = terminal {
+                let decision = PlanDecision {
+                    action: "terminal_consent".into(), actor: candidate.author.clone(), at: context.now,
+                    reason: Some(approval.to_owned()), tasks: vec![],
+                };
+                candidate.decision = Some(publish(tx, &mut buffer, actor, &candidate, (plan, models), context.review_all, decision).await?);
+            }
+            Ok(PlanPreview::saved(candidate, count))
+        }).await?;
+        self.bus.publish(buffer);
+        Ok(preview)
+    }
+
+    pub async fn decide_plan(
+        &self,
+        actor: &Actor,
+        name: &str,
+        version: u32,
+        approve: bool,
+        reason: Option<&str>,
+        registry: Option<&Store>,
+    ) -> Result<PlanCandidate, TaskError> {
+        policy::can_decide_plan(&Starter::of(actor, None)).map_err(FoldError::from)?;
+        valid_name(name)?;
+        if version == 0
+            || (approve && reason.is_some())
+            || (!approve && reason.is_none_or(|s| s.trim().is_empty()))
+        {
+            return Err(invalid(
+                "choose a positive plan version; give a reason only when requesting changes",
+            )
+            .into());
+        }
+        let action = if approve {
+            "approve_and_publish"
+        } else {
+            "request_changes"
+        };
+        let context = Context::read(self, registry).await?;
+        let mut buffer = EventBuffer::new();
+        let result = self
+            .store
+            .write(async |tx| {
+                let mut candidate = store::get(tx.conn(), name, Some(version))
+                    .await?
+                    .ok_or_else(missing)?;
+                if let Some(previous) = &candidate.decision {
+                    if previous.action == action && previous.reason.as_deref() == reason {
+                        return Ok(candidate);
+                    }
+                    return Err(TaskError::from(conflict()));
+                }
+                if candidate.latest_version != version {
+                    return Err(stale(candidate.latest_version).into());
+                }
+                let decision = PlanDecision {
+                    action: action.into(),
+                    actor: actor.event_actor().to_string(),
+                    at: context.now,
+                    reason: reason.map(str::to_owned),
+                    tasks: vec![],
+                };
+                let decision = if approve {
+                    let publisher = publisher(tx, &candidate).await?;
+                    let areas = area_labels(tx.conn()).await?;
+                    let (plan, models) = restore(&candidate, &areas, context.review_all)?;
+                    let problems = context
+                        .problems(tx, &plan, &models, &areas, candidate.scope)
+                        .await?;
+                    if !problems.is_empty() {
+                        return Err(drafts::draft_refused(name, &problems).into());
+                    }
+                    publish(
+                        tx,
+                        &mut buffer,
+                        &publisher,
+                        &candidate,
+                        (plan, models),
+                        context.review_all,
+                        decision,
+                    )
+                    .await?
+                } else {
+                    record_decision(tx, &mut buffer, &candidate, &decision).await?;
+                    decision
+                };
+                notices::decided(tx, &mut buffer, &candidate, &decision).await?;
+                candidate.decision = Some(decision);
+                Ok(candidate)
+            })
+            .await?;
+        self.bus.publish(buffer);
+        Ok(result)
+    }
+}
+
+struct Context {
+    now: Timestamp,
+    review_all: ReviewAll,
+    humans: BTreeSet<HumanName>,
+}
+
+impl Context {
+    async fn read(service: &TaskService, registry: Option<&Store>) -> Result<Self, TaskError> {
+        let humans = match registry {
+            Some(registry) => projects::list_humans(registry.read())
+                .await?
+                .into_iter()
+                .collect(),
+            None => BTreeSet::new(),
+        };
+        Ok(Self {
+            humans,
+            review_all: service.human_review_all().await,
+            now: service.clock.now(),
+        })
+    }
+
+    async fn problems(
+        &self,
+        tx: &mut WriteTx,
+        plan: &[PlannedTask],
+        models: &BTreeMap<String, String>,
+        areas: &[(AreaName, LabelName)],
+        scope: Option<MilestoneScope>,
+    ) -> Result<Vec<FoldError>, TaskError> {
+        let facts = drafts::draft_facts(tx.conn(), plan, areas.to_vec()).await?;
+        let mut problems = check_draft_plan(plan, &facts);
+        for (index, task) in plan.iter().enumerate() {
+            if let Some(name) = task.human_review.as_ref().and_then(|r| r.reviewer.as_ref())
+                && !self.humans.contains(name)
+            {
+                problems.push(
+                    FoldError::new(codes::UNKNOWN_HUMAN, "a named reviewer is not registered")
+                        .with_detail("position", json!(index + 1))
+                        .with_hint("select a registered reviewer or remove the reviewer name"),
+                );
+            }
+            if let Some(model) = models.get(&task.key) {
+                check_model(model)?;
+            }
+        }
+        if let Some(scope) = scope {
+            scope::check(tx.conn(), scope, plan, &facts).await?;
+        } else if problems.is_empty() && plan.iter().any(|task| task.parent.is_some()) {
+            let needs = store::prerequisites(tx.conn()).await?;
+            if !needs.is_empty() {
+                let owners = store::owners(tx.conn()).await?;
+                fold_core::tasks::milestones::check_order(
+                    None,
+                    plan,
+                    &facts.edges,
+                    &owners,
+                    &needs,
+                )?;
+            }
+        }
+        Ok(problems)
+    }
+}
+
+fn draft_digest(command: &str, review_all: bool, draft: &str, options: &PlanOptions) -> String {
+    let mut hash = blake3::Hasher::new_derive_key("fold milestone draft preview v1");
+    for value in [draft, &options.name, &options.summary, command] {
+        hash.update(&(value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    }
+    hash.update(&options.expected_version.to_le_bytes());
+    hash.update(&[u8::from(review_all)]);
+    if let Some(scope) = options.scope {
+        for n in [
+            scope.goal.number(),
+            scope.goal_version,
+            scope.milestone.number(),
+            scope.expected_plan_revision,
+        ] {
+            hash.update(&n.to_le_bytes());
+        }
+    }
+    hash.finalize().to_hex().to_string()
+}
+
+fn replay(
+    previous: PlanCandidate,
+    options: &PlanOptions,
+    source: &PlanSource<'_>,
+    areas: &[(AreaName, LabelName)],
+) -> Result<PlanPreview, TaskError> {
+    let requested_thread = previous.thread.filter(|_| previous.supplied_thread);
+    let command = frozen::read(&previous.command)?;
+    let same_source = match source {
+        PlanSource::Draft(name) => {
+            previous.source_draft.as_deref() == Some(*name)
+                && options.draft_digest.as_deref().is_none_or(|value| {
+                    value == draft_digest(&previous.command, previous.review_all, name, options)
+                })
+        }
+        PlanSource::Direct(tasks, models) => {
+            let mut incoming = frozen::freeze(tasks, models, areas);
+            for (task, old) in incoming.iter_mut().zip(&command) {
+                task.area = old.area.clone();
+            }
+            previous.source_draft.is_none() && incoming == command
+        }
+    };
+    let same_consent = previous.decision.as_ref().is_none_or(|d| {
+        d.action != "terminal_consent"
+            || (d.reason == options.approval
+                && (previous.source_draft.is_none() || options.draft_digest.is_some()))
+    });
+    if !same_source
+        || !same_consent
+        || previous.name != options.name
+        || Some(previous.version) != options.expected_version.checked_add(1)
+        || previous.summary != options.summary
+        || previous.scope != options.scope
+        || options.thread != requested_thread
+    {
+        return Err(FoldError::new(codes::PLAN_REQUEST_CONFLICT,"this key names a different plan command")
+            .with_details([("plan",json!(previous.name)),("version",json!(previous.version))])
+            .with_hint("call get_plan_candidate to recover the existing receipt or use a new key for a different command").into());
+    }
+    Ok(PlanPreview::saved(previous, command.len()))
+}
+
+async fn publisher(tx: &mut WriteTx, candidate: &PlanCandidate) -> Result<Actor, TaskError> {
+    let worker = WorkerName::parse(&candidate.author)
+        .map_err(|_| StoreError::Corrupt("plan_candidates.author"))?;
+    let agent = worker.agent();
+    let row = agents::find_agent(tx.conn(), &agent)
+        .await?
+        .ok_or_else(|| stale(candidate.version))?;
+    let tags = agents::tags(tx.conn(), row.id).await?;
+    let author = Actor::Agent(AgentActor {
+        worker,
+        agent,
+        tags,
+    });
+    if !supervised(tx.conn(), &author).await? {
+        return Err(stale(candidate.version).into());
+    }
+    Ok(author)
+}
+
+type Command = (Vec<PlannedTask>, BTreeMap<String, String>);
+
+fn restore(
+    candidate: &PlanCandidate,
+    areas: &[(AreaName, LabelName)],
+    review_all: ReviewAll,
+) -> Result<Command, TaskError> {
+    if (review_all != ReviewAll::Off) != candidate.review_all {
+        return Err(stale(candidate.version).into());
+    }
+    let frozen = frozen::read(&candidate.command)?;
+    let mut tasks = Vec::with_capacity(frozen.len());
+    let mut models = BTreeMap::new();
+    for mut item in frozen {
+        if let Some(model) = item.model.take() {
+            models.insert(item.key.clone(), model);
+        }
+        let area = item.area.take();
+        let task = item.into_task()?;
+        let current = areas
+            .iter()
+            .find(|(_, label)| task.labels.contains(label))
+            .map(|(name, _)| name.as_str());
+        if area.as_deref() != current {
+            return Err(stale(candidate.version).into());
+        }
+        tasks.push(task);
+    }
+    Ok((tasks, models))
+}
+
+async fn publish(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    actor: &Actor,
+    candidate: &PlanCandidate,
+    (plan, models): Command,
+    review_all: ReviewAll,
+    mut decision: PlanDecision,
+) -> Result<PlanDecision, TaskError> {
+    let starter = starter_of(tx, actor).await?;
+    policy::can_prepare_plan(&starter).map_err(FoldError::from)?;
+    let now = decision.at;
+    let created = insert_plan_in_tx(
+        tx,
+        buffer,
+        actor,
+        PlanGate::Publisher(&starter),
+        &plan,
+        review_all,
+        now,
+    )
+    .await?;
+    for (key, id) in &created {
+        if let Some(model) = models.get(key) {
+            tasks::set_model(tx, *id, Some(model), now).await?;
+        }
+    }
+    if let Some(name) = &candidate.source_draft {
+        let draft = plans::find_plan(tx.conn(), name)
+            .await?
+            .ok_or_else(|| drafts::plan_missing(name))?;
+        let receipt = format!(
+            "{} approved {} v{}",
+            decision.actor, candidate.name, candidate.version
+        );
+        let publication = Publication {
+            summary: &candidate.summary,
+            approval: decision.reason.as_deref().unwrap_or(&receipt),
+            approved_at: now,
+            now,
+        };
+        plans::publish(tx, draft.id, &publication, &created).await?;
+    }
+    decision.tasks = created;
+    record_decision(tx, buffer, candidate, &decision).await?;
+    Ok(decision)
+}
+
+async fn record_decision(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    candidate: &PlanCandidate,
+    decision: &PlanDecision,
+) -> Result<(), TaskError> {
+    store::decide(tx, candidate, decision).await?;
+    let by = fold_core::EventActor::parse(&decision.actor)?;
+    let event = NewEvent::new(types::PLAN_DECIDED, by.clone())?.data(
+        json!({"plan":candidate.name,"version":candidate.version,"action":decision.action}),
+    )?;
+    buffer.append(tx, &event, decision.at).await?;
+    if let Some(scope) = candidate.scope
+        && !decision.tasks.is_empty()
+    {
+        let event = NewEvent::new(types::MILESTONE_PLAN_PUBLISHED,by)?.data(json!({"plan":candidate.name,"version":candidate.version,"milestone":scope.milestone,"goal":scope.goal,"goal_version":scope.goal_version,"revision":u64::from(scope.expected_plan_revision)+1}))?;
+        buffer.append(tx, &event, decision.at).await?;
+    }
+    Ok(())
+}

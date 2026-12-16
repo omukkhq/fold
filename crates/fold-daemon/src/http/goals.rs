@@ -1,6 +1,8 @@
+use std::num::NonZeroU32;
+
 use axum::Json;
 use axum::extract::Path;
-use fold_core::tasks::goals::{GoalDraft, Object};
+use fold_core::tasks::goals::{GoalDecision, GoalDraft, Object};
 use fold_core::{FoldError, GoalId, codes};
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -12,13 +14,15 @@ use super::actor::Human;
 use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::tasks::id;
 use crate::daemon::AppState;
-use crate::goal_wire::{GoalDraftBody, GoalPageView, GoalVersionView};
+use crate::goal_wire::{GoalDecisionAction, GoalDraftBody, GoalPageView, GoalVersionView};
 
 pub(super) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_goals, create_goal))
         .routes(routes!(get_goal))
         .routes(routes!(revise_goal))
+        .routes(routes!(submit_goal))
+        .routes(routes!(decide_goal))
         .routes(routes!(get_milestone))
 }
 
@@ -33,7 +37,7 @@ struct ListGoalsParams {
     limit: Option<u32>,
 }
 
-/// The latest draft of each goal in ascending goal number order.
+/// The latest version of each goal and its review status in ascending goal number order.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/goals",
@@ -131,23 +135,24 @@ struct DraftGoalBody {
     draft: Object<GoalDraft>,
 }
 
+fn check_session(human: &Human, expected: Option<&str>) -> Result<(), ApiError> {
+    if expected.is_some_and(|name| name != human.0.as_str()) {
+        return Err(
+            FoldError::new(codes::AUTH_REQUIRED, "the signed-in person changed")
+                .with_hint("sign in again as the person who started this action")
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 async fn draft_goal(
     Project(project): Project,
     human: Human,
     goal: Option<GoalId>,
     body: DraftGoalBody,
 ) -> Result<Json<GoalVersionView>, ApiError> {
-    if body
-        .expected_human
-        .as_deref()
-        .is_some_and(|name| name != human.0.as_str())
-    {
-        return Err(
-            FoldError::new(codes::AUTH_REQUIRED, "the signed-in person changed")
-                .with_hint("sign in again as the person who started the draft")
-                .into(),
-        );
-    }
+    check_session(&human, body.expected_human.as_deref())?;
     let version = project
         .tasks
         .draft_goal(
@@ -213,4 +218,116 @@ async fn revise_goal(
     ApiJson(Object(body)): ApiJson<Object<DraftGoalBody>>,
 ) -> Result<Json<GoalVersionView>, ApiError> {
     draft_goal(project, human, Some(id(&goal)?), body).await
+}
+
+fn version_number(text: &str) -> Result<u32, ApiError> {
+    text.parse::<NonZeroU32>()
+        .map(NonZeroU32::get)
+        .map_err(|_| ApiError::invalid_request("goal version must be a positive integer"))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct SubmitGoalBody {
+    /// If supplied, reject a changed session. This does not identify the caller.
+    expected_human: Option<String>,
+    /// Reuse only to retry this exact submission.
+    #[schema(min_length = 1, max_length = 128)]
+    request_key: String,
+}
+
+/// Ask a human to review the latest version. This does not approve the goal or publish work.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/submit",
+    operation_id = "submit_goal",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+        ("version" = u32, Path, minimum = 1, description = "The exact draft version to submit"),
+    ),
+    request_body = SubmitGoalBody,
+    responses(
+        (status = 200, description = "The submitted version and review status", body = GoalVersionView),
+        (status = 400, description = "`invalid_id`, `invalid_request` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`goal_version_stale`, `goal_not_pending` or `goal_request_conflict`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn submit_goal(
+    Project(project): Project,
+    human: Human,
+    Path((_slug, goal, version)): Path<(String, String, String)>,
+    ApiJson(Object(body)): ApiJson<Object<SubmitGoalBody>>,
+) -> Result<Json<GoalVersionView>, ApiError> {
+    check_session(&human, body.expected_human.as_deref())?;
+    let submitted = project
+        .tasks
+        .submit_goal(
+            &human.actor(),
+            id(&goal)?,
+            version_number(&version)?,
+            &body.request_key,
+        )
+        .await?;
+    Ok(Json(submitted.into()))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct DecideGoalBody {
+    /// If supplied, reject a changed session. This does not identify the caller.
+    expected_human: Option<String>,
+    /// Reuse only to retry this exact decision.
+    #[schema(min_length = 1, max_length = 128)]
+    request_key: String,
+    #[schema(value_type = GoalDecisionAction)]
+    action: GoalDecision,
+    /// Required when returning a goal for revision.
+    reason: Option<String>,
+}
+
+/// Approve the exact submitted version or return it for revision. Approval does not publish a plan.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/decision",
+    operation_id = "decide_goal",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+        ("version" = u32, Path, minimum = 1, description = "The exact submitted version to decide"),
+    ),
+    request_body = DecideGoalBody,
+    responses(
+        (status = 200, description = "The reviewed version and recorded decision", body = GoalVersionView),
+        (status = 400, description = "`invalid_id`, `invalid_request` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`goal_version_stale`, `goal_not_pending` or `goal_request_conflict`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn decide_goal(
+    Project(project): Project,
+    human: Human,
+    Path((_slug, goal, version)): Path<(String, String, String)>,
+    ApiJson(Object(body)): ApiJson<Object<DecideGoalBody>>,
+) -> Result<Json<GoalVersionView>, ApiError> {
+    check_session(&human, body.expected_human.as_deref())?;
+    let decided = project
+        .tasks
+        .decide_goal(
+            &human.actor(),
+            id(&goal)?,
+            version_number(&version)?,
+            &body.request_key,
+            body.action,
+            body.reason.as_deref(),
+        )
+        .await?;
+    Ok(Json(decided.into()))
 }

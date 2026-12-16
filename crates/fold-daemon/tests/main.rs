@@ -107,6 +107,8 @@ mod acceptance_92_a_done_code_task_reopens_with_its_reason_and_corrected_descrip
 mod acceptance_93_a_copy_of_main_keeps_its_revision;
 mod acceptance_94_setup_and_cleanup_across_a_folders_life;
 mod acceptance_95_goal_drafts;
+mod acceptance_96_goal_decisions;
+mod acceptance_97_supervised_plans;
 mod acceptance_9_offline;
 mod accounts;
 #[cfg(feature = "failpoints")]
@@ -187,11 +189,13 @@ mod folder_stash_drop;
 mod folder_status;
 mod gc;
 mod git_commits;
+mod goal_decisions;
 mod goal_drafts;
 mod handoffs;
 mod http_agents;
 mod http_assets;
 mod http_auth;
+mod http_candidates;
 mod http_events_history;
 mod http_goals;
 mod http_human_edits;
@@ -244,6 +248,7 @@ mod message_answer_owed_work;
 mod message_answer_owed_work_failpoints;
 #[cfg(feature = "failpoints")]
 mod message_answer_start_window_failpoints;
+mod milestone_plans;
 mod needs_you_clock;
 mod no_proposal_tasks;
 mod notifications;

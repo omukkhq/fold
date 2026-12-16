@@ -5,6 +5,12 @@ import { boardQuery } from "./board";
 import { projectCostQuery, taskCostQuery } from "./cost";
 import { goalQuery, goalsQuery, milestoneQuery } from "./goals";
 import { humansQuery } from "./humans";
+import {
+  allPlansQuery,
+  milestonePlansQuery,
+  pendingPlansQuery,
+  planCandidateQuery,
+} from "./planCandidates";
 import { planOfTaskQuery, taskPlansQuery } from "./plans";
 import {
   agentsQuery,
@@ -77,6 +83,10 @@ const QUERIES: [string, (client: QueryClient) => Promise<unknown>][] = [
   ["goalQuery", (c) => c.query(goalQuery(S, "G-1"))],
   ["goalQuery of a version", (c) => c.query(goalQuery(S, "G-1", 2))],
   ["milestoneQuery", (c) => c.query(milestoneQuery(S, "MS-1"))],
+  ["pendingPlansQuery", (c) => c.query(pendingPlansQuery(S))],
+  ["allPlansQuery", (c) => c.infiniteQuery(allPlansQuery(S))],
+  ["planCandidateQuery", (c) => c.query(planCandidateQuery(S, "queue", 2))],
+  ["milestonePlansQuery", (c) => c.query(milestonePlansQuery(S, "MS-1"))],
   ["gitQuery", (c) => c.query(gitQuery(S))],
   ["stashQuery", (c) => c.query(stashQuery(S))],
   ["sessionQuery", (c) => c.query(sessionQuery())],

@@ -74,6 +74,7 @@ impl MainConnection {
 /// The handshake's hold on a live main connection: `close` fires when a newer main session takes the connection over, and dropping the link when the connection has ended tells the takeover that it may post its notice.
 #[derive(Debug)]
 pub struct MainLink {
+    pub(crate) session_id: i64,
     pub close: Arc<Notify>,
     _ended: oneshot::Sender<()>,
 }
@@ -238,6 +239,7 @@ impl MainSessions {
             },
         );
         let link = MainLink {
+            session_id: session,
             close,
             _ended: ended_tx,
         };

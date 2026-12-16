@@ -18,6 +18,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keys } from "@/api/keys";
 import type { ThreadView } from "@/api/messages";
+import { pendingPlansQuery } from "@/api/planCandidates";
 import { message, recipient, thread } from "@/test/messages";
 import { needsItem } from "@/test/workers";
 import { errorReply, stubFetch } from "@/test/stubFetch";
@@ -41,6 +42,7 @@ async function setup(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  queryClient.setQueryData(pendingPlansQuery("demo").queryKey, []);
   queryClient.setQueryData(keys.messages("demo"), {
     items: threads,
     more,

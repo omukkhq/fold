@@ -174,9 +174,152 @@ async fn goal_routes_reject_invalid_requests_and_distinguish_write_conflicts() {
 }
 
 #[tokio::test]
+async fn goal_review_binds_the_session_and_retries_preserve_the_actual_decider() {
+    let mut h = Harness::start_without_leads().await;
+    let (status, first) = h
+        .http(Method::POST, GOALS, Some(&draft("first", 0)), "ana")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(
+        first["summary"]["review"],
+        json!({
+            "active_version":null, "submitted_by":null, "submitted_at":null,
+            "decision":null, "decided_by":null, "decided_at":null, "reason":null
+        })
+    );
+
+    let submit = format!("{GOALS}/G-1/versions/1/submit");
+    let decision = format!("{GOALS}/G-1/versions/1/decision");
+    let submission = json!({"request_key":"submit", "expected_human":"ana"});
+    let approve = json!({"request_key":"approve", "action":"approve", "expected_human":"bea"});
+    let (status, error) = h.http(Method::POST, &decision, Some(&approve), "bea").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"]["code"], "goal_not_pending");
+
+    let (status, error) = h
+        .http(Method::POST, &submit, Some(&submission), "bea")
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{error}");
+    assert_eq!(error["error"]["code"], "auth_required");
+    let (status, submitted) = h
+        .http(Method::POST, &submit, Some(&submission), "ana")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{submitted}");
+    let review = &submitted["summary"]["review"];
+    assert_eq!(review["submitted_by"], "human:ana");
+    assert!(review["submitted_at"].is_i64());
+    assert!(review["active_version"].is_null());
+    assert!(review["decision"].is_null());
+
+    for invalid in [
+        json!({"action":"approve"}),
+        json!({"request_key":"one", "action":"approve", "decided_by":"human:bea"}),
+        json!({"request_key":"one", "action":{"approve":null}}),
+        json!({"request_key":"one", "action":"return", "reason":"  "}),
+        json!({"request_key":"one", "action":"return"}),
+        json!({"request_key":"one", "action":"publish"}),
+        json!(["bea", "one", "approve", null]),
+    ] {
+        let (status, error) = h.http(Method::POST, &decision, Some(&invalid), "ana").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}: {error}");
+        assert_eq!(error["error"]["code"], "invalid_request");
+    }
+    let (status, error) = h.http(Method::POST, &decision, Some(&approve), "ana").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{error}");
+    assert_eq!(error["error"]["code"], "auth_required");
+    let (status, decided) = h.http(Method::POST, &decision, Some(&approve), "bea").await;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    let review = &decided["summary"]["review"];
+    assert_eq!(review["active_version"], 1);
+    assert_eq!(review["decision"], "approve");
+    assert_eq!(review["decided_by"], "human:bea");
+    assert!(review["decided_at"].is_i64());
+    assert_eq!(
+        review["submitted_at"],
+        submitted["summary"]["review"]["submitted_at"]
+    );
+    assert_eq!(decided["draft"], first["draft"]);
+    let (status, replay) = h.http(Method::POST, &decision, Some(&approve), "bea").await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay, decided);
+    let mut changed = approve;
+    changed["reason"] = json!("Edited after the fact");
+    let (status, error) = h.http(Method::POST, &decision, Some(&changed), "bea").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"]["code"], "goal_request_conflict");
+    let (status, page) = h.http(Method::GET, GOALS, None, "ana").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["goals"][0], decided["summary"]);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn replacing_a_pending_version_rejects_stale_submissions_and_decisions() {
+    let mut h = Harness::start_without_leads().await;
+    let versions = format!("{GOALS}/G-1/versions");
+    let submit = json!({"request_key":"submit"});
+    for version in ["0", "latest", "4294967296"] {
+        let (status, error) = h
+            .socket(
+                Method::POST,
+                &format!("{versions}/{version}/submit"),
+                Some(&submit),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["error"]["code"], "invalid_request");
+    }
+    let mut replacement = draft("second", 1);
+    replacement["draft"]["outcome"] = json!("Edit the offline issue too");
+    for (path, body) in [
+        (GOALS.to_owned(), draft("first", 0)),
+        (format!("{versions}/1/submit"), submit),
+        (versions.clone(), replacement),
+    ] {
+        let (status, result) = h.http(Method::POST, &path, Some(&body), "ana").await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+    }
+    for (action, body) in [
+        ("submit", json!({"request_key":"new-submit"})),
+        ("decision", json!({"request_key":"old", "action":"approve"})),
+    ] {
+        let (status, error) = h
+            .http(
+                Method::POST,
+                &format!("{versions}/1/{action}"),
+                Some(&body),
+                "bea",
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["error"]["code"], "goal_version_stale");
+        assert_eq!(error["error"]["details"]["current_version"], 2);
+    }
+    let (status, latest) = h
+        .http(Method::GET, &format!("{GOALS}/G-1"), None, "bea")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{latest}");
+    assert_eq!(latest["summary"]["version"], 2);
+    assert!(latest["summary"]["review"]["active_version"].is_null());
+    assert!(latest["summary"]["review"]["submitted_by"].is_null());
+    h.stop().await;
+}
+
+#[tokio::test]
 async fn writes_require_a_session_on_tcp_and_a_human_on_the_daemon_socket() {
     let mut h = Harness::start_without_leads().await;
-    for path in [GOALS.to_owned(), format!("{GOALS}/G-1/versions")] {
+    for (path, body) in [
+        (GOALS.to_owned(), draft("create", 0)),
+        (format!("{GOALS}/G-1/versions"), draft("revise", 1)),
+        (
+            format!("{GOALS}/G-1/versions/1/submit"),
+            json!({"request_key":"submit"}),
+        ),
+        (
+            format!("{GOALS}/G-1/versions/1/decision"),
+            json!({"request_key":"decide", "action":"approve"}),
+        ),
+    ] {
         for (app, code) in [
             (router(h.state.clone()), "auth_required"),
             (socket_router(h.state.clone()), "human_name_required"),
@@ -188,11 +331,7 @@ async fn writes_require_a_session_on_tcp_and_a_human_on_the_daemon_socket() {
                 request = request.header("x-fold-human", "ana");
             }
             let response = app
-                .oneshot(
-                    request
-                        .body(Body::from(draft("create", 0).to_string()))
-                        .unwrap(),
-                )
+                .oneshot(request.body(Body::from(body.to_string())).unwrap())
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

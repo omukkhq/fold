@@ -67,6 +67,31 @@ describe("eventLine", () => {
     expect(eventLine(event("constructor")).text).toBe("event constructor");
   });
 
+  it("distinguishes returned goals and terminal consent from typed approvals", () => {
+    expect(
+      eventLine(
+        event("goal.decided", {
+          data: { action: "return", goal: "G-2", version: 3 },
+        }),
+      ),
+    ).toMatchObject({ text: "returned G-2 v3 for changes", emphasis: false });
+    const line = (action: string) =>
+      eventLine(
+        event("plan.decided", {
+          data: { action, plan: "sync", version: 2 },
+        }),
+      );
+    expect(line("approve_and_publish")).toMatchObject({
+      text: "approved and published sync v2",
+      emphasis: true,
+    });
+    expect(line("terminal_consent")).toMatchObject({
+      text: "published sync v2 with terminal consent",
+      emphasis: false,
+    });
+    expect(line("unknown").text).toBe("reviewed sync v2");
+  });
+
   it("reads review verdicts with the version they reviewed", () => {
     const line = (verdict: unknown) =>
       eventLine(event("review.submitted", { data: { verdict, version: 2 } }));

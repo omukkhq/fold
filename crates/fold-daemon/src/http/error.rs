@@ -119,6 +119,13 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::STALE_VERSION
         | codes::GOAL_VERSION_STALE
         | codes::GOAL_REQUEST_CONFLICT
+        | codes::GOAL_NOT_PENDING
+        | codes::GOAL_NOT_APPROVED
+        | codes::MILESTONE_BLOCKED
+        | codes::PLAN_VERSION_STALE
+        | codes::PLAN_REQUEST_CONFLICT
+        | codes::PLAN_DECISION_CONFLICT
+        | codes::PLAN_APPROVAL_REQUIRED
         | codes::CHANGES_REQUESTED
         | codes::NOT_APPROVED
         | codes::HUMAN_APPROVAL_MISSING

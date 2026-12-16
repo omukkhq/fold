@@ -802,6 +802,15 @@ impl TaskService {
                     .into_iter()
                     .find(|draft| draft.version == expected_version)
                     .ok_or(StoreError::Corrupt("request_drafts.version"))?;
+                let approver = actor.event_actor();
+                if draft.author == approver.as_str() && self.supervised_in(tx.conn(), actor).await? {
+                    return Err(FoldError::new(
+                        codes::PLAN_APPROVAL_REQUIRED,
+                        "supervised main cannot approve a request draft it wrote",
+                    )
+                    .with_hint("ask the requester to decide if eligible, or stage the work as a plan for human approval")
+                    .into());
+                }
                 let plan = draft_plan(&draft.cards, &draft.edges)?;
                 let created: Vec<TaskId> = insert_plan_in_tx(
                     tx,
@@ -823,7 +832,7 @@ impl TaskService {
                 let names: Vec<String> = created.iter().map(TaskId::to_string).collect();
                 let drafter = row.drafter.as_ref().map(|drafter| drafter.worker.as_str());
                 let event =
-                    NewEvent::new(types::REQUEST_APPROVED, actor.event_actor())?.data(json!({
+                    NewEvent::new(types::REQUEST_APPROVED, approver)?.data(json!({
                         "request": request.to_string(),
                         "version": expected_version,
                         "tasks": names,

@@ -18,8 +18,11 @@ import { focusRing } from "@/lib/focus";
 import { MentionText } from "@/mentions/MentionText";
 import { PersonName } from "@/people/PersonName";
 import { goalPath, projectPath } from "@/routes/paths";
+import { MilestonePlans } from "../plan-reviews/MilestonePlans";
+import { GoalActions } from "./GoalActions";
+import { GoalDiff } from "./GoalDiff";
 import { GoalEditor } from "./GoalEditor";
-import { GoalLoadState, PAGE, TITLE } from "./presentation";
+import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
 
 const LINK = cn(
   "inline-flex items-center gap-6 rounded-s text-14 text-accent hover:underline max-sm:min-h-44",
@@ -34,11 +37,30 @@ interface Detail {
   value: GoalVersion;
 }
 
-function History({ slug, value, pinned }: Detail & { pinned: boolean }) {
+function ActiveVersion({ slug, value }: Detail) {
+  const { goal, version, review } = value.summary;
+  if (review.active_version === version) return null;
+  if (review.active_version === null)
+    return <p className={NOTE}>No active version yet.</p>;
+  return (
+    <HrefLink
+      className={cn(LINK, "self-start font-semibold")}
+      href={goalPath(slug, goal, review.active_version)}
+    >
+      Active v{review.active_version}
+    </HrefLink>
+  );
+}
+
+function History({
+  slug,
+  value,
+  pinned,
+  latest,
+}: Detail & { pinned: boolean; latest?: number }) {
   const { goal, version } = value.summary;
   // Numbered versions are consecutive. Keep a bounded window even for a long history.
-  const latest = useQuery({ ...goalQuery(slug, goal), enabled: pinned });
-  const last = Math.max(version, latest.data?.summary.version ?? version);
+  const last = Math.max(version, latest ?? version);
   const first = Math.max(1, Math.min(last - 8, version - 4));
   const end = Math.min(last, first + 8);
   function link(n: number) {
@@ -66,7 +88,7 @@ function History({ slug, value, pinned }: Detail & { pinned: boolean }) {
       {last > end ? <>… {link(last)}</> : null}
       {pinned ? (
         <HrefLink href={goalPath(slug, goal)} className={LINK}>
-          Latest draft
+          Latest version
         </HrefLink>
       ) : null}
     </nav>
@@ -179,10 +201,11 @@ function Milestone({ slug, value, id }: Detail & { id: string }) {
         <div className={NOTE}>
           Milestone{" "}
           <Id href={goalPath(slug, summary.goal, summary.version, id)}>{id}</Id>{" "}
-          · {item.key} · Draft v{summary.version}
+          · {item.key} · {versionLabel(summary)}
         </div>
         <h1 className={cn(TITLE, "whitespace-pre-wrap")}>{item.outcome}</h1>
         <p>Goal: {summary.outcome}</p>
+        <ActiveVersion slug={slug} value={value} />
       </header>
       <Card>
         <MilestoneInfo slug={slug} value={value} item={item} />
@@ -192,29 +215,41 @@ function Milestone({ slug, value, id }: Detail & { id: string }) {
           selected.has(criterion.key),
         )}
       />
+      <MilestonePlans slug={slug} id={id} />
       <HrefLink
         className={cn(LINK, "self-start")}
         href={goalPath(slug, summary.goal)}
       >
-        Latest draft of {summary.goal}
+        Latest version of {summary.goal}
       </HrefLink>
     </>
   );
 }
 
-function Goal({ slug, value, pinned }: Detail & { pinned: boolean }) {
+function Goal({
+  slug,
+  value,
+  pinned,
+  read,
+}: Detail & { pinned: boolean; read: UseQueryResult<GoalVersion> }) {
   const { draft, summary, milestone_ids } = value;
+  const { goal, version, review } = summary;
+  const latest = useQuery({ ...goalQuery(slug, goal), enabled: pinned });
+  const last = pinned ? latest.data?.summary.version : version;
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-8">
         <HrefLink href={projectPath(slug, "goals")} className={LINK}>
           <ArrowLeft size={14} aria-hidden="true" /> All goals
         </HrefLink>
+        <HrefLink href={projectPath(slug, "plan-reviews")} className={LINK}>
+          Plan reviews
+        </HrefLink>
         {!pinned ? <GoalEditor slug={slug} latest={value} /> : null}
       </div>
       <header className="flex flex-col gap-6">
         <p className={NOTE}>
-          <Id>{summary.goal}</Id> · Draft v{summary.version} · Plan by plan
+          <Id>{goal}</Id> · {versionLabel(summary, last)} · Plan by plan
         </p>
         <h1 className={cn(TITLE, "whitespace-pre-wrap")}>{draft.outcome}</h1>
         <p className={NOTE}>
@@ -222,9 +257,42 @@ function Goal({ slug, value, pinned }: Detail & { pinned: boolean }) {
           <PersonName name={summary.created_by} /> ·{" "}
           {formatDateTime(summary.created_at)}
         </p>
+        {review.submitted_by && review.submitted_at !== null && (
+          <p className={NOTE}>
+            Submitted by <PersonName name={review.submitted_by} /> ·{" "}
+            {formatDateTime(review.submitted_at)}
+          </p>
+        )}
+        {review.decided_by && review.decided_at !== null && (
+          <p className={NOTE}>
+            {review.decision === "approve" ? "Approved" : "Returned"} by{" "}
+            <PersonName name={review.decided_by} /> ·{" "}
+            {formatDateTime(review.decided_at)}
+          </p>
+        )}
+        {review.reason && (
+          <p className="whitespace-pre-wrap">{review.reason}</p>
+        )}
+        <ActiveVersion slug={slug} value={value} />
         {draft.rationale && <MentionText slug={slug} text={draft.rationale} />}
       </header>
-      <History slug={slug} value={value} pinned={pinned} />
+      <History slug={slug} value={value} pinned={pinned} latest={last} />
+      {pinned && <GoalLoadState read={latest} />}
+      {last !== undefined &&
+        last > version &&
+        review.active_version !== version && (
+          <p className={NOTE}>
+            This is a past version. Only the latest version can be submitted or
+            reviewed.
+          </p>
+        )}
+      {version > 1 && (
+        <GoalDiff
+          slug={slug}
+          value={value}
+          key={`${String(version)}:${String(review.submitted_at)}`}
+        />
+      )}
       <Card className="grid gap-16 md:grid-cols-2">
         <Boundary title="Constraints" items={draft.constraints} />
         <Boundary title="Exclusions" items={draft.exclusions} />
@@ -254,6 +322,15 @@ function Goal({ slug, value, pinned }: Detail & { pinned: boolean }) {
           );
         })}
       </section>
+      <GoalActions
+        slug={slug}
+        value={value}
+        latest={last}
+        failedRead={
+          read.isError ? read : pinned && latest.isError ? latest : undefined
+        }
+        refreshing={read.isFetching || latest.isFetching}
+      />
     </>
   );
 }
@@ -295,7 +372,12 @@ function Read({
         milestone ? (
           <Milestone slug={slug} value={read.data} id={milestone} />
         ) : (
-          <Goal slug={slug} value={read.data} pinned={version !== undefined} />
+          <Goal
+            slug={slug}
+            value={read.data}
+            pinned={version !== undefined}
+            read={read}
+          />
         )
       ) : null}
     </div>
