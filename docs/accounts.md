@@ -1,6 +1,12 @@
 # Use several Claude subscriptions
 
-fold's workers use Claude Code's own login, which fold calls `default` and offers while `claude login` stored one on this machine. To run projects on other subscriptions, make a token for each with `claude setup-token` and give it to fold; the token stays on this machine in a file only you can read, and fold passes it to the workers through their environment.
+For personal use, sign in directly with `claude auth login` on the host. Select `default` in **Settings** or run `fld account use default` in the project. Claude Code manages its own login. You do not need to copy a token into fold.
+
+Run `fld account preview` to see which projects use the native login, a named account or a missing account. The optional [host profile preview](commands.md#preview-host-routes) compares proposed connections without using them. A fold sign-in token identifies a person, not a provider account.
+
+## Named setup tokens
+
+For a deployment that permits setup tokens, fold keeps each named token in a private file on the host and passes it to workers through their environment. Adding or updating a token can run a small model turn to check it. Do not use these commands for an offline preview.
 
 ```bash
 claude setup-token                             # prints a one-year token for the subscription you sign in with
