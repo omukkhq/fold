@@ -68,9 +68,21 @@ INSERT INTO milestone_versions (goal_id, version, key, position, outcome) VALUES
 INSERT INTO milestone_criteria (goal_id, version, milestone_key, position, criterion_key) VALUES (1, 1, 'finish', 1, 'C1');
 INSERT INTO milestone_needs (goal_id, version, milestone_key, position, needs_key) VALUES (1, 1, 'finish', 1, 'start');
 INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key) VALUES (1, 1, 'works offline', '', 'human:ana', 0, 'first');
+INSERT INTO goal_submissions VALUES (1, 1, 'main', 0);
+INSERT INTO goal_decisions VALUES (1, 1, 'approve', 'human:ana', 0, NULL);
+INSERT INTO goal_review_receipts VALUES ('main', 'submit', 1, 1, NULL, 0), ('human:ana', 'approve', 1, 1, 'approve', 0);
+INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key) VALUES ('sample',1,'s','frontend',0,'[{\"key\":\"one\"}]',0,'sample');
+INSERT INTO plan_candidate_tasks(name,version,position,key,task_number) VALUES ('sample',1,1,'one',1);
+INSERT INTO plan_decisions(name,version,action,actor,created_at) VALUES ('sample',1,'approve_and_publish','human:ana',0);
 ";
 
-const APPEND_ONLY: [&str; 42] = [
+const APPEND_ONLY: [&str; 48] = [
+    "goal_submissions",
+    "goal_decisions",
+    "goal_review_receipts",
+    "plan_candidates",
+    "plan_candidate_tasks",
+    "plan_decisions",
     "completions",
     "revisions",
     "changesets",
@@ -116,7 +128,8 @@ const APPEND_ONLY: [&str; 42] = [
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
-const WITHOUT_CREATED_AT: [&str; 16] = [
+const WITHOUT_CREATED_AT: [&str; 17] = [
+    "plan_candidate_tasks",
     "review_batch_lines",
     "worker_question_messages",
     "message_choices",
@@ -193,6 +206,9 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "git_sync",
         "goal_boundaries",
         "goal_criteria",
+        "goal_decisions",
+        "goal_review_receipts",
+        "goal_submissions",
         "goal_versions",
         "goals",
         "handoffs",
@@ -221,6 +237,9 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "notify_sends",
         "notify_state",
         "pending_review_fixes",
+        "plan_candidate_tasks",
+        "plan_candidates",
+        "plan_decisions",
         "project_pause",
         "proposal_intent_entries",
         "proposal_intent_files",

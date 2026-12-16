@@ -2,9 +2,9 @@
 
 use std::borrow::Cow;
 
-use fold_core::tasks::goals::{CriterionDraft, GoalDraft, MilestoneDraft, ProofKind};
+use fold_core::tasks::goals::{CriterionDraft, GoalDecision, GoalDraft, MilestoneDraft, ProofKind};
 use fold_core::{GoalId, IdKind, MilestoneId, ProjectPaths, Timestamp};
-use fold_store::tasks::goals::{self, GoalVersion, NewVersion};
+use fold_store::tasks::goals::{self, GoalCommand, GoalReview, GoalVersion, NewVersion};
 use fold_store::{Store, StoreError, counters, tasks};
 use sqlx::Connection;
 use sqlx::migrate::Migrator;
@@ -144,11 +144,11 @@ async fn reopening_keeps_exact_versions_owner_actor_receipts_and_milestone_histo
     );
     assert_eq!(
         goals::receipt(&mut conn, OWNER, "save").await.unwrap(),
-        Some((goal, 1))
+        Some((goal, 1, GoalCommand::Draft))
     );
     assert_eq!(
         goals::receipt(&mut conn, "main", "save").await.unwrap(),
-        Some((goal, 2))
+        Some((goal, 2, GoalCommand::Draft))
     );
     assert_eq!(
         goals::receipt(&mut conn, "human:lee", "save")
@@ -217,7 +217,7 @@ async fn duplicate_receipts_roll_back_the_draft_and_both_public_counters() {
     );
     assert_eq!(
         goals::receipt(&mut conn, OWNER, "key").await.unwrap(),
-        Some((first.summary.goal, 1))
+        Some((first.summary.goal, 1, GoalCommand::Draft))
     );
 }
 
@@ -412,10 +412,7 @@ async fn links_are_unique_acyclic_and_resolve_only_in_their_own_version() {
     );
 }
 
-#[tokio::test]
-async fn upgrading_and_drafting_leave_existing_tasks_edges_and_numbers_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = ProjectPaths::new(dir.path().join("project"));
+async fn before_migration(paths: &ProjectPaths, description: &str) -> SqliteConnection {
     std::fs::create_dir_all(paths.db().parent().unwrap()).unwrap();
     let options = SqliteConnectOptions::new()
         .filename(paths.db())
@@ -426,10 +423,190 @@ async fn upgrading_and_drafting_leave_existing_tasks_edges_and_numbers_unchanged
     let added = before
         .migrations
         .iter()
-        .position(|migration| migration.description == "goal drafts")
+        .position(|migration| migration.description == description)
         .unwrap();
     before.migrations = Cow::Owned(before.migrations[..added].to_vec());
     before.run(&mut conn).await.unwrap();
+    conn
+}
+
+#[tokio::test]
+async fn upgrade_keeps_a_complete_goal_unsubmitted_and_its_original_receipt_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ProjectPaths::new(dir.path().join("project"));
+    let mut conn = before_migration(&paths, "goal decisions").await;
+    sqlx::raw_sql(
+        "BEGIN;
+         INSERT INTO goals VALUES (9, 13, 'human:ana', 10);
+         INSERT INTO milestones VALUES (7, 17, 9, 'save', 10);
+         INSERT INTO goal_criteria VALUES (9, 1, 'issue', 1, 1, 'flow', 'visible', '');
+         INSERT INTO milestone_versions VALUES (9, 1, 'save', 1, 'Save locally');
+         INSERT INTO goal_versions VALUES (9, 1, 'Works offline', '', 'plan_by_plan', 'human:ana', 10, 'first');
+         COMMIT;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let store = Store::open_project(&paths).await.unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    let goal = GoalId::from_number(13).unwrap();
+    let mut saved = goals::get(&mut conn, goal, None).await.unwrap().unwrap();
+    assert_eq!(saved.summary.review, GoalReview::default());
+    assert_eq!(saved.draft.outcome, "Works offline");
+    assert_eq!(saved.milestone_ids["save"].number(), 17);
+    assert_eq!(goals::active_version(&mut conn, goal).await.unwrap(), None);
+    assert_eq!(
+        goals::receipt(&mut conn, OWNER, "first").await.unwrap(),
+        Some((goal, 1, GoalCommand::Draft))
+    );
+    let error = exec(&store, "UPDATE goal_versions SET outcome = 'changed'")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("goal_versions is append-only"));
+
+    let now = Timestamp::from_millis(20).unwrap();
+    store
+        .write(async |tx| {
+            goals::submit(tx, &mut saved.summary, "main", now).await?;
+            goals::record_receipt(tx, &saved.summary, "main", "submit", now).await?;
+            goals::decide(
+                tx,
+                &mut saved.summary,
+                OWNER,
+                now,
+                GoalDecision::Approve,
+                None,
+            )
+            .await?;
+            goals::record_receipt(tx, &saved.summary, OWNER, "decide", now).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        goals::active_version(&mut conn, goal).await.unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        goals::get(&mut conn, goal, None).await.unwrap(),
+        Some(saved)
+    );
+    assert_eq!(
+        goals::receipt(&mut conn, OWNER, "decide").await.unwrap(),
+        Some((goal, 1, GoalCommand::Decide(GoalDecision::Approve)))
+    );
+}
+
+#[tokio::test]
+async fn decisions_need_a_complete_latest_submission_and_cannot_rewrite_the_approval() {
+    let (_dir, _paths, store) = open().await;
+    let goal = write(&store, None, 1, OWNER, "v1", &outline("Offline"))
+        .await
+        .unwrap()
+        .summary
+        .goal;
+    let error = exec(
+        &store,
+        "INSERT INTO goal_submissions VALUES (1, 1, 'main', 1)",
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("goal_submissions_ready"));
+    let draft = full();
+    write(&store, Some(goal), 2, OWNER, "v2", &draft)
+        .await
+        .unwrap();
+    let approve = "INSERT INTO goal_decisions VALUES (1, 2, 'approve', 'human:ana', 2, NULL)";
+    assert!(
+        exec(&store, approve)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("FOREIGN KEY")
+    );
+    exec(
+        &store,
+        "INSERT INTO goal_submissions VALUES (1, 2, 'main', 1)",
+    )
+    .await
+    .unwrap();
+    for (sql, cause) in [
+        (
+            "INSERT INTO goal_decisions VALUES (1, 2, 'approve', 'main', 2, NULL)",
+            "goal_decisions_human",
+        ),
+        (
+            "INSERT INTO goal_decisions VALUES (1, 2, 'return', 'human:ana', 2, NULL)",
+            "goal_decisions_reason",
+        ),
+        (
+            "INSERT INTO goal_decisions VALUES (1, 2, 'return', 'human:ana', 2, ' ')",
+            "goal_decisions_reason",
+        ),
+        (
+            "INSERT INTO goal_review_receipts VALUES ('human:ana', 'v2', 1, 2, NULL, 2)",
+            "goal_review_receipts_unused_key",
+        ),
+        (
+            "INSERT INTO goal_review_receipts VALUES ('human:ana', 'answer', 1, 2, 'approve', 2)",
+            "FOREIGN KEY",
+        ),
+    ] {
+        let error = exec(&store, sql).await.unwrap_err();
+        assert!(error.to_string().contains(cause), "{error}");
+    }
+    write(&store, Some(goal), 3, OWNER, "v3", &draft)
+        .await
+        .unwrap();
+    assert!(
+        exec(&store, approve)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("goal_decisions_latest")
+    );
+    exec(
+        &store,
+        "INSERT INTO goal_submissions VALUES (1, 3, 'main', 3)",
+    )
+    .await
+    .unwrap();
+    exec(
+        &store,
+        "INSERT INTO goal_decisions VALUES (1, 3, 'approve', 'human:ana', 4, NULL)",
+    )
+    .await
+    .unwrap();
+    let duplicate = exec(
+        &store,
+        "INSERT INTO goal_decisions VALUES (1, 3, 'return', 'human:bob', 4, 'Change')",
+    )
+    .await
+    .unwrap_err();
+    assert!(duplicate.unique_violation());
+    exec(
+        &store,
+        "INSERT INTO goal_review_receipts VALUES ('human:ana', 'approve', 1, 3, 'approve', 4)",
+    )
+    .await
+    .unwrap();
+    let error = write(&store, Some(goal), 4, OWNER, "approve", &draft)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("goal_versions_unused_key"));
+    let mut conn = store.read().acquire().await.unwrap();
+    assert_eq!(
+        goals::active_version(&mut conn, goal).await.unwrap(),
+        Some(3)
+    );
+}
+
+#[tokio::test]
+async fn upgrading_and_drafting_leave_existing_tasks_edges_and_numbers_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ProjectPaths::new(dir.path().join("project"));
+    let mut conn = before_migration(&paths, "goal drafts").await;
     sqlx::raw_sql(
         "INSERT INTO counters (kind, next) VALUES ('task', 43);
          INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, status, blocked, feature) VALUES

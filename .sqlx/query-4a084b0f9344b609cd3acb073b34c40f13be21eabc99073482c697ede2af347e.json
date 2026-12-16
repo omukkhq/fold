@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(MAX(expected_plan_revision) + 1, 0) AS \"revision!: i64\"\n           FROM plan_decisions WHERE milestone_number = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "revision!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4a084b0f9344b609cd3acb073b34c40f13be21eabc99073482c697ede2af347e"
+}

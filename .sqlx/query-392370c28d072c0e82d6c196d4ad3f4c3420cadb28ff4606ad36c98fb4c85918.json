@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE reach(id, start, finish) AS (\n               SELECT id, NULL, NULL FROM tasks WHERE number = ?1\n               UNION\n               SELECT d.needs_task_id, NULL, NULL FROM dependencies d JOIN reach r ON d.task_id = r.id\n               UNION\n               SELECT NULL, d.milestone_number, NULL FROM reach r\n               JOIN tasks t ON t.id = r.id\n               JOIN plan_candidate_tasks p ON p.task_number = t.number\n               JOIN plan_decisions d ON d.name = p.name AND d.version = p.version\n               WHERE d.milestone_number IS NOT NULL\n               UNION\n               SELECT NULL, NULL, p.number FROM reach r\n               JOIN milestones m ON m.number = r.start\n               JOIN milestone_needs n ON n.goal_id = m.goal_id AND n.milestone_key = m.key\n                  AND n.version = (SELECT MAX(version) FROM goal_decisions WHERE goal_id = m.goal_id AND action = 'approve')\n               JOIN milestones p ON p.goal_id = m.goal_id AND p.key = n.needs_key\n               UNION\n               SELECT NULL, finish, NULL FROM reach WHERE finish IS NOT NULL\n               UNION\n               SELECT t.id, NULL, NULL FROM reach r\n               JOIN plan_decisions d ON d.milestone_number = r.finish\n               JOIN plan_candidate_tasks p ON p.name = d.name AND p.version = d.version\n               JOIN tasks t ON t.number = p.task_number\n           )\n           SELECT EXISTS (\n               SELECT 1 FROM reach r JOIN tasks t ON t.id = r.id WHERE t.number = ?2\n           ) AS \"reached!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "reached!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "392370c28d072c0e82d6c196d4ad3f4c3420cadb28ff4606ad36c98fb4c85918"
+}

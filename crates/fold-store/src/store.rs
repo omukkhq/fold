@@ -209,6 +209,32 @@ impl WriteTx {
     pub fn conn(&mut self) -> &mut SqliteConnection {
         &mut self.tx
     }
+
+    /// Run the real writes against this transaction's current state, then undo
+    /// just those writes. A rejected preview leaves the caller's prior work intact.
+    pub async fn preview<T, E>(
+        &mut self,
+        f: impl AsyncFnOnce(&mut WriteTx) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<StoreError>,
+    {
+        sqlx::query!("SAVEPOINT fold_preview")
+            .execute(self.conn())
+            .await
+            .map_err(StoreError::from)?;
+        let result = f(self).await;
+        // ROLLBACK TO rewinds the savepoint without removing it.
+        sqlx::query!("ROLLBACK TO fold_preview")
+            .execute(self.conn())
+            .await
+            .map_err(StoreError::from)?;
+        sqlx::query!("RELEASE fold_preview")
+            .execute(self.conn())
+            .await
+            .map_err(StoreError::from)?;
+        result
+    }
 }
 
 impl Store {

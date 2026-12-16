@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_decisions (name, version, action, actor, created_at, reason, milestone_number, expected_plan_revision)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "ee15f82b0080a9ad1c79b0c18f008fa535923a66e84a75a6ab6a844cea443e2d"
+}

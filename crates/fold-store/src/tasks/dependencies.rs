@@ -193,7 +193,9 @@ pub async fn dependent_edges(
         .collect()
 }
 
-/// Whether `from` is `to` or needs it, directly or through other tasks. A new edge "`to` needs `from`" would close a cycle exactly then.
+/// Whether `from` reaches `to`, including the ordering obligations of active milestones.
+/// A task waits on its owner's start. A start waits on prerequisite finishes, and a finish
+/// waits on all its tasks and its own start, even for an intermediate milestone without tasks.
 pub async fn needs_transitively(
     conn: &mut SqliteConnection,
     from: TaskId,
@@ -201,10 +203,29 @@ pub async fn needs_transitively(
 ) -> Result<bool, StoreError> {
     let (from, to) = (from.to_db(), to.to_db());
     Ok(sqlx::query_scalar!(
-        r#"WITH RECURSIVE reach(id) AS (
-               SELECT id FROM tasks WHERE number = ?1
+        r#"WITH RECURSIVE reach(id, start, finish) AS (
+               SELECT id, NULL, NULL FROM tasks WHERE number = ?1
                UNION
-               SELECT d.needs_task_id FROM dependencies d JOIN reach r ON d.task_id = r.id
+               SELECT d.needs_task_id, NULL, NULL FROM dependencies d JOIN reach r ON d.task_id = r.id
+               UNION
+               SELECT NULL, d.milestone_number, NULL FROM reach r
+               JOIN tasks t ON t.id = r.id
+               JOIN plan_candidate_tasks p ON p.task_number = t.number
+               JOIN plan_decisions d ON d.name = p.name AND d.version = p.version
+               WHERE d.milestone_number IS NOT NULL
+               UNION
+               SELECT NULL, NULL, p.number FROM reach r
+               JOIN milestones m ON m.number = r.start
+               JOIN milestone_needs n ON n.goal_id = m.goal_id AND n.milestone_key = m.key
+                  AND n.version = (SELECT MAX(version) FROM goal_decisions WHERE goal_id = m.goal_id AND action = 'approve')
+               JOIN milestones p ON p.goal_id = m.goal_id AND p.key = n.needs_key
+               UNION
+               SELECT NULL, finish, NULL FROM reach WHERE finish IS NOT NULL
+               UNION
+               SELECT t.id, NULL, NULL FROM reach r
+               JOIN plan_decisions d ON d.milestone_number = r.finish
+               JOIN plan_candidate_tasks p ON p.name = d.name AND p.version = d.version
+               JOIN tasks t ON t.number = p.task_number
            )
            SELECT EXISTS (
                SELECT 1 FROM reach r JOIN tasks t ON t.id = r.id WHERE t.number = ?2

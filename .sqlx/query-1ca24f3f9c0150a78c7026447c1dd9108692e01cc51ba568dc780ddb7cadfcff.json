@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT d.milestone_number AS \"milestone!: i64\"\n           FROM goals g JOIN plan_candidates c ON c.goal_id = g.id\n           JOIN plan_decisions d ON d.name = c.name AND d.version = c.version\n           JOIN plan_candidate_tasks t ON t.name = d.name AND t.version = d.version\n           LEFT JOIN tasks a ON a.number = t.task_number AND a.status = 'done' AND a.archived_at IS NULL\n           WHERE g.number = ? AND c.goal_version = ? AND d.milestone_number IS NOT NULL\n           GROUP BY d.milestone_number HAVING COUNT(*) = COUNT(a.id)",
+  "describe": {
+    "columns": [
+      {
+        "name": "milestone!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_decisions",
+            "name": "milestone_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1ca24f3f9c0150a78c7026447c1dd9108692e01cc51ba568dc780ddb7cadfcff"
+}

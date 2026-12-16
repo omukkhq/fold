@@ -140,13 +140,22 @@ pub async fn add_edge_in_tx(
     // An unknown task reaches nothing, so it never forms a cycle and still reaches task_not_found below. The whole graph is read only to name the path of a refused edge.
     let closes = task == needs || tasks::needs_transitively(tx.conn(), needs, task).await?;
     let checked = if closes {
-        Dag::from_edges(
+        let local = Dag::from_edges(
             tasks::edges_conn(tx.conn())
                 .await?
                 .into_iter()
                 .map(|edge| (edge.task, edge.needs)),
         )
-        .check_edge(task, needs)
+        .check_edge(task, needs);
+        if local.is_ok() {
+            return Err(refusal(
+                codes::DEPENDENCY_CYCLE,
+                format!("{task} needing {needs} would reverse the approved milestone order"),
+                [("task", json!(task)), ("needs", json!(needs))],
+                "inspect the goal milestones and remove the conflicting dependency",
+            ));
+        }
+        local
     } else {
         Ok(())
     };

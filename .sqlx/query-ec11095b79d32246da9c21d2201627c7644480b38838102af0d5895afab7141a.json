@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH active AS (\n             SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id\n         )\n         SELECT m.number AS \"milestone!: i64\", p.number AS \"prerequisite!: i64\" FROM active a\n         JOIN milestone_needs n ON n.goal_id = a.goal_id AND n.version = a.version\n         JOIN milestones m ON m.goal_id = n.goal_id AND m.key = n.milestone_key\n         JOIN milestones p ON p.goal_id = n.goal_id AND p.key = n.needs_key",
+  "describe": {
+    "columns": [
+      {
+        "name": "milestone!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "prerequisite!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "ec11095b79d32246da9c21d2201627c7644480b38838102af0d5895afab7141a"
+}

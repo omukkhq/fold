@@ -9,6 +9,11 @@ use crate::counters;
 use crate::error::StoreError;
 use crate::store::WriteTx;
 
+mod review;
+pub use review::{
+    GoalCommand, GoalReview, active_version, decide, receipt, record_receipt, submit,
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GoalSummary {
     pub goal: GoalId,
@@ -17,6 +22,7 @@ pub struct GoalSummary {
     pub outcome: String,
     pub created_by: String,
     pub created_at: Timestamp,
+    pub review: GoalReview,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,24 +76,6 @@ pub async fn latest_version(
     .transpose()
 }
 
-/// The original result of this actor's command, even when the goal has newer drafts.
-pub async fn receipt(
-    conn: &mut SqliteConnection,
-    actor: &str,
-    request_key: &str,
-) -> Result<Option<(GoalId, u32)>, StoreError> {
-    sqlx::query!(
-        "SELECT g.number, v.version FROM goal_versions v JOIN goals g ON g.id = v.goal_id
-         WHERE v.created_by = ? AND v.request_key = ?",
-        actor,
-        request_key
-    )
-    .fetch_optional(conn)
-    .await?
-    .map(|row| Ok((goal_id(row.number)?, version_number(row.version)?)))
-    .transpose()
-}
-
 /// A milestone omitted from the latest draft still names the last version that included it.
 pub async fn milestone_goal(
     conn: &mut SqliteConnection,
@@ -116,10 +104,15 @@ pub async fn list(
     let after = after.map_or(0, GoalId::to_db);
     let fetch = i64::from(limit) + 1;
     let rows = sqlx::query!(
-        "SELECT g.number, g.owner, v.version, v.outcome, v.created_by, v.created_at
-         FROM goals g JOIN goal_versions v ON v.goal_id = g.id
-             AND v.version = (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id)
-         WHERE g.number > ? ORDER BY g.number LIMIT ?",
+        r#"SELECT g.number, g.owner, v.version, v.outcome, v.created_by, v.created_at,
+                  (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve') AS "active?: i64",
+                  s.submitted_by AS "submitted_by?", s.created_at AS "submitted_at?",
+                  d.action AS "action?", d.decided_by AS "decided_by?", d.created_at AS "decided_at?", d.reason
+           FROM goals g JOIN goal_versions v ON v.goal_id = g.id
+               AND v.version = (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id)
+           LEFT JOIN goal_submissions s ON s.goal_id = g.id AND s.version = v.version
+           LEFT JOIN goal_decisions d ON d.goal_id = g.id AND d.version = v.version
+           WHERE g.number > ? ORDER BY g.number LIMIT ?"#,
         after,
         fetch
     )
@@ -137,6 +130,15 @@ pub async fn list(
                 outcome: row.outcome,
                 created_by: row.created_by,
                 created_at: time(row.created_at, "goal_versions.created_at")?,
+                review: GoalReview::from_columns(
+                    row.active,
+                    row.submitted_by,
+                    row.submitted_at,
+                    row.action,
+                    row.decided_by,
+                    row.decided_at,
+                    row.reason,
+                )?,
             })
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -153,9 +155,14 @@ pub async fn get(
     let number = goal.to_db();
     let requested = version.map(i64::from);
     let Some(row) = sqlx::query!(
-        "SELECT v.goal_id, g.owner, v.version, v.outcome, v.rationale, v.created_by, v.created_at
-         FROM goals g JOIN goal_versions v ON v.goal_id = g.id
-         WHERE g.number = ? AND v.version = COALESCE(?, (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id))",
+        r#"SELECT v.goal_id, g.owner, v.version, v.outcome, v.rationale, v.created_by, v.created_at,
+                  (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve') AS "active?: i64",
+                  s.submitted_by AS "submitted_by?", s.created_at AS "submitted_at?",
+                  d.action AS "action?", d.decided_by AS "decided_by?", d.created_at AS "decided_at?", d.reason
+           FROM goals g JOIN goal_versions v ON v.goal_id = g.id
+           LEFT JOIN goal_submissions s ON s.goal_id = g.id AND s.version = v.version
+           LEFT JOIN goal_decisions d ON d.goal_id = g.id AND d.version = v.version
+           WHERE g.number = ? AND v.version = COALESCE(?, (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id))"#,
         number,
         requested
     )
@@ -172,6 +179,15 @@ pub async fn get(
         outcome: row.outcome.clone(),
         created_by: row.created_by,
         created_at: time(row.created_at, "goal_versions.created_at")?,
+        review: GoalReview::from_columns(
+            row.active,
+            row.submitted_by,
+            row.submitted_at,
+            row.action,
+            row.decided_by,
+            row.decided_at,
+            row.reason,
+        )?,
     };
     let mut constraints = Vec::new();
     let mut exclusions = Vec::new();
@@ -438,6 +454,14 @@ pub async fn insert(tx: &mut WriteTx, new: NewVersion<'_>) -> Result<GoalVersion
             outcome: draft.outcome.clone(),
             created_by: new.actor.to_owned(),
             created_at: new.now,
+            review: GoalReview {
+                active_version: if new.goal.is_some() {
+                    active_version(tx.conn(), goal).await?
+                } else {
+                    None
+                },
+                ..GoalReview::default()
+            },
         },
         draft: draft.clone(),
         milestone_ids,

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.task_number, d.milestone_number AS \"milestone!: i64\"\n           FROM plan_decisions d JOIN plan_candidate_tasks t ON t.name = d.name AND t.version = d.version\n           WHERE d.milestone_number IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "task_number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidate_tasks",
+            "name": "task_number"
+          }
+        }
+      },
+      {
+        "name": "milestone!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_decisions",
+            "name": "milestone_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "fe75ec63e1cf23663e3300d5c9dd18046f24f85277d3152c71203b1ed8f3f07f"
+}

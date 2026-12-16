@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_candidates\n             (name, version, summary, author, created_at, source_draft, goal_id, goal_version,\n              milestone_key, expected_plan_revision, command, review_all, request_key, thread, supplied_thread)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM goals WHERE number = ?7), ?8,\n                 (SELECT m.key FROM milestones m JOIN goals g ON g.id = m.goal_id WHERE g.number = ?7 AND m.number = ?9),\n                 ?10, ?11, ?12, ?13, ?14, ?15)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": []
+  },
+  "hash": "b03dbabefb9d10b58585216ab43d373f98014898e1f496c2edc502c6dba5fc09"
+}

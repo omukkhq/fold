@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT d.version FROM goals g JOIN goal_decisions d ON d.goal_id = g.id\n         WHERE g.number = ? AND d.action = 'approve' ORDER BY d.version DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "version",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_decisions",
+            "name": "version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fbaa67c56312f52aba72a00442f341d1b4596f45a5c93ce07b6660d989f92471"
+}
