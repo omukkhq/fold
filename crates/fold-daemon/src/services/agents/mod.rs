@@ -30,6 +30,7 @@ pub mod environment;
 mod folders;
 mod main_handoff;
 mod needs_you;
+pub mod omp;
 mod overview;
 /// The kernel's view of a socket peer: whether a worker that fold started is the peer or one of its ancestors.
 pub mod peers;

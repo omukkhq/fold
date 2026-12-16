@@ -8,6 +8,19 @@ scripts/build-gate.sh python3 -I scripts/omp_probe.py
 
 The probe needs Python 3, `omp` on `PATH` and permission to create user, mount, PID and network namespaces. It fails rather than falling back to an ordinary session. It runs in an empty workspace with a temporary home, no network and no inherited credentials. Its trusted test extension supplies scripted replies in memory. The token figures are synthetic, not a price or a bill.
 
+## Run a blind offline review
+
+From the checkout on the same host, run:
+
+```sh
+scripts/build-gate.sh cargo build -p fold-daemon --example omp_review
+scripts/build-gate.sh python3 -I scripts/review_trial.py
+```
+
+The trial compares a scripted Claude stream control and an isolated omp process with a scripted provider. Each receives the same frozen proposal excerpts, requirements and checks for two historical revisions. Only the scorer receives the expected findings. The omp process can ask for its packet once through `inspect_proposal`. It has no project checkout, daemon session or review authority. An unsupported tool request, wrong model, missing settlement, inconsistent usage or unclean exit prevents a successful result.
+
+The scores check transport and scoring behavior, not model quality. Both scripts use the same pagination rule. The token counts are synthetic. This command cannot start a live comparison, change a proposal or enable omp workers.
+
 ## Observed on 19.7.0
 
 - RPC advertised a 1 MiB JSONL frame limit and a 64 MiB reassembly limit. Negotiation from v1 to v2 and recovery after a malformed line worked. **Live history is not durable history:** a 1,120,000-character reply arrived intact in ordered chunks, but only 500,000 characters, including a truncation notice, returned after restarting.

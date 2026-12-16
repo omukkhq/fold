@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import pwd
 import shutil
 import signal
 import subprocess
@@ -43,11 +44,21 @@ ulimit -c 0
 ulimit -d 2097152
 ulimit -f 1048576
 ulimit -t 15
+# Check the same read-only bind mount that will serve the RPC session.
+if [ "${FOLD_REVIEW_STDIO:-}" = 1 ]; then
+    [ "$(chroot . /omp --version </dev/null)" = omp/19.7.0 ]
+fi
 exec chroot . /omp "$@"
 """
 FRAME = 1 << 20
 LOGICAL = 4 * FRAME  # Deliberately lower than the advertised 64 MiB ceiling.
 MODEL = "fold-probe/scripted"
+RPC_FLAGS = (
+    "--mode", "rpc", "--cwd", "/work", "--model", MODEL,
+    "--trusted-extension", "/fixture.js", "--offline", "--no-title", "--no-lsp",
+    "--no-skills", "--no-rules", "--no-context-files", "--no-pty",
+    "--approval-mode", "always-ask", "--config", "/home/probe.yml",
+)
 TOOL = {
     "name": "probe_echo", "label": "Probe", "description": "Echo the test marker",
     "loadMode": "essential",
@@ -72,8 +83,16 @@ def timeout(*_):
 
 
 @contextmanager
-def child(home, *args):
-    omp = shutil.which("omp")
+def child(home, *args, review=False):
+    env = {"HOME": "/home", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8"}
+    if review:
+        # The supervisor may clear its environment. Never take a binary path
+        # from a proposal, a project, HOME, PATH or an RPC argument.
+        local = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/bin"
+        omp = shutil.which("omp", path=f"{local}:/usr/local/bin:/usr/bin")
+        env["FOLD_REVIEW_STDIO"] = "1"
+    else:
+        omp = shutil.which("omp")
     require(omp, "standalone omp not found")
     cmd = [
         "unshare", "-Urnmpf", "--kill-child", "--mount-proc", "/bin/sh", "-ceu", SANDBOX,
@@ -81,18 +100,22 @@ def child(home, *args):
         str(Path(__file__).resolve().with_suffix(".js")), *args,
     ]
     with subprocess.Popen(
-        cmd, cwd=home.parent, start_new_session=True,
-        env={"HOME": "/home", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8"},
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        cmd, cwd=home.parent, start_new_session=not review, env=env,
+        stdin=None if review else subprocess.PIPE, stdout=None if review else subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
     ) as proc:
         try:
             yield proc
-            proc.stdin.close()
-            require(not proc.stdout.read(1), "unexpected output on shutdown")
-            require(proc.wait(timeout=3) == 0, "unclean exit")
+            if not review:
+                proc.stdin.close()
+                require(not proc.stdout.read(1), "unexpected output on shutdown")
+                require(proc.wait(timeout=3) == 0, "unclean exit")
         finally:
             if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGKILL)
+                if review:
+                    proc.kill()  # unshare --kill-child tears down the PID namespace
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
 
 
 def decode(data):
@@ -236,10 +259,7 @@ class Rpc:
 
 @contextmanager
 def session(home, *flags):
-    with child(home, "--mode", "rpc", "--cwd", "/work", "--model", MODEL,
-               "--trusted-extension", "/fixture.js", "--offline", "--no-title", "--no-lsp",
-               "--no-skills", "--no-rules", "--no-context-files", "--no-pty", "--tools", "write",
-               "--approval-mode", "always-ask", "--config", "/home/probe.yml", *flags) as process:
+    with child(home, *RPC_FLAGS, "--tools", "write", *flags) as process:
         rpc = Rpc(process)
         yield rpc
         process.stdin.close()
@@ -391,7 +411,22 @@ def probe(home):
         print("Headless: non-answerable approval, write denied")
 
 
+def review_stdio(home):
+    (home / "probe.yml").write_text(
+        "tools:\n  approval:\n    inspect_proposal: allow\n    report_issue: deny\n"
+    )
+    # --no-tools also disables the scripted provider in 19.7.0. An empty
+    # comma-separated selection leaves only the forced report_issue, blocked
+    # by policy and the extension. The parent owns both pipes and drains EOF.
+    with child(home, *RPC_FLAGS, "--no-extensions", "--no-ui", "--no-session",
+               "--tools", ",", review=True) as proc:
+        require(proc.wait() == 0, "expected isolated omp 19.7.0 and clean RPC exit")
+
+
 def main():
+    review = sys.argv[1:] == ["--review-stdio"]
+    if not review and len(sys.argv) != 1:
+        sys.exit("usage: omp_probe.py [--review-stdio]")
     signal.signal(signal.SIGALRM, timeout)
     signal.signal(signal.SIGTERM, timeout)
     signal.alarm(30)
@@ -400,6 +435,8 @@ def main():
             home = Path(tmp) / "home"
             home.mkdir()
             (Path(tmp) / "root").mkdir()
+            if review:
+                return review_stdio(home)
             probe(home)
     except Failure as error:
         sys.exit(f"FAIL: {error}")
