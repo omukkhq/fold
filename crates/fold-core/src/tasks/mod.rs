@@ -13,6 +13,7 @@ pub mod claims;
 pub mod container;
 pub mod dag;
 pub mod decisions;
+pub mod goals;
 pub mod holds;
 mod plan;
 mod plan_keys;

@@ -164,6 +164,26 @@ pub fn can_stop_worker(
     }
 }
 
+/// A goal describes the outcome for the whole project. An area lead's right to split work does not extend to drafting or revising that outcome.
+pub fn can_draft_goal(starter: &Starter) -> Result<(), PolicyDenied> {
+    let hint = match starter {
+        Starter::Human | Starter::MainAgent => return Ok(()),
+        Starter::Unsupervised => {
+            return Err(not_the_main_agent("ask the main agent to call draft_goal"));
+        }
+        Starter::ShortLived => THROUGH_YOUR_LEAD,
+        Starter::AreaLead(_) | Starter::ReviewLead => {
+            "call send_message to ask the main agent to call draft_goal"
+        }
+        Starter::System => "a person drafts the goal in Goals or through the main agent",
+    };
+    Err(PolicyDenied {
+        code: codes::MAIN_AGENT_REQUIRED,
+        message: "only a human or the main agent can draft or revise a goal",
+        hint,
+    })
+}
+
 /// The main agent or a human publishes a whole plan; an area lead can split only the tasks and parents of its own area.
 pub fn can_publish_task_plan(
     starter: &Starter,
@@ -510,6 +530,34 @@ mod tests {
 
     fn area(name: &str) -> AreaName {
         AreaName::parse(name).unwrap()
+    }
+
+    #[test]
+    fn only_a_human_or_the_main_agent_drafts_a_goal() {
+        for starter in [Starter::Human, Starter::MainAgent] {
+            assert_eq!(can_draft_goal(&starter), Ok(()));
+        }
+        let denied = can_draft_goal(&Starter::Unsupervised).unwrap_err();
+        assert_eq!(denied.code(), codes::ORCHESTRATOR_REQUIRED);
+        assert!(
+            denied
+                .hint()
+                .contains("ask the main agent to call draft_goal")
+        );
+        for starter in [Starter::AreaLead(area("web")), Starter::ReviewLead] {
+            let denied = can_draft_goal(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED);
+            assert!(denied.hint().contains("send_message"));
+            assert!(denied.hint().contains("main agent to call draft_goal"));
+        }
+        let denied = can_draft_goal(&Starter::ShortLived).unwrap_err();
+        assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED);
+        assert!(denied.hint().contains("send_message"));
+        assert!(denied.hint().contains("your area lead"));
+        assert!(denied.hint().contains("review lead"));
+        let denied = can_draft_goal(&Starter::System).unwrap_err();
+        assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED);
+        assert!(denied.hint().contains("a person"));
     }
 
     #[test]

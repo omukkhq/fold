@@ -21,7 +21,7 @@ pub use agents::{
     accounts, carry, cost, presence, push, roles, start_queue, tool_schemas, transcript,
     turn_errors, turn_waits, worker_folders,
 };
-pub use tasks::{claims, container, dag, readiness, requests, status};
+pub use tasks::{claims, container, dag, goals, readiness, requests, status};
 pub use workspaces::{
     agent_changes, checkpoint_policy, folder, merge, object, removal, revision, stall, tree,
 };
@@ -43,9 +43,10 @@ pub use events::{
     NewEvent, concerns,
 };
 pub use ids::{
-    ChangesetId, CheckRunId, ChecklistItemId, CheckpointId, CommentId, IdKind, IdParseError,
-    IntegrationId, MessageId, NotifySendId, NotifyTargetId, PermissionQuestionId, ProposalId,
-    RequestId, ReviewBatchId, ReviewPlanId, RevisionId, TaskId, WebTokenId, WorkspaceId,
+    ChangesetId, CheckRunId, ChecklistItemId, CheckpointId, CommentId, GoalId, IdKind,
+    IdParseError, IntegrationId, MessageId, MilestoneId, NotifySendId, NotifyTargetId,
+    PermissionQuestionId, ProposalId, RequestId, ReviewBatchId, ReviewPlanId, RevisionId, TaskId,
+    WebTokenId, WorkspaceId,
 };
 pub use layout::{
     HostPaths, ProjectPaths, main_workspace_path, review_batch_checkout_path, review_checkout_path,

@@ -52,10 +52,12 @@ pub enum IdKind {
     PermissionQuestion,
     CheckRun,
     ReviewPlan,
+    Goal,
+    Milestone,
 }
 
 impl IdKind {
-    pub const ALL: [IdKind; 15] = [
+    pub const ALL: [IdKind; 17] = [
         IdKind::Task,
         IdKind::Proposal,
         IdKind::Changeset,
@@ -71,6 +73,8 @@ impl IdKind {
         IdKind::PermissionQuestion,
         IdKind::CheckRun,
         IdKind::ReviewPlan,
+        IdKind::Goal,
+        IdKind::Milestone,
     ];
 
     pub const fn prefix(self) -> &'static str {
@@ -90,6 +94,8 @@ impl IdKind {
             IdKind::PermissionQuestion => "pq-",
             IdKind::CheckRun => "cr-",
             IdKind::ReviewPlan => "rp-",
+            IdKind::Goal => "G-",
+            IdKind::Milestone => "MS-",
         }
     }
 
@@ -110,6 +116,8 @@ impl IdKind {
             IdKind::PermissionQuestion => "permission_question",
             IdKind::CheckRun => "check_run",
             IdKind::ReviewPlan => "review_plan",
+            IdKind::Goal => "goal",
+            IdKind::Milestone => "milestone",
         }
     }
 }
@@ -202,6 +210,8 @@ macro_rules! define_id {
 }
 
 define_id!(TaskId, IdKind::Task);
+define_id!(GoalId, IdKind::Goal);
+define_id!(MilestoneId, IdKind::Milestone);
 define_id!(ProposalId, IdKind::Proposal);
 define_id!(ChangesetId, IdKind::Changeset);
 
@@ -356,6 +366,8 @@ mod tests {
         #[test]
         fn ids_round_trip(n in 1..=u32::MAX) {
             round_trip!(TaskId, n);
+            round_trip!(GoalId, n);
+            round_trip!(MilestoneId, n);
             round_trip!(ProposalId, n);
             round_trip!(ChangesetId, n);
             round_trip!(RevisionId, n);
@@ -459,6 +471,23 @@ mod tests {
             "pq-4".parse::<PermissionQuestionId>().unwrap().to_string(),
             "pq-4"
         );
+    }
+
+    #[test]
+    fn goals_and_milestones_have_separate_project_numbers() {
+        let goal = GoalId::from_number(7).unwrap();
+        let milestone = MilestoneId::from_number(2).unwrap();
+        assert_eq!(serde_json::to_string(&goal).unwrap(), "\"G-7\"");
+        assert_eq!(serde_json::to_string(&milestone).unwrap(), "\"MS-2\"");
+        assert_eq!(GoalId::KIND.counter_key(), "goal");
+        assert_eq!(MilestoneId::KIND.counter_key(), "milestone");
+        assert_eq!("G-0".parse::<GoalId>(), Err(IdParseError::Zero));
+        assert_eq!(
+            "MS-02".parse::<MilestoneId>(),
+            Err(IdParseError::LeadingZero)
+        );
+        assert_eq!("MS-2".parse::<GoalId>(), Err(IdParseError::WrongPrefix));
+        assert_eq!("m-2".parse::<MilestoneId>(), Err(IdParseError::WrongPrefix));
     }
 
     #[test]
