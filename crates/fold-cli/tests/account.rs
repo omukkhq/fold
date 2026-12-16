@@ -6,6 +6,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use fold_core::ProjectConfig;
+use serde_json::Value;
 use tempfile::TempDir;
 
 const TOKEN_A: &str = "sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -24,6 +25,11 @@ impl Sandbox {
             dir: TempDir::new().unwrap(),
         };
         fs::create_dir_all(sandbox.path("config/fold")).unwrap();
+        fs::set_permissions(
+            sandbox.path("config/fold"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
         fs::write(
             sandbox.path("config/fold/daemon.toml"),
             "listen = \"127.0.0.1:0\"\n",
@@ -159,14 +165,30 @@ fi
 
     /// A plain project `app`, registered in the sandbox.
     fn project(&self) -> PathBuf {
-        fs::create_dir(self.path("app")).unwrap();
+        self.named_project("app")
+    }
+
+    fn named_project(&self, name: &str) -> PathBuf {
+        let project = self.path(name);
+        fs::create_dir(&project).unwrap();
         let init = self
             .command(&["init"])
-            .current_dir(self.path("app"))
+            .current_dir(&project)
             .output()
             .unwrap();
         assert!(init.status.success(), "{init:?}");
-        self.path("app")
+        project
+    }
+
+    fn preview(&self, plan: Option<&str>) -> Value {
+        let mut command = self.command(&["account", "preview", "--json"]);
+        if let Some(plan) = plan {
+            command.args(["--plan", plan]);
+        }
+        let output = command.output().unwrap();
+        holds_no_token(&output);
+        assert!(output.status.success(), "{}", stderr(&output));
+        serde_json::from_slice(&output.stdout).unwrap()
     }
 
     /// `fld serve` on the sandbox socket, its log in `daemon.log`, stopped when the guard drops.
@@ -662,4 +684,326 @@ fn the_recorded_refusal_with_exit_code_1_is_refused_and_stores_nothing() {
     .unwrap()
     .unwrap();
     assert!(kept.expose() == TOKEN_A, "the account keeps its token");
+}
+
+#[cfg(test)]
+fn role<'a>(project: &'a Value, name: &str) -> &'a Value {
+    project["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["role"] == name)
+        .unwrap()
+}
+
+#[test]
+fn preview_does_not_make_a_registry_or_start_a_service() {
+    let sandbox = Sandbox::new();
+    assert_eq!(sandbox.preview(None)["projects"], serde_json::json!([]));
+    let text = sandbox.fold(&["account", "preview"]);
+    assert!(text.status.success());
+    assert!(stdout(&text).contains("No registered projects"));
+    assert!(!sandbox.path("data/fold").exists());
+    assert!(sandbox.check_runs().is_empty());
+}
+
+#[test]
+fn preview_refuses_an_incomplete_registry_wal_without_creating_shared_memory() {
+    let sandbox = Sandbox::new();
+    sandbox.project();
+    let shm = sandbox.path("data/fold/registry.db-shm");
+    if shm.exists() {
+        fs::remove_file(&shm).unwrap();
+    }
+    fs::write(sandbox.path("data/fold/registry.db-wal"), []).unwrap();
+    let output = sandbox.fold(&["account", "preview", "--json"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains("no shared-memory file"));
+    assert!(!shm.exists());
+}
+
+#[test]
+fn preview_redacts_credential_shaped_slugs_and_account_names_in_both_formats() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.named_project(&TOKEN_A.to_ascii_uppercase());
+    let name = "sk-ant-api03-abcdef123456";
+    fs::write(
+        app.join(".fold/config.toml"),
+        format!("account = \"{name}\""),
+    )
+    .unwrap();
+    let json = sandbox.preview(None);
+    let project = &json["projects"][0];
+    assert_eq!(project["slug"], "[redacted]");
+    assert_eq!(project["account"]["name"], "[redacted]");
+    assert_eq!(project["account"]["kind"], "missing");
+    assert!(!json.to_string().contains(name));
+    let text = sandbox.fold(&["account", "preview"]);
+    assert!(text.status.success());
+    holds_no_token(&text);
+    assert!(!stdout(&text).contains(name) && !stderr(&text).contains(name));
+    assert!(stdout(&text).contains("account [redacted]"));
+    assert!(stdout(&text).contains(project["fingerprint"].as_str().unwrap()));
+}
+
+#[test]
+fn preview_distinguishes_native_missing_and_unreadable_accounts_without_guessing_a_login() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    let config = project.join(".fold/config.toml");
+    fs::remove_file(&config).unwrap();
+    let inventory = sandbox.preview(None);
+    let app = &inventory["projects"][0];
+    assert_eq!(app["slug"], "app");
+    assert_eq!(app["account"]["name"], "default");
+    assert_eq!(app["account"]["status"], "unverified");
+    assert_eq!(role(app, "main")["status"], "interactive");
+    assert_eq!(
+        role(app, "area_lead")["current_model"],
+        fold_core::roles::DEFAULT_LEAD_MODEL
+    );
+    assert_eq!(
+        role(app, "task_worker")["current_model"],
+        fold_core::roles::DEFAULT_TASK_WORKER_MODEL
+    );
+    assert!(!config.exists());
+
+    fs::write(
+        &config,
+        format!("account = \"work-b\"\n[roles.reviewer]\nmodel = \"{TOKEN_A}\"\n"),
+    )
+    .unwrap();
+    let other = sandbox.named_project("other");
+    fs::write(
+        other.join(".fold/config.toml"),
+        format!("auth_source = \"{TOKEN_B}\"\n"),
+    )
+    .unwrap();
+    let inventory = sandbox.preview(None);
+    let edited = &inventory["projects"][0];
+    assert_eq!(edited["fingerprint"], app["fingerprint"]);
+    assert_eq!(edited["account"]["name"], "work-b");
+    assert_eq!(edited["account"]["kind"], "missing");
+    assert_eq!(edited["account"]["status"], "unavailable");
+    assert_eq!(role(edited, "reviewer")["current_model"], "[redacted]");
+    let invalid = &inventory["projects"][1];
+    assert!(invalid["account"].is_null());
+    assert!(
+        invalid["issue"]
+            .as_str()
+            .unwrap()
+            .contains("invalid .fold/config.toml")
+    );
+    let text = sandbox.fold(&["account", "preview"]);
+    holds_no_token(&text);
+    assert!(stdout(&text).contains("work-b (missing from this host, unavailable)"));
+
+    fs::remove_file(&config).unwrap();
+    let outside = sandbox.path("outside.toml");
+    fs::write(&outside, "account = \"other\"\n").unwrap();
+    std::os::unix::fs::symlink(&outside, &config).unwrap();
+    let refused = sandbox.preview(None);
+    assert!(refused["projects"][0]["account"].is_null());
+    assert!(
+        refused["projects"][0]["issue"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read")
+    );
+}
+
+fn host_plan(fingerprint: &str) -> String {
+    format!(
+        r#"
+[connections.first]
+owner = "team:engineering"
+provider = "anthropic"
+auth_source = "private-primary"
+billing_scope = "build"
+
+[connections.second]
+owner = "team:engineering"
+provider = "anthropic"
+auth_source = "private-secondary"
+billing_scope = "build"
+
+[connections.reviews]
+owner = "team:engineering"
+provider = "openai"
+auth_source = "private-review"
+billing_scope = "review"
+
+[account_groups.build]
+connections = ["first", "second"]
+initial = "second"
+switch = "manual"
+
+[profiles.worker]
+runtime = "claude"
+model = "claude-sonnet-5-5"
+effort = "medium"
+account_group = "build"
+
+[profiles.analysis]
+runtime = "omp"
+model = "openai/gpt-6.3-astra"
+effort = "high"
+connection = "reviews"
+
+[grants.{fingerprint}]
+task_worker = ["worker"]
+reviewer = ["analysis"]
+main = ["analysis"]
+"#
+    )
+}
+
+#[test]
+fn preview_binds_roles_to_one_registration_and_reports_choices_without_applying_the_plan() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.project();
+    let copy = sandbox.named_project("copy");
+    let account = sandbox.fold_with_input(&["account", "add", "work-a"], TOKEN_A);
+    assert!(account.status.success());
+    let config = "account = \"work-a\"\n[roles.reviewer]\nmodel = \"opus\"\n";
+    fs::write(app.join(".fold/config.toml"), config).unwrap();
+    fs::write(copy.join(".fold/config.toml"), config).unwrap();
+    std::os::unix::fs::symlink("claude", sandbox.path("bin/omp")).unwrap();
+    let checks = sandbox.check_runs();
+    let registry = sandbox.path("data/fold/registry.db");
+    let registry_before = fs::read(&registry).unwrap();
+    let index = fold_daemon::services::agents::accounts::index_path(&sandbox.accounts());
+    let index_before = fs::read(&index).unwrap();
+    let inventory = sandbox.preview(None);
+    let fingerprint = inventory["projects"][0]["fingerprint"].as_str().unwrap();
+    let plan = host_plan(fingerprint);
+    let path = sandbox.path("config/fold/trial.toml");
+    fs::write(&path, &plan).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        role(&sandbox.preview(None)["projects"][0], "reviewer")["status"],
+        "unconfigured"
+    );
+    let preview = sandbox.preview(Some("trial.toml"));
+    assert_eq!(
+        preview["plan"]["profiles"],
+        serde_json::json!(["analysis", "worker"])
+    );
+    assert_eq!(
+        preview["plan"]["grant_fingerprints"],
+        serde_json::json!([fingerprint])
+    );
+    let first = &preview["projects"][0];
+    assert_eq!(first["account"]["name"], "work-a");
+    assert_eq!(first["account"]["kind"], "named");
+    assert_eq!(first["account"]["status"], "unverified");
+    let reviewer = role(first, "reviewer");
+    assert_eq!(reviewer["current_model"], "opus");
+    assert_eq!(reviewer["status"], "unverified");
+    assert_eq!(reviewer["route"]["profile"], "analysis");
+    assert_eq!(reviewer["route"]["runtime"], "omp");
+    assert_eq!(reviewer["route"]["model"], "openai/gpt-6.3-astra");
+    assert_eq!(reviewer["route"]["billing_scope"], "review");
+    assert_eq!(reviewer["route"]["verified"], false);
+    let worker = &role(first, "task_worker")["route"];
+    assert_eq!(worker["account_group"], "build");
+    assert_eq!(worker["connection"], "second");
+    assert_eq!(worker["alternatives"], serde_json::json!(["first"]));
+    assert_eq!(role(first, "review_lead")["status"], "unconfigured");
+    assert_eq!(role(first, "main")["status"], "interactive");
+    let second = &preview["projects"][1];
+    assert_ne!(first["fingerprint"], second["fingerprint"]);
+    assert_eq!(role(second, "reviewer")["status"], "unconfigured");
+    assert!(role(second, "task_worker")["route"].is_null());
+    let output = sandbox.fold(&["account", "preview", "--plan", path.to_str().unwrap()]);
+    holds_no_token(&output);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains(fingerprint));
+    assert!(text.contains("manual group build, alternatives: first"));
+    assert!(text.contains("profile analysis (unverified)"));
+    for report in [text, preview.to_string()] {
+        assert!(!report.contains("private-"));
+        assert!(!report.contains("auth_source"));
+        assert!(!report.contains("team:engineering"));
+    }
+    assert_eq!(sandbox.check_runs(), checks);
+    assert_eq!(fs::read(&registry).unwrap(), registry_before);
+    assert_eq!(fs::read(index).unwrap(), index_before);
+    assert_eq!(fs::read_to_string(&path).unwrap(), plan);
+    assert_eq!(
+        fs::read_to_string(app.join(".fold/config.toml")).unwrap(),
+        config
+    );
+    assert_eq!(
+        fs::read_to_string(copy.join(".fold/config.toml")).unwrap(),
+        config
+    );
+
+    fs::write(app.join(".fold/config.toml"), "[main]\nsupervised = true\n").unwrap();
+    let supervised = sandbox.preview(Some("trial.toml"));
+    assert_eq!(
+        role(&supervised["projects"][0], "main")["route"]["profile"],
+        "analysis"
+    );
+}
+
+#[test]
+fn preview_refuses_project_plans_links_unsafe_permissions_and_slug_grants_without_printing_input() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.project();
+    let fingerprint = sandbox.preview(None)["projects"][0]["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let plan = host_plan(&fingerprint);
+    let outside = app.join("trial.toml");
+    let inside = sandbox.path("config/fold/trial.toml");
+    fs::write(&outside, &plan).unwrap();
+    std::os::unix::fs::symlink(&outside, &inside).unwrap();
+    let refuse = |path: &str| {
+        let output = sandbox.fold(&["account", "preview", "--plan", path, "--json"]);
+        holds_no_token(&output);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(stderr(&output).contains("invalid_config: "));
+        assert!(stderr(&output).contains("hint: "));
+        assert!(!stderr(&output).contains("private-"));
+    };
+    refuse(outside.to_str().unwrap());
+    refuse("../../app/trial.toml");
+    refuse("trial.toml");
+    fs::remove_file(&inside).unwrap();
+    fs::write(&inside, &plan).unwrap();
+    fs::set_permissions(&inside, fs::Permissions::from_mode(0o666)).unwrap();
+    refuse("trial.toml");
+    fs::set_permissions(&inside, fs::Permissions::from_mode(0o600)).unwrap();
+    for bad_plan in [
+        host_plan("app"),
+        plan.replace("initial = \"second\"", "initial = \"reviews\""),
+        plan.replace("private-primary", TOKEN_A),
+        format!("token = \"{TOKEN_B}\"\n{plan}"),
+        format!("{plan}\nmalformed = \"{TOKEN_B}"),
+    ] {
+        fs::write(&inside, bad_plan).unwrap();
+        refuse("trial.toml");
+    }
+    fs::create_dir(app.join("fold")).unwrap();
+    fs::set_permissions(app.join("fold"), fs::Permissions::from_mode(0o700)).unwrap();
+    let file = app.join("fold/trial.toml");
+    fs::write(&file, plan).unwrap();
+    fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+    let refuse_nested = || {
+        let nested = sandbox
+            .command(&["account", "preview", "--plan", "trial.toml"])
+            .env("XDG_CONFIG_HOME", &app)
+            .output()
+            .unwrap();
+        assert!(!nested.status.success());
+        assert!(stderr(&nested).contains("a project cannot supply the host plan"));
+    };
+    refuse_nested();
+    fs::remove_file(app.join(".fold/fold.db")).unwrap();
+    refuse_nested();
 }

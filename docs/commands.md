@@ -24,6 +24,7 @@ Run these commands inside your project:
 | `fld plan return offline --version 1 --reason "Split storage from sync"` | Ask the main agent for changes without publishing any tasks. |
 | `fld worker restart <name>` | Start a worker again in a new Claude Code session, for example when its session is broken. It keeps its name, claims and workers. |
 | `fld account add\|list\|use\|update\|remove` | Manage the Claude subscriptions that projects run on; `default` is Claude Code's own login. |
+| `fld account preview` | Inspect each registered project's account choice and role models. Add `--plan routes.toml` to [preview host routes](#preview-host-routes) or `--json` for a report. |
 | `fld record` | Record your own changes in the project folder on main. It asks first when the change empties a tracked file, adds 10 or more empty files, or holds a worker's files; `--yes` skips the question. |
 | `fld untrack <path>...` | Stop tracking files that main records and keep them in the project folder. A directory stands for every tracked file in it. Older revisions keep the files. |
 | `fld share <path>...` | Share ignored files or folders with every workspace through read-only links; `--list` shows the shared paths and the ignored paths workers cannot see. |
@@ -49,6 +50,55 @@ Run these commands inside your project:
 | `fld --help` | See the command reference. |
 
 A project pause stops workers; approved proposals can still integrate.
+
+## Preview host routes
+
+For personal use, sign in directly with `claude auth login`. The account `default` means Claude Code's native login. `fld account preview` does not sign in, read provider credentials, start a daemon, switch accounts or run a model. A missing named account is unavailable. An unverified account is not proof of sign-in or available quota.
+
+To compare a proposed team configuration, run `fld account preview` on the host. Copy the full `project_…` fingerprint of the intended registration. A project name is not a grant. Put `routes.toml` in `$XDG_CONFIG_HOME/fold` (by default `~/.config/fold`), outside projects. Own the folder and file, allow no other user to write either, and do not use links. In this example replace `PROJECT_FINGERPRINT` with the copied value.
+
+```toml
+[connections.primary]
+owner = "team:engineering"
+provider = "anthropic"
+auth_source = "native-primary"
+billing_scope = "build"
+
+[connections.secondary]
+owner = "team:engineering"
+provider = "anthropic"
+auth_source = "native-secondary"
+billing_scope = "build"
+
+[account_groups.build]
+connections = ["primary", "secondary"]
+initial = "primary"
+switch = "manual"
+
+[profiles.builder]
+runtime = "claude"
+model = "claude-opus-5-5"
+effort = "medium"
+account_group = "build"
+
+[connections.review]
+owner = "team:engineering"
+provider = "openai"
+auth_source = "review-native"
+billing_scope = "review"
+
+[profiles.inspector]
+runtime = "omp"
+model = "openai/gpt-6.3-astra"
+effort = "high"
+connection = "review"
+
+[grants.PROJECT_FINGERPRINT]
+task_worker = ["builder"]
+reviewer = ["inspector"]
+```
+
+Run `fld account preview --plan routes.toml`. Use labels, never tokens or file paths, for `auth_source`. Each role has its own grant. A profile names one connection or a manual group whose members share an owner, provider and billing scope. A candidate is not an active route: the preview compares role defaults before task and area overrides, does not verify model access and does not enable omp workers. Removing the plan has no effect on running sessions.
 
 ## Goal drafts
 

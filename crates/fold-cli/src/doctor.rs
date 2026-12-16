@@ -1035,7 +1035,7 @@ async fn connect_read_only(path: &Path) -> Result<SqliteConnection, sqlx::Error>
     read_only_options(path).connect().await
 }
 
-fn read_only_options(path: &Path) -> SqliteConnectOptions {
+pub(crate) fn read_only_options(path: &Path) -> SqliteConnectOptions {
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
     SqliteConnectOptions::new()

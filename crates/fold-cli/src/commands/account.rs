@@ -21,6 +21,8 @@ use crate::init::host_paths;
 use crate::output;
 use crate::serve::{Dirs, current_thread_runtime};
 
+mod preview;
+
 /// The most bytes `fld account add` reads from a pipe: far more than a token, so a file given by mistake is refused as no token.
 const MAX_INPUT: u64 = 64 * 1024;
 
@@ -37,6 +39,7 @@ impl AccountArgs {
             AccountCommand::Use(args) => args.project.as_deref(),
             AccountCommand::Add(_)
             | AccountCommand::List
+            | AccountCommand::Preview(_)
             | AccountCommand::Remove(_)
             | AccountCommand::Update(_) => None,
         }
@@ -49,6 +52,8 @@ enum AccountCommand {
     Add(NameArgs),
     /// List the accounts, default (Claude Code's own login, shown while `claude login` stored one on this host) first: name, when the token was added and which projects use each, never the token
     List,
+    /// Show registered projects, their accounts and role models, and optional host profile mappings without changing anything or contacting a provider
+    Preview(preview::PreviewArgs),
     /// Remove an account and its token; refused while a project uses it
     Remove(NameArgs),
     /// Make the account the one of the project in this folder, default for Claude Code's own login: each worker continues in its own session with it when its turn ends
@@ -162,6 +167,7 @@ pub fn run(
                 )?;
             }
         }
+        AccountCommand::Preview(args) => preview::run(args, dirs, out)?,
         AccountCommand::Remove(args) => {
             let name = AccountName::parse(&args.name)?;
             name.check_not_reserved()?;

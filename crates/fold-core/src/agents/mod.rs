@@ -8,6 +8,7 @@ pub mod accounts;
 pub mod carry;
 pub mod cost;
 pub mod presence;
+pub mod profiles;
 pub mod push;
 pub mod roles;
 pub mod start_queue;
