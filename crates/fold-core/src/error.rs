@@ -258,6 +258,14 @@ define_codes! {
     PLAN_REQUEST_CONFLICT = "plan_request_conflict",
     PLAN_DECISION_CONFLICT = "plan_decision_conflict",
     PLAN_APPROVAL_REQUIRED = "plan_approval_required",
+    FLOW_ORIGIN_INVALID = "flow_origin_invalid",
+    FLOW_ORIGIN_STALE = "flow_origin_stale",
+    FLOW_ORIGIN_CONFLICT = "flow_origin_conflict",
+    GOAL_EVIDENCE_INVALID = "goal_evidence_invalid",
+    GOAL_EVIDENCE_STALE = "goal_evidence_stale",
+    GOAL_EVIDENCE_BLOCKED = "goal_evidence_blocked",
+    MAIN_MESSAGE_CONFLICT = "main_message_conflict",
+    MAIN_UNAVAILABLE = "main_unavailable",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

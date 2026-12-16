@@ -1,0 +1,389 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::goals::GoalDraft;
+use crate::{FoldError, MilestoneId, RevisionId, TaskId, codes};
+
+/// The completion ordinal identifies the current, unreversed completion even with a fixed clock.
+/// Only its contribution to the scope hash leaves the calculation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRow {
+    pub milestone: MilestoneId,
+    pub task: TaskId,
+    /// Prerequisites affect freshness without acquiring another owner or its cost.
+    pub owned: bool,
+    pub complete: bool,
+    pub completion: Option<i64>,
+    pub revision: Option<RevisionId>,
+    pub plan_revision: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Missing,
+    Passed,
+    Failed,
+    Invalidated,
+    Stale,
+    Regressed,
+}
+
+impl Verdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Invalidated => "invalidated",
+            Self::Stale => "stale",
+            Self::Regressed => "regressed",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Latest<'a> {
+    pub number: u32,
+    pub verdict: Verdict,
+    pub scope: &'a str,
+    pub revision: RevisionId,
+}
+
+#[derive(Debug)]
+pub struct Criterion {
+    pub state: Verdict,
+    pub ready: bool,
+    pub scope: String,
+    pub revision: Option<RevisionId>,
+    pub owners: BTreeSet<MilestoneId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Blocked,
+    NeedsPlan,
+    Working,
+    Verifying,
+    Verified,
+}
+
+impl Stage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::NeedsPlan => "needs_plan",
+            Self::Working => "working",
+            Self::Verifying => "verifying",
+            Self::Verified => "verified",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Milestone {
+    pub stage: Stage,
+    pub tasks: Vec<TaskId>,
+    pub missing: Vec<String>,
+    pub scope: String,
+}
+
+#[derive(Debug)]
+pub struct Progress {
+    pub criteria: BTreeMap<String, Criterion>,
+    pub milestones: BTreeMap<MilestoneId, Milestone>,
+    pub achieved: bool,
+}
+
+pub fn check_note(note: &str) -> Result<(), FoldError> {
+    if note.trim().is_empty() || note.chars().nth(1000).is_some() || note.contains('\0') {
+        return Err(FoldError::new(
+            codes::GOAL_EVIDENCE_INVALID,
+            "invalid evidence justification",
+        )
+        .with_hint(
+            "explain why this result applies, or why it is invalid, in 1 to 1000 characters",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Scope {
+    tasks: Vec<TaskId>,
+    revision: Option<RevisionId>,
+    complete: bool,
+    hash: blake3::Hasher,
+}
+
+/// A new head is not necessarily a change to this criterion. Hash the approved milestone's
+/// work and its prerequisite scopes, not the clock, descriptive target or project head.
+pub fn evaluate(
+    draft: &GoalDraft,
+    ids: &BTreeMap<String, MilestoneId>,
+    work: &[WorkRow],
+    latest: &BTreeMap<&str, Latest<'_>>,
+    active: bool,
+) -> Result<Progress, FoldError> {
+    let checked = draft.validate()?;
+    if draft.milestones.iter().any(|m| !ids.contains_key(&m.key)) {
+        return Err(missing_milestone());
+    }
+    let mut scopes = BTreeMap::new();
+    let mut links = BTreeMap::<&str, BTreeSet<MilestoneId>>::new();
+    for milestone in &draft.milestones {
+        let id = ids[&milestone.key];
+        let mut scope = Scope {
+            complete: true,
+            ..Scope::default()
+        };
+        scope.hash.update(&id.number().to_le_bytes());
+        scopes.insert(id, scope);
+        for key in &milestone.criteria {
+            links.entry(key).or_default().insert(id);
+        }
+    }
+    for row in work {
+        let scope = scopes
+            .get_mut(&row.milestone)
+            .ok_or_else(missing_milestone)?;
+        if row.owned {
+            scope.tasks.push(row.task);
+        }
+        scope.complete &= row.complete && row.completion.is_some();
+        scope.revision = scope.revision.max(row.revision);
+        scope.hash.update(&row.task.number().to_le_bytes());
+        scope
+            .hash
+            .update(&[u8::from(row.owned), u8::from(row.complete)]);
+        scope.hash.update(&row.plan_revision.to_le_bytes());
+        scope
+            .hash
+            .update(&row.completion.unwrap_or_default().to_le_bytes());
+    }
+    for m in checked.prerequisites_first() {
+        let id = ids[&m.key];
+        let mut scope = scopes.remove(&id).ok_or_else(missing_milestone)?;
+        scope.complete &= !scope.tasks.is_empty();
+        for key in &m.needs {
+            let needed = &scopes[&ids[key]];
+            scope.complete &= needed.complete;
+            scope.revision = scope.revision.max(needed.revision);
+            scope.hash.update(needed.hash.finalize().as_bytes());
+        }
+        scopes.insert(id, scope);
+    }
+    let mut criteria = BTreeMap::new();
+    let mut achieved = active && !scopes.is_empty() && draft.criteria.iter().any(|c| c.required);
+    for criterion in &draft.criteria {
+        let linked = links.remove(criterion.key.as_str());
+        let global = linked.is_none();
+        let owners = linked.unwrap_or_else(|| scopes.keys().copied().collect());
+        let mut hash = blake3::Hasher::new_derive_key("fold criterion scope v1");
+        let mut revision = None;
+        let mut complete = true;
+        let mut planned = false;
+        for owner in &owners {
+            let scope = &scopes[owner];
+            // A shared criterion can prove the first milestone before later work is planned.
+            // Publishing another linked plan changes the scope and requires fresh evidence.
+            if !global && scope.tasks.is_empty() {
+                continue;
+            }
+            planned |= !scope.tasks.is_empty();
+            complete &= scope.complete;
+            revision = revision.max(scope.revision);
+            hash.update(scope.hash.finalize().as_bytes());
+        }
+        let scope = hash.finalize().to_hex().to_string();
+        let state = match latest.get(criterion.key.as_str()) {
+            None => Verdict::Missing,
+            Some(row) if matches!(row.verdict, Verdict::Regressed | Verdict::Invalidated) => {
+                row.verdict
+            }
+            Some(row)
+                if !complete
+                    || !planned
+                    || scope != row.scope
+                    || revision.is_some_and(|r| r > row.revision) =>
+            {
+                Verdict::Stale
+            }
+            Some(row) => row.verdict,
+        };
+        achieved &= !criterion.required || state == Verdict::Passed;
+        criteria.insert(
+            criterion.key.clone(),
+            Criterion {
+                state,
+                scope,
+                owners,
+                ready: active && complete && planned,
+                revision,
+            },
+        );
+    }
+    let required: BTreeSet<_> = draft
+        .criteria
+        .iter()
+        .filter(|c| c.required)
+        .map(|c| &c.key)
+        .collect();
+    let mut milestones = BTreeMap::<MilestoneId, Milestone>::new();
+    for m in checked.prerequisites_first() {
+        let id = ids[&m.key];
+        let scope = scopes.remove(&id).ok_or_else(missing_milestone)?;
+        let mut missing = Vec::new();
+        let mut fingerprint = scope.hash;
+        for key in &m.criteria {
+            if required.contains(key) {
+                if criteria[key].state != Verdict::Passed {
+                    missing.push(key.clone());
+                }
+                if let Some(row) = latest.get(key.as_str()) {
+                    fingerprint.update(&row.number.to_le_bytes());
+                }
+            }
+        }
+        let stage = if m
+            .needs
+            .iter()
+            .any(|k| milestones[&ids[k]].stage != Stage::Verified)
+        {
+            Stage::Blocked
+        } else if scope.tasks.is_empty() {
+            Stage::NeedsPlan
+        } else if !scope.complete {
+            Stage::Working
+        } else if !missing.is_empty() {
+            Stage::Verifying
+        } else {
+            Stage::Verified
+        };
+        achieved &= stage == Stage::Verified;
+        milestones.insert(
+            id,
+            Milestone {
+                stage,
+                tasks: scope.tasks,
+                missing,
+                scope: fingerprint.finalize().to_hex().to_string(),
+            },
+        );
+    }
+    Ok(Progress {
+        criteria,
+        milestones,
+        achieved,
+    })
+}
+
+fn missing_milestone() -> FoldError {
+    FoldError::new(
+        codes::NOT_FOUND,
+        "milestone is absent from the selected version",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::goals::{CriterionDraft, MilestoneDraft, ProofKind};
+    use proptest::prelude::*;
+
+    fn draft() -> GoalDraft {
+        GoalDraft {
+            outcome: "Restore edits".into(),
+            rationale: String::new(),
+            constraints: vec![],
+            exclusions: vec![],
+            criteria: vec![CriterionDraft {
+                key: "C1".into(),
+                required: true,
+                proof: ProofKind::Flow,
+                expect: "Recover after restart".into(),
+                target: "an arbitrary description".into(),
+            }],
+            milestones: vec![
+                MilestoneDraft {
+                    key: "second".into(),
+                    outcome: "Show status".into(),
+                    criteria: vec![],
+                    needs: vec!["first".into()],
+                },
+                MilestoneDraft {
+                    key: "first".into(),
+                    outcome: "Save offline".into(),
+                    criteria: vec!["C1".into()],
+                    needs: vec![],
+                },
+            ],
+        }
+    }
+
+    fn work(number: u32) -> WorkRow {
+        WorkRow {
+            milestone: MilestoneId::from_number(number).unwrap(),
+            task: TaskId::from_number(number).unwrap(),
+            owned: true,
+            complete: true,
+            completion: Some(i64::from(number)),
+            revision: RevisionId::from_number(number),
+            plan_revision: 1,
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn only_current_passes_and_complete_work_achieve_an_active_goal(
+            active in any::<bool>(), done in any::<bool>(), passed in any::<bool>(),
+            covered in any::<bool>(), changed in any::<bool>(), linked in any::<bool>(), reverse in any::<bool>(),
+        ) {
+            let mut draft = draft();
+            let mut work = [work(1),work(2)];
+            let ids = BTreeMap::from([("first".into(),work[0].milestone),("second".into(),work[1].milestone)]);
+            let before = evaluate(&draft,&ids,&work,&BTreeMap::new(),true).unwrap();
+            prop_assert!(!before.achieved);
+            prop_assert_eq!(before.milestones[&work[1].milestone].stage,Stage::Blocked);
+            let mut facts = BTreeMap::new();
+            if linked {
+                facts.insert("C1",Latest {number:1,scope:&before.criteria["C1"].scope,
+                    verdict:if passed {Verdict::Passed} else {Verdict::Failed},revision:RevisionId::from_number(u32::from(covered)).unwrap()});
+            }
+            if reverse {draft.milestones.reverse();}
+            if changed {work[0].completion=Some(3);}
+            work[1].complete=done;
+            let after = evaluate(&draft,&ids,&work,&facts,active).unwrap();
+            prop_assert_eq!(after.achieved,active && linked && done && passed && covered && !changed);
+        }
+    }
+
+    #[test]
+    fn unrelated_work_does_not_invalidate_scoped_proof_but_a_new_prerequisite_completion_does() {
+        let mut draft = draft();
+        draft.milestones[0].criteria = vec!["C1".into()];
+        draft.milestones[1].criteria.clear();
+        let mut rows = [work(1), work(2)];
+        let ids = BTreeMap::from([
+            ("first".into(), rows[0].milestone),
+            ("second".into(), rows[1].milestone),
+        ]);
+        let before = evaluate(&draft, &ids, &rows, &BTreeMap::new(), true).unwrap();
+        let facts = BTreeMap::from([(
+            "C1",
+            Latest {
+                number: 1,
+                verdict: Verdict::Passed,
+                scope: &before.criteria["C1"].scope,
+                revision: RevisionId::from_number(2).unwrap(),
+            },
+        )]);
+        assert!(
+            evaluate(&draft, &ids, &rows, &facts, true)
+                .unwrap()
+                .achieved
+        );
+        rows[0].completion = Some(9);
+        let after = evaluate(&draft, &ids, &rows, &facts, true).unwrap();
+        assert_eq!(after.criteria["C1"].state, Verdict::Stale);
+        assert!(!after.achieved);
+    }
+}

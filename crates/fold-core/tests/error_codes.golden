@@ -242,3 +242,11 @@ plan_version_stale
 plan_request_conflict
 plan_decision_conflict
 plan_approval_required
+flow_origin_invalid
+flow_origin_stale
+flow_origin_conflict
+goal_evidence_invalid
+goal_evidence_stale
+goal_evidence_blocked
+main_message_conflict
+main_unavailable

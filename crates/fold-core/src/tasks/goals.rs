@@ -148,6 +148,10 @@ impl<'a> CheckedDraft<'a> {
         self.draft
     }
 
+    pub fn prerequisites_first(&self) -> impl Iterator<Item = &'a MilestoneDraft> + '_ {
+        self.ordered.iter().copied()
+    }
+
     pub fn dependents_first(&self) -> impl Iterator<Item = &'a MilestoneDraft> + '_ {
         self.ordered.iter().rev().copied()
     }

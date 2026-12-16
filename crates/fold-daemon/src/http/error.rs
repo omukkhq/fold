@@ -63,6 +63,8 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::REVIEW_BATCH_NOT_FOUND
         | codes::PATH_NOT_TRACKED => Some(StatusCode::NOT_FOUND),
         codes::INVALID_REQUEST
+        | codes::GOAL_EVIDENCE_INVALID
+        | codes::FLOW_ORIGIN_INVALID
         | codes::INVALID_NAME
         | codes::INVALID_ID
         | codes::INVALID_PATH
@@ -126,6 +128,12 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::PLAN_REQUEST_CONFLICT
         | codes::PLAN_DECISION_CONFLICT
         | codes::PLAN_APPROVAL_REQUIRED
+        | codes::GOAL_EVIDENCE_STALE
+        | codes::GOAL_EVIDENCE_BLOCKED
+        | codes::FLOW_ORIGIN_STALE
+        | codes::FLOW_ORIGIN_CONFLICT
+        | codes::MAIN_MESSAGE_CONFLICT
+        | codes::MAIN_UNAVAILABLE
         | codes::CHANGES_REQUESTED
         | codes::NOT_APPROVED
         | codes::HUMAN_APPROVAL_MISSING

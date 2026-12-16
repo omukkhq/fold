@@ -206,6 +206,11 @@ define_event_types! {
     PLAN_STAGED = "plan.staged",
     PLAN_DECIDED = "plan.decided",
     MILESTONE_PLAN_PUBLISHED = "milestone.plan_published",
+    GOAL_EVIDENCE_LINKED = "goal.evidence_linked",
+    GOAL_ACHIEVED = "goal.achieved",
+    GOAL_REGRESSION_REPORTED = "goal.regression_reported",
+    MILESTONE_VERIFIED = "milestone.verified",
+    GOAL_VERIFICATION_NEEDED = "goal.verification_needed",
 }
 
 /// The event types by which main or a human changes the plan or a decision, which the next main session sees when they follow the newest hand-off note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.

@@ -204,6 +204,40 @@ pub fn can_submit_goal(starter: &Starter) -> Result<(), PolicyDenied> {
     })
 }
 
+/// An automated result needs an explicit association. Recommending a result in a message
+/// does not make the sender an approver of the criterion.
+pub fn can_link_goal_evidence(
+    starter: &Starter,
+    human_criterion: bool,
+) -> Result<(), PolicyDenied> {
+    let hint = match starter {
+        Starter::Human => return Ok(()),
+        Starter::MainAgent if !human_criterion => return Ok(()),
+        Starter::MainAgent => {
+            return Err(PolicyDenied {
+                code: codes::HUMAN_REQUIRED,
+                message: "only a signed-in human can attest to a human criterion",
+                hint: "ask a person to inspect the criterion in Goals and record their decision",
+            });
+        }
+        Starter::Unsupervised => {
+            return Err(not_the_main_agent(
+                "ask main to review the evidence with get_goal_progress",
+            ));
+        }
+        Starter::ShortLived => THROUGH_YOUR_LEAD,
+        Starter::AreaLead(_) | Starter::ReviewLead => {
+            "use send_message to recommend the result to main for review"
+        }
+        Starter::System => "a person or main must link the result to a criterion",
+    };
+    Err(PolicyDenied {
+        code: codes::MAIN_AGENT_REQUIRED,
+        message: "only a human or main can link evidence to a goal",
+        hint,
+    })
+}
+
 pub fn can_decide_goal(starter: &Starter) -> Result<(), PolicyDenied> {
     match starter {
         Starter::Human => Ok(()),
@@ -632,6 +666,31 @@ mod tests {
         let denied = can_draft_goal(&Starter::System).unwrap_err();
         assert_eq!(denied.code(), codes::MAIN_AGENT_REQUIRED);
         assert!(denied.hint().contains("a person"));
+    }
+
+    #[test]
+    fn evidence_recommendations_never_certify_a_criterion() {
+        for human in [true, false] {
+            assert_eq!(can_link_goal_evidence(&Starter::Human, human), Ok(()));
+            for (starter, hint) in [
+                (Starter::ShortLived, "your area lead"),
+                (Starter::ReviewLead, "send_message"),
+                (Starter::AreaLead(area("web")), "send_message"),
+                (Starter::Unsupervised, "get_goal_progress"),
+                (Starter::System, "a person"),
+            ] {
+                assert!(
+                    can_link_goal_evidence(&starter, human)
+                        .unwrap_err()
+                        .hint()
+                        .contains(hint)
+                );
+            }
+        }
+        assert_eq!(can_link_goal_evidence(&Starter::MainAgent, false), Ok(()));
+        let denied = can_link_goal_evidence(&Starter::MainAgent, true).unwrap_err();
+        assert_eq!(denied.code(), codes::HUMAN_REQUIRED);
+        assert!(denied.hint().contains("Goals"));
     }
 
     #[test]

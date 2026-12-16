@@ -177,6 +177,11 @@ fn all_equals_the_plans_event_types() {
         "plan.staged",
         "plan.decided",
         "milestone.plan_published",
+        "goal.evidence_linked",
+        "goal.achieved",
+        "goal.regression_reported",
+        "milestone.verified",
+        "goal.verification_needed",
     ]);
     assert_eq!(declared, expected);
 }

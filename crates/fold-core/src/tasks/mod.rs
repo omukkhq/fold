@@ -13,6 +13,7 @@ pub mod claims;
 pub mod container;
 pub mod dag;
 pub mod decisions;
+pub mod evidence;
 pub mod goals;
 pub mod holds;
 pub mod milestones;
