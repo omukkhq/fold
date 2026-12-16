@@ -37,6 +37,7 @@ mod folder_status;
 mod gc;
 mod git;
 mod git_identity;
+mod goals;
 mod hook_session_start;
 mod hook_stop;
 mod init;

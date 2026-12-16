@@ -8,6 +8,11 @@ Run these commands inside your project:
 | `fld new` | Start a fresh main agent session. fold first asks a running main session to write its hand-off note and waits up to 60 seconds. |
 | `fld pause` | Stop project workers and keep their sessions. |
 | `fld resume` | Resume workers stopped by a project pause. |
+| `fld goal new` | Save a [goal draft](#goal-drafts) from a JSON file or standard input. It starts no work. |
+| `fld goal revise G-1` | Save a complete new draft version without changing the earlier ones. |
+| `fld goal show G-1` | Read the latest draft, or an earlier one with `--version 1`. |
+| `fld goal list` | List the latest draft of each goal in goal number order. `--limit` sets the page size (default 25, capped at 100); `--after G-1` continues after a goal. |
+| `fld milestone show MS-1` | Read the milestone, its prerequisites and its criteria in the most recent goal version that included it. |
 | `fld worker restart <name>` | Start a worker again in a new Claude Code session, for example when its session is broken. It keeps its name, claims and workers. |
 | `fld account add\|list\|use\|update\|remove` | Manage the Claude subscriptions that projects run on; `default` is Claude Code's own login. |
 | `fld record` | Record your own changes in the project folder on main. It asks first when the change empties a tracked file, adds 10 or more empty files, or holds a worker's files; `--yes` skips the question. |
@@ -35,3 +40,43 @@ Run these commands inside your project:
 | `fld --help` | See the command reference. |
 
 A project pause stops workers; approved proposals can still integrate.
+
+## Goal drafts
+
+Run these commands as the project owner. They save and show drafts only: they
+do not approve goals, publish plans or start tasks. Add `--json` to print the
+daemon's answer, including the goal version and milestone IDs.
+
+Save a request like this as `goal.json` and run `fld goal new --file goal.json`,
+or pipe the same JSON into `fld goal new`:
+
+```json
+{
+  "request_key": "offline-first-draft",
+  "expected_goal_version": 0,
+  "draft": {
+    "outcome": "Recover an offline edit after a restart.",
+    "rationale": "A lost connection should not cost anyone their work.",
+    "constraints": ["Keep pending edits on this device."],
+    "exclusions": ["Sync between devices"],
+    "criteria": [
+      {"key": "C1", "required": true, "proof": "flow", "expect": "The edit reappears after a restart.", "target": "Editor"}
+    ],
+    "milestones": [
+      {"key": "recover", "outcome": "Restore pending edits.", "criteria": ["C1"], "needs": []}
+    ]
+  }
+}
+```
+
+Include every field. Use `[]` for empty lists. A criterion's `proof` is
+`check`, `flow` or `human`. A milestone names criterion keys in `criteria`
+and prerequisite milestone keys in `needs`. Keep the same key for the same
+milestone across versions so it keeps its `MS-` ID.
+
+For a revision, read `fld goal show G-1`, set `expected_goal_version` to the
+version you read, choose a new `request_key` and edit the full draft. Run
+`fld goal revise G-1 --file goal.json`. If someone else revised the goal
+first, read their version and reconcile the changes before trying again.
+If a reply was lost, retry the same command with the same key and content
+to get the saved version without creating another one.

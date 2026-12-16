@@ -6,6 +6,7 @@ pub mod exclude;
 pub mod folder_status;
 pub mod gc;
 pub mod git;
+pub mod goals;
 pub mod log;
 pub mod notify;
 pub mod pause;
