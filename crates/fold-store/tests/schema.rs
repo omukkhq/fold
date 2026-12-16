@@ -60,9 +60,17 @@ INSERT INTO completions (task_id, kind, created_at) VALUES (3, 'human', 0);
 INSERT INTO task_reopens (task_id, completion_id, reopened_by_human, created_at) VALUES (3, (SELECT id FROM completions WHERE task_id = 3), 'ana', 0);
 INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, feature) VALUES (4, 4, 'four', 'ana', 0, 0, 1);
 INSERT INTO flow_tests (task_id, passed, evidence, recorded_by_human, created_at) VALUES (4, 1, 'the flow works', 'ana', 0);
+INSERT INTO goals (id, number, owner, created_at) VALUES (1, 1, 'human:ana', 0);
+INSERT INTO milestones (number, goal_id, key, created_at) VALUES (1, 1, 'start', 0), (2, 1, 'finish', 0);
+INSERT INTO goal_boundaries (goal_id, version, section, position, text) VALUES (1, 1, 'constraint', 1, 'offline');
+INSERT INTO goal_criteria (goal_id, version, key, position, required, proof, expect, target) VALUES (1, 1, 'C1', 1, 1, 'flow', 'works', '');
+INSERT INTO milestone_versions (goal_id, version, key, position, outcome) VALUES (1, 1, 'start', 1, 'start'), (1, 1, 'finish', 2, 'finish');
+INSERT INTO milestone_criteria (goal_id, version, milestone_key, position, criterion_key) VALUES (1, 1, 'finish', 1, 'C1');
+INSERT INTO milestone_needs (goal_id, version, milestone_key, position, needs_key) VALUES (1, 1, 'finish', 1, 'start');
+INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key) VALUES (1, 1, 'works offline', '', 'human:ana', 0, 'first');
 ";
 
-const APPEND_ONLY: [&str; 34] = [
+const APPEND_ONLY: [&str; 42] = [
     "completions",
     "revisions",
     "changesets",
@@ -97,10 +105,18 @@ const APPEND_ONLY: [&str; 34] = [
     "task_plan_tasks",
     "task_reopens",
     "flow_tests",
+    "goals",
+    "milestones",
+    "goal_versions",
+    "goal_boundaries",
+    "goal_criteria",
+    "milestone_versions",
+    "milestone_criteria",
+    "milestone_needs",
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
-const WITHOUT_CREATED_AT: [&str; 11] = [
+const WITHOUT_CREATED_AT: [&str; 16] = [
     "review_batch_lines",
     "worker_question_messages",
     "message_choices",
@@ -112,14 +128,23 @@ const WITHOUT_CREATED_AT: [&str; 11] = [
     "message_questions",
     "message_question_choices",
     "message_answers",
+    "goal_boundaries",
+    "goal_criteria",
+    "milestone_versions",
+    "milestone_criteria",
+    "milestone_needs",
 ];
 
 #[cfg(test)]
 async fn seeded() -> (tempfile::TempDir, Store) {
     let (dir, _paths, store) = open().await;
-    for statement in SEED.lines().filter(|line| !line.is_empty()) {
-        exec(&store, statement).await.unwrap();
-    }
+    store
+        .write(async |tx| {
+            sqlx::raw_sql(SEED).execute(tx.conn()).await?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
     (dir, store)
 }
 
@@ -166,6 +191,10 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "folder_unstash_conflicts",
         "folder_unstashes",
         "git_sync",
+        "goal_boundaries",
+        "goal_criteria",
+        "goal_versions",
+        "goals",
         "handoffs",
         "human_change_conflicts",
         "human_changes",
@@ -183,6 +212,10 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "message_questions",
         "message_recipients",
         "messages",
+        "milestone_criteria",
+        "milestone_needs",
+        "milestone_versions",
+        "milestones",
         "notify_needs_you",
         "notify_outbox",
         "notify_sends",

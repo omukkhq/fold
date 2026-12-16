@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT m.position, l.target AS \"target!: String\", l.prerequisite AS \"prerequisite!: bool\"\n           FROM (\n               SELECT milestone_key, position, criterion_key AS target, 0 AS prerequisite\n               FROM milestone_criteria WHERE goal_id = ?1 AND version = ?2\n               UNION ALL\n               SELECT milestone_key, position, needs_key, 1\n               FROM milestone_needs WHERE goal_id = ?1 AND version = ?2\n           ) l JOIN milestone_versions m ON m.goal_id = ?1 AND m.version = ?2 AND m.key = l.milestone_key\n           ORDER BY l.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "position",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_versions",
+            "name": "position"
+          }
+        }
+      },
+      {
+        "name": "target!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_needs",
+            "name": "needs_key"
+          }
+        }
+      },
+      {
+        "name": "prerequisite!: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "841820ad38b01b1e951d0be87fcb742ab58d476b81fa724f5bc6d768428b0a16"
+}

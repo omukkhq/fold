@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.number, g.owner, v.version, v.outcome, v.created_by, v.created_at\n         FROM goals g JOIN goal_versions v ON v.goal_id = g.id\n             AND v.version = (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id)\n         WHERE g.number > ? ORDER BY g.number LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "owner",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "outcome",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "5825d3cfd9cb5dcb2ac64a1bb81cdb5cf429170a6f7ea9b4e51443fe35abb285"
+}

@@ -16,6 +16,7 @@ pub mod claims;
 pub mod completions;
 mod dependencies;
 pub mod flow_tests;
+pub mod goals;
 mod hold;
 mod human_review;
 pub mod plans;

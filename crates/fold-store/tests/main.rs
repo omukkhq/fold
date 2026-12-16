@@ -30,6 +30,7 @@ mod flow_tests_schema;
 mod folder_runs;
 mod folder_stashes_schema;
 mod gc;
+mod goals;
 mod handoffs_schema;
 mod human_changes_schema;
 mod human_tasks_schema;

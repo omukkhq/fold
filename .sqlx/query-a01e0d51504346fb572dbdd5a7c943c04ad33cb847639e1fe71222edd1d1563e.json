@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT m.number, v.key, v.outcome FROM milestone_versions v\n         JOIN milestones m ON m.goal_id = v.goal_id AND m.key = v.key\n         WHERE v.goal_id = ? AND v.version = ? ORDER BY v.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_versions",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "outcome",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_versions",
+            "name": "outcome"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a01e0d51504346fb572dbdd5a7c943c04ad33cb847639e1fe71222edd1d1563e"
+}

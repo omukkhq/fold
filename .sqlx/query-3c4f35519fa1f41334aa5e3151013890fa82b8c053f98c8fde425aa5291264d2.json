@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_boundaries (goal_id, version, section, position, text)\n                 SELECT ?, ?, ?, key + 1, value FROM json_each(?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "3c4f35519fa1f41334aa5e3151013890fa82b8c053f98c8fde425aa5291264d2"
+}
