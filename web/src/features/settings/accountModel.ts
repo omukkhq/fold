@@ -1,23 +1,31 @@
 import { apiErrorCode } from "@/api/errors";
-import type { ProjectAccount } from "@/api/workers";
+import type { ProjectAccount, WorkerList } from "@/api/workers";
 import { failureText } from "@/format/failure";
 import type { Failure } from "../workers/startLead";
 
 /** The reserved account that stands for Claude Code's own login, which the daemon lists first when the host has that login. */
 export const DEFAULT_ACCOUNT = "default";
 
+/** When the config cannot be read, the daemon returns no limits and uses a fallback account name, not a selection. */
+export function projectAccount(workers: WorkerList): ProjectAccount | null {
+  return workers.limits === null ? null : workers.account;
+}
+
 export interface AccountOption {
   value: string;
   label: string;
 }
 
-/** The choices of the select, in the daemon's order: `default` first when the daemon lists it, then the host's accounts. An account the config names that the host lacks stays shown, so the select never claims another choice. */
-export function accountOptions(view: ProjectAccount): AccountOption[] {
+/** Keep the displayed name even if a host change removed it from the available choices. */
+export function accountOptions(
+  view: ProjectAccount,
+  shown = view.account,
+): AccountOption[] {
   const options = view.accounts.map((name) => ({ value: name, label: name }));
-  if (!view.accounts.includes(view.account)) {
+  if (!view.accounts.includes(shown)) {
     options.push({
-      value: view.account,
-      label: `${view.account} (not on this host)`,
+      value: shown,
+      label: shown === view.account ? `${shown} (unavailable)` : shown,
     });
   }
   return options;
@@ -38,23 +46,28 @@ export function accountHint(view: ProjectAccount, pending: boolean): string {
   }
   if (!view.accounts.includes(view.account)) {
     return view.account === DEFAULT_ACCOUNT
-      ? "This host has no Claude Code login, so no worker can start. Run claude /login, or choose another account."
-      : `This host has no account ${view.account}, so no worker can start. Add it with fld account add ${view.account}, or choose another one.`;
+      ? "The default login is unavailable. Run claude auth login on the host, or choose another account."
+      : `${view.account} is unavailable. Check fld account list on the host. Choose another account or run fld account login <new-name> on Linux, then refresh and select the new name.`;
   }
   if (view.accounts.every((name) => name === DEFAULT_ACCOUNT)) {
-    return "This host has no account of its own yet. Run claude setup-token, then fld account add <name> with the token on stdin.";
+    return "Only the default Claude Code login is available. To add a separate sign-in on Linux, run fld account login <name> on the host.";
   }
-  return "After a change, each worker continues in its own session with the new account when its current turn ends, an idle one at once. A running fld claude session keeps its account until it starts again.";
+  return "A worker can finish its turn on the previous account. A switch can start a new session with the same assignment. A project pause stays in effect.";
 }
 
 /** A refused choice, worded for its code. */
 export function accountFailure(error: unknown): Failure {
   const code = apiErrorCode(error);
   switch (code) {
+    case null:
+      return {
+        code,
+        text: "No response from the daemon. Check the selected account before you try again.",
+      };
     case "account_not_found":
       return {
         code,
-        text: "This host has no such account any more. The list shows the accounts as they are now.",
+        text: "That account is unavailable. Check fld account list on the host and choose an available account in Settings.",
       };
     case "invalid_account_name":
       return { code, text: "The daemon refused the account's name." };

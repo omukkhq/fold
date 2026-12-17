@@ -105,7 +105,7 @@ describe("LimitActions", () => {
     await openList();
     await userEvent.click(screen.getByRole("menuitem", { name: "personal" }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("no such account");
+    expect(alert.textContent).toContain("unavailable");
     expect(alert.textContent).toContain("account_not_found");
     const keysRead = invalidated.mock.calls.map((call) => call[0]?.queryKey);
     expect(keysRead).toContainEqual(keys.needsYou("demo"));

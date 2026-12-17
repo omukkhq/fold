@@ -12,15 +12,21 @@ import {
   workersQuery,
 } from "@/api/queries";
 import { labelsQuery } from "@/api/tasks";
+import { switchPendingLabel } from "@/app/limitActionsModel";
 import { Button } from "@/components/button/Button";
 import { TAB_BY_STATE, TAB_LIST } from "@/components/overlay/tabStyles";
 import {
   SEGMENT_LIST,
   segmentClasses,
 } from "@/components/segments/segmentStyles";
+import { ErrorBanner } from "@/components/states/ErrorBanner";
+import { ReconnectingBanner } from "@/components/states/ReconnectingBanner";
 import { Skeleton } from "@/components/states/Skeleton";
 import { CostTab } from "@/features/cost/CostTab";
 import { COST_RANGES } from "@/features/cost/cost";
+import { projectAccount } from "@/features/settings/accountModel";
+import { useAccountStatus } from "@/features/settings/useAccountSelection";
+import { ErrorNote } from "@/features/workers/parts";
 import { PermissionPanel } from "@/features/workers/PermissionPanel";
 import { StartLeadDialog } from "@/features/workers/StartLeadDialog";
 import { StartQueue } from "@/features/workers/StartQueue";
@@ -37,6 +43,8 @@ import type { AgentsSearch } from "@/features/workers/search";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import type { WorkerSteps } from "@/live/apply";
+import { useLiveRetry } from "@/live/retry";
+import { useLiveStatus } from "@/live/status";
 import { useNow } from "@/live/useNow";
 
 const NO_STEPS: WorkerSteps = {};
@@ -50,7 +58,14 @@ export function AgentsScreen({
   search: AgentsSearch;
   onSearch: (next: AgentsSearch) => void;
 }) {
-  const { data: workers } = useSuspenseQuery(workersQuery(slug));
+  const list = useSuspenseQuery(workersQuery(slug));
+  const workers = list.data;
+  const selection = projectAccount(workers);
+  const live = useLiveStatus();
+  const retry = useLiveRetry();
+  const account = useAccountStatus(slug);
+  const stale =
+    live.state === "reconnecting" || list.isRefetchError || list.isStale;
   const { data: agents } = useSuspenseQuery(agentsQuery(slug));
   const now = useNow(true, 30_000);
   const questions = useQuery(workerQuestionsQuery(slug));
@@ -68,6 +83,7 @@ export function AgentsScreen({
   const open = questions.data ?? [];
   const groups = teamGroups({
     workers,
+    stale,
     agents,
     questions: open,
     steps: steps.data ?? NO_STEPS,
@@ -160,7 +176,60 @@ export function AgentsScreen({
               </div>
             ) : null}
           </div>
-          <RadixTabs.Content value="team" className={focusRing}>
+          <RadixTabs.Content
+            value="team"
+            className={cn("flex flex-col gap-16", focusRing)}
+          >
+            {live.state === "reconnecting" ? (
+              <ReconnectingBanner
+                shown="worker accounts"
+                asOf={list.dataUpdatedAt}
+                now={now}
+                retryAt={live.retryAt ?? undefined}
+                onRetry={retry}
+              />
+            ) : null}
+            {list.isRefetchError ? (
+              <ErrorBanner
+                title="Could not refresh workers."
+                message="The account and process details may be out of date."
+                onRetry={() => void list.refetch()}
+              />
+            ) : null}
+            <div className="flex flex-col gap-4 text-14 wrap-anywhere text-text-2">
+              <p>
+                {selection === null ? (
+                  "Selection unknown · Check .fold/config.toml"
+                ) : (
+                  <>
+                    {stale ? "Last selection" : "Selected"}{" "}
+                    <span className="font-semibold text-text">
+                      {selection.account}
+                    </span>
+                    {selection.accounts.includes(selection.account)
+                      ? null
+                      : " · Not available on this host"}
+                  </>
+                )}
+                {workers.pause.paused_since !== null
+                  ? " · Project paused"
+                  : null}
+                <span role="status">
+                  {account.pending !== undefined
+                    ? ` · ${switchPendingLabel(account.pending)}`
+                    : null}
+                </span>
+                {list.isFetching && account.pending === undefined
+                  ? " · Refreshing worker status…"
+                  : null}
+              </p>
+              <p>
+                Worker accounts and launch models show how fold started the
+                process. They do not confirm the provider login or the model
+                that answered.
+              </p>
+            </div>
+            {account.failure ? <ErrorNote failure={account.failure} /> : null}
             {isEmptyTeam(groups) ? (
               <EmptyTeam onStartLead={startLead} />
             ) : (

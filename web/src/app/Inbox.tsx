@@ -413,16 +413,23 @@ export function Inbox({ slug }: { slug: string }) {
   };
   const changeTab = (next: InboxTab) => {
     setTab(next);
-    if (next === "updates") showUpdates();
+    if (next === "updates") {
+      showUpdates();
+    } else if (
+      items.some(
+        (item) => item.kind === "usage_limit" || item.kind === "login_refused",
+      )
+    ) {
+      // Host sign-ins can add or remove a choice without a project event.
+      void needs.refetch();
+    }
   };
   return (
     <RadixPopover.Root
       open={shown}
       onOpenChange={(next) => {
         if (next) {
-          const first = inboxTab(count);
-          setTab(first);
-          if (first === "updates") showUpdates();
+          changeTab(inboxTab(count));
         } else if (tab === "updates") {
           notificationStore.markRead(slug);
         }
@@ -564,6 +571,7 @@ export function Inbox({ slug }: { slug: string }) {
                               <LimitActions
                                 slug={slug}
                                 accounts={line.switchTo}
+                                refreshing={needs.isFetching || needs.isStale}
                               />
                             ) : line.dismiss === null ? undefined : (
                               <SharedChangeDismiss

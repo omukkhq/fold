@@ -20,9 +20,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentView } from "@/api/agents";
 import { keys } from "@/api/keys";
 import type { Session } from "@/api/session";
-import type { QueuedStartEntry, WorkerList } from "@/api/workers";
+import type {
+  QueuedStartEntry,
+  WorkerList,
+  WorkerProcess,
+} from "@/api/workers";
 import type { AgentsSearch } from "@/features/workers/search";
 import { applyEvent } from "@/live/apply";
+import { liveStatusStore } from "@/live/status";
 import { agent } from "@/test/agents";
 import { byContent } from "@/test/content";
 import { projectCost, tokens } from "@/test/cost";
@@ -38,10 +43,22 @@ import { AgentsScreen } from "./AgentsScreen";
 
 afterEach(() => {
   cleanup();
+  liveStatusStore.reset();
   vi.unstubAllGlobals();
 });
 
 const BASE = "/api/v1/projects/demo";
+
+const launched = {
+  account: "work-a",
+  runtime: "claude",
+  native: true,
+  running: true,
+  model: "sonnet",
+  advisor: "opus",
+} satisfies NonNullable<WorkerProcess["route"]>;
+
+const selection = { account: "work-b", accounts: ["work-a", "work-b"] };
 
 const team = workerList({
   areas: [areaEntry("web", "frontend", { lead: "web-lead" })],
@@ -219,6 +236,217 @@ describe("AgentsScreen", () => {
     ).toContain("Stopping…");
     expect(
       within(row("review")).getByText("waiting for its next turn"),
+    ).toBeTruthy();
+  });
+
+  it("keeps the selection, launch, requested override and latest model distinct", async () => {
+    stubFetch(routes());
+    await setup(
+      [agent("main")],
+      workerList({
+        account: selection,
+        workers: [
+          workerProcess("web-lead", {
+            route: launched,
+            requested_model: "haiku",
+            model: "claude-sonnet-4-6",
+            previous_sessions: [
+              {
+                session_id: "abcd1234-ended",
+                reason: "account_changed",
+                ended_at: 1,
+                account: "work-old",
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(row("main").textContent).not.toContain("work-b");
+    const lead = within(row("web-lead"));
+    for (const fact of [
+      "Selected work-b",
+      "Running on work-a",
+      "Runtime Claude Code",
+      "Launch model sonnet",
+      "Advisor opus",
+      "Model override haiku",
+      "Sign-in Separate profile",
+    ]) {
+      expect(lead.getByText(byContent(fact))).toBeTruthy();
+    }
+    const detail = within(await openRow("web-lead"));
+    expect(detail.getByText("Selected").nextElementSibling?.textContent).toBe(
+      "work-b",
+    );
+    expect(detail.getByText("Running on").nextElementSibling?.textContent).toBe(
+      "work-a",
+    );
+    expect(detail.getByText("Runtime").nextElementSibling?.textContent).toBe(
+      "Claude Code",
+    );
+    expect(
+      detail.getByText("Latest model").nextElementSibling?.textContent,
+    ).toBe("claude-sonnet-4-6");
+    expect(
+      detail.getByText(/abcd1234 · work-old · account changed/),
+    ).toBeTruthy();
+  });
+
+  it("shows a known running account but no fallback selection when config is unavailable", async () => {
+    stubFetch(routes());
+    await setup(
+      [],
+      workerList({
+        limits: null,
+        workers: [workerProcess("web-lead", { route: launched })],
+      }),
+    );
+    expect(
+      screen.getByText("Selection unknown · Check .fold/config.toml"),
+    ).toBeTruthy();
+    expect(screen.queryByText("default")).toBeNull();
+    expect(row("web-lead").textContent).toContain("Running on work-a");
+    const detail = within(await openRow("web-lead"));
+    expect(detail.getByText("Selection").nextElementSibling?.textContent).toBe(
+      "Unknown",
+    );
+    expect(detail.getByText("Running on").nextElementSibling?.textContent).toBe(
+      "work-a",
+    );
+    expect(detail.queryByText("default")).toBeNull();
+  });
+
+  it("distinguishes a paused worker's last launch from an unrecorded or failed launch", async () => {
+    stubFetch(routes());
+    await setup(
+      [],
+      workerList({
+        account: { account: "removed", accounts: ["work-a"] },
+        pause: { paused_since: 1, paused_by: "human:ana" },
+        workers: [
+          workerProcess("web-lead", {
+            state: "idle",
+            route: { ...launched, running: false },
+          }),
+          workerProcess("review", {
+            role: "review_lead",
+            area: null,
+            state: "failed",
+            failed_reason: "account_not_found",
+          }),
+        ],
+      }),
+    );
+    expect(
+      screen.getByText(/Not available on this host/).textContent,
+    ).toContain("Project paused");
+    expect(within(row("web-lead")).getByText("paused")).toBeTruthy();
+    expect(
+      within(row("web-lead")).getByText(byContent("Last launch work-a")),
+    ).toBeTruthy();
+    expect(row("web-lead").textContent).toContain("Binding Inactive");
+    expect(row("web-lead").textContent).not.toContain("Running on");
+    expect(row("review").textContent).toContain("No binding recorded");
+    expect(row("review").textContent).not.toContain("Runtime");
+    expect(row("review").textContent).toContain("account not found");
+    expect((await openRow("review")).textContent).toContain(
+      "Check the selected account in Settings.",
+    );
+  });
+
+  it.each([
+    "workers.account_changed",
+    "worker.route_bound",
+    "snapshot",
+  ] as const)(
+    "re-reads the selected and attached accounts after %s instead of trusting event data",
+    async (type) => {
+      const bound = type !== "workers.account_changed";
+      const before = workerList({
+        account: bound ? selection : { ...selection, account: "work-a" },
+        workers: [
+          workerProcess("web-lead", { state: "idle", route: launched }),
+        ],
+      });
+      stubFetch(
+        routes({
+          [`GET ${BASE}/agents`]: { body: { agents: [] } },
+          [`GET ${BASE}/workers`]: {
+            body: workerList({
+              account: selection,
+              workers: [
+                workerProcess("web-lead", {
+                  state: "idle",
+                  route: bound ? { ...launched, account: "work-b" } : launched,
+                }),
+              ],
+            }),
+          },
+        }),
+      );
+      const client = await setup([], before);
+      expect(row("web-lead").textContent).toContain("Running on work-a");
+      act(() => {
+        applyEvent(
+          client,
+          "demo",
+          type === "snapshot"
+            ? { kind: "snapshot", seq: 10, workspaces: [] }
+            : {
+                kind: "event",
+                seq: 10,
+                type,
+                actor: "fold",
+                task: null,
+                workspace: null,
+                proposal: null,
+                revision: null,
+                created_at: 10,
+                data: { agent: "web-lead", account: "older", new: "older" },
+              },
+        );
+      });
+      await waitFor(() => {
+        const text = row("web-lead").textContent;
+        expect(text).toContain("Selected work-b");
+        expect(text).toContain(
+          bound ? "Running on work-b" : "Running on work-a",
+        );
+      });
+    },
+  );
+
+  it("marks the last known binding during a disconnect and a failed refresh, then recovers", async () => {
+    let unavailable = true;
+    const workers = workerList({
+      account: selection,
+      workers: [workerProcess("web-lead", { route: launched })],
+    });
+    stubFetch(
+      routes({
+        [`GET ${BASE}/workers`]: () =>
+          unavailable
+            ? errorReply(503, "project_unavailable")
+            : { body: workers },
+      }),
+    );
+    const client = await setup([], workers);
+    act(() => {
+      liveStatusStore.set({ state: "reconnecting" });
+    });
+    expect(await screen.findByText(/Live updates paused/)).toBeTruthy();
+    expect(row("web-lead").textContent).toContain("Last seen on work-a");
+    await act(async () => {
+      liveStatusStore.set({ state: "live" });
+      await client.invalidateQueries({ queryKey: keys.workers("demo") });
+    });
+    expect(await screen.findByText("Could not refresh workers.")).toBeTruthy();
+    expect(row("web-lead").textContent).not.toContain("Running on");
+    unavailable = false;
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await within(row("web-lead")).findByText(byContent("Running on work-a")),
     ).toBeTruthy();
   });
 

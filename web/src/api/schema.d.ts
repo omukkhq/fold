@@ -271,7 +271,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** A named human chooses the Claude account of the project's workers, one of the host's accounts or `default` for Claude Code's own login, which a config states by leaving the key out. The name goes into `.fold/config.toml`; each running worker continues in its own session with the new account when its current turn ends, an idle one at once. The interactive main agent of `fld claude` keeps its account until it starts again. The answer names accounts only, never a token. */
+        /** A named human selects a Claude account for future launches, or `default` for Claude Code's own login. Idle workers can switch at once; a busy worker first finishes its turn. A different login folder requires a new session for the same assignment. `fld claude` keeps its account until its next start. The answer confirms selection, not activation. */
         put: operations["set_project_account"];
         post?: never;
         delete?: never;
@@ -3891,6 +3891,8 @@ export interface components {
         DaemonStartedBy: "hand" | "systemd" | "launchd";
         /** @description What the running daemon is, for `fld` and `fld doctor` to report it. */
         DaemonView: {
+            /** @description Whether this daemon can launch the scripted workers of a disposable development project. */
+            dev_launcher: boolean;
             /** @description The address and port the HTTP listener is bound to, such as `127.0.0.1:7420`. */
             listen: string;
             /**
@@ -4131,7 +4133,7 @@ export interface components {
             workspace: string | null;
         };
         /** @enum {string} */
-        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published" | "goal.evidence_linked" | "goal.achieved" | "goal.regression_reported" | "milestone.verified" | "goal.verification_needed";
+        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.route_bound" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published" | "goal.evidence_linked" | "goal.achieved" | "goal.regression_reported" | "milestone.verified" | "goal.verification_needed";
         /**
          * @description `needs`: this task needs the other task. `needed_by`: the other task needs this one.
          * @enum {string}
@@ -5982,6 +5984,8 @@ export interface components {
         PresenceState: "active" | "idle" | "offline";
         /** @description A Claude Code session a worker had before its current one. */
         PreviousSessionEntry: {
+            /** @description The account at the last launch of this session, absent when there is no launch record. */
+            account?: string | null;
             /**
              * Format: int64
              * @description UTC milliseconds of the change to the next session.
@@ -5991,14 +5995,14 @@ export interface components {
             /** @description The session id, which names the session's Claude Code transcript. */
             session_id: string;
         };
-        /** @description The Claude account of the project's workers and the host's accounts it can choose, by name only; a token never leaves the host's data folder. */
+        /** @description The Claude account selected for future launches, not evidence that each worker has switched. The host offers account names, never credentials. */
         ProjectAccountEntry: {
             /**
              * @description The account that `.fold/config.toml` names; `default`, Claude Code's own login, when it names none, also when that login is gone from the host.
              * @example work-a
              */
             account: string;
-            /** @description The accounts a person can choose: `default` first while Claude Code has its own login on the host (`claude login`), then the host's accounts in name order, as `fld account add` added them. */
+            /** @description The accounts a person can choose: `default` first while Claude Code has its own login on the host, then the named accounts in name order. */
             accounts: string[];
         };
         ProjectAgent: {
@@ -7413,10 +7417,10 @@ export interface components {
             note: string;
         };
         /**
-         * @description Why a worker left a session for a new one: `handoff` (a fresh context after its hand-off note), `lost` (Claude Code no longer had the session) or `requested` (a human or the main agent asked for a new session).
+         * @description Why a worker left a session: a hand-off, lost session, explicit restart or change to a different Claude Code login folder.
          * @enum {string}
          */
-        SessionEndReason: "handoff" | "lost" | "requested";
+        SessionEndReason: "handoff" | "lost" | "requested" | "account_changed";
         /** @description A token, or the secret of a sign-in link. */
         SessionRequest: components["schemas"]["TokenSignIn"] | components["schemas"]["LinkSignIn"];
         SessionStartContext: {
@@ -8636,6 +8640,7 @@ export interface components {
              */
             requested_model?: string | null;
             role: components["schemas"]["WorkerRole"];
+            route?: components["schemas"]["WorkerRouteEntry"] | null;
             /** @description The worker's current Claude Code session, whose transcript Claude Code keeps under this id. */
             session_id: string;
             /**
@@ -8654,7 +8659,7 @@ export interface components {
             /** @description The tasks a task worker is bound to. */
             tasks: string[];
             /**
-             * @description The path of the current session's transcript file, which Claude Code writes from the session's first message on; fold never reads it. Null when fold cannot tell where Claude Code keeps it, such as when `CLAUDE_CODE_PROJECT_DIR_NAME` renames the project folder, or when a long project path ends in a hash and no folder holds the file yet.
+             * @description The path of the current session's transcript file; fold never reads its contents. Null when fold cannot locate it. A named native login's private path is available only to `fld transcript` through the host owner's socket, outside worker and check processes.
              * @example /home/tanim/.claude/projects/-home-tanim-ledger/0f8e2c1a-5b7d-4c3e-9a1f-2d4b6c8e0a13.jsonl
              */
             transcript: string | null;
@@ -8707,6 +8712,20 @@ export interface components {
          * @enum {string}
          */
         WorkerRole: "area_lead" | "review_lead" | "task_worker" | "reviewer" | "main";
+        /** @description The settings fold supplied at the latest launch of this session. They do not verify the provider's identity, the model used for a turn or the account billed. */
+        WorkerRouteEntry: {
+            /** @description The account name at launch. A worker can finish a turn on a different account from the project's selection. */
+            account: string;
+            advisor?: string | null;
+            model?: string | null;
+            /** @description Whether this launch used a named, isolated Claude Code login folder. */
+            native: boolean;
+            /** @description True only while the supervisor still has this process attached. False describes a past launch, not a pending selection. */
+            running: boolean;
+            runtime: components["schemas"]["WorkerRuntime"];
+        };
+        /** @enum {string} */
+        WorkerRuntime: "claude";
         WorkerWorkspace: {
             /**
              * @description The revision the workspace is based on.

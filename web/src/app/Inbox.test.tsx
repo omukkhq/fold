@@ -602,6 +602,38 @@ describe("Inbox, Needs you", () => {
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
   });
 
+  it("refreshes host sign-ins on opening a limit with no previous alternatives", async () => {
+    const limit = needsItem({
+      kind: "usage_limit",
+      screen: "worker",
+      agents: ["web-lead"],
+      account: "work-a",
+      actions: [{ action: "pause" }],
+    });
+    let current = limit;
+    const { calls } = await renderInbox([], "tanim", "demo", {
+      "GET /api/v1/projects/demo/needs-you": () => ({
+        body: { items: [current] },
+      }),
+    });
+    await screen.findByRole("button", { name: /Inbox, 1 waits for you/ });
+    current = {
+      ...limit,
+      actions: [
+        ...limit.actions,
+        { action: "switch_account", account: "work-new" },
+      ],
+    };
+    const inbox = await openInbox();
+    await userEvent.click(
+      await within(inbox).findByRole("button", { name: "Switch account" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "work-new" }),
+    ).toBeTruthy();
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+  });
+
   it("shows a refused login with the account, its whole fix, and one Switch account control outside its link", async () => {
     const { calls } = await renderInbox(
       [
@@ -611,8 +643,7 @@ describe("Inbox, Needs you", () => {
           agents: ["web-lead", "api-worker"],
           account: "work-a",
           title: "Invalid API key · Please run /login",
-          reason:
-            "run `claude setup-token` for a new token and `fld account update work-a` with it on stdin, or switch the account; fold then runs each waiting turn again at once",
+          reason: "check `fld account list` on the host, or switch the account",
           actions: [
             { action: "pause" },
             { action: "switch_account", account: "work-b" },
@@ -623,10 +654,10 @@ describe("Inbox, Needs you", () => {
     );
     const inbox = await openInbox();
     const project = within(inbox).getByRole("region", { name: "Project" });
-    expect(within(project).getByText(/The token of/).textContent).toContain(
+    expect(within(project).getByText(/The login for/).textContent).toContain(
       "work-a",
     );
-    const command = within(project).getByText("fld account update work-a");
+    const command = within(project).getByText("fld account list");
     const title = command.closest(".basis-full");
     expect(title?.className).toContain("wrap-anywhere");
     expect(title?.className).not.toContain("truncate");

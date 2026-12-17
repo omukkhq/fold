@@ -1032,6 +1032,20 @@ const SPECS: Record<EventType, Spec> = {
     text: () => "resumed the agents of the project",
   },
   "worker.started": { icon: Bot, text: startedText },
+  "worker.route_bound": {
+    icon: Bot,
+    text: (event) => {
+      const account = text(event.data.account);
+      const runtime =
+        event.data.runtime === "claude"
+          ? "Claude Code"
+          : text(event.data.runtime);
+      const session =
+        event.data.fresh_session === true ? " in a new session" : "";
+      const binding = account === null ? "" : ` on ${account}`;
+      return `launched ${workerOf(event)} with ${runtime ?? "a runtime"}${binding}${session}`;
+    },
+  },
   "worker.stopped": { icon: Bot, text: (e) => `stopped ${workerOf(e)}` },
   "worker.failed": {
     icon: TriangleAlert,
@@ -1386,7 +1400,7 @@ function notifyTargetText(event: DurableEvent): string {
 
 /** The account change names accounts only; a change that names none chose `default`, Claude Code's own login. */
 function accountChangedText(event: DurableEvent): string {
-  return `gave the workers the account ${text(event.data.new) ?? "default"}`;
+  return `selected the project account ${text(event.data.new) ?? "default"}`;
 }
 
 function notifyTargetLook(event: DurableEvent): Look {

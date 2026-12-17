@@ -449,11 +449,28 @@ describe("eventLine", () => {
       "web-lead cannot reach the model",
     );
     expect(line("workers.account_changed", { old: null, new: "work-a" })).toBe(
-      "gave the workers the account work-a",
+      "selected the project account work-a",
     );
     expect(line("workers.account_changed", { old: "work-a", new: null })).toBe(
-      "gave the workers the account default",
+      "selected the project account default",
     );
+    expect(
+      line("worker.route_bound", {
+        agent: "web-lead",
+        role: "area_lead",
+        runtime: "claude",
+        account: "work-b",
+        fresh_session: true,
+      }),
+    ).toBe("launched web-lead with Claude Code on work-b in a new session");
+    expect(
+      line("worker.route_bound", {
+        agent: "web-lead",
+        runtime: "claude",
+        account: "default",
+        fresh_session: false,
+      }),
+    ).toBe("launched web-lead with Claude Code on default");
     expect(
       line("worker.waiting", { agent: "web-lead", reason: "network" }),
     ).toBe(

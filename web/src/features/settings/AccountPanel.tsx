@@ -1,9 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { apiErrorCode } from "@/api/errors";
-import { keys } from "@/api/keys";
 import { workersQuery } from "@/api/queries";
-import { setProjectAccount } from "@/api/workers";
 import { Button } from "@/components/button/Button";
 import { FieldHintClass, SENTENCE_HINT } from "@/components/form/Field";
 import { Select } from "@/components/form/controls";
@@ -14,8 +12,10 @@ import {
   accountFailure,
   accountHint,
   accountOptions,
+  projectAccount,
   shownValue,
 } from "./accountModel";
+import { useAccountSelection } from "./useAccountSelection";
 
 /** The Claude account of the project's workers: a choice saves at once and stays pending until the daemon answers and the list is read again. */
 export function AccountPanel({
@@ -27,18 +27,28 @@ export function AccountPanel({
   canWrite: boolean;
   className: string;
 }) {
-  const workers = useQuery(workersQuery(slug));
-  const client = useQueryClient();
-  const save = useMutation({
-    mutationFn: (account: string) => setProjectAccount(slug, account),
-    // A refusal such as `account_not_found` also reads the list again, so the select offers the accounts as they are now.
-    onSettled: () => client.invalidateQueries({ queryKey: keys.workers(slug) }),
+  // A sign-in on the host can change the choices without a project event.
+  const workers = useQuery({
+    ...workersQuery(slug),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
   });
-  if (workers.isError) {
+  const { pending, failure, reconnecting, select } = useAccountSelection(slug);
+  if (workers.isPending) return <Skeleton />;
+  const view = workers.data && projectAccount(workers.data);
+  if (workers.isError || !view) {
     return (
       <FailurePanel
-        title="Could not load the project's account"
-        text={accountFailure(workers.error).text}
+        title={
+          workers.isError
+            ? "Could not load the project's account"
+            : "Account selection unknown"
+        }
+        text={
+          workers.isError
+            ? accountFailure(workers.error).text
+            : "fold could not read .fold/config.toml. Check the file, then try again."
+        }
         code={apiErrorCode(workers.error)}
         action={
           <Button
@@ -51,31 +61,47 @@ export function AccountPanel({
       />
     );
   }
-  if (workers.data === undefined) {
-    return <Skeleton />;
-  }
-  const view = workers.data.account;
-  const value = shownValue(view, save.isPending ? save.variables : undefined);
+  const value = shownValue(view, pending);
   return (
     <div className={className}>
       <FieldHintClass value={SENTENCE_HINT}>
         <Select
           label="Account"
-          hint={accountHint(view, save.isPending)}
+          hint={
+            reconnecting && pending === undefined
+              ? "Live updates paused. Check the selection after reconnecting."
+              : accountHint(view, pending !== undefined)
+          }
           value={value}
-          disabled={!canWrite || save.isPending}
+          disabled={
+            !canWrite ||
+            reconnecting ||
+            workers.isFetching ||
+            workers.isStale ||
+            pending !== undefined
+          }
           onChange={(event) => {
-            save.mutate(event.target.value);
+            select(event.target.value);
           }}
         >
-          {accountOptions(view).map((option) => (
+          {accountOptions(view, value).map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>
           ))}
         </Select>
       </FieldHintClass>
-      {save.isError ? <ErrorNote failure={accountFailure(save.error)} /> : null}
+      <Button
+        size="sm"
+        icon={<RefreshCw aria-hidden="true" size={14} />}
+        onClick={() => void workers.refetch()}
+        disabled={pending !== undefined}
+        pending={workers.isFetching}
+        pendingLabel="Refreshing accounts…"
+      >
+        Refresh accounts
+      </Button>
+      {failure ? <ErrorNote failure={failure} /> : null}
     </div>
   );
 }

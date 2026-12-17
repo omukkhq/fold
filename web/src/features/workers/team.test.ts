@@ -65,6 +65,7 @@ function card(
 function input(fields: Partial<TeamInput> = {}): TeamInput {
   return {
     workers: workerList(),
+    stale: false,
     agents: [],
     questions: [],
     steps: {},
@@ -262,7 +263,12 @@ describe("steps", () => {
         }),
       }),
     );
-    expect(group?.rows[0]?.model).toBe("opus");
+    // A configured role model is not a launch or a model report.
+    expect(group?.rows[0]?.model).toBe("-");
+    expect(group?.rows[0]?.launch).toContainEqual([
+      "Launch",
+      "No binding recorded",
+    ]);
   });
 
   it("shows a paused worker as paused, with no Stop, until the resume", () => {
@@ -285,7 +291,7 @@ describe("steps", () => {
     );
     expect(group?.rows[0]).toMatchObject({
       pill: { label: "paused", tone: "paused" },
-      step: { text: "paused · resumes in its own session" },
+      step: { text: "waiting for the project to resume" },
       stop: null,
     });
     expect(pillSpec("paused").fill).toBe("bg-warn-soft");
@@ -471,11 +477,20 @@ describe("steps", () => {
     expect(fine?.rows[0]?.errorInStep).toBe(false);
   });
 
-  it("words the earlier sessions of an open row", () => {
+  it("keeps the previous account with its session and leaves older unknown accounts unknown", () => {
     expect(sessionsFact([])).toBe("first session");
-    expect(sessionsFact(["2a8f6309-aaaa-bbbb"])).toBe("1 earlier: 2a8f6309");
-    expect(sessionsFact(["2a8f6309-aaaa", "d94cb4d2-bbbb"])).toBe(
-      "2 earlier: 2a8f6309, d94cb4d2",
+    expect(
+      sessionsFact([
+        { session_id: "2a8f6309-aaaa", ended_at: 1, reason: "lost" },
+        {
+          session_id: "d94cb4d2-bbbb",
+          ended_at: 2,
+          reason: "account_changed",
+          account: "work-a",
+        },
+      ]),
+    ).toBe(
+      "2a8f6309 · account unknown · session lost; d94cb4d2 · work-a · account changed · new session, same assignment",
     );
   });
 

@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { RotateCcw, X } from "lucide-react";
 import { useId, useState } from "react";
 import { keys } from "@/api/keys";
-import { restartWorker } from "@/api/workers";
+import { type PreviousSession, restartWorker } from "@/api/workers";
 import { Button, IconButton } from "@/components/button/Button";
 import { MentionTextarea } from "@/mentions/MentionTextarea";
 import { cn } from "@/lib/cn";
@@ -26,8 +26,7 @@ export function RestartWorker({
 }: {
   slug: string;
   name: string;
-  /** The ids of the worker's earlier sessions, oldest first. */
-  previousSessions: readonly string[];
+  previousSessions: readonly PreviousSession[];
   className?: string;
 }) {
   const queryClient = useQueryClient();
@@ -103,8 +102,10 @@ export function RestartWorker({
                   {previousSessions.length > 0 ? (
                     <p className="text-13 text-text-2">
                       Earlier sessions:{" "}
-                      <span className="font-mono">
-                        {previousSessions.join(", ")}
+                      <span className="wrap-anywhere">
+                        {previousSessions
+                          .map((session) => session.session_id)
+                          .join(", ")}
                       </span>
                     </p>
                   ) : null}

@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectAccount } from "@/api/workers";
+import { LimitActions } from "@/app/LimitActions";
+import { liveStatusStore } from "@/live/status";
 import { errorReply, stubFetch } from "@/test/stubFetch";
 import { workerList } from "@/test/workers";
 import { AccountPanel } from "./AccountPanel";
 
 afterEach(() => {
   cleanup();
+  liveStatusStore.reset();
   vi.unstubAllGlobals();
 });
 
@@ -62,7 +65,9 @@ describe("AccountPanel", () => {
     show();
     expect((await screen.findByLabelText("Account")).tagName).toBe("SELECT");
     expect(select().value).toBe("default");
-    expect(screen.getByText(/continues in its own session/)).toBeTruthy();
+    expect(
+      screen.getByText(/finish its turn on the previous account/),
+    ).toBeTruthy();
     await userEvent.selectOptions(select(), "work-b");
     expect(await screen.findByText("Saving…")).toBeTruthy();
     expect(select().disabled).toBe(true);
@@ -75,6 +80,56 @@ describe("AccountPanel", () => {
     expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
       account: "work-b",
     });
+  });
+
+  it("blocks a stale choice and shares a pending selection with Needs you", async () => {
+    // The web target is ES2023; Promise.withResolvers needs ES2024.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const accounts = ["work-a", "work-b"];
+    let chosen = "work-a";
+    const calls = stubFetch({
+      [WORKERS]: () => workers({ account: chosen, accounts }),
+      "GET /api/v1/session": { body: { human: "tanim", authenticated: true } },
+      [CHOOSE]: async () => {
+        await answered;
+        chosen = "work-b";
+        return { body: { account: chosen, accounts } };
+      },
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    liveStatusStore.set({ state: "reconnecting" });
+    render(
+      <QueryClientProvider client={client}>
+        <AccountPanel slug="demo" canWrite className="" />
+        <LimitActions slug="demo" accounts={["work-b"]} />
+      </QueryClientProvider>,
+    );
+    await screen.findByLabelText("Account");
+    const button = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Switch account",
+    });
+    expect(select().disabled).toBe(true);
+    expect(button.disabled).toBe(true);
+    act(() => {
+      liveStatusStore.set({ state: "live" });
+    });
+    await userEvent.click(button);
+    await userEvent.click(screen.getByRole("menuitem", { name: "work-b" }));
+    expect(await screen.findByText("Saving…")).toBeTruthy();
+    expect(select().disabled).toBe(true);
+    expect(select().value).toBe("work-b");
+    expect(button.disabled).toBe(true);
+    answer();
+    await waitFor(() => {
+      expect(select().disabled).toBe(false);
+    });
+    expect(select().value).toBe("work-b");
+    expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1);
   });
 
   it("shows a refused choice with its code, keeps the project's account and reads the accounts again", async () => {
@@ -91,7 +146,7 @@ describe("AccountPanel", () => {
     expect(select().value).toBe("work-a");
     await userEvent.selectOptions(select(), "work-b");
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("no such account");
+    expect(alert.textContent).toContain("unavailable");
     expect(alert.textContent).toContain("code: account_not_found");
     expect(select().value).toBe("work-a");
     await waitFor(() => {
@@ -100,6 +155,46 @@ describe("AccountPanel", () => {
         "work-a",
       ]);
     });
+  });
+
+  it("refreshes available sign-ins without selecting a replacement for a reserved name", async () => {
+    let accounts = ["default"];
+    const calls = stubFetch({
+      [WORKERS]: () => workers({ account: "reserved", accounts }),
+    });
+    show();
+    await screen.findByLabelText("Account");
+    expect(select().selectedOptions[0]?.textContent).toBe(
+      "reserved (unavailable)",
+    );
+    expect(screen.getByText(/fld account login <new-name>/)).toBeTruthy();
+    accounts = ["work-new"];
+    await userEvent.click(
+      screen.getByRole("button", { name: "Refresh accounts" }),
+    );
+    await screen.findByRole("option", { name: "work-new" });
+    expect(screen.queryByRole("option", { name: "default" })).toBeNull();
+    expect(select().value).toBe("reserved");
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+  });
+
+  it("does not offer the fallback account when the config cannot be read", async () => {
+    let broken = true;
+    stubFetch({
+      [WORKERS]: () =>
+        broken
+          ? { body: workerList({ limits: null }) }
+          : workers({ account: "work-a", accounts: ["work-a"] }),
+    });
+    show();
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      ".fold/config.toml",
+    );
+    expect(screen.queryByLabelText("Account")).toBeNull();
+    broken = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByLabelText("Account");
+    expect(select().value).toBe("work-a");
   });
 
   it("lets nobody but a signed-in person choose, and shows a failed read", async () => {
@@ -112,7 +207,7 @@ describe("AccountPanel", () => {
     show(false);
     await screen.findByLabelText("Account");
     expect(select().disabled).toBe(true);
-    expect(screen.getByText(/fld account add <name>/)).toBeTruthy();
+    expect(screen.getByText(/fld account login <name>/)).toBeTruthy();
     cleanup();
     stubFetch({ [WORKERS]: errorReply(503, "project_unavailable") });
     show();

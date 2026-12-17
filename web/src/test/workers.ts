@@ -75,7 +75,7 @@ export function workerList(fields: Partial<WorkerList> = {}): WorkerList {
     main_label: "main",
     workers: [],
     roles: [],
-    limits: null,
+    limits: { reviewer: 3, task_worker: 4, max_per_area: null },
     pause: { paused_since: null, paused_by: null },
     main_supervised: false,
     account: { account: "default", accounts: ["default"] },

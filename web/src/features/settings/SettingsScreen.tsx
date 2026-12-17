@@ -209,10 +209,10 @@ export function SettingsScreen({ slug }: { slug: string }) {
             Settings
           </h1>
           <p className="max-w-measure text-15 text-text-2">
-            The Claude account the project's workers run with, and where fold
-            sends a notice to a webhook, Slack or Discord when something on the
-            project changes. A notice names ids, titles, columns and links,
-            never a message, a review text or a diff.
+            The Claude account selected for this project, and where fold sends a
+            notice to a webhook, Slack or Discord when something on the project
+            changes. A notice names ids, titles, columns and links, never a
+            message, a review text or a diff.
           </p>
           {canWrite ? null : (
             <p className="max-w-measure text-15 text-text-2">
@@ -232,7 +232,7 @@ export function SettingsScreen({ slug }: { slug: string }) {
         ) : null}
         <Section
           title="Claude account"
-          text="The subscription of every worker fold runs for this project and of the main agent that fld claude starts. fld account add puts an account on this host; its token never leaves the host."
+          text="This selection applies to new worker processes and new fld claude processes. A running terminal session keeps its account. Check Agents to see which account each worker started with."
         >
           <AccountPanel slug={slug} canWrite={canWrite} className={PANEL} />
         </Section>

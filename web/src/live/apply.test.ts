@@ -1471,12 +1471,16 @@ describe("invalidation rules", () => {
     expect(hit(keys.needsYou(slug))).toBe(true);
   });
 
-  it("refreshes the workers and Needs you when the project's account changes", () => {
-    invalidated = [];
-    applyEvent(client, slug, ev("workers.account_changed"));
-    expect(hit(keys.workers(slug))).toBe(true);
-    expect(hit(keys.needsYou(slug))).toBe(true);
-  });
+  it.each(["workers.account_changed", "worker.route_bound"])(
+    "refreshes only this project's account and recovery choices after %s",
+    (type) => {
+      applyEvent(client, slug, ev(type));
+      expect(hit(keys.workers(slug))).toBe(true);
+      expect(hit(keys.needsYou(slug))).toBe(true);
+      expect(refreshes(keys.workers("other"))).toBe(false);
+      expect(refreshes(keys.needsYou("other"))).toBe(false);
+    },
+  );
 
   it("refreshes the workers for a new or changed area", () => {
     for (const type of ["area.defined", "area.updated"]) {

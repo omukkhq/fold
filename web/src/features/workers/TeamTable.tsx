@@ -46,7 +46,7 @@ const CELL = {
   bound:
     "col-start-1 row-start-2 md:col-start-3 md:row-span-2 md:row-start-1 md:self-center",
   cost: "col-start-2 row-start-2 text-right md:col-start-4 md:row-span-2 md:row-start-1 md:self-center",
-  acts: "col-span-2 row-start-4 md:col-span-1 md:col-start-5 md:row-span-2 md:row-start-1 md:self-center md:justify-self-end",
+  acts: "col-span-2 row-start-5 md:col-span-1 md:col-start-5 md:row-span-2 md:row-start-1 md:self-center md:justify-self-end",
 } as const;
 
 const KEY = "font-title text-13 leading-tight font-semibold text-text-2";
@@ -153,6 +153,15 @@ function Row({
         <div className={cn(CELL.cost, "text-14 text-text tabular-nums")}>
           {row.cost}
         </div>
+        {open || row.launch.length === 0 ? null : (
+          <div className="col-span-full row-start-4 flex min-w-0 flex-wrap gap-x-14 gap-y-4 text-13 wrap-anywhere text-text-2 md:row-start-3">
+            {row.launch.map(([label, value]) => (
+              <span key={label}>
+                {label} <span className="font-medium text-text">{value}</span>
+              </span>
+            ))}
+          </div>
+        )}
         <div className={cn(CELL.acts, "flex items-start gap-6")}>
           {stop === null ? null : (
             <StopWorker
@@ -211,25 +220,27 @@ function Detail({
   human: string | null;
 }) {
   const facts: [string, string][] = [
-    ["Model", row.model],
+    ...row.launch,
+    ["Latest model", row.model],
     ["Turns", row.turns],
     ["Context", row.context],
-    ["Sessions", sessionsFact(row.previousSessions)],
   ];
   return (
     <div
       id={id}
       className="mx-16 mt-2 mb-10 grid grid-cols-1 gap-x-28 gap-y-14 rounded-m bg-fill px-16 py-14 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
     >
-      <dl className="grid grid-cols-2 content-start gap-x-28 gap-y-8 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4">
+      <dl className="grid min-w-0 grid-cols-2 content-start gap-x-16 gap-y-8 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
         {facts.map(([key, value]) => (
           <div key={key} className="flex min-w-0 flex-col gap-2">
             <dt className={KEY}>{key}</dt>
-            <dd className="text-14 text-text tabular-nums">{value}</dd>
+            <dd className="text-14 wrap-anywhere text-text tabular-nums">
+              {value}
+            </dd>
           </div>
         ))}
       </dl>
-      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-14 gap-y-6">
+      <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] content-start items-baseline gap-x-14 gap-y-6">
         {row.error === null ? null : (
           <>
             <span className={KEY}>Error</span>
@@ -237,6 +248,10 @@ function Detail({
           </>
         )}
         {row.session === null ? null : <SessionLine session={row.session} />}
+        <span className={KEY}>History</span>
+        <span className="text-13 wrap-anywhere text-text-2">
+          {sessionsFact(row.previousSessions)}
+        </span>
       </div>
       {human !== null && row.restart ? (
         <div className="flex flex-wrap items-center gap-12 lg:col-span-2">

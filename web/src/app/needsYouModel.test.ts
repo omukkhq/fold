@@ -909,8 +909,7 @@ describe("needsYouGroups", () => {
       agents: ["api-lead", "web-lead"],
       account: "work-a",
       title: "Invalid API key · Please run /login",
-      reason:
-        "run `claude setup-token` for a new token and `fld account update work-a` with it on stdin, or switch the account; fold then runs each waiting turn again at once",
+      reason: "check `fld account list` on the host, or switch the account",
       actions: [
         { action: "pause" },
         { action: "switch_account", account: "default" },
@@ -926,9 +925,9 @@ describe("needsYouGroups", () => {
       person: null,
       chip: null,
       task: null,
-      text: "The token of work-a was refused",
+      text: "The login for work-a was refused",
       title:
-        "@api-lead and @web-lead wait; run `claude setup-token` for a new token and `fld account update work-a` with it on stdin, or switch the account; fold then runs each waiting turn again at once",
+        "@api-lead and @web-lead wait; check `fld account list` on the host, or switch the account",
       href: "/p/demo/agents",
       wholeTitle: true,
       actions: ["pause", "switch_account", "switch_account"],
@@ -942,7 +941,7 @@ describe("needsYouGroups", () => {
     expect(loginRefusedText(null)).toBe("Claude Code's login was refused");
     expect(loginRefusedText(undefined)).toBe("Claude Code's login was refused");
     expect(loginRefusedText("work`b")).toBe(
-      `The token of ${codeData("work`b")} was refused`,
+      `The login for ${codeData("work`b")} was refused`,
     );
   });
 

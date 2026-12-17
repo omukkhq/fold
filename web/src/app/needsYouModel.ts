@@ -289,12 +289,12 @@ export function waitersText(
   return next === null ? waits : `${waits}; ${next}`;
 }
 
-/** The line of the project's refused login: `The token of work-a was refused`, or `Claude Code's login was refused` for `default`, Claude Code's own login, and for an item that names no account. */
+/** An account label alone says nothing about the sign-in method. */
 export function loginRefusedText(account: string | null | undefined): string {
   if (account === null || account === undefined || account === "default") {
     return "Claude Code's login was refused";
   }
-  return `The token of ${codeData(account)} was refused`;
+  return `The login for ${codeData(account)} was refused`;
 }
 
 /** `work-a reached its weekly limit, which resets Mon 12:00am`: the account that reached the limit, such as `default`, or `Claude Code` when the item names none, then the limit and its reset in Claude Code's words, or the reset instant in local time when the message gave one, or no reset at all. */
