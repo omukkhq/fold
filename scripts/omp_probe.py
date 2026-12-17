@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise installed omp 19.7.0 without a login, network, project, or fold daemon.
+"""Exercise supported omp builds without a login, network, project, or fold daemon.
 
 Linux: scripts/build-gate.sh python3 -I scripts/omp_probe.py
 Requires a standalone omp binary and permission to create user namespaces.
@@ -46,7 +46,10 @@ ulimit -f 1048576
 ulimit -t 15
 # Check the same read-only bind mount that will serve the RPC session.
 if [ "${FOLD_REVIEW_STDIO:-}" = 1 ]; then
-    [ "$(chroot . /omp --version </dev/null)" = omp/19.7.0 ]
+    case "$(chroot . /omp --version </dev/null)" in
+        omp/19.7.0|omp/19.7.1) ;;
+        *) exit 1 ;;
+    esac
 fi
 exec chroot . /omp "$@"
 """
@@ -368,9 +371,10 @@ def check_history(live, saved):
 
 def probe(home):
     with child(home, "--version") as proc:
-        require(proc.stdout.readline(128).strip() == b"omp/19.7.0",
-                "requires standalone omp 19.7.0 and Linux namespaces")
-    print("omp 19.7.0: isolated, no network")
+        version = proc.stdout.readline(128).strip()
+        require(version in (b"omp/19.7.0", b"omp/19.7.1"),
+                "requires standalone omp 19.7.0 or 19.7.1 and Linux namespaces")
+    print(f"{version.decode()}: isolated, no network")
     (home / "probe.yml").write_text(
         "tools:\n  restrictedFolders: [/home/restricted]\n  approval:\n    probe_echo: allow\n    write: prompt\n"
     )
@@ -420,7 +424,7 @@ def review_stdio(home):
     # by policy and the extension. The parent owns both pipes and drains EOF.
     with child(home, *RPC_FLAGS, "--no-extensions", "--no-ui", "--no-session",
                "--tools", ",", review=True) as proc:
-        require(proc.wait() == 0, "expected isolated omp 19.7.0 and clean RPC exit")
+        require(proc.wait() == 0, "expected a supported isolated omp and clean RPC exit")
 
 
 def main():
