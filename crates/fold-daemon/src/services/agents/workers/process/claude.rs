@@ -53,6 +53,10 @@ impl Launch<'_> {
             program_args,
             start,
         } = write_files(paths, launcher, self, settings, area_instructions).await?;
+        if self.model == Some("fold-dev-stub") && program_args.is_empty() {
+            // A missing development fixture must never fall through to a real provider.
+            return Err(FilesError::Io);
+        }
         let mut command = Command::new(&program);
         command.args(program_args).args([
             "-p",

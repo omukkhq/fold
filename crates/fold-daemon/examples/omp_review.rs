@@ -1,14 +1,9 @@
 use std::io::{self, Read, Write};
-use std::process::Stdio;
-use std::time::Duration;
+use std::path::Path;
 
 use fold_daemon::services::agents::claude::{ClaudeMessage, ResultSubtype};
 use fold_daemon::services::agents::omp::{self, Assessment, Error, Packet, Review, Tokens};
-use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::json;
-use tokio::io::BufReader;
-use tokio::process::Command;
-use tokio::time::timeout;
 
 // A scripted control exercises the other decoder without credentials or a live model.
 fn control(packet: &Packet) -> Result<Review, Error> {
@@ -40,47 +35,6 @@ fn control(packet: &Packet) -> Result<Review, Error> {
     })
 }
 
-async fn isolated(packet: &Packet) -> Result<Review, Error> {
-    let mut child = Command::new("/usr/bin/python3")
-        .args(["-I", "scripts/omp_probe.py", "--review-stdio"])
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").ok_or(Error::Protocol)?)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()?;
-    let group = child
-        .id()
-        .and_then(|id| Pid::from_raw(id as i32))
-        .ok_or(Error::Incomplete)?;
-    let input = child.stdin.take().ok_or(Error::Incomplete)?;
-    let output = child.stdout.take().ok_or(Error::Incomplete)?;
-    let run = async {
-        let answer = omp::inspect(
-            BufReader::new(output),
-            input,
-            packet,
-            "fold-probe",
-            "scripted",
-        )
-        .await?;
-        if !child.wait().await?.success() {
-            return Err(Error::Incomplete);
-        }
-        Ok(answer)
-    };
-    let outcome = timeout(Duration::from_secs(12), run)
-        .await
-        .unwrap_or(Err(Error::Incomplete));
-    if outcome.is_err() && child.id().is_some() {
-        let _ = kill_process_group(group, Signal::KILL);
-        child.wait().await?;
-    }
-    outcome
-}
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
     let mut args = std::env::args_os().skip(1);
@@ -99,7 +53,7 @@ async fn main() -> Result<(), Error> {
     let review = if control_only {
         control(&packet)?
     } else {
-        isolated(&packet).await?
+        omp::isolated(Path::new("scripts/omp_probe.py"), async { Ok(packet) }).await?
     };
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, &review).map_err(|_| Error::Frame)?;

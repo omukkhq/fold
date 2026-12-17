@@ -4,13 +4,13 @@ mod scripts;
 mod spotlight;
 mod stub;
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
-use fold_cli::daemon_client::{ClientConfig, ClientError, DaemonClient, HandshakeError};
-use fold_core::{ProjectPaths, codes};
+use fold_cli::daemon_client::{self, ClientConfig, ClientError, DaemonClient, HandshakeError};
+use fold_core::{AgentName, ProjectPaths, codes};
 use fold_daemon::services::agents::DEV_STUB_DIR;
 use hyper::Method;
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ use scripts::{API_LEAD, LIMIT_WORKER, PARK_ROUTES, REVIEW_LEAD, ROUTES_WORKER, T
 /// The human the seed acts as; `make seed-dev` and `make seed-spotlight` set `FOLD_HUMAN` to the same name.
 const HUMAN: &str = "dev";
 
-/// The project settings of the demo. The review lead integrates each proposal at the step that needs it, so approved proposals stay open for the board; every worker the demo needs runs at once; and the model and the advisor are ones no Claude Code knows, so a daemon that runs `claude` instead of the stub fails each worker before it does any work.
+/// The review lead integrates proposals at the steps that need them, so approved proposals stay open for the board. Every worker the demo needs can run at once, with the reserved stub model.
 const CONFIG: &str = "
 [integration]
 automatic = false
@@ -51,8 +51,11 @@ model = \"fold-dev-stub\"
 advisor = \"fold-dev-stub\"
 ";
 
-/// The step of a failed worker that left no `stub.log`, as a worker that runs `claude` instead of the stub does.
+/// The step of a failed worker that left no readable `stub.log`.
 const NO_STEP: &str = "it ran no step";
+
+/// Even the large fixture logs just one short line per step.
+const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
 /// How long the seed waits for the agents' work.
 const WAIT: Duration = Duration::from_secs(180);
@@ -82,6 +85,9 @@ struct SeedArgs {
     /// Unix socket of the running daemon; overrides daemon.toml (default $XDG_RUNTIME_DIR/fold/fold.sock)
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// Run a read-only offline omp assessment before the schema reviewer's scripted verdict
+    #[arg(long)]
+    omp_review: bool,
 }
 
 #[derive(Debug, Error)]
@@ -92,6 +98,8 @@ pub enum SeedError {
     Serve(#[from] ServeError),
     #[error("no socket is known; pass --socket of a running daemon")]
     NoSocket,
+    #[error("cannot confirm that the connected daemon can launch stub workers")]
+    NoDevLauncher,
     #[error(transparent)]
     Init(#[from] InitError),
     #[error("cannot start the async runtime: {0}")]
@@ -155,6 +163,9 @@ impl SeedError {
             Self::Exists { .. } => Some(
                 "stop `make dev-daemon`, run `make clean-keep-cargo`, start `make dev-daemon` again, then run `make seed-dev` or `make seed-spotlight` again",
             ),
+            Self::NoDevLauncher => Some(
+                "start a daemon built with the `dev-seed` feature using `make dev-daemon` and point --socket at that daemon",
+            ),
             Self::Worker { step, .. } if step == NO_STEP => Some(
                 "the daemon must run the stub workers, which only a build with the `dev-seed` feature has: stop the daemon, run `make clean-keep-cargo`, start `make dev-daemon`, which builds fld with that feature, then run `make seed-dev` or `make seed-spotlight` again",
             ),
@@ -179,11 +190,10 @@ fn seed(args: &SeedArgs, dirs: &Dirs, out: &mut impl Write) -> Result<(), SeedEr
     if dir.exists() {
         return Err(SeedError::Exists { dir });
     }
-    let socket = daemon_socket(args.socket.as_deref(), dirs)?;
-    let (slug, root) = create_project(&dir, "Demo", true, &socket, CONFIG, &[], dirs)?;
-
     let runtime = serve::current_thread_runtime().map_err(SeedError::Runtime)?;
-    let built = runtime.block_on(build(&socket, &root, &slug))?;
+    let daemon = runtime.block_on(DevDaemon::probe(args.socket.as_deref(), dirs))?;
+    let (slug, root) = create_project(&dir, "Demo", true, &daemon.socket, CONFIG, &[], dirs)?;
+    let built = runtime.block_on(build(&daemon, &root, &slug, args.omp_review))?;
 
     let mut write = |text: String| output::line(out, &text).map_err(SeedError::Write);
     write(format!("seeded project {slug} at {}", root.display()))?;
@@ -193,6 +203,9 @@ fn seed(args: &SeedArgs, dirs: &Dirs, out: &mut impl Write) -> Result<(), SeedEr
     ))?;
     for (column, total) in &built.columns {
         write(format!("{column}: {total}"))?;
+    }
+    if let Some(summary) = built.omp_review {
+        write(summary)?;
     }
     let listen = dirs
         .config_file()
@@ -207,9 +220,38 @@ fn seed(args: &SeedArgs, dirs: &Dirs, out: &mut impl Write) -> Result<(), SeedEr
     ))
 }
 
-fn daemon_socket(flag: Option<&Path>, dirs: &Dirs) -> Result<PathBuf, SeedError> {
-    let socket = serve::socket_path(flag, dirs)?.ok_or(SeedError::NoSocket)?;
-    Ok(std::path::absolute(socket)?)
+/// Check the selected socket before creating a project. The main agent verifies the same
+/// process on its own connection before giving the daemon any work.
+struct DevDaemon {
+    socket: PathBuf,
+    pid: i32,
+}
+
+impl DevDaemon {
+    async fn probe(flag: Option<&Path>, dirs: &Dirs) -> Result<Self, SeedError> {
+        let socket = serve::socket_path(flag, dirs)?.ok_or(SeedError::NoSocket)?;
+        let socket = std::path::absolute(socket)?;
+        let response = tokio::time::timeout(
+            Duration::from_secs(2),
+            daemon_client::probe(&socket, "/api/v1/daemon"),
+        )
+        .await
+        .map_err(|_| SeedError::NoDevLauncher)??
+        .ok_or(SeedError::NoDevLauncher)?;
+        let pid = dev_launcher_pid(&response)?;
+        Ok(Self { socket, pid })
+    }
+}
+
+fn dev_launcher_pid(response: &daemon_client::Response) -> Result<i32, SeedError> {
+    if !response.is_success() || response.body["dev_launcher"] != true {
+        return Err(SeedError::NoDevLauncher);
+    }
+    response.body["pid"]
+        .as_u64()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .filter(|pid| *pid > 0)
+        .ok_or(SeedError::NoDevLauncher)
 }
 
 /// Makes the new folder `dir` a project of the daemon at `socket` as `fld init` does, with the sample's files and `files`, each a path and its text, as `r1`, `config` added to its settings, and the folder that makes the daemon run every worker of the project as the stub, which follows the agent's script from it. Returns the slug and the canonical root.
@@ -251,26 +293,28 @@ struct Built {
     proposals: usize,
     workers: usize,
     columns: Vec<(String, u64)>,
+    omp_review: Option<String>,
     /// A one-time sign-in link for the seed's human, and when it stops working.
     sign_in: String,
     sign_in_until: String,
 }
 
-async fn build(socket: &Path, root: &Path, slug: &str) -> Result<Built, SeedError> {
-    let config = ClientConfig::running(socket.to_owned());
+async fn build(
+    daemon: &DevDaemon,
+    root: &Path,
+    slug: &str,
+    omp_review: bool,
+) -> Result<Built, SeedError> {
+    let config = ClientConfig::running(daemon.socket.clone());
     let mut seeder = Seeder {
         root: root.to_owned(),
         slug: slug.to_owned(),
         human: DaemonClient::new(config, Some(HUMAN.to_owned())),
         // The user's own session, which `fld claude` opens as the project's main agent; every other agent is a worker that fold starts.
-        main: Agent::connect(socket, root, "main", &["main"]).await?,
+        main: Agent::connect(daemon, root, "main", &["main"]).await?,
         tasks: 0,
     };
-    let outcome = seeder.scenario().await;
-    let built = match outcome {
-        Ok(()) => seeder.built().await,
-        Err(error) => Err(error),
-    };
+    let built = seeder.scenario(omp_review).await;
     seeder.main.close().await;
     built
 }
@@ -290,14 +334,14 @@ struct Seeder {
 
 impl Seeder {
     /// The main agent plans the work and starts the leads; the leads start the task workers and reviewers, which follow their scripts. The main agent then waits for their work at the points where it acts itself.
-    async fn scenario(&mut self) -> Result<(), SeedError> {
+    async fn scenario(&mut self, omp_review: bool) -> Result<Built, SeedError> {
         let (tasks, later) = self.plan().await?;
         for (name, label) in [("api", "backend"), ("web", "frontend")] {
             self.main
                 .call("define_area", json!({"name": name, "label": label}))
                 .await?;
         }
-        self.write_scripts(&tasks).await?;
+        self.write_scripts(&tasks, omp_review).await?;
         self.main
             .call(
                 "start_worker",
@@ -373,7 +417,9 @@ impl Seeder {
                         && !worker["parked"].is_null()
                 }))
         })
-        .await
+        .await?;
+        self.built(omp_review.then_some(tasks.schema.as_str()))
+            .await
     }
 
     /// Labels, and every task with its edges. Each column is reached later by the work done on the tasks.
@@ -508,9 +554,9 @@ impl Seeder {
         ))
     }
 
-    async fn write_scripts(&self, tasks: &Tasks) -> Result<(), SeedError> {
+    async fn write_scripts(&self, tasks: &Tasks, omp_review: bool) -> Result<(), SeedError> {
         let dir = ProjectPaths::new(&self.root).fold_dir().join(DEV_STUB_DIR);
-        let files: Vec<(PathBuf, Vec<u8>)> = scripts::scripts(tasks)
+        let files: Vec<(PathBuf, Vec<u8>)> = scripts::scripts(tasks, omp_review)
             .into_iter()
             .map(|(agent, script)| {
                 let text = serde_json::to_vec_pretty(&script).map_err(io::Error::other)?;
@@ -667,12 +713,18 @@ impl Seeder {
     }
 
     /// What the seed made: the tasks, the proposals, the workers and the name and size of each board column.
-    async fn built(&self) -> Result<Built, SeedError> {
+    async fn built(&self, omp_task: Option<&str>) -> Result<Built, SeedError> {
         let board = self.route(Method::GET, "/board", None).await?;
         let columns = board["columns"]
             .as_array()
             .ok_or(SeedError::Unexpected { tool: "get_board" })?;
         let proposals = all_proposals(&self.human, &self.slug).await?;
+        let omp_review = if let Some(task) = omp_task {
+            let log = worker_log(&self.root, scripts::SCHEMA_REVIEWER).await?;
+            Some(omp_review_summary(task, &proposals, &log)?)
+        } else {
+            None
+        };
         let workers = self
             .main
             .call("list_workers", json!({"include_stopped": true}))
@@ -698,6 +750,7 @@ impl Seeder {
             sign_in_until,
             tasks: self.tasks,
             proposals: proposals.len(),
+            omp_review,
             workers: length(&workers["workers"]),
             columns: columns
                 .iter()
@@ -712,6 +765,61 @@ impl Seeder {
     }
 }
 
+/// Only report the worker's success for the proposal and version the daemon actually lists.
+fn omp_review_summary(task: &str, proposals: &[Value], log: &str) -> Result<String, SeedError> {
+    let agent = scripts::SCHEMA_REVIEWER;
+    let tool = "list_proposals";
+    let proposal = proposals
+        .iter()
+        .find(|proposal| proposal["task"] == task)
+        .ok_or(SeedError::Unexpected { tool })?;
+    let id = text(&proposal["id"], tool)?;
+    let version = proposal["current_version"]
+        .as_u64()
+        .ok_or(SeedError::Unexpected { tool })?;
+    let summary = format!("omp review completed: {id} v{version}");
+    if !log.lines().any(|line| line == summary) {
+        return Err(SeedError::Worker {
+            agent: agent.to_owned(),
+            step: format!("no completed omp review for {id} v{version}"),
+        });
+    }
+    Ok(format!("{agent}: {summary}"))
+}
+
+/// The worker can replace the log or its parents. Never follow a link, block opening a
+/// FIFO or rely solely on the size at open: the file can keep growing.
+async fn worker_log(root: &Path, agent: &str) -> io::Result<String> {
+    let fold = ProjectPaths::new(root).fold_dir();
+    let agent = AgentName::parse(agent).map_err(io::Error::other)?;
+    tokio::task::spawn_blocking(move || {
+        use rustix::fs::{Mode, OFlags, open, openat};
+
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let directory = flags | OFlags::DIRECTORY;
+        let mut dir = open(fold, directory, Mode::empty())?;
+        for name in ["workers", agent.as_str()] {
+            dir = openat(&dir, name, directory, Mode::empty())?;
+        }
+        let fd = openat(&dir, "stub.log", flags | OFlags::NONBLOCK, Mode::empty())?;
+        let file = std::fs::File::from(fd);
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > MAX_LOG_BYTES {
+            return Err(io::Error::other(
+                "expected a regular stub.log of at most 1 MiB",
+            ));
+        }
+        let mut log = String::new();
+        file.take(MAX_LOG_BYTES + 1).read_to_string(&mut log)?;
+        if log.len() as u64 > MAX_LOG_BYTES {
+            return Err(io::Error::other("stub.log grew beyond 1 MiB"));
+        }
+        Ok(log)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 /// Fails with the step its stub could not do when a worker that runs now has failed.
 async fn no_failed_worker(main: &Agent, root: &Path) -> Result<(), SeedError> {
     let workers = main.call("list_workers", json!({})).await?;
@@ -724,12 +832,7 @@ async fn no_failed_worker(main: &Agent, root: &Path) -> Result<(), SeedError> {
     let Some(agent) = failed else {
         return Ok(());
     };
-    let log = ProjectPaths::new(root)
-        .fold_dir()
-        .join("workers")
-        .join(agent)
-        .join("stub.log");
-    let step = tokio::fs::read_to_string(log)
+    let step = worker_log(root, agent)
         .await
         .ok()
         .and_then(|text| text.lines().last().map(str::to_owned))
@@ -877,6 +980,63 @@ mod tests {
     async fn a_page_without_a_proposals_list_is_an_unexpected_answer() {
         let result = read_pages(|_| async { Ok(json!({})) }).await;
         assert!(matches!(result, Err(SeedError::Unexpected { .. })));
+    }
+
+    #[test]
+    fn a_legacy_or_non_development_daemon_cannot_start_seed_workers() {
+        for body in [
+            json!({"pid": 42}),
+            json!({"pid": 42, "dev_launcher": false}),
+            json!({"pid": 42, "dev_launcher": "true"}),
+            json!({"dev_launcher": true}),
+        ] {
+            let response = daemon_client::Response { status: 200, body };
+            assert!(matches!(
+                dev_launcher_pid(&response),
+                Err(SeedError::NoDevLauncher)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_log_rejects_replaced_or_oversized_files() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let agent = scripts::SCHEMA_REVIEWER;
+        let folder = root.join(".fold/workers").join(agent);
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = folder.join("stub.log");
+        let target = root.join("other");
+        std::fs::write(&target, "omp review completed: P-1 v1\n").unwrap();
+        std::os::unix::fs::symlink(&target, &log).unwrap();
+        assert!(worker_log(root, agent).await.is_err());
+        std::fs::remove_file(&log).unwrap();
+        std::fs::File::create(&log)
+            .unwrap()
+            .set_len(MAX_LOG_BYTES + 1)
+            .unwrap();
+        assert!(worker_log(root, agent).await.is_err());
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        assert!(worker_log(root, agent).await.is_err());
+    }
+
+    #[test]
+    fn omp_success_requires_the_reviewed_tasks_current_proposal_version() {
+        let proposals = [
+            json!({"task": "T-1", "id": "P-2", "current_version": 1}),
+            json!({"task": "T-3", "id": "P-4", "current_version": 2}),
+        ];
+        let stale = "omp review completed: P-2 v1\nomp review completed: P-4 v1\n";
+        assert!(matches!(
+            omp_review_summary("T-3", &proposals, stale),
+            Err(SeedError::Worker { .. })
+        ));
+        let log = "turn 0, step 0: done\nomp review completed: P-4 v2\nturn 0, step 1: done\n";
+        assert_eq!(
+            omp_review_summary("T-3", &proposals, log).unwrap(),
+            "review-schema: omp review completed: P-4 v2"
+        );
     }
 
     #[test]

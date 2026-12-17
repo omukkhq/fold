@@ -16,8 +16,7 @@ use super::scripts::{
 };
 use super::stub::script::Script;
 use super::{
-    HUMAN, SeedError, all_proposals, blocking, create_project, daemon_socket, no_failed_worker,
-    route,
+    DevDaemon, HUMAN, SeedError, all_proposals, blocking, create_project, no_failed_worker, route,
 };
 use crate::output;
 use crate::serve::{self, Dirs};
@@ -155,19 +154,19 @@ pub fn run(args: &SpotlightArgs, dirs: &Dirs, out: &mut impl Write) -> Result<()
         return Err(SeedError::Exists { dir });
     }
     let started = Instant::now();
-    let socket = daemon_socket(args.socket.as_deref(), dirs)?;
+    let runtime = serve::current_thread_runtime().map_err(SeedError::Runtime)?;
+    let daemon = runtime.block_on(DevDaemon::probe(args.socket.as_deref(), dirs))?;
     let (slug, root) = create_project(
         &dir,
         "Spotlight",
         false,
-        &socket,
+        &daemon.socket,
         CONFIG,
         &[(CHECKS_FILE, CHECKS)],
         dirs,
     )?;
     let shape = Shape::divided(args.divide);
-    let runtime = serve::current_thread_runtime().map_err(SeedError::Runtime)?;
-    let counts = runtime.block_on(build(&socket, &root, &slug, shape))?;
+    let counts = runtime.block_on(build(&daemon, &root, &slug, shape))?;
 
     let mut write = |text: String| output::line(out, &text).map_err(SeedError::Write);
     write(format!("built project {slug} at {}", root.display()))?;
@@ -190,16 +189,16 @@ struct Planned {
 }
 
 async fn build(
-    socket: &Path,
+    daemon: &DevDaemon,
     root: &Path,
     slug: &str,
     shape: Shape,
 ) -> Result<Vec<(String, u64)>, SeedError> {
     let human = DaemonClient::new(
-        ClientConfig::running(socket.to_owned()),
+        ClientConfig::running(daemon.socket.clone()),
         Some(HUMAN.to_owned()),
     );
-    let main = Agent::connect(socket, root, "main", &["main"]).await?;
+    let main = Agent::connect(daemon, root, "main", &["main"]).await?;
     let outcome = async {
         let tasks = plan(&main, &human, slug, shape).await?;
         write_scripts(root, &tasks).await?;

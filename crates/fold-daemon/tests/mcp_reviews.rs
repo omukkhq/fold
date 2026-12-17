@@ -8,10 +8,11 @@ use std::sync::Arc;
 use crate::common::roles::{give_main_tag, give_review_claim, give_role};
 use crate::daemon_support::command_events_after;
 use crate::proposal_tools_support::{Fixture, human};
+use crate::workers_support::FakeClaude;
 use fold_core::roles::Role;
-use fold_core::{TaskDescription, TaskTitle};
+use fold_core::{AgentName, ProjectConfig, TaskDescription, TaskTitle};
 use fold_daemon::mcp::{FoldServer, FooterCounts, FooterPart, FooterSource};
-use fold_daemon::services::agents::SessionContext;
+use fold_daemon::services::agents::{SessionContext, StartWorker, peers};
 use fold_daemon::services::events::EventService;
 use fold_daemon::services::messages::MessageService;
 use fold_daemon::services::tasks::CreateTask;
@@ -69,11 +70,14 @@ impl FooterSource for One {
 /// An adapter session built from the project handle as the handshake builds it, served over an in-memory stream and registered as `name`.
 #[cfg(test)]
 async fn connect(fx: &Fixture, name: &str) -> Client {
+    connect_session(fx, name, fx.agents().start_session(7).await.unwrap()).await
+}
+
+#[cfg(test)]
+async fn connect_session(fx: &Fixture, name: &str, session: SessionContext) -> Client {
     let handle = &fx.handle;
-    let agents = fx.agents();
-    let session = agents.start_session(7).await.unwrap();
     let server = FoldServer::new(
-        agents,
+        fx.agents(),
         EventService::new(handle.store.clone(), handle.bus.clone()),
         fx.workspaces(),
         handle.tasks.clone(),
@@ -334,6 +338,177 @@ async fn get_proposal_shows_versions_gates_and_files() {
     assert_eq!(error["code"], "proposal_not_found");
     let error = err(&review, "get_proposal", json!({"id": "nine"})).await;
     assert_eq!(error["code"], "invalid_id");
+}
+
+/// Use a supervised process and the same process-tree lookup as an adapter handshake. Keep its temporary program alive until the process exits.
+#[cfg(test)]
+async fn start_reviewer(fx: &Fixture, proposals: &[&str]) -> (FakeClaude, Client, String, u32) {
+    let fake = FakeClaude::new("init");
+    fx.handle.workers.set_launcher(fake.launcher.clone());
+    let lead = fx.agent("review-lead").await;
+    grant_role(fx, "review-lead", Role::ReviewLead).await;
+    let worker = fx
+        .agents()
+        .start_worker(
+            &lead,
+            StartWorker {
+                role: Some(Role::Reviewer),
+                name: Some(AgentName::parse("review").unwrap()),
+                proposals: proposals.iter().map(|id| id.parse().unwrap()).collect(),
+                ..StartWorker::default()
+            },
+        )
+        .await
+        .unwrap()
+        .worker;
+    let pid = u32::try_from(worker.pid.unwrap()).unwrap();
+    let mut session = fx.agents().start_session(pid).await.unwrap();
+    session.peer = peers::session_peer(
+        peers::peer_worker(&fx.state.projects, Some(pid))
+            .await
+            .unwrap(),
+        &fx.handle.slug,
+    );
+    let client = connect_session(fx, "review", session).await;
+    (fake, client, worker.session_id, pid)
+}
+
+#[tokio::test]
+async fn knowing_the_reviewers_session_and_pid_does_not_make_an_adapter_its_peer() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, pid) = start_reviewer(&fx, &["P-1"]).await;
+    // Without a kernel peer, the handshake records the PID from the client's hello.
+    let outside =
+        connect_session(&fx, "review", fx.agents().start_session(pid).await.unwrap()).await;
+    for tool in ["get_proposal", "get_proposal_diff"] {
+        let pinned = json!({"id": "P-1", "version": 1, "reviewer_session": session});
+        let denied = err(&outside, tool, pinned.clone()).await;
+        assert_eq!(denied["code"], "worker_peer_refused");
+        assert!(!denied.to_string().contains(&session));
+        let spoof = err(
+            &review,
+            tool,
+            json!({"id": "P-1", "version": 1, "reviewer_session": "not-my-session"}),
+        )
+        .await;
+        assert_eq!(spoof, denied);
+        let missing = err(
+            &review,
+            tool,
+            json!({"id": "P-1", "reviewer_session": session}),
+        )
+        .await;
+        assert_eq!(missing["details"]["field"], "version");
+        let mut ordinary = ok(&outside, tool, json!({"id": "P-1"})).await;
+        assert!(ordinary.get("reviewer_bound").is_none());
+        ordinary["reviewer_bound"] = json!(true);
+        let bound = ok(&review, tool, pinned).await;
+        assert!(!bound.to_string().contains(&session));
+        assert_eq!(bound, ordinary);
+    }
+    fx.agents().pause_project(&human("tanim")).await.unwrap();
+    let denied = err(
+        &review,
+        "get_proposal",
+        json!({"id": "P-1", "version": 1, "reviewer_session": session}),
+    )
+    .await;
+    assert_eq!(denied["code"], "worker_peer_refused");
+}
+
+#[tokio::test]
+async fn pinned_reads_require_the_current_version_and_renew_only_a_live_claim() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    fx.write(1, "src/lib.rs", "pub fn z() {}\n");
+    ok(
+        &frontend,
+        "update_proposal",
+        json!({"intent": whole_change_json(&["src/lib.rs"]), "id": "P-1"}),
+    )
+    .await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    for tool in ["get_proposal", "get_proposal_diff"] {
+        let old = err(
+            &review,
+            tool,
+            json!({"id": "P-1", "version": "v1", "reviewer_session": session}),
+        )
+        .await;
+        assert_eq!(old["code"], "stale_version");
+        let ordinary = ok(&review, tool, json!({"id": "P-1", "version": 1})).await;
+        assert_eq!(ordinary["version"], "v1");
+        let other = err(
+            &review,
+            tool,
+            json!({"id": "P-2", "version": 1, "reviewer_session": session}),
+        )
+        .await;
+        assert_eq!(other["code"], "review_claim_required");
+    }
+    let clock = fx.project.clock();
+    let renewed = clock.advance(std::time::Duration::from_secs(1)).unwrap();
+    let diff = ok(
+        &review,
+        "get_proposal_diff",
+        json!({"id": "P-1", "version": 2, "since": 1, "path": "src/lib.rs", "reviewer_session": session}),
+    )
+    .await;
+    assert_eq!(diff["reviewer_bound"], true);
+    assert_eq!(diff["hunks"][0]["lines"][1], "+1 pub fn z() {}\n");
+    let args = json!({"id": "P-1", "version": 2, "reviewer_session": session});
+    let view = ok(&review, "get_proposal", args.clone()).await;
+    assert_eq!(view["claim"]["renewed_at"], renewed.as_millis());
+    clock
+        .advance(std::time::Duration::from_secs(
+            ProjectConfig::default().lease_minutes * 60,
+        ))
+        .unwrap();
+    for tool in ["get_proposal", "get_proposal_diff"] {
+        let denied = err(&review, tool, args.clone()).await;
+        assert_eq!(denied["code"], "review_claim_required");
+    }
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_released_assignment_does_not_authorize_a_pinned_read() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    ok(&review, "release_review", json!({"id": "P-1"})).await;
+    let denied = err(
+        &review,
+        "get_proposal",
+        json!({"id": "P-1", "version": 1, "detail": "full", "reviewer_session": session}),
+    )
+    .await;
+    assert_eq!(denied["code"], "review_claim_required");
+    let view = ok(&review, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(view["claim"], Value::Null);
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_batch_reviewer_cannot_pin_one_members_diff() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    fx.proposal(&fx.agent("backend").await, 2, "pub fn z() {}\n")
+        .await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1", "P-2"]).await;
+    let denied = err(
+        &review,
+        "get_proposal_diff",
+        json!({"id": "P-1", "version": 1, "path": "src/lib.rs", "reviewer_session": session}),
+    )
+    .await;
+    assert_eq!(denied["code"], "review_claim_required");
+    fx.handle.workers.shutdown().await;
 }
 
 #[tokio::test]

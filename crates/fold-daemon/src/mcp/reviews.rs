@@ -254,6 +254,9 @@ pub struct GetProposalInput {
     /// A version number, such as 2 for v2. Leave it out for the current version.
     #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
+    /// For a supervised reviewer only: pin the read to your running session and its single pending review. Pass the current version explicitly and require reviewer_bound: true in the result. Omit for an ordinary read.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
     /// full adds the evidence text, the whole intent (what each part does, its files, and the contracts, decisions and not_changed it has), the task description and the whole body of each review of an earlier version. Leave it out for the short form, which gives evidence_chars, the intent's summary with each part's name and file_count, and the first 200 characters of those bodies with body_chars.
     #[serde(default)]
     pub detail: Option<String>,
@@ -267,6 +270,9 @@ pub struct GetProposalDiffInput {
     /// The version to read, such as 2 for v2. Leave it out for the current version.
     #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
+    /// For a supervised reviewer only: pin the read to your running session and its single pending review. Pass the current version explicitly and require reviewer_bound: true in the result. Omit for an ordinary read.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
     /// An earlier version, such as 1 for v1, to read only what changed since it; pass the last_reviewed version of get_proposal, the newest earlier version that has a verdict. Leave it out for the full change against the version's base.
     #[serde(default, deserialize_with = "super::args::optional_version")]
     pub since: Option<u32>,
@@ -592,8 +598,8 @@ pub async fn call(
     let value = match tool {
         CREATE_PROPOSAL => create_proposal(reviews, &actor, arguments).await?,
         LIST_PROPOSALS => list_proposals(reviews, arguments).await?,
-        GET_PROPOSAL => get_proposal(reviews, &actor, arguments).await?,
-        GET_PROPOSAL_DIFF => get_proposal_diff(reviews, arguments).await?,
+        GET_PROPOSAL => get_proposal(server, reviews, &actor, arguments).await?,
+        GET_PROPOSAL_DIFF => get_proposal_diff(server, reviews, arguments).await?,
         UPDATE_PROPOSAL => update_proposal(reviews, &actor, arguments).await?,
         CLOSE_PROPOSAL => close_proposal(reviews, &actor, arguments).await?,
         SET_REVIEW_SCOPE => set_review_scope(reviews, &actor, arguments).await?,
@@ -1124,21 +1130,52 @@ async fn list_proposals(
     Ok(json!({"proposals": listed}))
 }
 
+async fn proposal_read(
+    server: &FoldServer,
+    reviewer_session: Option<&str>,
+    proposal: ProposalId,
+    version: Option<u32>,
+    read: impl Future<Output = Result<Value, FoldError>>,
+) -> Result<Value, FoldError> {
+    let Some(session_id) = reviewer_session else {
+        return read.await;
+    };
+    let mut value = server
+        .agents
+        .reviewer_read(&server.session().await, session_id, proposal, version, read)
+        .await?;
+    // A daemon that does not know reviewer_session can ignore the argument and return an ordinary read.
+    value["reviewer_bound"] = Value::Bool(true);
+    Ok(value)
+}
+
 async fn get_proposal(
+    server: &FoldServer,
     reviews: &ReviewService,
     actor: &Actor,
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: GetProposalInput = parse(arguments)?;
     let full = full_detail(input.detail.as_deref(), "get_proposal", "the short form")?;
-    let view = reviews
-        .view_proposal(actor, proposal_id(&input.id)?, input.version)
-        .await
-        .map_err(from_review)?;
-    Ok(view_json(&view, full))
+    let proposal = proposal_id(&input.id)?;
+    proposal_read(
+        server,
+        input.reviewer_session.as_deref(),
+        proposal,
+        input.version,
+        async {
+            let view = reviews
+                .view_proposal(actor, proposal, input.version)
+                .await
+                .map_err(from_review)?;
+            Ok(view_json(&view, full))
+        },
+    )
+    .await
 }
 
 async fn get_proposal_diff(
+    server: &FoldServer,
     reviews: &ReviewService,
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
@@ -1148,18 +1185,34 @@ async fn get_proposal_diff(
         version: input.version,
         since: input.since,
     };
-    let (shown, since, mut value) = match input.path {
+    proposal_read(
+        server,
+        input.reviewer_session.as_deref(),
+        proposal,
+        input.version,
+        proposal_diff(reviews, proposal, range, input.path.as_deref()),
+    )
+    .await
+}
+
+async fn proposal_diff(
+    reviews: &ReviewService,
+    proposal: ProposalId,
+    range: ChangeRange,
+    path: Option<&str>,
+) -> Result<Value, FoldError> {
+    let (shown, since, mut value) = match path {
         Some(path) => {
             let diff = reviews
-                .proposal_file_diff(proposal, range, &path)
+                .proposal_file_diff(proposal, range, path)
                 .await
                 .map_err(from_review)?;
             (diff.version, diff.since, file_diff_value(&diff.change))
         }
-        None => match input.since {
+        None => match range.since {
             Some(since) => {
                 let changes = reviews
-                    .proposal_since_change(proposal, input.version, since)
+                    .proposal_since_change(proposal, range.version, since)
                     .await
                     .map_err(from_review)?;
                 let facts = &changes.change;

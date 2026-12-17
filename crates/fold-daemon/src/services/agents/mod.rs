@@ -36,6 +36,7 @@ mod overview;
 pub mod peers;
 mod presence;
 mod push;
+mod reviewer;
 mod takeover;
 mod workers;
 

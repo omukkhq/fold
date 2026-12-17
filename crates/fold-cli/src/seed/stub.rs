@@ -1,3 +1,4 @@
+mod review;
 pub mod script;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -396,6 +397,30 @@ impl<W: AsyncWrite + Unpin> Stub<W> {
         };
         match step {
             Step::Call(call) => return self.call(call).await,
+            Step::OmpReview { proposal, version } => {
+                let proposal = expand(proposal, vars)?
+                    .parse::<fold_core::ProposalId>()
+                    .map_err(|_| {
+                        StepError::Failed("invalid proposal id for offline review".into())
+                    })?;
+                self.tools().await?;
+                let tools = self.tools.take().ok_or(StubError::Connect)?;
+                let checked = self.review_until_stopped(&tools, proposal, *version).await;
+                self.tools = Some(tools);
+                let Some(result) = checked? else {
+                    return Ok(None);
+                };
+                self.log(&format!("omp review completed: {proposal} v{version}"))
+                    .await?;
+                self.log(&format!(
+                    "omp review: {} findings; {} input, {} output (scripted)",
+                    result.assessment.findings.len(),
+                    result.usage.input,
+                    result.usage.output
+                ))
+                .await?;
+                return Ok(Some(()));
+            }
             Step::Write { path: file, text } => {
                 let file = path(file)?;
                 let text = expand(text, vars)?;
@@ -446,6 +471,36 @@ impl<W: AsyncWrite + Unpin> Stub<W> {
         }
         self.tool_result(&json!({"ok": true}), false).await?;
         Ok(Some(()))
+    }
+
+    async fn review_until_stopped(
+        &mut self,
+        tools: &Tools,
+        proposal: fold_core::ProposalId,
+        version: u32,
+    ) -> Result<Option<fold_daemon::services::agents::omp::Review>, StepError> {
+        let session = self.options.session.clone();
+        let mut review = Box::pin(review::run(tools, &session, proposal, version));
+        loop {
+            tokio::select! {
+                biased;
+                line = self.lines.recv() => {
+                    let Some(line) = line else {return Ok(None)};
+                    match incoming(&line) {
+                        Incoming::Interrupt(id) => {
+                            // Drop the isolated process group before acknowledging the interrupt.
+                            drop(review);
+                            self.control_ok(&id,json!({"still_queued":[]})).await?;
+                            return Ok(None);
+                        }
+                        Incoming::Control(id) => self.control_ok(&id,json!({})).await?,
+                        Incoming::User(text) => self.queued.push_back(text),
+                        Incoming::Other => {}
+                    }
+                }
+                ready = &mut review => return ready.map(Some),
+            }
+        }
     }
 
     async fn call(&mut self, call: &Call) -> Result<Option<()>, StepError> {

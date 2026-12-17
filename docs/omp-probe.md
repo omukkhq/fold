@@ -21,6 +21,12 @@ The trial compares a scripted Claude stream control and an isolated omp process 
 
 The scores check transport and scoring behavior, not model quality. Both scripts use the same pagination rule. The token counts are synthetic. This command cannot start a live comparison, change a proposal or enable omp workers.
 
+## Check an assigned reviewer offline
+
+With a development build and a separate development daemon, run `fld dev seed --omp-review --dir PATH --socket SOCKET`. Use a new disposable directory. This option requires the same Linux isolation and omp version as the probe. It does not require a provider account.
+
+The seeded reviewer uses its own private `fld mcp` connection. The daemon checks the live process, session, proposal, exact version and review claim. The scripted omp child can request one bounded packet through `inspect_proposal`. It has no project files, daemon socket, login or authority to send a verdict. The worker checks its assignment again before reporting completion. A failed check fails the trial. The normal seed script supplies the demo verdict independently of the assessment.
+
 ## Observed on 19.7.0
 
 - RPC advertised a 1 MiB JSONL frame limit and a 64 MiB reassembly limit. Negotiation from v1 to v2 and recovery after a malformed line worked. **Live history is not durable history:** a 1,120,000-character reply arrived intact in ordered chunks, but only 500,000 characters, including a truncation notice, returned after restarting.

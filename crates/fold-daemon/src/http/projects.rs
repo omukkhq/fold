@@ -336,6 +336,8 @@ impl From<StartedBy> for DaemonStartedBy {
 pub struct DaemonView {
     /// The fold version the daemon runs, such as `0.3.0`.
     pub version: String,
+    /// Whether this daemon can launch the scripted workers of a disposable development project.
+    pub dev_launcher: bool,
     /// The address and port the HTTP listener is bound to, such as `127.0.0.1:7420`.
     pub listen: String,
     /// The process id of the daemon.
@@ -368,6 +370,7 @@ pub async fn show_daemon(_socket: SocketOnly, State(state): State<AppState>) -> 
     let environment = state.projects.environment();
     Json(DaemonView {
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        dev_launcher: cfg!(feature = "dev-launcher"),
         listen: state.listen.to_string(),
         pid: start.pid,
         started_at: start.started_at,

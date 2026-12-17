@@ -4,6 +4,8 @@ use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
 
 mod frames;
+mod isolated;
+pub use isolated::isolated;
 #[cfg(test)]
 mod tests;
 use frames::{FRAME, Frames};
@@ -51,7 +53,7 @@ impl Tokens {
     }
 }
 
-/// Only these fields cross the offline review boundary. A trial has no daemon session, project path, scoring key or means to submit a verdict.
+/// Only these fields cross the offline review boundary. The runtime cannot see the worker session, project directory, scoring key, prior verdicts or publication tools.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Packet {
@@ -195,7 +197,12 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
             .ok_or(Error::Route)
     }
 
-    async fn run(&mut self, packet: &Packet, provider: &str, model: &str) -> Result<Review, Error> {
+    async fn run(
+        &mut self,
+        read: impl Future<Output = Result<Packet, Error>>,
+        provider: &str,
+        model: &str,
+    ) -> Result<Review, Error> {
         let ready = self.event().await?;
         if ready["type"] != "ready"
             || ready["protocolVersion"] != 1
@@ -226,12 +233,14 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Rpc<R, W> {
             return Err(Error::Incomplete);
         }
         let mut turn = Turn::new(self.sequence.to_string());
+        let mut pending = Some(read);
         loop {
             let frame = self.event().await?;
             match turn.accept(frame, provider, model)? {
                 Action::Continue => (),
                 Action::Read(id) => {
-                    let text = serde_json::to_string(packet).map_err(|_| Error::Frame)?;
+                    let packet = pending.take().ok_or(Error::Permission)?.await?;
+                    let text = serde_json::to_string(&packet).map_err(|_| Error::Frame)?;
                     self.send(&json!({"type":"host_tool_result", "id":id, "result":{"content":[{"type":"text", "text":text}]}})).await?;
                 }
                 Action::Settled => break,
@@ -367,11 +376,11 @@ fn identifier(id: &Value) -> Result<&str, Error> {
         .ok_or(Error::Protocol)
 }
 
-/// One fresh, isolated review. The caller owns process confinement, the deadline and exit verification. No callback can reach the project writer.
-pub async fn inspect(
+/// Fetch the frozen material only after the authorized tool call arrives. A refusal at readiness or a substituted model never triggers the read.
+async fn inspect(
     reader: impl AsyncBufRead + Unpin,
     writer: impl AsyncWrite + Unpin,
-    packet: &Packet,
+    read: impl Future<Output = Result<Packet, Error>>,
     provider: &str,
     model: &str,
 ) -> Result<Review, Error> {
@@ -380,7 +389,7 @@ pub async fn inspect(
         input: writer,
         sequence: 0,
     };
-    let result = rpc.run(packet, provider, model).await;
+    let result = rpc.run(read, provider, model).await;
     if result.is_err() {
         let _ = rpc.send(&json!({"type":"abort", "id":"cancel"})).await;
     }

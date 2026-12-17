@@ -44,11 +44,17 @@ fn trace() -> Vec<Value> {
 async fn run(events: &[Value]) -> (Result<Review, Error>, Vec<Value>) {
     let mut wire = Vec::new();
     for event in events {
-        serde_json::to_writer(&mut wire, event).unwrap();
-        wire.push(b'\n');
+        writeln_json(&mut wire, event);
     }
     let mut sent = Vec::new();
-    let result = inspect(&wire[..], &mut sent, &packet(), "provider", "model").await;
+    let result = inspect(
+        &wire[..],
+        &mut sent,
+        async { Ok(packet()) },
+        "provider",
+        "model",
+    )
+    .await;
     (
         result,
         serde_json::Deserializer::from_slice(&sent)
@@ -151,6 +157,36 @@ async fn permission_requests_are_cancelled_even_for_an_informational_method() {
     assert!(
         sent.contains(&json!({"type":"extension_ui_response","cancelled":true,"id":"must-deny"}))
     );
+}
+
+#[tokio::test]
+async fn superseded_assignment_aborts_before_any_host_reply() {
+    let events = trace();
+    let mut wire = Vec::new();
+    for frame in &events[..7] {
+        writeln_json(&mut wire, frame);
+    }
+    let mut sent = Vec::new();
+    let result = inspect(
+        &wire[..],
+        &mut sent,
+        async { Err(Error::Permission) },
+        "provider",
+        "model",
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Permission)));
+    let requests: Vec<Value> = serde_json::Deserializer::from_slice(&sent)
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(requests.last().unwrap()["type"], "abort");
+    assert!(!requests.iter().any(|r| r["type"] == "host_tool_result"));
+}
+
+fn writeln_json(wire: &mut Vec<u8>, frame: &Value) {
+    serde_json::to_writer(&mut *wire, frame).unwrap();
+    wire.push(b'\n');
 }
 
 #[test]

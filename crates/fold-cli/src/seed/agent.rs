@@ -8,7 +8,7 @@ use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 
-use super::SeedError;
+use super::{DevDaemon, SeedError};
 
 /// An MCP session over the daemon socket, opened with the same handshake as `fld mcp`.
 pub struct Agent {
@@ -18,17 +18,21 @@ pub struct Agent {
 impl Agent {
     /// Connects as `name` from `root` with `tags` in the handshake line, as `fld mcp` sends `FOLD_AGENT_TAGS`, then registers the agent. Only a handshake gives the `main` tag.
     pub async fn connect(
-        socket: &Path,
+        daemon: &DevDaemon,
         root: &Path,
         name: &'static str,
         tags: &[&str],
     ) -> Result<Self, SeedError> {
-        let stream = UnixStream::connect(socket)
+        let stream = UnixStream::connect(&daemon.socket)
             .await
             .map_err(|source| SeedError::Socket {
-                path: socket.to_owned(),
+                path: daemon.socket.clone(),
                 source,
             })?;
+        let peer = stream.peer_cred()?;
+        if peer.uid() != rustix::process::getuid().as_raw() || peer.pid() != Some(daemon.pid) {
+            return Err(SeedError::NoDevLauncher);
+        }
         let hello = Hello {
             fold: PROTOCOL_VERSION,
             cwd: root.to_owned(),
