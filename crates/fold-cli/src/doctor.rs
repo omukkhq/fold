@@ -1582,9 +1582,11 @@ fn project_config(paths: &ProjectPaths) -> Result<ProjectConfig, FoldError> {
     }
 }
 
-/// The models and advisors that `.fold/config.toml` gives the roles and that the area profiles name.
+/// Only Claude Code roles use Claude model names. The project config already checks the exact model for omp.
 fn models_check(config: &ProjectConfig, facts: &DatabaseFacts) -> Check {
-    let roles = config.roles.iter();
+    let roles = config.roles.iter().filter(|(_, settings)| {
+        settings.runtime.unwrap_or_default() == fold_core::config::Runtime::Claude
+    });
     let uses_area_advisor = [Role::AreaLead, Role::TaskWorker].iter().any(|role| {
         config
             .roles

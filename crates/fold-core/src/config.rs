@@ -38,13 +38,16 @@ pub struct ProjectConfig {
     /// The settings of each worker role by role name, as `[roles.<role>]` sections; a role without one takes its defaults.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<String, RoleConfig>,
-    /// The host account whose Claude subscription every worker of the project and the main agent's `fld claude` run with; `None` for `default`, Claude Code's own login, which the key left out and `account = "default"` both mean, as does `account = "system-default"`.
+    /// The Claude subscription for Claude Code workers and `fld claude`; a missing key, `default` and `system-default` all select Claude Code's own login.
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "stored_account"
     )]
     pub account: Option<AccountName>,
-    /// The Claude Code rules every worker of the project gets as `permissions.deny`, before the lists of its areas; each passes [`crate::roles::check_deny_rules`].
+    /// A named OpenAI login on this host. Unlike Claude Code, omp must not choose a login when none is selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openai_account: Option<AccountName>,
+    /// The rules every Claude Code worker gets as `permissions.deny`, before the lists of its areas; each passes [`crate::roles::check_deny_rules`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deny_commands: Vec<String>,
 }
@@ -79,11 +82,116 @@ impl WorkersConfig {
     }
 }
 
-/// One `[roles.<role>]` section. Every key is optional.
+/// The subscription model of the supervised omp reviewer. An API model is not interchangeable with it.
+pub const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+
+crate::tasks::define_names!(
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Runtime {
+        #[default]
+        Claude = "claude",
+        Omp = "omp",
+    }
+);
+
+impl std::str::FromStr for Runtime {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text).ok_or("runtime must be \"claude\" or \"omp\"")
+    }
+}
+
+impl Runtime {
+    pub fn provider(self) -> &'static str {
+        match self {
+            Self::Claude => "anthropic",
+            Self::Omp => "openai",
+        }
+    }
+
+    /// The model's form, not proof of access. The daemon requires its development launcher for the seed model.
+    pub fn accepts_model(self, model: &str) -> bool {
+        match self {
+            Self::Omp => model == ASTRA,
+            Self::Claude => claude_model(model),
+        }
+    }
+
+    /// Check every pin before applying model precedence. A compatible request must not hide a task or area pinned to another provider.
+    pub fn check_models<'a>(
+        self,
+        role: Role,
+        model: Option<&str>,
+        overrides: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Result<(), FoldError> {
+        if self == Self::Omp && role != Role::Reviewer {
+            return Err(refused(
+                &format!("roles.{role}.runtime"),
+                "must be \"claude\"; only a reviewer can run with omp",
+            ));
+        }
+        let problem = match self {
+            Self::Claude => "must be a Claude Code model name or alias such as sonnet",
+            Self::Omp => "must be \"openai-codex/gpt-6.3-astra\" for omp",
+        };
+        if !model.map_or(self == Self::Claude, |name| self.accepts_model(name)) {
+            return Err(refused(&format!("roles.{role}.model"), problem));
+        }
+        if overrides
+            .into_iter()
+            .flatten()
+            .any(|name| !self.accepts_model(name))
+        {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                format!("a model override for {role} {problem}"),
+            )
+            .with_hint("remove or change the incompatible model on the request, task or area before starting the worker"));
+        }
+        Ok(())
+    }
+}
+
+fn claude_model(model: &str) -> bool {
+    if !plain_word(model) {
+        return false;
+    }
+    if model == "fold-dev-stub" {
+        return true;
+    }
+    let name = model.strip_suffix("[1m]").unwrap_or(model);
+    if !name.contains('/') && (name == "fable" || crate::profiles::safe_model_label(name)) {
+        return true;
+    }
+
+    // Bedrock can name the inference profile by ARN. Vertex appends a date to the model id.
+    static CLOUD_ID: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"(?x)\A(?:
+                    (?:arn:aws(?:-us-gov|-cn)?:bedrock:[a-z0-9-]+:[0-9]*:(?:inference-profile|foundation-model)/)?
+                    (?:(?:us|eu|apac|global|au|jp)\.)?anthropic\.(claude-[a-z0-9-]+)(?:-v[0-9]+:[0-9]+)?
+                    |(claude-[a-z0-9-]+)@[0-9]{8}
+                )\z",
+            )
+        });
+    CLOUD_ID
+        .as_ref()
+        .ok()
+        .and_then(|pattern| pattern.captures(name))
+        .and_then(|groups| groups.get(1).or_else(|| groups.get(2)))
+        .is_some_and(|id| crate::profiles::safe_model_label(id.as_str()))
+}
+
+/// One `[roles.<role>]` section. Without a runtime, the role uses Claude Code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleConfig {
-    /// The Claude Code model name or alias, passed as `--model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
+    /// The Claude Code model name or alias, or the exact provider-qualified model for omp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The advisor model, a model name like `model`.
@@ -107,6 +215,33 @@ pub struct RoleConfig {
         with = "handoff_value"
     )]
     pub handoff_at: Option<HandoffAt>,
+}
+
+impl RoleConfig {
+    /// Settings other than the runtime and model that a person must change before selecting omp.
+    pub fn omp_blocked(&self) -> Option<&'static str> {
+        self.omp_conflict().map(|(_, reason)| reason)
+    }
+
+    fn omp_conflict(&self) -> Option<(&'static str, &'static str)> {
+        if self.advisor.is_some() {
+            return Some(("advisor", "remove the advisor model before selecting omp"));
+        }
+        if self.advisor_enabled == Some(true) {
+            return Some((
+                "advisor_enabled",
+                "disable the advisor before selecting omp",
+            ));
+        }
+        if self
+            .mcp
+            .as_ref()
+            .is_some_and(|servers| servers.iter().any(|server| server != "fold"))
+        {
+            return Some(("mcp", "remove external MCP servers before selecting omp"));
+        }
+        None
+    }
 }
 
 /// `handoff_at` as the file writes it: an integer is a percent, a string a token count of [`HandoffAt::parse_tokens`]. [`HandoffAt::Default`] is the absence of the key, never a value.
@@ -158,6 +293,7 @@ mod handoff_value {
 /// A role's settings with the defaults filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleSettings {
+    pub runtime: Runtime,
     pub model: Option<String>,
     pub advisor: Option<String>,
     pub advisor_enabled: bool,
@@ -230,6 +366,7 @@ fn stored_account<'de, D: serde::Deserializer<'de>>(
 
 /// The top-level key that names the project's account.
 pub const ACCOUNT_KEY: &str = "account";
+pub const OPENAI_ACCOUNT_KEY: &str = "openai_account";
 
 /// The top-level key of the project's denied commands.
 pub const DENY_COMMANDS_KEY: &str = "deny_commands";
@@ -285,6 +422,7 @@ impl Default for ProjectConfig {
             main: MainConfig::default(),
             roles: BTreeMap::new(),
             account: None,
+            openai_account: None,
             deny_commands: Vec::new(),
         }
     }
@@ -293,10 +431,12 @@ impl Default for ProjectConfig {
 impl ProjectConfig {
     pub fn role(&self, role: Role) -> RoleSettings {
         let section = self.roles.get(role.as_str()).cloned().unwrap_or_default();
+        let runtime = section.runtime.unwrap_or_default();
         RoleSettings {
+            runtime,
             model: section.model,
             advisor: section.advisor,
-            advisor_enabled: section.advisor_enabled.unwrap_or(true),
+            advisor_enabled: runtime == Runtime::Claude && section.advisor_enabled.unwrap_or(true),
             cache_ttl: section.cache_ttl.unwrap_or(role.default_cache_ttl()),
             idle_minutes: (!role.is_long_lived())
                 .then(|| section.idle_minutes.unwrap_or(DEFAULT_IDLE_MINUTES)),
@@ -348,16 +488,24 @@ impl ProjectConfig {
                 check_main_section(value)?;
                 continue;
             }
-            if key == ACCOUNT_KEY {
-                let name = value.as_str().ok_or_else(|| {
-                    refused(ACCOUNT_KEY, "must be the name of an account in quotes")
-                })?;
-                AccountName::parse(name).map_err(|_| {
+            if key == ACCOUNT_KEY || key == OPENAI_ACCOUNT_KEY {
+                let name = value
+                    .as_str()
+                    .ok_or_else(|| refused(key, "must be the name of an account in quotes"))?;
+                let account = AccountName::parse(name).map_err(|_| {
                     refused(
-                        ACCOUNT_KEY,
+                        key,
                         "must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or digit",
                     )
                 })?;
+                if key == OPENAI_ACCOUNT_KEY
+                    && (account.is_default() || crate::profiles::looks_like_credential(name))
+                {
+                    return Err(refused(
+                        key,
+                        "must name a registered OpenAI login, not a default or a credential",
+                    ));
+                }
                 continue;
             }
             if key == DENY_COMMANDS_KEY {
@@ -375,9 +523,19 @@ impl ProjectConfig {
         if let Some(rules) = checked_denies {
             table.insert(DENY_COMMANDS_KEY.to_owned(), rules);
         }
-        table
-            .try_into()
-            .map_err(|error: toml::de::Error| invalid("config.toml is not valid", error.message()))
+        let config: Self = table.try_into().map_err(|error: toml::de::Error| {
+            invalid("config.toml is not valid", error.message())
+        })?;
+        if let Some(reviewer) = config.roles.get(Role::Reviewer.as_str())
+            && reviewer.runtime == Some(Runtime::Omp)
+            && let Some((key, reason)) = reviewer.omp_conflict()
+        {
+            return Err(refused(
+                &format!("roles.reviewer.{key}"),
+                &format!("conflicts with omp: {reason}"),
+            ));
+        }
+        Ok(config)
     }
 }
 
@@ -614,11 +772,40 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
         let fields = value
             .as_table()
             .ok_or_else(|| refused(&section, "must be a table"))?;
+        let runtime = fields
+            .get("runtime")
+            .map(|value| {
+                value.as_str().and_then(Runtime::parse).ok_or_else(|| {
+                    refused(
+                        &format!("{section}.runtime"),
+                        "must be \"claude\" or \"omp\"",
+                    )
+                })
+            })
+            .transpose()?;
+        if let Some(runtime) = runtime {
+            runtime.check_models(role, fields.get("model").and_then(toml::Value::as_str), [])?;
+        }
         for (key, value) in fields {
             let name = format!("{section}.{key}");
             match key.as_str() {
+                "runtime" => {}
                 "model" | "advisor" => match value.as_str() {
-                    Some(model) if plain_word(model) => {}
+                    Some(model) if plain_word(model) => {
+                        // Legacy projects can name custom gateway aliases. Never treat a provider-qualified model or Astra as a Claude alias.
+                        if (key == "advisor" || runtime.is_none())
+                            && (runtime.is_some()
+                                || model.contains('/')
+                                || model.eq_ignore_ascii_case("astra")
+                                || model.eq_ignore_ascii_case("gpt-6.3-astra"))
+                            && !Runtime::Claude.accepts_model(model)
+                        {
+                            return Err(refused(
+                                &name,
+                                "must be a Claude Code model name or alias such as sonnet",
+                            ));
+                        }
+                    }
                     _ => return Err(refused(&name, "must be a model name such as sonnet")),
                 },
                 "advisor_enabled" => match value.as_bool() {
@@ -878,6 +1065,179 @@ mod tests {
             let error = ProjectConfig::from_toml(bad).unwrap_err();
             assert_eq!(error.code(), codes::INVALID_CONFIG, "{bad}");
             assert_eq!(error.details().unwrap()["key"], "account");
+        }
+    }
+
+    #[test]
+    fn the_openai_login_is_independent_and_has_no_implicit_default() {
+        let config =
+            ProjectConfig::from_toml("openai_account = 'team-a'\naccount = 'work-b'").unwrap();
+        assert_eq!(
+            config.openai_account.as_ref().map(AccountName::as_str),
+            Some("team-a")
+        );
+        assert_eq!(
+            config.account.as_ref().map(AccountName::as_str),
+            Some("work-b")
+        );
+        assert_eq!(config.role(Role::Reviewer).runtime, Runtime::Claude);
+        assert_eq!(
+            ProjectConfig::from_toml(&toml::to_string(&config).unwrap()).unwrap(),
+            config
+        );
+        for value in [
+            "'default'",
+            "'system-default'",
+            "''",
+            "'Work A'",
+            "'sk-token'",
+            "5",
+        ] {
+            let error = ProjectConfig::from_toml(&format!("openai_account = {value}")).unwrap_err();
+            assert_eq!(error.details().unwrap()["key"], OPENAI_ACCOUNT_KEY);
+            assert!(!error.message().contains("sk-token"));
+        }
+    }
+
+    #[test]
+    fn an_omp_reviewer_never_inherits_a_claude_advisor_or_changes_the_author() {
+        let config = ProjectConfig::from_toml(&format!(
+            "[roles.task_worker]\nmodel = 'sonnet'\n[roles.reviewer]\nruntime = 'omp'\nmodel = '{ASTRA}'\nmcp = ['fold']"
+        )).unwrap();
+        let reviewer = config.role(Role::Reviewer);
+        assert_eq!(reviewer.runtime, Runtime::Omp);
+        assert_eq!(reviewer.model.as_deref(), Some(ASTRA));
+        assert_eq!(
+            crate::roles::resolve_advisor(Role::Reviewer, None, &reviewer),
+            None
+        );
+        assert_eq!(config.openai_account, None);
+        let author = config.role(Role::TaskWorker);
+        assert_eq!(author.runtime, Runtime::Claude);
+        assert_eq!(author.model.as_deref(), Some("sonnet"));
+        assert!(author.advisor_enabled);
+        assert_eq!(
+            ProjectConfig::from_toml(&toml::to_string(&config).unwrap()).unwrap(),
+            config
+        );
+    }
+
+    #[test]
+    fn omp_rejects_every_other_role_even_with_the_right_model() {
+        for role in Role::ALL {
+            if role == Role::Reviewer {
+                continue;
+            }
+            let error = ProjectConfig::from_toml(&format!(
+                "[roles.{role}]\nruntime = 'omp'\nmodel = '{ASTRA}'"
+            ))
+            .unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_CONFIG);
+            assert_eq!(
+                error.details().unwrap()["key"],
+                format!("roles.{role}.runtime")
+            );
+        }
+    }
+
+    #[test]
+    fn incompatible_reviewer_options_name_the_key_to_change() {
+        let omp = format!("runtime = 'omp'\nmodel = '{ASTRA}'");
+        for (settings, key) in [
+            ("runtime = 'unknown'", "runtime"),
+            ("runtime = 1", "runtime"),
+            ("runtime = 'omp'", "model"),
+            ("runtime = 'omp'\nmodel = 'sonnet'", "model"),
+            ("runtime = 'omp'\nmodel = 'openai/gpt-6.3-astra'", "model"),
+            ("runtime = 'omp'\nmodel = 'gpt-6.3-astra'", "model"),
+            (&format!("runtime = 'claude'\nmodel = '{ASTRA}'"), "model"),
+            (&format!("model = '{ASTRA}'"), "model"),
+            (&format!("advisor = '{ASTRA}'"), "advisor"),
+            (&format!("{omp}\nadvisor = 'opus'"), "advisor"),
+            (&format!("{omp}\nadvisor_enabled = true"), "advisor_enabled"),
+            (&format!("{omp}\nmcp = ['fold', 'other']"), "mcp"),
+        ] {
+            let error =
+                ProjectConfig::from_toml(&format!("[roles.reviewer]\n{settings}")).unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_CONFIG, "{settings}");
+            assert_eq!(
+                error.details().unwrap()["key"],
+                format!("roles.reviewer.{key}"),
+                "{settings}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_compatible_override_cannot_hide_a_pin_for_another_provider() {
+        for (runtime, model, wrong) in [
+            (Runtime::Omp, ASTRA, "opus"),
+            (Runtime::Claude, "sonnet", ASTRA),
+        ] {
+            for pins in [
+                [Some(model), None, Some(wrong)],
+                [Some(wrong), Some(model), None],
+            ] {
+                let error = runtime
+                    .check_models(Role::Reviewer, Some(model), pins)
+                    .unwrap_err();
+                assert_eq!(error.code(), codes::INVALID_REQUEST);
+            }
+            runtime
+                .check_models(Role::Reviewer, Some(model), [None, Some(model)])
+                .unwrap();
+        }
+        assert!(
+            Runtime::Omp
+                .check_models(Role::Reviewer, None, [Some(ASTRA)])
+                .is_err()
+        );
+        assert!(
+            Runtime::Claude
+                .check_models(
+                    Role::TaskWorker,
+                    Some("opus"),
+                    [Some("sonnet"), Some("haiku")]
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn only_supported_models_can_be_pinned_or_set_with_an_explicit_runtime() {
+        for name in [
+            "fable",
+            "opus[1m]",
+            "haiku",
+            "sonnet",
+            "opusplan",
+            "default",
+            "best",
+            "claude-fable-5-2",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-sonnet-5-5",
+            "claude-opus-4-5@20251101",
+        ] {
+            let settings = format!("[roles.main]\nruntime = 'claude'\nmodel = '{name}'");
+            ProjectConfig::from_toml(&settings).unwrap();
+        }
+        for name in [
+            ASTRA,
+            "astra",
+            "gpt-6.3-astra",
+            "openai/claude-opus-5-5",
+            "sk-ant-hidden",
+            "claude-sk-ant-hidden",
+            "-x",
+            "opus haiku",
+            "",
+        ] {
+            assert!(!Runtime::Claude.accepts_model(name));
+            let settings = format!("[roles.main]\nruntime = 'claude'\nmodel = '{name}'");
+            let error = ProjectConfig::from_toml(&settings).unwrap_err();
+            assert_eq!(error.details().unwrap()["key"], "roles.main.model");
+            assert!(!error.message().contains("hidden"));
         }
     }
 

@@ -2260,7 +2260,10 @@ const REFERENCE_NAMES: [&str; 44] = [
 #[cfg(test)]
 fn config_keys() -> BTreeSet<(String, String)> {
     use fold_core::config::{ProjectConfig, RoleConfig};
-    let mut config = ProjectConfig::default();
+    let mut config = ProjectConfig {
+        openai_account: Some(fold_core::accounts::AccountName::parse("review").unwrap()),
+        ..ProjectConfig::default()
+    };
     config.workers.max_per_area = Some(1);
     config.remotes.insert(
         "origin".to_owned(),
@@ -2273,6 +2276,7 @@ fn config_keys() -> BTreeSet<(String, String)> {
     config.roles.insert(
         "task_worker".to_owned(),
         RoleConfig {
+            runtime: Some(fold_core::config::Runtime::Claude),
             model: Some("sonnet".to_owned()),
             advisor: Some("opus".to_owned()),
             advisor_enabled: Some(true),

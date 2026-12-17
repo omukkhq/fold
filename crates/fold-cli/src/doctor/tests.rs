@@ -1134,6 +1134,23 @@ fn doctor_escapes_control_characters_in_refused_config_keys() {
 }
 
 #[test]
+fn an_omp_reviewer_does_not_trigger_a_claude_model_warning() {
+    let config = ProjectConfig::from_toml(&format!(
+        "openai_account = 'review'\n[roles.reviewer]\nruntime = 'omp'\nmodel = '{}'\n[roles.task_worker]\nmodel = 'sonnet'",
+        fold_core::config::ASTRA
+    )).unwrap();
+    let mut facts = DatabaseFacts::default();
+    assert_eq!(models_check(&config, &facts).status, Status::Ok);
+    facts
+        .area_models
+        .push(("web".to_owned(), "sonet".to_owned()));
+    let check = models_check(&config, &facts);
+    assert_eq!(check.status, Status::Warn);
+    assert!(check.message.contains("sonet"));
+    assert!(!check.message.contains(fold_core::config::ASTRA));
+}
+
+#[test]
 fn an_area_advisor_name_matters_until_both_roles_that_can_use_it_opt_out() {
     let facts = DatabaseFacts {
         area_advisors: vec![("web".to_owned(), "fabel".to_owned())],
