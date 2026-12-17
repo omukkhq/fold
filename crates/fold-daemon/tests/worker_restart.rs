@@ -66,6 +66,7 @@ async fn a_human_restarts_a_working_lead_in_a_new_session_and_its_task_worker_ru
         restarted["previous_sessions"],
         json!([{
             "session_id": before.session_id,
+            "account": "default",
             "reason": "requested",
             "ended_at": restarted["previous_sessions"][0]["ended_at"],
         }])

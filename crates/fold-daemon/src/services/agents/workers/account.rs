@@ -72,7 +72,7 @@ impl AgentService {
             .and_then(|config| config.account)
             .unwrap_or_else(AccountName::default_account);
         let host: Vec<AccountName> = match self.accounts_dir() {
-            Some(dir) => tokio::task::spawn_blocking(move || accounts::list(&dir))
+            Some(dir) => tokio::task::spawn_blocking(move || accounts::available(&dir))
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -230,9 +230,9 @@ impl AgentService {
             return Err(error);
         }
         self.bus.publish(buffer);
-        // The turns at a usage limit or with a refused login run again: at once in a process that runs with the new account already, and in each other one after its switch.
+        // Each replacement releases its own waiting turn only after binding the selected account.
         if let Some(workers) = &self.workers {
-            workers.run_login_turns_now();
+            workers.owed_turns_changed();
         }
         Ok(self.project_account().await)
     }

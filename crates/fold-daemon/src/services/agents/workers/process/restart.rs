@@ -81,8 +81,7 @@ impl Supervisor {
             Box::pin(self.clone().catch_up_main()),
         ])
         .await;
-        // A new token or login that came while the daemon was down shows in no change the loop sees, and a refused login costs no usage, so each turn that waits for a login runs again once its process is up.
-        self.owed_turns_changed(vec![fold_core::turn_waits::WaitGroup::LOGIN]);
+        self.owed_turns_changed();
         Ok(())
     }
 
@@ -107,7 +106,11 @@ impl Supervisor {
                 }
             }
             WorkerState::Working | WorkerState::Idle => {
-                let turn = (row.state == WorkerState::Working).then(|| RESTART_TURN.to_owned());
+                let turn = if row.state == WorkerState::Working {
+                    Some(RESTART_TURN.to_owned())
+                } else {
+                    self.recover_wait(row).await?
+                };
                 let turn = self.with_catch_up(row, turn, kept).await;
                 self.relaunch(row, turn, None, &OwnWork::default()).await?;
             }
@@ -280,7 +283,7 @@ impl Supervisor {
         tokio::spawn(self.clone().resume_owed_messages());
         tokio::spawn(self.clone().resume_owed_ask_notices());
         tokio::spawn(self.clone().catch_up_main());
-        self.owed_turns_changed(Vec::new());
+        self.owed_turns_changed();
         Ok(())
     }
 

@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
+use fold_core::accounts::AccountName;
 use fold_core::events::types;
 use fold_core::policy::{self, Starter};
 use fold_core::reviews::ScopeChoice;
@@ -13,7 +14,10 @@ use fold_core::{
     ProposalId, ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkerState, WorkspaceId,
     codes,
 };
-use fold_store::agents::{self, AreaRow, NewWorkerProcess, WorkerProcessRow, WorkerRow};
+use fold_store::agents::routes::{self, Route};
+use fold_store::agents::{
+    self, AreaRow, NewWorkerProcess, PreviousSessionRow, WorkerProcessRow, WorkerRow,
+};
 use fold_store::{SqliteConnection, StoreError, WriteTx};
 use fold_store::{tasks, workspaces};
 use serde_json::json;
@@ -99,6 +103,79 @@ pub struct StoppedWorker {
     pub worker: WorkerProcessRow,
     /// The stop ended the worker's park and its waits.
     pub park_ended: bool,
+}
+
+/// One bounded read of the launch history for the workers in a reply. Neither a changed project selection nor a later process of the same agent describes the listed generation.
+pub(crate) struct WorkerFacts<'a> {
+    supervisor: Option<&'a Supervisor>,
+    generations: HashMap<i64, u64>,
+    routes: HashMap<String, Route>,
+    previous: HashMap<AgentName, Vec<PreviousSessionRow>>,
+}
+
+fn live_generation(supervisor: &Supervisor, row: &WorkerProcessRow) -> Option<u64> {
+    let pid = u32::try_from(row.pid?).ok()?;
+    supervisor.live_generation(&row.agent, pid)
+}
+
+impl WorkerFacts<'_> {
+    pub fn has_native(&self, workers: &[WorkerProcessRow]) -> bool {
+        workers.iter().any(|row| {
+            self.routes
+                .get(&row.session_id)
+                .is_some_and(|route| route.native)
+        })
+    }
+
+    /// The launch of this session, and whether the same process was attached throughout the read. An interrupted resume can leave the last launch but no running process.
+    pub fn take_route(&mut self, row: &WorkerProcessRow) -> Option<(Route, bool)> {
+        let route = self.routes.remove(&row.session_id)?;
+        if route.started_at > row.started_at {
+            return None;
+        }
+        let running = row.state.is_running()
+            && route.started_at == row.started_at
+            && route.pid == row.pid
+            && self.generations.get(&row.id).is_some_and(|generation| {
+                self.supervisor
+                    .and_then(|supervisor| live_generation(supervisor, row))
+                    == Some(*generation)
+            });
+        Some((route, running))
+    }
+
+    pub fn take_previous(
+        &mut self,
+        row: &WorkerProcessRow,
+    ) -> impl Iterator<Item = (PreviousSessionRow, Option<AccountName>)> {
+        self.previous
+            .remove(&row.agent)
+            .unwrap_or_default()
+            .into_iter()
+            // A concurrent refresh can put the listed session itself into history after the worker read.
+            .take_while(move |session| session.session_id != row.session_id)
+            .map(move |session| {
+                let account = self
+                    .routes
+                    .remove(&session.session_id)
+                    .map(|route| route.account);
+                (session, account)
+            })
+    }
+
+    /// A named native folder identifies a private login. Only the owner's terminal may see a path in that folder.
+    pub async fn transcripts(
+        &self,
+        rows: &[WorkerProcessRow],
+        native_paths: bool,
+    ) -> Vec<Option<String>> {
+        let Some(supervisor) = self.supervisor else {
+            return vec![None; rows.len()];
+        };
+        supervisor
+            .transcripts(rows, &self.routes, native_paths)
+            .await
+    }
 }
 
 /// The stable code of an agent error for a log line.
@@ -390,21 +467,23 @@ impl AgentService {
         })
     }
 
-    /// The transcript path of each row's session, in the order of `rows`; all `None` for a service that runs no worker processes. See [`Supervisor::transcripts`].
-    pub async fn worker_transcripts(&self, rows: &[WorkerProcessRow]) -> Vec<Option<String>> {
-        let Some(supervisor) = &self.workers else {
-            return vec![None; rows.len()];
-        };
-        let sessions = rows
+    pub(crate) async fn worker_facts(
+        &self,
+        rows: &[WorkerProcessRow],
+    ) -> Result<WorkerFacts<'_>, AgentError> {
+        let supervisor = self.workers.as_ref();
+        let generations = rows
             .iter()
-            .map(|row| (row.session_id.clone(), row.agent.clone(), row.role))
+            .filter_map(|row| {
+                live_generation(supervisor?, row).map(|generation| (row.id, generation))
+            })
             .collect();
-        supervisor
-            .transcripts(sessions)
-            .await
-            .into_iter()
-            .map(|path| path.map(|path| path.to_string_lossy().into_owned()))
-            .collect()
+        Ok(WorkerFacts {
+            supervisor,
+            generations,
+            previous: self.previous_sessions_of(rows).await?,
+            routes: routes::for_workers(self.store.read(), rows).await?,
+        })
     }
 
     /// Whether the worker is idle or working in a session that last read other role, skill or tool text than the fld that runs the daemon gives its role, so its next turn starts with the update note, or, for an area lead or the review lead, its next turn end asks it to hand off; `false` for a worker that is starting, whose new session records the fingerprint only once its process is in place, for one that is stopping and takes no more turns, for one that does not run, and for a service that runs no worker processes.

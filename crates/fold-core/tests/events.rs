@@ -93,6 +93,7 @@ fn all_equals_the_plans_event_types() {
         "worker.failed",
         "worker.output",
         "worker.refreshed",
+        "worker.route_bound",
         "worker.resumed",
         "worker.permission_asked",
         "worker.permission_answered",

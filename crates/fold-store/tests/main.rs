@@ -74,6 +74,7 @@ mod worker_cursors_schema;
 mod worker_park_waits;
 mod worker_questions_schema;
 mod worker_reads;
+mod worker_session_routes_schema;
 mod worker_turns_schema;
 mod workers_schema;
 mod workspace_conflicts;

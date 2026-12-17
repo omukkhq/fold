@@ -23,6 +23,7 @@ Run these commands inside your project:
 | `fld plan approve offline --version 1` | Approve the reviewed version and publish its tasks together. |
 | `fld plan return offline --version 1 --reason "Split storage from sync"` | Ask the main agent for changes without publishing any tasks. |
 | `fld worker restart <name>` | Start a worker again in a new Claude Code session, for example when its session is broken. It keeps its name, claims and workers. |
+| `fld account login NAME` | Register a [separate native Claude login](accounts.md#separate-native-logins-on-linux) from a Linux host terminal. This starts no model turn. |
 | `fld account add\|list\|use\|update\|remove` | Manage the Claude subscriptions that projects run on; `default` is Claude Code's own login. |
 | `fld account preview` | Inspect each registered project's account choice and role models. Add `--plan routes.toml` to [preview host routes](#preview-host-routes) or `--json` for a report. |
 | `fld record` | Record your own changes in the project folder on main. It asks first when the change empties a tracked file, adds 10 or more empty files, or holds a worker's files; `--yes` skips the question. |

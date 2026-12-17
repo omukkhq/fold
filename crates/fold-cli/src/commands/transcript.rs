@@ -25,13 +25,13 @@ pub struct TranscriptArgs {
     project: Option<PathBuf>,
 }
 
-/// Prints the path of the agent's Claude Code transcript, or its last lines. An agent has one current session: the one `fld claude` or `fld new` recorded for a main agent, which follows `/clear` and `/resume` in that session, else the one fold runs or resumes for a worker, which the daemon names. The main agent's path comes from this process's environment, where its `claude` runs; a worker's comes from the daemon, whose environment its workers get.
+/// An interactive session follows its recorded login, not the project's next launch choice. The daemon names a supervised worker's transcript.
 pub fn run_transcript(args: &TranscriptArgs, out: &mut impl Write) -> Result<(), RemoteError> {
     let agent = AgentName::parse(&args.agent).map_err(FoldError::from)?;
     let paths = project_paths(args.project.as_deref())?;
-    let path = match claude::recorded(&paths, &agent) {
-        Some(id) => main_transcript(&paths, &id)?,
-        None => {
+    let path = match claude::SessionRecord::read(&paths, &agent) {
+        Some(record) if crate::hook::interactive_main(&paths) => main_transcript(&paths, &record)?,
+        _ => {
             let response = request_project(
                 args.socket.as_deref(),
                 args.project.as_deref(),
@@ -59,15 +59,19 @@ pub fn run_transcript(args: &TranscriptArgs, out: &mut impl Write) -> Result<(),
     Ok(())
 }
 
-/// The transcript of the main agent's recorded session `id`, in the folder Claude Code uses with this process's environment.
-fn main_transcript(paths: &ProjectPaths, id: &str) -> Result<PathBuf, FoldError> {
+fn main_transcript(
+    paths: &ProjectPaths,
+    record: &claude::SessionRecord,
+) -> Result<PathBuf, FoldError> {
     let root = paths
         .root()
         .canonicalize()
         .unwrap_or_else(|_| paths.root().to_owned());
-    claude::local_config_dir(&root)
-        .and_then(|dir| transcript_path(&dir, &root, id))
-        .ok_or_else(|| unknown_location(id))
+    record
+        .config_dir(&root)?
+        .and_then(|dir| transcript_path(&dir, &root, &record.id))
+        .filter(|path| !record.native() || claude::private_transcript(path))
+        .ok_or_else(|| unknown_location(&record.id, record.native()))
 }
 
 /// The transcript the daemon names for the worker `agent` in its answer to the worker list.
@@ -88,13 +92,22 @@ fn worker_transcript(response: &Response, agent: &AgentName) -> Result<PathBuf, 
         .into());
     };
     let id = worker["session_id"].as_str().ok_or(RemoteError::Answer)?;
-    match worker["transcript"].as_str() {
-        Some(path) => Ok(PathBuf::from(path)),
-        None => Err(unknown_location(id).into()),
-    }
+    let native = worker["route"]["native"] == true;
+    worker["transcript"]
+        .as_str()
+        .map(PathBuf::from)
+        .filter(|path| !native || claude::private_transcript(path))
+        .ok_or_else(|| unknown_location(id, native).into())
 }
 
-fn unknown_location(id: &str) -> FoldError {
+fn unknown_location(id: &str, native: bool) -> FoldError {
+    if native {
+        return FoldError::new(
+            codes::TRANSCRIPT_NOT_FOUND,
+            format!("the named Claude Code login folder for session {id} is not available"),
+        )
+        .with_hint("check `fld account list` on the host that started this session");
+    }
     FoldError::new(
         codes::TRANSCRIPT_NOT_FOUND,
         format!("fold cannot tell where Claude Code keeps the transcript of session {id}"),
@@ -212,6 +225,7 @@ mod tests {
         let response = answer(json!({"workers": [
             {"name": "web-lead", "session_id": ID, "transcript": "/c/projects/-p/x.jsonl"},
             {"name": "api-lead", "session_id": ID, "transcript": null},
+            {"name": "native-lead", "session_id": ID, "transcript": null, "route": {"native": true}},
         ]}));
         assert_eq!(
             worker_transcript(&response, &agent("web-lead")).unwrap(),
@@ -220,6 +234,9 @@ mod tests {
         let unknown = worker_transcript(&response, &agent("api-lead")).unwrap_err();
         assert_eq!(unknown.code(), Some(codes::TRANSCRIPT_NOT_FOUND));
         assert!(unknown.to_string().contains(ID), "{unknown}");
+        let native = worker_transcript(&response, &agent("native-lead")).unwrap_err();
+        assert_eq!(native.code(), Some(codes::TRANSCRIPT_NOT_FOUND));
+        assert!(native.hint().unwrap().contains("fld account list"));
         let none = worker_transcript(&response, &agent("ghost")).unwrap_err();
         assert_eq!(none.code(), Some(codes::AGENT_SESSION_NOT_FOUND));
         assert!(none.hint().is_some());

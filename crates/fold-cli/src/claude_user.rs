@@ -9,6 +9,7 @@ use crate::claude_files::{
     parse_object, read_object, remove_fold_server, remove_fold_settings, replace,
 };
 use fold_core::layout::{ALLOW_FOLD_TOOLS, HOOKS, MCP_SERVER_NAME, MCP_SERVERS_KEY};
+use fold_daemon::services::agents::accounts::NATIVE_ACCOUNT_ENV;
 
 /// The hint of a malformed user file.
 const USER_HINT: &str = "correct or move the file, then run `fld setup --claude`";
@@ -23,14 +24,16 @@ pub struct UserFiles {
 }
 
 impl UserFiles {
-    /// The files Claude Code reads for the environment `var`: below `CLAUDE_CONFIG_DIR` when it is an absolute path, else below `HOME`. `None` without an absolute `HOME` or `CLAUDE_CONFIG_DIR`.
+    /// A named native login inherited from a terminal is private to that launch. Personal setup uses an absolute unmarked `CLAUDE_CONFIG_DIR`, else `HOME`.
     pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
         let absolute = |name: &str| {
             var(name)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
-        if let Some(dir) = absolute("CLAUDE_CONFIG_DIR") {
+        if var(NATIVE_ACCOUNT_ENV).is_none()
+            && let Some(dir) = absolute("CLAUDE_CONFIG_DIR")
+        {
             return Some(Self {
                 config: dir.join(".claude.json"),
                 settings: dir.join("settings.json"),
@@ -238,6 +241,11 @@ mod tests {
         assert_eq!(home.config, Path::new("/home/ana/.claude.json"));
         assert_eq!(home.settings, Path::new("/home/ana/.claude/settings.json"));
         assert_eq!(UserFiles::from_vars(|_| None), None);
+        let nested = UserFiles::from_vars(|name| match name {
+            NATIVE_ACCOUNT_ENV => Some("1".into()),
+            _ => vars("/srv/claude")(name),
+        });
+        assert_eq!(nested.as_ref(), Some(&home));
     }
 
     #[test]

@@ -129,6 +129,7 @@ impl AccountLabel {
 #[serde(rename_all = "snake_case")]
 enum AccountKind {
     Default,
+    Native,
     Named,
     Missing,
 }
@@ -142,13 +143,10 @@ impl Account {
                 status: "unverified",
             };
         };
-        let (kind, status) = if accounts
-            .binary_search_by(|entry| entry.name.cmp(&name))
-            .is_ok()
-        {
-            (AccountKind::Named, "unverified")
-        } else {
-            (AccountKind::Missing, "unavailable")
+        let (kind, status) = match accounts.binary_search_by(|entry| entry.name.cmp(&name)) {
+            Ok(index) if accounts[index].native => (AccountKind::Native, "unverified"),
+            Ok(_) => (AccountKind::Named, "unverified"),
+            Err(_) => (AccountKind::Missing, "unavailable"),
         };
         let name = if looks_like_credential(name.as_str()) {
             AccountLabel::Label(REDACTED)
@@ -264,7 +262,7 @@ pub(super) fn run(
         .as_deref()
         .map(|path| files::plan(dirs, path, &rows))
         .transpose()?;
-    let accounts = accounts::list(&host.accounts_dir())?;
+    let accounts = accounts::available(&host.accounts_dir())?;
     let preview = Preview {
         plan: inventory.as_ref().map(|plan| Plan {
             profiles: plan.profile_names().collect(),
@@ -323,8 +321,9 @@ impl Preview<'_> {
             if let Some(account) = &project.account {
                 let label = match account.kind {
                     AccountKind::Default => "Claude Code's own login",
-                    AccountKind::Missing => "missing from this host",
-                    AccountKind::Named => "named account",
+                    AccountKind::Missing => "missing or unusable on this host",
+                    AccountKind::Native => "native Claude login",
+                    AccountKind::Named => "named account with a setup token",
                 };
                 output::line(
                     out,

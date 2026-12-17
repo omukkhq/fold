@@ -1,6 +1,7 @@
 use axum::Json;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use fold_core::accounts::AccountName;
 use fold_core::roles::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, WorkerLimits, WorkerLimitsChange,
@@ -12,11 +13,14 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::super::Project;
 use super::super::actor::Human;
 use super::super::error::{ApiError, ApiJson, ErrorEnvelope, fold};
+use super::super::{Project, Transport};
 use crate::daemon::AppState;
-use crate::services::agents::{PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor};
+use crate::services::agents::{
+    PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor, WorkerFacts, peers,
+};
+use crate::socket::SocketPeer;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -144,13 +148,13 @@ impl From<QueueEntry> for QueuedStartEntry {
     }
 }
 
-/// The Claude account of the project's workers and the host's accounts it can choose, by name only; a token never leaves the host's data folder.
+/// The Claude account selected for future launches, not evidence that each worker has switched. The host offers account names, never credentials.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ProjectAccountEntry {
     /// The account that `.fold/config.toml` names; `default`, Claude Code's own login, when it names none, also when that login is gone from the host.
     #[schema(example = "work-a")]
     pub account: String,
-    /// The accounts a person can choose: `default` first while Claude Code has its own login on the host (`claude login`), then the host's accounts in name order, as `fld account add` added them.
+    /// The accounts a person can choose: `default` first while Claude Code has its own login on the host, then the named accounts in name order.
     pub accounts: Vec<String>,
 }
 
@@ -357,6 +361,28 @@ impl From<fold_core::turn_waits::WaitReason> for TurnWaitReason {
     }
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerRuntime {
+    Claude,
+}
+
+/// The settings fold supplied at the latest launch of this session. They do not verify the provider's identity, the model used for a turn or the account billed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WorkerRouteEntry {
+    pub runtime: WorkerRuntime,
+    /// The account name at launch. A worker can finish a turn on a different account from the project's selection.
+    pub account: String,
+    /// Whether this launch used a named, isolated Claude Code login folder.
+    pub native: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advisor: Option<String>,
+    /// True only while the supervisor still has this process attached. False describes a past launch, not a pending selection.
+    pub running: bool,
+}
+
 /// One worker agent and its supervised Claude Code process. The totals add up over every process of the worker.
 ///
 /// The agents route has its own `WorkerEntry`, so the schema takes another name: two schemas of one name leave only one in the OpenAPI document.
@@ -371,6 +397,9 @@ pub struct WorkerEntry {
     #[schema(required = true, example = "web")]
     pub area: Option<String>,
     pub state: WorkerProcessState,
+    /// Absent if fold has no launch record for this session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<WorkerRouteEntry>,
     /// The model Claude Code reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none.
     #[schema(required = true)]
     pub model: Option<String>,
@@ -430,7 +459,7 @@ pub struct WorkerEntry {
     pub session_id: String,
     /// The sessions the worker had before its current one, oldest first.
     pub previous_sessions: Vec<PreviousSessionEntry>,
-    /// The path of the current session's transcript file, which Claude Code writes from the session's first message on; fold never reads it. Null when fold cannot tell where Claude Code keeps it, such as when `CLAUDE_CODE_PROJECT_DIR_NAME` renames the project folder, or when a long project path ends in a hash and no folder holds the file yet.
+    /// The path of the current session's transcript file; fold never reads its contents. Null when fold cannot locate it. A named native login's private path is available only to `fld transcript` through the host owner's socket, outside worker and check processes.
     #[schema(
         required = true,
         example = "/home/tanim/.claude/projects/-home-tanim-ledger/0f8e2c1a-5b7d-4c3e-9a1f-2d4b6c8e0a13.jsonl"
@@ -457,13 +486,14 @@ pub struct WorkerParkEntry {
     pub since: fold_core::Timestamp,
 }
 
-/// Why a worker left a session for a new one: `handoff` (a fresh context after its hand-off note), `lost` (Claude Code no longer had the session) or `requested` (a human or the main agent asked for a new session).
+/// Why a worker left a session: a hand-off, lost session, explicit restart or change to a different Claude Code login folder.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionEndReason {
     Handoff,
     Lost,
     Requested,
+    AccountChanged,
 }
 
 impl From<fold_store::agents::SessionEnd> for SessionEndReason {
@@ -473,6 +503,7 @@ impl From<fold_store::agents::SessionEnd> for SessionEndReason {
             E::Handoff => Self::Handoff,
             E::Lost => Self::Lost,
             E::Requested => Self::Requested,
+            E::AccountChanged => Self::AccountChanged,
         }
     }
 }
@@ -482,16 +513,20 @@ impl From<fold_store::agents::SessionEnd> for SessionEndReason {
 pub struct PreviousSessionEntry {
     /// The session id, which names the session's Claude Code transcript.
     pub session_id: String,
+    /// The account at the last launch of this session, absent when there is no launch record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub reason: SessionEndReason,
     /// UTC milliseconds of the change to the next session.
     #[schema(value_type = i64)]
     pub ended_at: fold_core::Timestamp,
 }
 
-impl From<PreviousSessionRow> for PreviousSessionEntry {
-    fn from(row: PreviousSessionRow) -> Self {
+impl From<(PreviousSessionRow, Option<AccountName>)> for PreviousSessionEntry {
+    fn from((row, account): (PreviousSessionRow, Option<AccountName>)) -> Self {
         Self {
             session_id: row.session_id,
+            account: account.map(|name| name.to_string()),
             reason: row.reason.into(),
             ended_at: row.ended_at,
         }
@@ -502,7 +537,7 @@ impl WorkerEntry {
     fn new(
         row: WorkerProcessRow,
         config: Option<&ProjectConfig>,
-        previous: Vec<PreviousSessionRow>,
+        facts: &mut WorkerFacts<'_>,
         transcript: Option<String>,
         older_fold: bool,
     ) -> Self {
@@ -510,11 +545,23 @@ impl WorkerEntry {
         let model_unreachable =
             fold_core::turn_errors::model_unreachable(row.failed_turns, row.state);
         let waits_for = crate::services::agents::waits_for(&row).map(Into::into);
+        let route = facts
+            .take_route(&row)
+            .map(|(route, running)| WorkerRouteEntry {
+                runtime: WorkerRuntime::Claude,
+                account: route.account.to_string(),
+                native: route.native,
+                model: route.model,
+                advisor: route.advisor,
+                running,
+            });
+        let previous_sessions = facts.take_previous(&row).map(Into::into).collect();
         Self {
             name: row.agent.to_string(),
             role: row.role.into(),
             area: row.area.map(|area| area.to_string()),
             state: row.state.into(),
+            route,
             model: row.model,
             requested_model: row.requested_model,
             tasks: row.tasks.iter().map(ToString::to_string).collect(),
@@ -538,7 +585,7 @@ impl WorkerEntry {
                 .then(|| fold_core::turn_errors::MODEL_UNREACHABLE_HINT.to_owned()),
             cache_ttl,
             session_id: row.session_id,
-            previous_sessions: previous.into_iter().map(Into::into).collect(),
+            previous_sessions,
             transcript,
             older_fold,
             parked: row.park.map(|park| WorkerParkEntry {
@@ -652,11 +699,15 @@ pub struct UpdateAreaBody {
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )
 )]
-pub async fn list_workers(project: Project) -> Result<Json<WorkerList>, ApiError> {
+pub async fn list_workers(
+    State(state): State<AppState>,
+    project: Project,
+    parts: Parts,
+) -> Result<Json<WorkerList>, ApiError> {
     let agents = project.0.agents();
     let areas = agents.list_areas().await?;
     let workers = agents.list_current_workers().await?;
-    let mut previous = agents.previous_sessions_of(&workers).await?;
+    let mut facts = agents.worker_facts(&workers).await?;
     let config = agents.worker_config().await;
     let roles = config.as_ref().map_or_else(Vec::new, |config| {
         Role::ALL
@@ -671,7 +722,20 @@ pub async fn list_workers(project: Project) -> Result<Json<WorkerList>, ApiError
             })
             .collect()
     });
-    let transcripts = agents.worker_transcripts(&workers).await;
+    let native_paths = if parts.extensions.get::<Transport>() == Some(&Transport::Socket)
+        && let Some(pid) = parts
+            .extensions
+            .get::<SocketPeer>()
+            .and_then(|peer| peer.pid)
+        && facts.has_native(&workers)
+    {
+        peers::peer_worker(&state.projects, Some(pid))
+            .await?
+            .is_none()
+    } else {
+        false
+    };
+    let transcripts = facts.transcripts(&workers, native_paths).await;
     Ok(Json(WorkerList {
         areas: areas.into_iter().map(AreaEntry::from).collect(),
         main_label: fold_core::MAIN_AREA.to_owned(),
@@ -679,9 +743,8 @@ pub async fn list_workers(project: Project) -> Result<Json<WorkerList>, ApiError
             .into_iter()
             .zip(transcripts)
             .map(|(row, transcript)| {
-                let sessions = previous.remove(&row.agent).unwrap_or_default();
                 let older_fold = agents.on_older_fold(&row);
-                WorkerEntry::new(row, config.as_ref(), sessions, transcript, older_fold)
+                WorkerEntry::new(row, config.as_ref(), &mut facts, transcript, older_fold)
             })
             .collect(),
         roles,
@@ -780,22 +843,15 @@ async fn entry(
     agents: &crate::services::agents::AgentService,
     worker: WorkerProcessRow,
 ) -> Result<WorkerEntry, ApiError> {
-    let previous = agents
-        .previous_sessions_of(std::slice::from_ref(&worker))
-        .await?
-        .remove(&worker.agent)
-        .unwrap_or_default();
+    let rows = std::slice::from_ref(&worker);
+    let mut facts = agents.worker_facts(rows).await?;
     let config = agents.worker_config().await;
-    let transcript = agents
-        .worker_transcripts(std::slice::from_ref(&worker))
-        .await
-        .pop()
-        .flatten();
+    let transcript = facts.transcripts(rows, false).await.pop().flatten();
     let older_fold = agents.on_older_fold(&worker);
     Ok(WorkerEntry::new(
         worker,
         config.as_ref(),
-        previous,
+        &mut facts,
         transcript,
         older_fold,
     ))
@@ -1005,7 +1061,7 @@ pub async fn resume_project(human: Human, project: Project) -> Result<Json<Pause
     Ok(Json(state.into()))
 }
 
-/// A named human chooses the Claude account of the project's workers, one of the host's accounts or `default` for Claude Code's own login, which a config states by leaving the key out. The name goes into `.fold/config.toml`; each running worker continues in its own session with the new account when its current turn ends, an idle one at once. The interactive main agent of `fld claude` keeps its account until it starts again. The answer names accounts only, never a token.
+/// A named human selects a Claude account for future launches, or `default` for Claude Code's own login. Idle workers can switch at once; a busy worker first finishes its turn. A different login folder requires a new session for the same assignment. `fld claude` keeps its account until its next start. The answer confirms selection, not activation.
 #[utoipa::path(
     put,
     path = "/api/v1/projects/{slug}/account",

@@ -225,7 +225,7 @@ impl Supervisor {
         let served = self.serve_queued(agent, kept, fld).await;
         self.inner.streams.unqueue(agent);
         // The loop that runs waiting turns again reads only the processes that run, so it hears of each one a group starts.
-        self.owed_turns_changed(Vec::new());
+        self.owed_turns_changed();
         if let Err(error) = served {
             tracing::warn!(%agent, code = code_of(&error), "could not serve a worker after the daemon start");
         }

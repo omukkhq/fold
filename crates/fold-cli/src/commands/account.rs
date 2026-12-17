@@ -9,7 +9,7 @@ use fold_core::accounts::{
     TOKEN_CHECK_TIMEOUT, TokenCheck, TokenCheckRun, Unchecked, check_token, token_check,
     token_rejected,
 };
-use fold_core::{Clock, FoldError, HostPaths};
+use fold_core::{Clock, FoldError};
 use fold_daemon::SystemClock;
 use fold_daemon::services::agents::accounts;
 use hyper::Method;
@@ -38,6 +38,7 @@ impl AccountArgs {
         match &self.command {
             AccountCommand::Use(args) => args.project.as_deref(),
             AccountCommand::Add(_)
+            | AccountCommand::Login(_)
             | AccountCommand::List
             | AccountCommand::Preview(_)
             | AccountCommand::Remove(_)
@@ -48,15 +49,17 @@ impl AccountArgs {
 
 #[derive(Subcommand, Debug)]
 enum AccountCommand {
-    /// Add a Claude subscription under a new name, with the token that `claude setup-token` printed, read from stdin; one small Claude Code turn checks the token first
+    /// Sign in with `claude auth login` under a new name in a private folder on this Linux host. Run in a terminal. No token or model turn is needed. For default, run `claude auth login` directly
+    Login(NameArgs),
+    /// Add a Claude subscription with a `claude setup-token` token from stdin. One small Claude Code turn checks the token first
     Add(NameArgs),
-    /// List the accounts, default (Claude Code's own login, shown while `claude login` stored one on this host) first: name, when the token was added and which projects use each, never the token
+    /// List default (Claude Code's own login) when present, named accounts and the projects that use each
     List,
     /// Show registered projects, their accounts and role models, and optional host profile mappings without changing anything or contacting a provider
     Preview(preview::PreviewArgs),
-    /// Remove an account and its token; refused while a project uses it
+    /// Remove an unused account. This deletes a setup token but only unlinks a native login. Revoke access in your Claude account settings
     Remove(NameArgs),
-    /// Make the account the one of the project in this folder, default for Claude Code's own login: each worker continues in its own session with it when its turn ends
+    /// Select the project's account, or default for Claude Code's own login. Workers switch between turns. A change of native login starts a new session
     Use(UseArgs),
     /// Give an account a new token from stdin, as for an expired or revoked one; one small Claude Code turn checks the token first
     Update(NameArgs),
@@ -86,6 +89,8 @@ pub enum AccountError {
     Fold(#[from] FoldError),
     #[error(transparent)]
     Daemon(#[from] RemoteError),
+    #[error("{0}")]
+    Login(&'static str),
     #[error("cannot read the token from stdin: {0}")]
     Read(io::Error),
     #[error("cannot start the async runtime: {0}")]
@@ -100,7 +105,7 @@ impl AccountError {
         match self {
             Self::Fold(error) => Some(error.code()),
             Self::Daemon(error) => error.code(),
-            Self::Read(_) | Self::Runtime(_) | Self::Write(_) => None,
+            Self::Login(_) | Self::Read(_) | Self::Runtime(_) | Self::Write(_) => None,
         }
     }
 
@@ -114,7 +119,7 @@ impl AccountError {
     }
 }
 
-/// `add`, `list` and `remove` read and write the host's accounts directly, the way `fld token list` reads the registry, so they work while the daemon is down; a worker reads its account's token at its start. `use` goes through the daemon, which changes the project's config and lets each worker continue with the new account.
+/// Host provisioning works while the daemon is down. Only `use` goes through the daemon to change the project's selection.
 pub fn run(
     args: &AccountArgs,
     dirs: &Dirs,
@@ -123,6 +128,22 @@ pub fn run(
     out: &mut impl Write,
 ) -> Result<(), AccountError> {
     match &args.command {
+        AccountCommand::Login(args) => {
+            let name = AccountName::parse(&args.name)?;
+            name.check_not_reserved()?;
+            if !terminal {
+                return Err(AccountError::Login(
+                    "run `fld account login <name>` in a terminal on the host, without piping input",
+                ));
+            }
+            if fold_core::profiles::looks_like_credential(name.as_str()) {
+                return Err(AccountError::Login(
+                    "use a name such as work-a, not a credential",
+                ));
+            }
+            login(&host_paths(dirs)?.accounts_dir(), &name)?;
+            output::line(out, &added_line(&name))?;
+        }
         AccountCommand::Add(args) => {
             let name = AccountName::parse(&args.name)?;
             name.check_not_reserved()?;
@@ -161,6 +182,7 @@ pub fn run(
                     out,
                     &list_line(
                         &account.name,
+                        account.native,
                         &output::local_time(account.added_at),
                         projects,
                     ),
@@ -171,8 +193,19 @@ pub fn run(
         AccountCommand::Remove(args) => {
             let name = AccountName::parse(&args.name)?;
             name.check_not_reserved()?;
-            remove(&host_paths(dirs)?, &name)?;
-            output::line(out, &format!("removed account {name} and its token"))?;
+            let host = host_paths(dirs)?;
+            let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
+            let detached = runtime.block_on(accounts::remove_on_host(&host, &name))?;
+            if detached.is_some() {
+                output::line(
+                    out,
+                    &format!(
+                        "unlinked account {name} from fold. Claude Code kept its login and files. To revoke access, disconnect Claude Code in your Claude account settings."
+                    ),
+                )?;
+            } else {
+                output::line(out, &format!("removed account {name} and its token"))?;
+            }
         }
         AccountCommand::Use(args) => {
             let name = AccountName::parse(&args.name)?;
@@ -191,9 +224,88 @@ pub fn run(
     Ok(())
 }
 
+fn login(dir: &Path, name: &AccountName) -> Result<(), AccountError> {
+    let home = accounts::prepare_native(dir, name)?;
+    let binding = accounts::Binding::Native(home.clone());
+    let auth = || {
+        let mut command = Command::new("claude");
+        binding.apply(&mut command, name);
+        command.current_dir(&home).arg("auth");
+        command
+    };
+    // Only the interactive command inherits the terminal. Claude Code handles the whole sign-in.
+    let result = auth().arg("login").status().map_err(|_| {
+        AccountError::Login("cannot run `claude auth login`; check that Claude Code is on PATH")
+    })?;
+    if !result.success() {
+        return Err(AccountError::Login(
+            "Claude Code did not complete sign-in. fold did not add the account.",
+        ));
+    }
+    if !signed_in(auth().args(["status", "--json"]), Duration::from_secs(10)) {
+        return Err(AccountError::Login(
+            "`claude auth status` did not confirm a Claude.ai login. fold did not add the account. Sign in again with `fld account login <name>`.",
+        ));
+    }
+    accounts::register_native(dir, name, &home, SystemClock.now())?;
+    Ok(())
+}
+
+/// Keep status output off disk and out of diagnostics. A helper can hold the pipe open even after Claude Code exits, so the deadline covers both EOF and exit.
+fn signed_in(command: &mut Command, timeout: Duration) -> bool {
+    use std::os::unix::process::CommandExt as _;
+
+    let Ok(mut child) = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+    else {
+        return false;
+    };
+    match read_status(&mut child, timeout) {
+        Ok(verified) => verified,
+        Err(_) => {
+            kill_group(&mut child);
+            false
+        }
+    }
+}
+
+fn read_status(child: &mut std::process::Child, timeout: Duration) -> io::Result<bool> {
+    const MAX_STATUS: u64 = 64 * 1024;
+    let stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK)?;
+    let mut pipe = stdout.take(MAX_STATUS + 1);
+    let mut bytes = Vec::new();
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match pipe.read_to_end(&mut bytes) {
+            _ if pipe.limit() == 0 => return Err(io::ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+            Ok(_) => {
+                if let Some(exit) = child.try_wait()? {
+                    return Ok(exit.success()
+                        && serde_json::from_slice::<
+                            fold_daemon::services::agents::claude::AuthStatus,
+                        >(&bytes)
+                        .is_ok_and(|status| {
+                            status.logged_in && status.auth_method.as_deref() == Some("claude.ai")
+                        }));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
+
 /// The variables of a Claude Code session that a check's turn never takes, besides the ones that rank above the token ([`OVERRIDING_ENV`]): the check is no session of the caller's, and a token of an account fold gave the caller is not the new one.
-const CHECK_DROPPED_ENV: [&str; 8] = [
+const CHECK_DROPPED_ENV: [&str; 9] = [
     ACCOUNT_ENV,
+    "FOLD_NATIVE_ACCOUNT",
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_MESSAGING_SOCKET",
@@ -374,12 +486,6 @@ fn check_result(output: &str) -> Option<TokenCheckRun> {
     })
 }
 
-fn remove(host: &HostPaths, name: &AccountName) -> Result<(), AccountError> {
-    let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
-    runtime.block_on(accounts::remove_on_host(host, name))?;
-    Ok(())
-}
-
 fn added_line(name: &AccountName) -> String {
     format!(
         "added account {name}; run `fld account use {name}` in a project folder to give its workers this subscription"
@@ -408,8 +514,9 @@ fn default_line(projects: &[String]) -> String {
     )
 }
 
-fn list_line(name: &AccountName, added: &str, projects: &[String]) -> String {
-    format!("{name} added {added} used by {}", used_by(projects))
+fn list_line(name: &AccountName, native: bool, added: &str, projects: &[String]) -> String {
+    let kind = if native { " (native Claude login)" } else { "" };
+    format!("{name}{kind} added {added} used by {}", used_by(projects))
 }
 
 /// The token: one hidden line on a terminal, else everything the pipe gives.
@@ -423,7 +530,7 @@ fn read_token(input: &mut impl Read, terminal: bool) -> Result<String, AccountEr
 
 fn use_line(name: &AccountName) -> String {
     format!(
-        "the project uses account {name}: each worker continues in its own session with it when its turn ends, an idle one at once; a running `fld claude` session keeps its account until you start it again"
+        "the project uses account {name}: workers switch between turns. A change of native login starts a new session with the same assignment. A running `fld claude` keeps its account until you start it again."
     )
 }
 
@@ -508,12 +615,13 @@ mod tests {
     #[test]
     fn the_lines_name_accounts_and_projects_and_never_a_token() {
         assert_eq!(
-            list_line(&name("work-a"), "2026-11-14 10:00", &[]),
+            list_line(&name("work-a"), false, "2026-11-14 10:00", &[]),
             "work-a added 2026-11-14 10:00 used by no project"
         );
         assert_eq!(
             list_line(
                 &name("work-a"),
+                false,
                 "2026-11-14 10:00",
                 &["demo".to_owned(), "shop".to_owned()]
             ),
@@ -610,6 +718,20 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "a process the turn left running does not hold the read"
         );
+    }
+
+    #[test]
+    fn a_status_probe_never_accepts_truncated_output_or_waits_for_a_lingering_helper() {
+        for script in [
+            r#"echo '{"loggedIn":true,"authMethod":"claude.ai"}'; printf '%70000s' ' '"#,
+            r#"echo '{"loggedIn":true,"authMethod":"claude.ai"}'; sleep 30 &"#,
+        ] {
+            let mut probe = Command::new("sh");
+            probe.args(["-c", script]);
+            let started = Instant::now();
+            assert!(!signed_in(&mut probe, Duration::from_millis(250)));
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
     }
 
     #[test]

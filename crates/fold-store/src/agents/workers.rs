@@ -1325,7 +1325,11 @@ pub async fn record_turn_wait(
                wait_tries = CASE WHEN wait_reason IS ?4 AND wait_limit IS ?5 THEN wait_tries + 1 ELSE 0 END,
                wait_since = CASE WHEN wait_reason IS ?4 AND wait_limit IS ?5 THEN wait_since ELSE ?3 END,
                wait_reason = ?4, wait_limit = ?5, wait_tried_at = ?3, wait_reset = ?6, wait_resets_at = ?7,
-               wait_account = ?8
+               wait_account = ?8,
+               wait_route_id = CASE WHEN ?4 IN ('login', 'usage_limit') THEN (
+                   SELECT max(r.id) FROM worker_session_routes r
+                   WHERE r.worker_process_id = ?1 AND r.session_id = worker_processes.session_id
+               ) END
            WHERE id = ?1 AND state IN ('starting', 'working', 'idle')
            RETURNING wait_tries AS "wait_tries!: i64""#,
         id,
@@ -1419,7 +1423,7 @@ pub async fn clear_turn_wait(tx: &mut WriteTx, id: i64) -> Result<Option<WaitGro
     sqlx::query!(
         "UPDATE worker_processes
          SET wait_reason = NULL, wait_limit = NULL, wait_since = NULL, wait_tried_at = NULL, wait_tries = 0,
-             wait_reset = NULL, wait_resets_at = NULL, wait_account = NULL
+             wait_reset = NULL, wait_resets_at = NULL, wait_account = NULL, wait_route_id = NULL
          WHERE id = ?",
         id
     )

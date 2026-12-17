@@ -396,8 +396,9 @@ pub(crate) fn collect(
         host.probe.inotify_max_instances(),
         watched,
     ));
-    let listed = host_paths(&host.dirs)
-        .and_then(|paths| fold_daemon::services::agents::accounts::list(&paths.accounts_dir()));
+    let available = host_paths(&host.dirs).and_then(|paths| {
+        fold_daemon::services::agents::accounts::available(&paths.accounts_dir())
+    });
     let mut used: Vec<fold_core::accounts::AccountName> = registered
         .iter()
         .filter_map(|(_, root)| accounts::named_account(root))
@@ -406,7 +407,7 @@ pub(crate) fn collect(
     used.dedup();
     sections[0]
         .checks
-        .push(accounts::accounts_verdict(&listed, &used, &report, now));
+        .push(accounts::accounts_verdict(&available, &used, &report, now));
     for (label, root) in projects {
         let slug = push::slug_of(&registered, &root);
         let degraded = slug
@@ -422,7 +423,7 @@ pub(crate) fn collect(
         if root.is_dir() {
             checks.push(accounts::project_account_verdict(
                 accounts::named_account(&root).as_ref(),
-                &listed,
+                &available,
             ));
         }
         checks.push(push::push_check(socket.as_deref(), slug.as_deref()));

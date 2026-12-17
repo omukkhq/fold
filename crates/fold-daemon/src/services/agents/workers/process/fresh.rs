@@ -258,7 +258,9 @@ impl Supervisor {
         self.inner.push.clear(agent);
         lock(&self.inner.replays).remove(agent);
         lock(&self.inner.held_lost).remove(agent);
-        let mut text = self.fresh_instructions(&fresh, instructions).await?;
+        let mut text = self
+            .fresh_instructions(&fresh, FRESH_START, instructions)
+            .await?;
         if !owed.is_empty() {
             let _ = write!(text, "\n\n{}", resume::notice_turn(&owed));
         }
@@ -277,33 +279,42 @@ impl Supervisor {
                 tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work a start marks served");
             }
         }
+        let turn = self.role_turn(&fresh, &text).await?;
+        self.launch(&fresh, false, Some(turn)).await?;
+        self.tell_owed_since_start(agent).await;
+        Ok(fresh)
+    }
+
+    pub(super) async fn role_turn(
+        &self,
+        fresh: &WorkerProcessRow,
+        text: &str,
+    ) -> Result<String, AgentError> {
         let label = match &fresh.area {
             Some(area) => agents::find_area(self.inner.store.read(), area)
                 .await?
                 .map(|area| area.label),
             None => None,
         };
-        let turn = first_turn(&StartFacts {
+        Ok(first_turn(&StartFacts {
             role: fresh.role,
-            name: agent,
+            name: &fresh.agent,
             area: fresh.area.as_ref().zip(label.as_ref()),
             tasks: &fresh.tasks,
             proposals: &fresh.proposals,
-            batch: reviewer_batch(&self.inner.store, &fresh).await?,
-            instructions: Some(&text),
-        });
-        self.launch(&fresh, false, Some(turn)).await?;
-        self.tell_owed_since_start(agent).await;
-        Ok(fresh)
+            batch: reviewer_batch(&self.inner.store, fresh).await?,
+            instructions: Some(text),
+        }))
     }
 
     /// What the new session is told after its role's start line: that it starts again, what to check for its role, a lead's latest hand-off note, then the instructions of whoever asked for the new session.
-    async fn fresh_instructions(
+    pub(super) async fn fresh_instructions(
         &self,
         row: &WorkerProcessRow,
+        reason: &str,
         instructions: Option<&str>,
     ) -> Result<String, AgentError> {
-        let mut text = FRESH_START.to_owned();
+        let mut text = reason.to_owned();
         match row.role {
             Role::TaskWorker => {
                 let _ = write!(text, " {FRESH_TASK_WORKER}");

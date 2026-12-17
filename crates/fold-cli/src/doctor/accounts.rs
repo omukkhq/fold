@@ -32,10 +32,7 @@ pub(crate) fn accounts_verdict(
         }
     };
     if accounts.is_empty() {
-        return Check::ok(
-            NAME,
-            "no accounts but default: every project uses Claude Code's own login",
-        );
+        return Check::ok(NAME, "no available named accounts");
     }
     let overriding: Vec<&str> = match report {
         DaemonReport::Report(environment) if !used.is_empty() => OVERRIDING_ENV
@@ -45,20 +42,26 @@ pub(crate) fn accounts_verdict(
         _ => Vec::new(),
     };
     if !overriding.is_empty() {
-        let names: Vec<&str> = used.iter().map(AccountName::as_str).collect();
-        return Check::warn(
-            NAME,
-            format!(
-                "the workers' environment sets {}, which Claude Code uses before an account's token, so the account {} has no effect",
-                overriding.join(", "),
-                names.join(", ")
-            ),
-            "remove these variables from the environment the daemon gives its workers (see daemon environment), then `fld restart`",
-        );
+        let names: Vec<&str> = accounts
+            .iter()
+            .filter(|entry| !entry.native && used.contains(&entry.name))
+            .map(|entry| entry.name.as_str())
+            .collect();
+        if !names.is_empty() {
+            return Check::warn(
+                NAME,
+                format!(
+                    "the workers' environment sets {}, which Claude Code uses before an account's token, so the account {} has no effect",
+                    overriding.join(", "),
+                    names.join(", ")
+                ),
+                "remove these variables from the environment the daemon gives its workers (see daemon environment), then `fld restart`",
+            );
+        }
     }
     let old: Vec<&AccountEntry> = accounts
         .iter()
-        .filter(|account| token_is_old(account.added_at, now))
+        .filter(|account| !account.native && token_is_old(account.added_at, now))
         .collect();
     if let Some(first) = old.first() {
         let words: Vec<String> = old
@@ -96,7 +99,7 @@ pub(crate) fn named_account(root: &Path) -> Option<AccountName> {
     ProjectConfig::from_toml(&text).ok()?.account
 }
 
-/// Whether the account the project names is one of the host's: a worker of a project whose account is missing cannot start.
+/// A registration alone is insufficient: workers also need a safe native login folder.
 pub(crate) fn project_account_verdict(
     named: Option<&AccountName>,
     listed: &Result<Vec<AccountEntry>, FoldError>,
@@ -115,10 +118,10 @@ pub(crate) fn project_account_verdict(
         Ok(_) => Check::fail(
             PROJECT_NAME,
             format!(
-                "the project names the account {name}, which this host does not have, so no worker can start"
+                "the project names the account {name}, which is missing or unusable on this host, so no worker can start"
             ),
             format!(
-                "run `claude setup-token`, then `fld account add {name}` with the token on stdin, or `fld account use <name>` in the project folder"
+                "run `fld account list`. If {name} is missing, use `fld account login {name}` on Linux or `fld account add {name}` with a setup token on stdin. Otherwise check the native login files and their permissions or select another account with `fld account use <name>`"
             ),
         ),
         Err(_) => Check::warn(
@@ -143,6 +146,7 @@ mod tests {
         AccountEntry {
             name: AccountName::parse(name).unwrap(),
             added_at,
+            native: false,
         }
     }
 
@@ -198,6 +202,25 @@ mod tests {
             now,
         );
         assert_eq!(unreadable.status, Status::Warn);
+    }
+
+    #[test]
+    fn native_logins_do_not_trigger_setup_token_expiry_or_override_warnings() {
+        let now = Timestamp::from_millis(1_800_000_000_000).unwrap();
+        let old = now.checked_sub(Duration::from_secs(365 * 86400)).unwrap();
+        let native = AccountEntry {
+            native: true,
+            ..entry("native", old)
+        };
+        let report = report(&["ANTHROPIC_API_KEY"]);
+        let used = [native.name.clone(), AccountName::parse("token").unwrap()];
+        let listed = Ok(vec![native, entry("token", now)]);
+        let only_native = accounts_verdict(&listed, &used[..1], &report, now);
+        assert_eq!(only_native.status, Status::Ok);
+        let both = accounts_verdict(&listed, &used, &report, now);
+        assert_eq!(both.status, Status::Warn);
+        assert!(both.message.contains("account token has no effect"));
+        assert!(!both.message.contains("native"));
     }
 
     #[test]

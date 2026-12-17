@@ -1,16 +1,12 @@
 #![cfg(test)]
 
-use std::borrow::Cow;
-
 use fold_core::tasks::goals::{CriterionDraft, GoalDecision, GoalDraft, MilestoneDraft, ProofKind};
 use fold_core::{GoalId, IdKind, MilestoneId, ProjectPaths, Timestamp};
 use fold_store::tasks::goals::{self, GoalCommand, GoalReview, GoalVersion, NewVersion};
 use fold_store::{Store, StoreError, counters, tasks};
 use sqlx::Connection;
-use sqlx::migrate::Migrator;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
-use crate::common::{count, exec, open};
+use crate::common::{before_migration, count, exec, open};
 
 const OWNER: &str = "human:ana";
 
@@ -410,24 +406,6 @@ async fn links_are_unique_acyclic_and_resolve_only_in_their_own_version() {
         goals::receipt(&mut conn, OWNER, "update").await.unwrap(),
         None
     );
-}
-
-async fn before_migration(paths: &ProjectPaths, description: &str) -> SqliteConnection {
-    std::fs::create_dir_all(paths.db().parent().unwrap()).unwrap();
-    let options = SqliteConnectOptions::new()
-        .filename(paths.db())
-        .create_if_missing(true)
-        .foreign_keys(true);
-    let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
-    let mut before: Migrator = sqlx::migrate!("./migrations/project");
-    let added = before
-        .migrations
-        .iter()
-        .position(|migration| migration.description == description)
-        .unwrap();
-    before.migrations = Cow::Owned(before.migrations[..added].to_vec());
-    before.run(&mut conn).await.unwrap();
-    conn
 }
 
 #[tokio::test]

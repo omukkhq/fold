@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use fold_core::accounts::{ACCOUNT_ENV, AccountStamp, AccountToken, OAUTH_TOKEN_ENV};
+use crate::services::agents::accounts::Binding;
+use fold_core::accounts::{ACCOUNT_ENV, AccountStamp};
 use fold_core::config::RoleSettings;
 use fold_core::layout::{
     AGENT_ENV, AGENT_TAGS_ENV, LOCAL_SETTINGS_FILE, MAINTAIN_DIR_ENV, MCP_COMMAND, MCP_SERVER_NAME,
@@ -27,7 +28,7 @@ pub(super) struct Launch<'a> {
     pub resume: bool,
     pub model: Option<&'a str>,
     pub advisor: Option<&'a str>,
-    pub account: Option<&'a (AccountStamp, AccountToken)>,
+    pub account: Option<&'a (AccountStamp, Binding)>,
 }
 
 impl Launch<'_> {
@@ -38,7 +39,10 @@ impl Launch<'_> {
         settings: RoleSettings,
         area_instructions: Option<(AreaName, String)>,
     ) -> Result<Command, FilesError> {
-        let strict_mcp = settings.mcp.is_some();
+        let native = self
+            .account
+            .is_some_and(|(_, source)| source.native_dir().is_some());
+        let strict_mcp = native || settings.mcp.is_some();
         let ttl = settings.cache_ttl.as_str();
         let advisor_enabled = settings.advisor_enabled;
         let WorkerFiles {
@@ -80,6 +84,10 @@ impl Launch<'_> {
         if strict_mcp {
             command.arg("--strict-mcp-config");
         }
+        if native {
+            // The explicit settings file carries fold's hooks. Neither project nor user settings may replace the native identity.
+            command.args(["--setting-sources", ""]);
+        }
         command.arg("--append-system-prompt-file").arg(&prompt);
         if start.is_some() {
             command.arg("--add-dir").arg(paths.root().join(WS_DIR));
@@ -92,13 +100,11 @@ impl Launch<'_> {
             .envs(launcher.env.iter().map(|(key, value)| (key, value)))
             // A daemon that `fld claude`'s session started inherits its `main` tag request, which a worker never makes.
             .env_remove(AGENT_TAGS_ENV);
-        // After the launcher's environment, so the account's token takes the place of one the worker would inherit.
-        match self.account {
-            Some((stamp, token)) => command
-                .env(OAUTH_TOKEN_ENV, token.expose())
-                .env(ACCOUNT_ENV, stamp.name.as_str()),
-            None => command.env_remove(ACCOUNT_ENV),
-        };
+        if let Some((stamp, binding)) = self.account {
+            binding.apply(command.as_std_mut(), &stamp.name);
+        } else {
+            command.env_remove(ACCOUNT_ENV);
+        }
         // The supervised main works in the project folder, the human's own repository, so only a worker apart from it is kept out of that repository.
         if start.is_some() {
             confine_git(&mut command, &paths.fold_dir());
@@ -282,7 +288,14 @@ async fn write_files(
     let fold = launcher.fold.clone();
     let agent = launch.agent.clone();
     let prompt_text = launch.role.prompt();
-    let limit = settings.mcp;
+    let native = launch
+        .account
+        .is_some_and(|(_, source)| source.native_dir().is_some());
+    let limit = if native {
+        Some(Vec::new())
+    } else {
+        settings.mcp
+    };
     let deny_rules = settings.deny_commands;
     let advisor = launch
         .advisor
@@ -292,7 +305,11 @@ async fn write_files(
     let root = paths.root().to_owned();
     let start = starts_apart(role).then(|| paths.worker_start_dir(launch.agent));
     let workspaces = paths.root().join(WS_DIR);
-    let user = project_claude::UserClaude::of(&launcher.env);
+    let user = if native {
+        None
+    } else {
+        project_claude::UserClaude::of(&launcher.env)
+    };
     tokio::task::spawn_blocking(move || {
         use fold_vcs::platform::write_new_file;
         let Some(fold) = fold.or_else(own_binary).filter(|fold| fold.is_file()) else {

@@ -18,6 +18,7 @@ mod handoffs;
 mod pause;
 mod previous_sessions;
 mod questions;
+pub mod routes;
 mod start_queue;
 mod tool_schemas;
 mod turns;

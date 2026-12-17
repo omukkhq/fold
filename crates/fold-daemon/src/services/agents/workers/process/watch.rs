@@ -6,7 +6,7 @@ use fold_core::accounts::AccountName;
 use fold_core::events::types;
 use fold_core::roles::MCP_UNAVAILABLE;
 use fold_core::turn_errors::MODEL_UNREACHABLE_TURNS;
-use fold_core::turn_waits::{LimitKind, TurnWait, WaitGroup, released_by};
+use fold_core::turn_waits::{LimitKind, TurnWait, WaitGroup};
 use fold_core::{AgentName, EventActor, LiveEvent, NewEvent, WorkerState, codes};
 use fold_store::StoreError;
 use fold_store::agents::{self, ProcessEnd, TurnTotals};
@@ -85,10 +85,14 @@ impl Supervisor {
             .is_some_and(|run| run.generation != process.generation);
         if !newer {
             lock(&self.inner.replays).remove(&process.agent);
-            self.forget_answering(&process.agent);
+            if !lock(&self.inner.switching).contains(&process.agent) {
+                self.forget_answering(&process.agent);
+                lock(&self.inner.switch_turns).remove(&process.agent);
+            }
             lock(&self.inner.kept_waiting).remove(&process.agent);
         }
         self.forget(&process);
+        self.forget_wait_generation(process.generation);
         self.forget_waiters(process.generation);
         let _ = exit.send(true);
     }
@@ -171,8 +175,13 @@ impl Supervisor {
             RowChange::TurnEnded {
                 totals,
                 windows,
-                error,
+                mut error,
             } => {
+                if process.native
+                    && let Some(error) = &mut error
+                {
+                    error.text = "Claude Code reported an error on the named native login. Check the account on the host.".to_owned();
+                }
                 ended = Some(windows);
                 let _ =
                     process
@@ -262,7 +271,7 @@ impl Supervisor {
             .await?;
         self.inner.bus.publish(buffer);
         if cleared.is_some() {
-            self.owed_turns_changed(released_by(true, cleared));
+            self.turn_answered(process, true, cleared);
         }
         Ok(())
     }
@@ -280,25 +289,21 @@ impl Supervisor {
         let mut buffer = EventBuffer::new();
         let wait = error.and_then(|error| error.wait.as_ref());
         // The account the process ran with is the one whose login a refused turn names; a project's own account can have changed since the start.
-        let ran_with = lock(&self.inner.running)
+        let Some(account) = lock(&self.inner.running)
             .get(agent)
-            .filter(|run| run.generation == process.generation)
+            .filter(|run| {
+                run.generation == process.generation && !run.detached.load(Ordering::SeqCst)
+            })
             .map(|run| {
                 run.account
                     .as_ref()
                     .map_or_else(AccountName::default_account, |stamp| stamp.name.clone())
-            });
-        let answered = error.is_none_or(|error| error.reached_model);
-        let account = match ran_with.clone() {
-            Some(account) => account,
-            None if wait.is_none() => AccountName::default_account(),
-            None => self
-                .current_account()
-                .await
-                .ok()
-                .flatten()
-                .map_or_else(AccountName::default_account, |stamp| stamp.name),
+            })
+        else {
+            // A detached result neither changes the replacement's row nor starts its hand-off.
+            return Ok(true);
         };
+        let answered = error.is_none_or(|error| error.reached_model);
         let cleared = self
             .inner
             .store
@@ -366,11 +371,9 @@ impl Supervisor {
                     }
                     (None, _) => agents::clear_turn_error(tx, id).await?,
                 }
-                // An answer on Claude Code's own login shows that its login works, which no token's date can tell; an account's token stays refused until it has a newer one, since another process can answer with an older token of it.
-                if let (true, None, Some(account)) = (answered, wait, &ran_with)
-                    && account.is_default()
-                {
-                    agents::clear_refused_login(tx, account).await?;
+                // Native renewal keeps the registration stamp. A setup token instead needs a new stamp.
+                if answered && wait.is_none() && (account.is_default() || process.native) {
+                    agents::clear_refused_login(tx, &account).await?;
                 }
                 if wait.is_none() {
                     cleared = agents::clear_turn_wait(tx, id).await?;
@@ -386,12 +389,9 @@ impl Supervisor {
         self.turn_ended(agent);
         if let Some(wait) = wait {
             tracing::info!(%agent, reason = wait.group().reason.as_str(), "a worker's turn waits for a cause outside it");
-            self.owed_turns_changed(Vec::new());
+            self.turn_waiting(process, wait.group());
         } else {
-            let released = released_by(answered, cleared);
-            if cleared.is_some() || self.has_owed_turns() {
-                self.owed_turns_changed(released);
-            }
+            self.turn_answered(process, answered, cleared);
         }
         Ok(wait.is_some())
     }
@@ -450,6 +450,7 @@ impl Supervisor {
         }
         let stderr = match code {
             Some(0) => None,
+            _ if process.native => Some("Claude Code exited unsuccessfully on the named native login. Check the account on the host.".to_owned()),
             _ => process.stderr.text(LAST_LINES).await,
         };
         // A `--resume` that found no session exits too; fold starts the worker in a new session next, so the event says so.

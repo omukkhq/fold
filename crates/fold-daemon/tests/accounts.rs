@@ -723,7 +723,7 @@ async fn default_is_offered_only_while_claude_code_has_its_own_login() {
             refused["error"]["details"]["hint"]
                 .as_str()
                 .unwrap()
-                .contains("sign in with `claude login`, then run `fld account use default`"),
+                .contains("sign in with `claude auth login`, then run `fld account use default`"),
             "{refused}"
         );
     }

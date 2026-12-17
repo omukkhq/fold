@@ -11,7 +11,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::push::{private_folder, read_private, remove_temporary, write_private_here};
 
-/// The index of the accounts: names, dates and token file names, never a token. Its rename is the commit point of every change, so a stop before it leaves the old accounts and a stop after it the new ones.
+mod native;
+
+pub use native::{Binding, NATIVE_ACCOUNT_ENV, native_key, prepare_native, register_native};
+
+/// The index holds names, dates and the basenames of token files or native login folders, never credentials. Its rename is the commit point of every change.
 const INDEX_FILE: &str = "accounts.json";
 /// Each token lives in a file of its own named by this prefix and random hex, so a new token never overwrites the file the index names until the index names the new one.
 const TOKEN_PREFIX: &str = "token-";
@@ -24,17 +28,31 @@ struct IndexEntry {
     file: String,
 }
 
+impl IndexEntry {
+    fn native(&self) -> bool {
+        native_key(Path::new(&self.file)).is_some()
+    }
+
+    fn stamp(self) -> AccountStamp {
+        AccountStamp {
+            name: self.name,
+            added_at: self.added_at,
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Index {
     accounts: Vec<IndexEntry>,
 }
 
-/// An account as fold shows it: the name and when its token was added.
+/// A named account as fold shows it, without its token or login folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountEntry {
     pub name: AccountName,
     pub added_at: Timestamp,
+    pub native: bool,
 }
 
 fn accounts_io(kind: io::ErrorKind) -> FoldError {
@@ -62,9 +80,10 @@ fn credentials_file(var: impl Fn(&str) -> Option<OsString>) -> bool {
     credentials_path(var).is_some_and(|path| path.is_file())
 }
 
-/// The file of Claude Code's own login: in `CLAUDE_CONFIG_DIR`, else in `.claude` of the home directory.
+/// A named session's inherited `CLAUDE_CONFIG_DIR` never counts as the default login.
 fn credentials_path(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let dir = match var("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+    let native = var(NATIVE_ACCOUNT_ENV).is_some_and(|value| value == "1");
+    let dir = match var("CLAUDE_CONFIG_DIR").filter(|dir| !native && !dir.is_empty()) {
         Some(dir) => Some(PathBuf::from(dir)),
         None => var("HOME")
             .filter(|home| !home.is_empty())
@@ -126,7 +145,7 @@ pub fn default_not_found() -> FoldError {
         codes::ACCOUNT_NOT_FOUND,
         "this host has no account default: Claude Code has no login of its own here",
     )
-    .with_hint("sign in with `claude login`, then run `fld account use default`, or choose another account (`fld account list`)")
+    .with_hint("sign in with `claude auth login`, then run `fld account use default`, or choose another account (`fld account list`)")
     .with_details([("account", serde_json::json!(fold_core::accounts::DEFAULT_ACCOUNT))])
 }
 
@@ -137,7 +156,7 @@ pub fn not_found(name: &AccountName) -> FoldError {
         format!("this host has no account {name}"),
     )
     .with_hint(format!(
-        "run `fld account list`, or `claude setup-token` and then `fld account add {name}` with the token on stdin"
+        "run `fld account list`, or sign in on Linux with `fld account login {name}`; for a setup token, use `fld account add {name}` with the token on stdin"
     ))
     .with_details([("account", serde_json::json!(name.as_str()))])
 }
@@ -149,25 +168,37 @@ fn read_index(dir: &Path) -> Result<Index, FoldError> {
             Some(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|_| accounts_io(io::ErrorKind::InvalidData))?,
         };
-    if index
-        .accounts
-        .iter()
-        .all(|entry| is_token_file(&entry.file))
-    {
-        Ok(index)
-    } else {
-        Err(accounts_io(io::ErrorKind::InvalidData))
+    let mut names = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    for entry in &index.accounts {
+        if entry.name.is_default()
+            || !names.insert(&entry.name)
+            || !files.insert(&entry.file)
+            || !(is_token_file(&entry.file) || (!entry.file.contains('/') && entry.native()))
+        {
+            return Err(accounts_io(io::ErrorKind::InvalidData));
+        }
     }
+    Ok(index)
+}
+
+fn lookup(dir: &Path, name: &AccountName) -> Result<Option<IndexEntry>, FoldError> {
+    Ok(read_index(dir)?
+        .accounts
+        .into_iter()
+        .find(|entry| &entry.name == name))
 }
 
 /// Whether `name` is a token file's name as [`random_file`] makes it: the prefix and 32 hex digits, so an index never makes fold read or remove a file outside the folder.
 fn is_token_file(name: &str) -> bool {
-    name.strip_prefix(TOKEN_PREFIX).is_some_and(|hex| {
-        hex.len() == 32
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
+    name.strip_prefix(TOKEN_PREFIX).is_some_and(is_key)
+}
+
+fn is_key(hex: &str) -> bool {
+    hex.len() == 32
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The bytes of the token file at `path`, `None` when it is gone. A file that the group or others can read is refused, because its token may have leaked already.
@@ -219,7 +250,7 @@ fn lock(dir: &Path) -> Result<EditLock, FoldError> {
     EditLock::acquire(&dir.join(INDEX_FILE)).map_err(|error| io_error(&error))
 }
 
-fn random_file() -> Result<String, FoldError> {
+fn random_file(prefix: &str) -> Result<String, FoldError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| {
         FoldError::new(
@@ -227,8 +258,7 @@ fn random_file() -> Result<String, FoldError> {
             "the system could not give random bytes",
         )
     })?;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("{TOKEN_PREFIX}{hex}"))
+    Ok(format!("{prefix}{:032x}", u128::from_be_bytes(bytes)))
 }
 
 fn remove_file(path: &Path) -> Result<(), FoldError> {
@@ -262,12 +292,25 @@ fn remove_leftovers_locked(dir: &Path, index: &Index) -> Result<(), FoldError> {
     Ok(())
 }
 
-/// The accounts in `dir`, in name order. Blocking.
+/// All registrations, including broken native logins the host operator can unlink.
 pub fn list(dir: &Path) -> Result<Vec<AccountEntry>, FoldError> {
+    listed(dir, false)
+}
+
+/// Choices to offer a project. A broken native login must not hide working alternatives.
+pub fn available(dir: &Path) -> Result<Vec<AccountEntry>, FoldError> {
+    listed(dir, true)
+}
+
+fn listed(dir: &Path, available_only: bool) -> Result<Vec<AccountEntry>, FoldError> {
     let mut accounts: Vec<AccountEntry> = read_index(dir)?
         .accounts
         .into_iter()
+        .filter(|entry| {
+            !available_only || !entry.native() || native::checked_home(dir, &entry.file).is_ok()
+        })
         .map(|entry| AccountEntry {
+            native: entry.native(),
             name: entry.name,
             added_at: entry.added_at,
         })
@@ -278,45 +321,61 @@ pub fn list(dir: &Path) -> Result<Vec<AccountEntry>, FoldError> {
 
 /// The stamp of the account `name`, `None` when the host has none of that name. Blocking.
 pub fn stamp(dir: &Path, name: &AccountName) -> Result<Option<AccountStamp>, FoldError> {
-    Ok(read_index(dir)?
-        .accounts
-        .into_iter()
-        .find(|entry| &entry.name == name)
-        .map(|entry| AccountStamp {
-            name: entry.name,
-            added_at: entry.added_at,
-        }))
+    let Some(entry) = lookup(dir, name)? else {
+        return Ok(None);
+    };
+    if entry.native() {
+        native::checked_home(dir, &entry.file)?;
+    }
+    Ok(Some(entry.stamp()))
 }
 
-/// The stamp and the token of the account `name`, `None` when the host has none of that name. A token file the index names but that is gone is an error, after one more read of the index: a change that renamed a new index between the two reads removes the old file. Blocking.
+/// Looks up a native folder for transcript resolution, without opening a setup token.
+pub fn native_dir(dir: &Path, name: &AccountName) -> Result<Option<PathBuf>, FoldError> {
+    lookup(dir, name)?
+        .filter(IndexEntry::native)
+        .map(|entry| native::checked_home(dir, &entry.file))
+        .transpose()
+}
+
+/// Resolve the stamp and launch material from the same index snapshot. A concurrent token
+/// replacement may remove the token between reads, so look up the account once more then.
+pub fn binding(
+    dir: &Path,
+    name: &AccountName,
+) -> Result<Option<(AccountStamp, Binding)>, FoldError> {
+    let mut retry = true;
+    loop {
+        let Some(entry) = lookup(dir, name)? else {
+            return Ok(None);
+        };
+        let binding = if entry.native() {
+            Binding::Native(native::checked_home(dir, &entry.file)?)
+        } else {
+            let Some(bytes) = read_token_file(&dir.join(&entry.file), name)? else {
+                if retry {
+                    retry = false;
+                    continue;
+                }
+                return Err(accounts_io(io::ErrorKind::NotFound));
+            };
+            let text =
+                std::str::from_utf8(&bytes).map_err(|_| accounts_io(io::ErrorKind::InvalidData))?;
+            Binding::Token(check_token(text).map_err(|_| accounts_io(io::ErrorKind::InvalidData))?)
+        };
+        return Ok(Some((entry.stamp(), binding)));
+    }
+}
+
+/// Read a setup token, never the contents of a native credential file.
 pub fn token(
     dir: &Path,
     name: &AccountName,
 ) -> Result<Option<(AccountStamp, AccountToken)>, FoldError> {
-    let mut tries = 0;
-    let (entry, bytes) = loop {
-        let Some(entry) = read_index(dir)?
-            .accounts
-            .into_iter()
-            .find(|entry| &entry.name == name)
-        else {
-            return Ok(None);
-        };
-        match read_token_file(&dir.join(&entry.file), name)? {
-            Some(bytes) => break (entry, bytes),
-            None if tries == 0 => tries += 1,
-            None => return Err(accounts_io(io::ErrorKind::NotFound)),
-        }
-    };
-    let text = String::from_utf8(bytes).map_err(|_| accounts_io(io::ErrorKind::InvalidData))?;
-    let token = check_token(&text).map_err(|_| accounts_io(io::ErrorKind::InvalidData))?;
-    Ok(Some((
-        AccountStamp {
-            name: entry.name,
-            added_at: entry.added_at,
-        },
-        token,
-    )))
+    match binding(dir, name)? {
+        Some((stamp, Binding::Token(token))) => Ok(Some((stamp, token))),
+        Some((_, Binding::Native(_))) | None => Ok(None),
+    }
 }
 
 /// The refusal of an add of a name the host has already.
@@ -342,7 +401,7 @@ pub fn add(
     put(dir, name, token, now, false)
 }
 
-/// Gives the account `name` the new `token` and `now` as its date, refused for a name the host does not have and for `default`. See [`put`]. Blocking.
+/// Replaces a setup token. The new stamp must follow the old one even when the clock hasn't advanced. See [`put`]. Blocking.
 pub fn update(
     dir: &Path,
     name: &AccountName,
@@ -356,13 +415,19 @@ pub fn update(
 /// Refuses a change of `name` that [`add`] (`replace` false) or [`update`] (`replace` true) would refuse for the accounts in `dir` now, without a write, so a check of the new token runs only for a change that can happen. Blocking.
 pub fn check_change(dir: &Path, name: &AccountName, replace: bool) -> Result<(), FoldError> {
     name.check_not_reserved()?;
-    let known = read_index(dir)?
-        .accounts
-        .iter()
-        .any(|found| &found.name == name);
-    match (replace, known) {
-        (true, false) => Err(not_found(name)),
-        (false, true) => Err(exists(name)),
+    check_index(&read_index(dir)?, name, replace)
+}
+
+fn check_index(index: &Index, name: &AccountName, replace: bool) -> Result<(), FoldError> {
+    match index.accounts.iter().find(|found| &found.name == name) {
+        Some(found) if found.native() => Err(FoldError::new(
+            codes::ACCOUNT_EXISTS,
+            format!("the account {name} is already a native Claude login"),
+        )
+        .with_hint("choose a new account name; a token cannot replace a native login")
+        .with_details([("account", serde_json::json!(name.as_str()))])),
+        Some(_) if !replace => Err(exists(name)),
+        None if replace => Err(not_found(name)),
         _ => Ok(()),
     }
 }
@@ -377,14 +442,20 @@ fn put(
 ) -> Result<(), FoldError> {
     let _lock = lock(dir)?;
     let mut index = read_index(dir)?;
-    let known = index.accounts.iter().any(|found| &found.name == name);
-    match (replace, known) {
-        (true, false) => return Err(not_found(name)),
-        (false, true) => return Err(exists(name)),
-        _ => {}
-    }
+    check_index(&index, name, replace)?;
     remove_leftovers_locked(dir, &index)?;
-    let file = random_file()?;
+    let previous = index.accounts.iter_mut().find(|found| &found.name == name);
+    // Workers compare stamps to detect a replacement, including while the daemon was offline.
+    let added_at = match &previous {
+        Some(entry) => now.max(
+            entry
+                .added_at
+                .checked_add(std::time::Duration::from_millis(1))
+                .ok_or_else(|| accounts_io(io::ErrorKind::InvalidData))?,
+        ),
+        None => now,
+    };
+    let file = random_file(TOKEN_PREFIX)?;
     write_private_here(dir, &file, token.expose().as_bytes()).map_err(|error| io_error(&error))?;
     #[cfg(feature = "failpoints")]
     fail::fail_point!("accounts_after_token_file", |_| Err(accounts_io(
@@ -392,10 +463,10 @@ fn put(
     )));
     let entry = IndexEntry {
         name: name.clone(),
-        added_at: now,
+        added_at,
         file,
     };
-    let old = match index.accounts.iter_mut().find(|found| &found.name == name) {
+    let old = match previous {
         Some(found) => Some(std::mem::replace(found, entry)),
         None => {
             index.accounts.push(entry);
@@ -403,7 +474,9 @@ fn put(
         }
     };
     if let Err(error) = write_index(dir, &index) {
-        let _ = remove_leftovers_locked(dir, &read_index(dir).unwrap_or_default());
+        if let Ok(current) = read_index(dir) {
+            let _ = remove_leftovers_locked(dir, &current);
+        }
         return Err(error);
     }
     #[cfg(feature = "failpoints")]
@@ -416,8 +489,9 @@ fn put(
     Ok(())
 }
 
-/// Removes the account `name`: the index first, then its token file. A stop between them leaves a token file that the next change removes. Blocking.
-pub fn remove(dir: &Path, name: &AccountName) -> Result<(), FoldError> {
+/// Unlinks the account and returns its native folder, if any. Only fold-owned setup
+/// tokens are deleted, after the index commit. Claude owns its own login files.
+pub fn remove(dir: &Path, name: &AccountName) -> Result<Option<PathBuf>, FoldError> {
     name.check_not_reserved()?;
     let _lock = lock(dir)?;
     let mut index = read_index(dir)?;
@@ -430,7 +504,11 @@ pub fn remove(dir: &Path, name: &AccountName) -> Result<(), FoldError> {
     fail::fail_point!("accounts_after_index", |_| Err(accounts_io(
         io::ErrorKind::Interrupted
     )));
-    remove_file(&dir.join(gone.file))
+    if gone.native() {
+        return Ok(Some(dir.join(gone.file)));
+    }
+    remove_file(&dir.join(gone.file))?;
+    Ok(None)
 }
 
 /// The slugs of the registered projects whose `.fold/config.toml` names each account, `default` for a config that names none, read without a running daemon. A project whose config cannot be read is left out; a host without a registry has no project.
@@ -482,7 +560,10 @@ pub async fn usage_on_host(
 }
 
 /// [`remove`] for `fld account remove`, refused for `default` and while a registered project names the account: its workers could not start without it.
-pub async fn remove_on_host(host: &HostPaths, name: &AccountName) -> Result<(), FoldError> {
+pub async fn remove_on_host(
+    host: &HostPaths,
+    name: &AccountName,
+) -> Result<Option<PathBuf>, FoldError> {
     name.check_not_reserved()?;
     if let Some(projects) = usage_on_host(host).await?.remove(name) {
         return Err(FoldError::new(
@@ -563,7 +644,8 @@ mod tests {
             list(&dir).unwrap(),
             vec![AccountEntry {
                 name: name("work-a"),
-                added_at: at(10)
+                added_at: at(10),
+                native: false,
             }]
         );
     }
@@ -614,7 +696,7 @@ mod tests {
                 &check_token(TOKEN_B).unwrap(),
                 at(4),
             ),
-            remove(&dir, &AccountName::default_account()),
+            remove(&dir, &AccountName::default_account()).map(drop),
         ] {
             assert_eq!(refused.unwrap_err().code(), codes::ACCOUNT_RESERVED);
         }
@@ -641,6 +723,21 @@ mod tests {
         let missing = remove(&dir, &name("work-a")).unwrap_err();
         assert_eq!(missing.code(), codes::ACCOUNT_NOT_FOUND);
         assert!(missing.hint().unwrap().contains("fld account list"));
+    }
+
+    #[test]
+    fn a_replacement_is_newer_even_if_the_clock_stalls_or_moves_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("accounts");
+        let account = name("work");
+        add(&dir, &account, &check_token(TOKEN_A).unwrap(), at(10)).unwrap();
+        update(&dir, &account, &check_token(TOKEN_B).unwrap(), at(10)).unwrap();
+        let second = stamp(&dir, &account).unwrap().unwrap();
+        assert!(second.added_at > at(10));
+        update(&dir, &account, &check_token(TOKEN_A).unwrap(), at(9)).unwrap();
+        let (third, active) = token(&dir, &account).unwrap().unwrap();
+        assert!(third.added_at > second.added_at);
+        assert!(active.expose() == TOKEN_A);
     }
 
     #[test]
@@ -717,7 +814,7 @@ mod tests {
     }
 
     #[test]
-    fn a_token_file_others_can_read_is_refused_and_an_index_names_only_token_files() {
+    fn a_token_file_others_can_read_is_refused_and_the_index_rejects_traversal() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("accounts");
         add(&dir, &name("work-a"), &check_token(TOKEN_A).unwrap(), at(1)).unwrap();
@@ -748,6 +845,162 @@ mod tests {
         assert_eq!(list(&dir).unwrap_err().code(), codes::ACCOUNTS_IO);
         assert!(!is_token_file("token-0123"));
         assert!(!is_token_file(&format!("{TOKEN_PREFIX}{}", "A".repeat(32))));
-        assert!(is_token_file(&random_file().unwrap()));
+        assert!(is_token_file(&random_file(TOKEN_PREFIX).unwrap()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn registration_binds_one_new_folder_to_one_name_and_unlinks_without_revoking() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("accounts");
+        let account = name("work-a");
+        let other = name("work-b");
+        let home = prepare_native(&dir, &account).unwrap();
+        let key = native_key(&home).unwrap();
+        assert_eq!(key.len(), 32);
+        assert!(native_key(Path::new("native-0123456789abcdef0123456789abcdeA")).is_none());
+        assert_eq!(mode(&home), 0o700);
+        assert!(files(&home).is_empty());
+        assert!(list(&dir).unwrap().is_empty());
+        assert!(register_native(&dir, &account, &home, at(1)).is_err());
+
+        write_private_here(&home, CREDENTIALS_FILE, TOKEN_A.as_bytes()).unwrap();
+        assert!(register_native(&dir, &other, &home, at(1)).is_err());
+        let rival = prepare_native(&dir, &account).unwrap();
+        write_private_here(&rival, CREDENTIALS_FILE, TOKEN_B.as_bytes()).unwrap();
+        register_native(&dir, &account, &home, at(2)).unwrap();
+        assert_eq!(
+            register_native(&dir, &account, &rival, at(3))
+                .unwrap_err()
+                .code(),
+            codes::ACCOUNT_EXISTS
+        );
+        assert!(prepare_native(&dir, &account).is_err());
+        assert!(check_change(&dir, &account, true).is_err());
+        assert!(update(&dir, &account, &check_token(TOKEN_B).unwrap(), at(3)).is_err());
+        let index = std::fs::read_to_string(index_path(&dir)).unwrap();
+        assert!(!index.contains(TOKEN_A));
+        assert!(!index.contains(TOKEN_B));
+        assert!(!index.contains(home.to_str().unwrap()));
+        let (stamp, selected) = binding(&dir, &account).unwrap().unwrap();
+        assert_eq!(stamp.added_at, at(2));
+        assert_eq!(selected.native_dir(), Some(home.as_path()));
+        assert!(token(&dir, &account).unwrap().is_none());
+        assert_eq!(remove(&dir, &account).unwrap().as_ref(), Some(&home));
+        assert!(binding(&dir, &account).unwrap().is_none());
+        assert!(register_native(&dir, &account, &home, at(4)).is_err());
+        remove_leftovers(&dir).unwrap();
+        assert_eq!(
+            std::fs::read(home.join(CREDENTIALS_FILE)).unwrap(),
+            TOKEN_A.as_bytes()
+        );
+        assert_eq!(
+            std::fs::read(rival.join(CREDENTIALS_FILE)).unwrap(),
+            TOKEN_B.as_bytes()
+        );
+        let replacement = prepare_native(&dir, &account).unwrap();
+        assert_ne!(native_key(&replacement), Some(key));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unsafe_native_files_are_not_choices_and_never_fall_back_to_another_login() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("accounts");
+        let account = name("native");
+        let legacy = name("legacy");
+        add(&dir, &legacy, &check_token(TOKEN_A).unwrap(), at(1)).unwrap();
+        let home = prepare_native(&dir, &account).unwrap();
+        write_private_here(&home, CREDENTIALS_FILE, b"{}").unwrap();
+        register_native(&dir, &account, &home, at(2)).unwrap();
+        let credentials = home.join(CREDENTIALS_FILE);
+        let config = home.join(".claude.json");
+        let refused = || {
+            assert!(stamp(&dir, &account).is_err());
+            assert!(binding(&dir, &account).is_err());
+            assert!(native_dir(&dir, &account).is_err());
+            let choices = available(&dir).unwrap();
+            assert_eq!(choices.len(), 1);
+            assert_eq!(choices[0].name, legacy);
+            assert!(list(&dir).unwrap().iter().any(|entry| entry.native));
+        };
+        assert_eq!(available(&dir).unwrap().len(), 2);
+        symlink(&credentials, &config).unwrap();
+        refused();
+        std::fs::remove_file(&config).unwrap();
+        std::fs::hard_link(&credentials, &config).unwrap();
+        refused();
+        std::fs::remove_file(&config).unwrap();
+        std::fs::set_permissions(&credentials, std::fs::Permissions::from_mode(0o644)).unwrap();
+        refused();
+        std::fs::remove_file(&credentials).unwrap();
+        refused();
+        write_private_here(&home, ".claude.json", b"{}").unwrap();
+        symlink(&config, &credentials).unwrap();
+        refused();
+        std::fs::remove_file(&credentials).unwrap();
+        write_private_here(&home, CREDENTIALS_FILE, b"{}").unwrap();
+        let moved = temp.path().join("outside");
+        std::fs::rename(&home, &moved).unwrap();
+        symlink(&moved, &home).unwrap();
+        refused();
+        assert_eq!(remove(&dir, &account).unwrap(), Some(home));
+        assert!(moved.join(CREDENTIALS_FILE).is_file());
+    }
+
+    #[test]
+    fn native_children_drop_unknown_provider_modes_and_do_not_become_default() {
+        use std::process::Command;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("login");
+        write_private_here(&home, CREDENTIALS_FILE, b"{}").unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .env("HOME", temp.path())
+            .env("FOLD_AGENT", "lead")
+            .env("CLAUDE_CONFIG_DIR", "/another")
+            .env("CLAUDE_CODE_USE_OTHER_PROVIDER", "1")
+            .env("CLAUDE_CODE_OAUTH_TOKEN", TOKEN_A)
+            .env("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "9")
+            .env("CLAUDE_CODE_PROJECT_DIR_NAME", "other")
+            .env("ANTHROPIC_AUTH_TOKEN", TOKEN_B)
+            .env("ANTHROPIC_BASE_URL", "https://example.invalid")
+            .env("AWS_PROFILE", "cloud")
+            .env("GOOGLE_APPLICATION_CREDENTIALS", "/another")
+            .env("HTTPS_PROXY", "https://example.invalid")
+            .env("NODE_OPTIONS", "--require=another")
+            .env("FOLD_TOKEN", TOKEN_A);
+        Binding::Native(home).apply(&mut command, &name("work-a"));
+        let env = |key: &str| {
+            command.get_envs().find_map(|(name, value)| {
+                (name == key)
+                    .then_some(value)
+                    .flatten()
+                    .map(ToOwned::to_owned)
+            })
+        };
+        assert!(!credentials_file(env));
+        assert!(command
+            .args([
+                "-c",
+                r#"test "$CLAUDE_CONFIG_DIR" = "$HOME/login" &&
+                   test "$FOLD_AGENT:$FOLD_ACCOUNT:$FOLD_NATIVE_ACCOUNT" = lead:work-a:1 &&
+                   test -z "${CLAUDE_CODE_USE_OTHER_PROVIDER+x}${CLAUDE_CODE_OAUTH_TOKEN+x}${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR+x}${CLAUDE_CODE_PROJECT_DIR_NAME+x}${ANTHROPIC_AUTH_TOKEN+x}${ANTHROPIC_BASE_URL+x}${AWS_PROFILE+x}${GOOGLE_APPLICATION_CREDENTIALS+x}${HTTPS_PROXY+x}${NODE_OPTIONS+x}${FOLD_TOKEN+x}""#,
+            ])
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn native_logins_never_fall_back_to_a_shared_keychain() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("accounts");
+        assert!(prepare_native(&dir, &name("work")).is_err());
+        assert!(!dir.exists());
     }
 }

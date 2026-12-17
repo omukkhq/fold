@@ -656,6 +656,294 @@ async fn the_transcript_is_looked_for_in_claude_config_dir() {
     guard.stop().await;
 }
 
+#[cfg(target_os = "linux")]
+mod native {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, symlink};
+
+    use fold_core::accounts::AccountName;
+    use fold_core::{Clock as _, HostPaths, ManualClock};
+    use fold_daemon::services::agents::accounts;
+
+    use super::*;
+
+    fn accounts_dir(host: &Host) -> PathBuf {
+        HostPaths::new(host.data_home().to_str(), None)
+            .unwrap()
+            .accounts_dir()
+    }
+
+    fn register(host: &Host, name: &str) -> PathBuf {
+        let dir = accounts_dir(host);
+        let name = AccountName::parse(name).unwrap();
+        let home = accounts::prepare_native(&dir, &name).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(home.join(".credentials.json"))
+            .unwrap()
+            .write_all(b"{}")
+            .unwrap();
+        accounts::register_native(&dir, &name, &home, ManualClock::new().now()).unwrap();
+        home
+    }
+
+    async fn project() -> Host {
+        let host = Host::new().await;
+        let bin = host.dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        symlink(env!("CARGO_BIN_EXE_fld"), bin.join("fld")).unwrap();
+        let script = r#"#!/bin/sh
+if [ "$1" = --version ]; then
+  [ -z "$FOLD_NATIVE_ACCOUNT$FOLD_ACCOUNT$CLAUDE_CONFIG_DIR$CLAUDE_CODE_OAUTH_TOKEN$FOLD_INTERACTIVE_ROOT" ] && : > "$HOME/clean-daemon"
+  echo '2.1.335 (Claude Code)'
+  exit 0
+fi
+if [ "$FOLD_NATIVE_ACCOUNT" = 1 ]; then
+  [ -n "$FOLD_ACCOUNT" ] && [ -n "$CLAUDE_CONFIG_DIR" ] && [ "$FOLD_INTERACTIVE_ROOT" = "$(pwd -P)" ] || exit 9
+  [ -z "$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$CLAUDE_CODE_USE_BEDROCK$ANTHROPIC_BASE_URL$CLAUDE_CODE_PROJECT_DIR_NAME" ] || exit 10
+  printf 'login %s\n' "$FOLD_ACCOUNT"
+else
+  [ -z "$FOLD_ACCOUNT$FOLD_NATIVE_ACCOUNT$CLAUDE_CONFIG_DIR$CLAUDE_CODE_OAUTH_TOKEN" ] || exit 11
+fi
+case "$*" in
+  *--continue*) printf '{"session_id":"99999999-9999-4999-8999-999999999999","cwd":"%s","prompt":"continue"}' "$(pwd -P)" | fld hook user-prompt-submit >/dev/null ;;
+esac
+"#;
+        let program = bin.join("claude");
+        std::fs::write(&program, format!("{script}{FAKE_CLAUDE}")).unwrap();
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        host
+    }
+
+    fn cli(host: &Host, args: &[&str]) -> tokio::process::Command {
+        let mut command = host.fold(args, &host.root);
+        command
+            .env_clear()
+            .env("HOME", host.dir.path())
+            .env("XDG_CONFIG_HOME", host.config_home())
+            .env("XDG_DATA_HOME", host.data_home())
+            .env("XDG_RUNTIME_DIR", host.runtime_base())
+            .env(
+                "PATH",
+                format!("{}/bin:/usr/bin:/bin", host.dir.path().display()),
+            )
+            .env("SHELL", "/bin/false")
+            .env("FOLD_HUMAN", "ana");
+        command
+    }
+
+    fn write_transcript(home: &Path, host: &Host, id: &str, body: &str) {
+        let path = transcript_in(home, host, id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_switch_uses_a_fresh_terminal_and_no_other_logins_setup_or_transcript() {
+        let host = project().await;
+        let a = register(&host, "a");
+        let b = register(&host, "b");
+        let paths = ProjectPaths::new(&host.root);
+        std::fs::write(paths.config(), "account = \"a\"\n").unwrap();
+        claude_user::add(&user_files(&host)).unwrap();
+
+        for flag in [
+            "--settings={}",
+            "--setting-sources=project",
+            "--mcp-config",
+            "--resume",
+            "--plugin-dir",
+        ] {
+            let refused = cli(&host, &["claude", "--", flag]).output().await.unwrap();
+            assert!(!refused.status.success());
+            assert!(text(&refused.stderr).contains("invalid_request"));
+        }
+        assert!(daemons(&host.default_socket()).is_empty());
+
+        let first = cli(&host, &["claude", "--", "--model", "opus"])
+            .env("FOLD_NATIVE_ACCOUNT", "1")
+            .env("FOLD_ACCOUNT", "b")
+            .env("FOLD_INTERACTIVE_ROOT", host.dir.path())
+            .env("CLAUDE_CONFIG_DIR", &b)
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "inherited")
+            .env("ANTHROPIC_API_KEY", "inherited")
+            .env("CLAUDE_CODE_USE_BEDROCK", "1")
+            .env("ANTHROPIC_BASE_URL", "https://invalid.invalid")
+            .env("CLAUDE_CODE_PROJECT_DIR_NAME", "another-project")
+            .output()
+            .await
+            .unwrap();
+        let guard = DaemonGuard(daemons(&host.default_socket()));
+        let id = flag_arg(&first, "--session-id").unwrap();
+        assert!(host.dir.path().join("clean-daemon").exists());
+        assert!(text(&first.stdout).contains("login a\n"));
+        assert_eq!(flag_arg(&first, "--setting-sources"), Some(""));
+        assert!(all_args(&first).contains(&"--strict-mcp-config"));
+        assert!(
+            flag_arg(&first, "--mcp-config")
+                .unwrap()
+                .contains("mcpServers")
+        );
+        assert_eq!(flag_arg(&first, "--settings"), Some(all_hooks().as_str()));
+        assert!(transcript_in(&a, &host, id).is_file());
+        assert!(!transcript_in(&b, &host, id).exists());
+        let again = cli(&host, &["claude"]).output().await.unwrap();
+        assert_eq!(flag_arg(&again, "--resume"), Some(id));
+
+        write_transcript(&a, &host, id, "terminal A\n");
+        write_transcript(&b, &host, id, "unrelated conversation\n");
+        let note = host.root.join(fold_core::layout::MAIN_SINCE_NOTE_FILE);
+        std::fs::write(&note, "private excerpt").unwrap();
+        std::fs::write(paths.config(), "account = \"b\"\n").unwrap();
+        let old = cli(&host, &["transcript", "main", "--tail", "1"])
+            .env("CLAUDE_CONFIG_DIR", &b)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(text(&old.stdout), "terminal A\n");
+        let switched = cli(&host, &["claude"]).output().await.unwrap();
+        let next = flag_arg(&switched, "--session-id").unwrap();
+        assert_ne!(id, next);
+        assert!(text(&switched.stdout).contains("login b\n"));
+        assert!(transcript_in(&b, &host, next).is_file());
+        assert!(!note.exists());
+        assert!(
+            !paths
+                .main_session(&AgentName::parse("main").unwrap())
+                .with_extension("replaces")
+                .exists()
+        );
+        assert_eq!(
+            std::fs::read_to_string(transcript_in(&a, &host, id)).unwrap(),
+            "terminal A\n"
+        );
+
+        std::fs::write(paths.config(), "").unwrap();
+        let default = cli(&host, &["claude"])
+            .env("FOLD_NATIVE_ACCOUNT", "1")
+            .env("FOLD_ACCOUNT", "b")
+            .env("CLAUDE_CONFIG_DIR", &b)
+            .env("CLAUDE_CODE_OAUTH_TOKEN", "inherited")
+            .output()
+            .await
+            .unwrap();
+        let fresh = flag_arg(&default, "--session-id").unwrap();
+        assert!(transcript(&host, fresh).is_file());
+        assert!(!transcript_in(&b, &host, fresh).exists());
+        assert_eq!(
+            flag_arg(&default, "--settings"),
+            Some(only_main_hooks().as_str())
+        );
+        guard.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_explicit_local_resume_takes_the_record_from_the_previous_native_terminal() {
+        let host = project().await;
+        let home = register(&host, "work");
+        let paths = ProjectPaths::new(&host.root);
+        let explicit = "11111111-2222-4333-8444-555555555555";
+        for (flags, selected) in [
+            (&["--resume", explicit][..], explicit),
+            (&["--continue"][..], OUTSIDE_SESSION),
+        ] {
+            std::fs::write(paths.config(), "account = \"work\"\n").unwrap();
+            let native = cli(&host, &["claude"]).output().await.unwrap();
+            let old = flag_arg(&native, "--session-id").unwrap();
+            std::fs::write(paths.config(), "").unwrap();
+            let note = host.root.join(fold_core::layout::MAIN_SINCE_NOTE_FILE);
+            std::fs::write(&note, "native conversation").unwrap();
+            let local = cli(&host, &["claude", "--"])
+                .args(flags)
+                .output()
+                .await
+                .unwrap();
+            assert!(local.status.success(), "{}", text(&local.stderr));
+            assert!(!note.exists());
+            assert_eq!(recorded(&host), selected);
+
+            let mut older = cli(&host, &["hook", "user-prompt-submit"]);
+            older
+                .env("FOLD_NATIVE_ACCOUNT", "1")
+                .env("FOLD_ACCOUNT", "work")
+                .env("FOLD_INTERACTIVE_ROOT", &host.root)
+                .env("FOLD_AGENT_TAGS", "main")
+                .env("CLAUDE_CONFIG_DIR", &home);
+            run_main_hook(
+                older,
+                &serde_json::json!({"session_id": old, "cwd": host.root, "prompt": "go"}),
+            )
+            .await;
+            let current = cli(&host, &["transcript", "main"]).output().await.unwrap();
+            assert_eq!(
+                text(&current.stdout).trim(),
+                transcript(&host, selected).to_str().unwrap()
+            );
+        }
+        DaemonGuard(daemons(&host.default_socket())).stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_native_record_follows_its_terminal_but_not_a_worker_or_a_reused_account_name() {
+        let host = project().await;
+        let home = register(&host, "work");
+        let paths = ProjectPaths::new(&host.root);
+        std::fs::write(paths.config(), "account = \"work\"\n").unwrap();
+        let first = cli(&host, &["claude"]).output().await.unwrap();
+        let guard = DaemonGuard(daemons(&host.default_socket()));
+        let id = flag_arg(&first, "--session-id").unwrap();
+        let cleared = "11111111-2222-4333-8444-555555555555";
+        let prompt = serde_json::json!({"session_id": cleared, "cwd": host.root, "prompt": "go"});
+        let hook = || {
+            let mut command = cli(&host, &["hook", "user-prompt-submit"]);
+            command
+                .env("FOLD_NATIVE_ACCOUNT", "1")
+                .env("FOLD_ACCOUNT", "work")
+                .env("FOLD_INTERACTIVE_ROOT", &host.root)
+                .env("FOLD_AGENT_TAGS", "main")
+                .env("CLAUDE_CONFIG_DIR", &home);
+            command
+        };
+        let mut worker = hook();
+        worker.env("FOLD_START_DIR", host.root.join(".fold/ws/other"));
+        run_main_hook(worker, &prompt).await;
+        let mut foreign = hook();
+        foreign.env("FOLD_INTERACTIVE_ROOT", host.dir.path());
+        run_main_hook(foreign, &prompt).await;
+        let original = cli(&host, &["transcript", "main"]).output().await.unwrap();
+        assert_eq!(
+            text(&original.stdout).trim(),
+            transcript_in(&home, &host, id).to_str().unwrap()
+        );
+
+        run_main_hook(hook(), &prompt).await;
+        let tail = || cli(&host, &["transcript", "main", "--tail", "1"]);
+        let file = transcript_in(&home, &host, cleared);
+        symlink(transcript_in(&home, &host, id), &file).unwrap();
+        let linked = tail().output().await.unwrap();
+        assert!(!linked.status.success());
+        std::fs::remove_file(&file).unwrap();
+        write_transcript(&home, &host, cleared, "after clear\n");
+        assert_eq!(
+            text(&tail().output().await.unwrap().stdout),
+            "after clear\n"
+        );
+
+        accounts::remove(&accounts_dir(&host), &AccountName::parse("work").unwrap()).unwrap();
+        let replacement = register(&host, "work");
+        write_transcript(&replacement, &host, cleared, "other login\n");
+        let missing = tail().output().await.unwrap();
+        assert!(!missing.status.success() && missing.stdout.is_empty());
+        assert!(text(&missing.stderr).contains("transcript_not_found"));
+        assert!(!text(&missing.stderr).contains("~/.claude"));
+        let next = cli(&host, &["claude"]).output().await.unwrap();
+        assert_ne!(flag_arg(&next, "--session-id").unwrap(), cleared);
+        guard.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn fld_claude_outside_a_project_fails_with_a_hint_and_runs_nothing() {
     let host = Host::new().await;

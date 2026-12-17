@@ -39,6 +39,14 @@ impl Supervisor {
         }
     }
 
+    pub(super) fn retry_switch_turns(&self) -> bool {
+        let turns = lock(&self.inner.switch_turns);
+        for agent in turns.keys() {
+            self.switch_soon(agent);
+        }
+        !turns.is_empty()
+    }
+
     /// [`Supervisor::switch_account`] on a task of its own, because a switch waits for the reader of the worker's output to see the process exit.
     pub(super) fn switch_soon(&self, agent: &AgentName) {
         self.switch_task(agent, None);
@@ -59,7 +67,7 @@ impl Supervisor {
         });
     }
 
-    /// The turn `text` for `process` when it goes to that process now, or `None` when it waits for the process's switch: the process is idle and runs with another account than the project's, as after `fld account update`, so the turn runs on the project's account in the same session instead. A turn that comes while a switch replaces the process waits for the new one. When the account cannot be read, the process keeps its account and takes the turn.
+    /// Notices received after a selection must not enter the old account's input queue, even while its final turn is running.
     pub(super) async fn holds_for_switch(&self, process: &Process, text: String) -> Option<String> {
         let agent = &process.agent;
         {
@@ -73,20 +81,15 @@ impl Supervisor {
                 return None;
             }
         }
-        if process.open_turns.load(Ordering::SeqCst) > 0
-            || lock(&self.inner.refreshing).contains(agent)
-        {
-            return Some(text);
-        }
-        let Some(account) = lock(&self.inner.running)
+        let account = lock(&self.inner.running)
             .get(agent)
-            .filter(|run| run.generation == process.generation)
-            .map(|run| run.account.clone())
-        else {
-            return Some(text);
-        };
+            .filter(|run| {
+                run.generation == process.generation && !run.detached.load(Ordering::SeqCst)
+            })
+            .map(|run| run.account.clone())?;
         match self.current_account().await {
-            Ok(current) if current != account => {
+            Ok(current) if current == account => Some(text),
+            _ => {
                 let first = {
                     let mut turns = lock(&self.inner.switch_turns);
                     let held = turns.entry(agent.clone()).or_default();
@@ -94,11 +97,10 @@ impl Supervisor {
                     held.len() == 1
                 };
                 if first {
-                    self.switch_soon(agent);
+                    self.owed_turns_changed();
                 }
                 None
             }
-            _ => Some(text),
         }
     }
 
@@ -108,56 +110,50 @@ impl Supervisor {
         agent: &AgentName,
         relogin: Option<u64>,
     ) -> Result<(), AgentError> {
-        let (ran, held, result) = match self.switch_process(agent, relogin.is_some()).await {
-            // Another restart of the worker is under way: the turns that wait stay for it.
-            Ok(None) => return Ok(()),
-            Ok(Some((ran, held))) => (ran, held, Ok(())),
-            Err(error) => (false, Vec::new(), Err(error)),
+        let mut sent_turn = false;
+        let Some((ran, held)) = self.switch_process(agent, relogin, &mut sent_turn).await? else {
+            // A busy or unavailable binding keeps its queue until the next eligible boundary.
+            return Ok(());
         };
-        if ran {
-            // The waiting turns run at once on the new process: a turn that reached a usage limit or whose login was refused runs again on the new account, and a re-run sent to the old process, which ended, is sent again. A restart for a new login of Claude Code runs only this worker's turn again: the others have their own restart.
-            self.forget_rerun(agent);
-            match relogin {
-                Some(login) => {
-                    self.relogin_ran(agent, login);
-                    self.release_for(agent, fold_core::turn_waits::WaitGroup::LOGIN);
-                }
-                None => self.run_login_turns_now(),
-            }
-        }
         let mut texts = lock(&self.inner.switch_turns)
             .remove(agent)
             .unwrap_or_default();
         texts.extend(held);
+        if ran {
+            self.account_replaced(agent, relogin, sent_turn || !texts.is_empty());
+        }
         if !texts.is_empty() {
             let text = texts.join("\n\n");
-            if ran {
-                self.send_turn(agent, &text);
-            } else if let Some(run) = lock(&self.inner.running).get(agent) {
-                let _ = run.input.send(Input::KeptTurn(text));
-            }
+            self.send_turn(agent, &text);
         }
-        result
+        Ok(())
     }
 
     /// [`Supervisor::switch_account`] up to the turn: whether a new process runs, and the notices held while the process changed; `None` when another restart of the worker is under way, which the turns that wait for a switch go to. `relogin` restarts a process that runs with the project's account already, while its turn waits for a working login.
     async fn switch_process(
         &self,
         agent: &AgentName,
-        relogin: bool,
+        relogin: Option<u64>,
+        sent_turn: &mut bool,
     ) -> Result<Option<(bool, Vec<String>)>, AgentError> {
         let none = || Ok(Some((false, Vec::new())));
         let Some(run) = lock(&self.inner.running).get(agent).cloned() else {
             return none();
         };
         let Ok(current) = self.current_account().await else {
-            return none();
+            // The new selection is unavailable. Never flush its queue on the preceding login.
+            return Ok(None);
         };
-        if (run.account == current && !relogin)
-            || run.open_turns.load(Ordering::SeqCst) > 0
-            || lock(&self.inner.answering).contains(agent)
-        {
+        if relogin.is_some_and(|generation| {
+            generation != run.generation || run.account.is_some() || current.is_some()
+        }) {
+            return Ok(None);
+        }
+        if run.account == current && relogin.is_none() {
             return none();
+        }
+        if run.open_turns.load(Ordering::SeqCst) > 0 {
+            return Ok(None);
         }
         let mut conn = self
             .inner
@@ -176,10 +172,10 @@ impl Supervisor {
             .as_ref()
             .is_some_and(|wait| wait.reason == fold_core::turn_waits::WaitReason::Login);
         if row.state != WorkerState::Idle
-            || (relogin && !waits_for_login)
+            || (relogin.is_some() && !waits_for_login)
             || self.waits_for_answer(&row).await?
         {
-            return none();
+            return Ok(None);
         }
         if row.role == fold_core::Role::Main {
             let config = load_config(&self.inner.paths).await?;
@@ -188,6 +184,12 @@ impl Supervisor {
             }
         }
         if !lock(&self.inner.refreshing).insert(agent.clone()) {
+            return Ok(None);
+        }
+        if !lock(&self.inner.running).get(agent).is_some_and(|live| {
+            live.generation == run.generation && !live.detached.load(Ordering::SeqCst)
+        }) {
+            lock(&self.inner.refreshing).remove(agent);
             return Ok(None);
         }
         lock(&self.inner.switching).insert(agent.clone());
@@ -210,10 +212,11 @@ impl Supervisor {
             lock(&self.inner.refreshing).remove(agent);
             return Ok(Some((false, std::mem::take(&mut *lock(&held)))));
         }
-        let switched = self.switch_row(agent, &run, &row).await;
+        let switched = self.switch_row(agent, &run, &row, sent_turn).await;
         lock(&self.inner.switching).remove(agent);
         lock(&self.inner.refreshing).remove(agent);
         if !matches!(switched, Ok(true)) {
+            self.forget_answering(agent);
             self.inner.push.clear_stdin(agent);
             return switched.map(|_| Some((false, Vec::new())));
         }
@@ -231,6 +234,7 @@ impl Supervisor {
         agent: &AgentName,
         run: &super::Running,
         row: &agents::WorkerProcessRow,
+        sent_turn: &mut bool,
     ) -> Result<bool, AgentError> {
         run.detached.store(true, Ordering::SeqCst);
         self.terminate(run, false).await;
@@ -274,6 +278,7 @@ impl Supervisor {
         };
         let kept = BTreeSet::from([agent.clone()]);
         let turn = self.with_catch_up(&current, None, &kept).await;
+        *sent_turn = turn.is_some();
         let Some(watch) = self.launch(&current, true, turn).await? else {
             return Ok(false);
         };

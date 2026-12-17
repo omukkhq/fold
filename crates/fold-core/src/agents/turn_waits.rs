@@ -387,19 +387,19 @@ pub const NETWORK_WAIT_HINT: &str = "fold runs each waiting turn again once the 
 /// What a human knows and can do of turns that wait for a usage limit.
 pub const LIMIT_WAIT_HINT: &str = "fold runs each waiting turn again after the reset; pause the agents to start no new turns until then";
 
-/// The words of the project's one item for turns whose login the API refused, when the project runs on `account`, `None` for Claude Code's own login: `The token of work-a was refused` or `Claude Code's login was refused`.
+/// A named account can use either a native login or a setup token.
 pub fn login_refused_title(account: Option<&AccountName>) -> String {
     match account.filter(|name| !name.is_default()) {
-        Some(name) => format!("The token of {name} was refused"),
+        Some(name) => format!("The login for {name} was refused"),
         None => "Claude Code's login was refused".to_owned(),
     }
 }
 
-/// What a human does about turns whose login the API refused, when the refused login is `account`'s, `None` for Claude Code's own login: a new token for an account, a new login for Claude Code, or, when `can_switch` says that another account can be chosen, a switch to it. Each of these runs the waiting turns again at once.
+/// A switch is actionable only if the host offers another eligible account.
 pub fn login_wait_hint(account: Option<&AccountName>, can_switch: bool) -> String {
     let fix = match account.filter(|name| !name.is_default()) {
         Some(name) => format!(
-            "run `claude setup-token` for a new token and `fld account update {name}` with it on stdin"
+            "for a native login on Linux, run `fld account login NEW` with a new name, then `fld account use NEW` in this project; for a setup token, use `fld account update {name}` with a new token on stdin"
         ),
         None => "run `claude login` on the daemon's host".to_owned(),
     };
@@ -408,7 +408,7 @@ pub fn login_wait_hint(account: Option<&AccountName>, can_switch: bool) -> Strin
     } else {
         ""
     };
-    format!("{fix}{switch}; fold then runs each waiting turn again at once")
+    format!("{fix}{switch}; fold retries affected turns when their workers can continue")
 }
 
 #[cfg(test)]
@@ -549,7 +549,7 @@ mod tests {
         );
         assert_eq!(
             login_refused_title(Some(&named)),
-            "The token of work-a was refused"
+            "The login for work-a was refused"
         );
         assert_eq!(login_refused_title(None), "Claude Code's login was refused");
         assert_eq!(

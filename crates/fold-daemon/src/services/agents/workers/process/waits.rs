@@ -4,49 +4,60 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
-use fold_core::accounts::AccountStamp;
 use fold_core::turn_waits::{
-    LOGIN_RELEASES, WaitGroup, WaitReason, WaitingTurn, relogin_at, relogin_due, rerun_plan,
-    rerun_turn,
+    LOGIN_RELEASES, WaitGroup, WaitReason, WaitingTurn, released_by, relogin_at, relogin_due,
+    rerun_plan, rerun_turn,
 };
 use fold_core::{AgentName, Timestamp, WorkerState};
 use fold_store::StoreError;
 use fold_store::agents::{self, WorkerProcessRow};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
-use super::{Inner, Supervisor, lock};
+use super::{Inner, Input, Process, Running, Supervisor, lock};
 use crate::services::agents::workers::code_of;
 use crate::services::agents::{AgentError, accounts};
 
 /// How often the loop that runs owed turns again looks at the project's clock while it waits for the next one.
 const OWED_POLL: Duration = Duration::from_secs(1);
 
-/// The turns fold owes workers whose last turn ended for a cause outside them, as the supervisor follows them in memory. The waits themselves are on the rows, so a daemon start finds them again.
+/// Restoring a native credential or repairing the project config need not touch the account index. This checks local state only; provider probes still follow the project's clock.
+const BINDING_RECHECK: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct Schedule {
+    due: Option<Timestamp>,
+    recheck_binding: bool,
+}
+
+impl Schedule {
+    const RECHECK: Self = Self {
+        due: None,
+        recheck_binding: true,
+    };
+}
+
+/// A new process can inherit a wait, but never the old process's proof of recovery or its queued input. The generation also distinguishes two attempts at the same clock instant.
+#[derive(Default)]
+struct ProcessWait {
+    login: Option<accounts::LoginMark>,
+    relogin: Option<Timestamp>,
+    /// A turn that arrived while fold read the rows or prepared a retry answers it instead.
+    written: u64,
+    sent: bool,
+    /// Only a success on the same binding as the failure can release peers.
+    failed: Option<WaitGroup>,
+    released: Vec<WaitGroup>,
+}
+
+/// The waits are durable on the worker rows. Only the live processes' deliveries belong to the supervisor.
 #[derive(Default)]
 pub(super) struct OwedTurns {
-    /// The loop that runs owed turns again, while any row waits.
     task: Option<JoinHandle<()>>,
-    /// Wakes the loop: a turn waits, a wait ended, or a pause ended.
     wake: Arc<Notify>,
-    /// The groups a turn or a change of the login showed to have passed, each with the [`OwedTurns::epoch`] of its release: each waiting turn of the group whose worker got no turn since then runs again once.
-    released: Vec<(WaitGroup, u64)>,
-    /// The re-run sent to each agent, by the end of the turn it runs again, so a plan read before the worker shows `working` never sends it twice.
-    sent: HashMap<AgentName, Timestamp>,
-    /// A change came after the loop's last read of the rows, so a loop that found no wait reads them once more before it ends.
     changed: bool,
-    /// The releases of one worker's turn alone, such as after its own restart for a new login, each with its epoch.
-    pending: HashMap<AgentName, Vec<(WaitGroup, u64)>>,
-    /// Counts the releases and the turns written to the workers, so a release meets only the turns that ran before it.
-    epoch: u64,
-    /// The epoch of the newest turn written to each worker's process: a release older than it was answered by that turn, so it runs no other one.
-    turned: HashMap<AgentName, u64>,
-    /// The mark of Claude Code's own login that the loop saw last, `None` before its first look; it outlives each plan, so no change between two looks is lost.
-    login_seen: Option<Option<accounts::LoginMark>>,
-    /// How many changes of Claude Code's own login the loop saw since it started.
-    logins: u64,
-    /// Each process fold started again for a new login of Claude Code: the change it read, counted as [`OwedTurns::logins`] counts, and when it started (see [`relogin_due`]).
-    relogins: HashMap<AgentName, (u64, Timestamp)>,
+    processes: HashMap<u64, ProcessWait>,
 }
 
 impl Drop for OwedTurns {
@@ -58,26 +69,12 @@ impl Drop for OwedTurns {
 }
 
 impl Supervisor {
-    /// Whether the loop that runs owed turns again goes.
-    pub(super) fn has_owed_turns(&self) -> bool {
-        lock(&self.inner.owed)
-            .task
-            .as_ref()
-            .is_some_and(|task| !task.is_finished())
+    pub(in crate::services::agents::workers) fn owed_turns_changed(&self) {
+        self.wake_owed(&mut lock(&self.inner.owed));
     }
 
-    /// Tells the loop that runs owed turns again that a wait started or ended, with the groups whose turns may run at once; starts the loop when it does not go.
-    pub(in crate::services::agents::workers) fn owed_turns_changed(
-        &self,
-        released: Vec<WaitGroup>,
-    ) {
-        let mut owed = lock(&self.inner.owed);
+    fn wake_owed(&self, owed: &mut OwedTurns) {
         owed.changed = true;
-        for group in released {
-            owed.epoch += 1;
-            let epoch = owed.epoch;
-            add_release(&mut owed.released, group, epoch);
-        }
         if owed.task.as_ref().is_none_or(JoinHandle::is_finished) {
             let wake = owed.wake.clone();
             owed.task = Some(tokio::spawn(run_owed_turns(
@@ -89,257 +86,280 @@ impl Supervisor {
         }
     }
 
-    /// Forgets the re-run fold sent `agent`, so the loop sends it again: the process it went to ended for a switch of the account.
-    pub(super) fn forget_rerun(&self, agent: &AgentName) {
-        lock(&self.inner.owed).sent.remove(agent);
-    }
-
-    /// Runs every turn that waits for a usage limit or a working login again at once, as after a change of the project's login: a switch of the account, or a new token or login of it.
-    pub fn run_login_turns_now(&self) {
-        self.owed_turns_changed(LOGIN_RELEASES.to_vec());
-    }
-
-    /// Notes `mark`, the mark of Claude Code's own login now, and returns whether it changed since the loop's last look. A change makes each process on that login whose turn waits for a working login start again in its session, whose restart then runs that turn again: a running process may not read the new login.
-    fn note_login(&self, mark: Option<accounts::LoginMark>) -> bool {
-        let mut owed = lock(&self.inner.owed);
-        match &owed.login_seen {
-            Some(seen) if *seen == mark => false,
-            Some(_) => {
-                owed.login_seen = Some(mark);
-                owed.logins += 1;
-                true
-            }
-            None => {
-                owed.login_seen = Some(mark);
-                false
-            }
+    /// The login may change before fold sees the first refusal. Compare with the file at launch, not the first poll after that refusal.
+    pub(super) fn default_login_at_start(
+        &self,
+        generation: u64,
+        login: Option<accounts::LoginMark>,
+    ) {
+        if let Some(login) = login {
+            lock(&self.inner.owed)
+                .processes
+                .entry(generation)
+                .or_default()
+                .login = Some(login);
         }
     }
 
-    /// Records that the process of `agent` started again for the `login`th change of Claude Code's own login.
-    pub(super) fn relogin_ran(&self, agent: &AgentName, login: u64) {
-        let now = self.inner.clock.now();
-        lock(&self.inner.owed)
-            .relogins
-            .insert(agent.clone(), (login, now));
+    pub(super) fn forget_wait_generation(&self, generation: u64) {
+        lock(&self.inner.owed).processes.remove(&generation);
     }
 
-    /// Runs the turn of `agent` that waits in `group` again once its process is idle, and no other turn.
-    pub(super) fn release_for(&self, agent: &AgentName, group: WaitGroup) {
-        {
-            let mut owed = lock(&self.inner.owed);
-            owed.epoch += 1;
-            let epoch = owed.epoch;
-            add_release(owed.pending.entry(agent.clone()).or_default(), group, epoch);
-        }
-        self.owed_turns_changed(Vec::new());
-    }
-
-    /// Records that a user turn reached the process of `agent`: the releases that came before it are answered by it.
-    pub(super) fn turn_written(&self, agent: &AgentName) {
+    /// A change of selection is not a successful switch. Only the process that actually started can receive this release, and its own first turn can consume it.
+    pub(super) fn account_replaced(
+        &self,
+        agent: &AgentName,
+        relogin: Option<u64>,
+        sent_turn: bool,
+    ) {
+        let running = lock(&self.inner.running);
+        let Some(run) = running.get(agent) else {
+            return;
+        };
         let mut owed = lock(&self.inner.owed);
-        owed.epoch += 1;
-        let epoch = owed.epoch;
-        owed.turned.insert(agent.clone(), epoch);
+        let state = owed.processes.entry(run.generation).or_default();
+        if relogin.is_some() {
+            state.relogin = Some(self.inner.clock.now());
+        }
+        if state.written == 0 && !state.sent && idle(run) {
+            if sent_turn {
+                // A held notice can be queued before the writer sees it.
+                state.sent = true;
+            } else if relogin.is_some() {
+                state.released.push(WaitGroup::LOGIN);
+            } else {
+                state.released.extend(LOGIN_RELEASES);
+            }
+        }
+        self.wake_owed(&mut owed);
     }
 
-    /// Runs again, in its own running process, each owed turn that the plan of [`rerun_plan`] makes due, and returns when the plan must be read again, `Some(None)` for only when woken; `Ok(None)` once no row waits. While the project's agents are paused nothing runs: the resume of the pause gives each worker a turn of its own, and wakes the loop.
-    async fn serve_owed_turns(&self) -> Result<Option<Option<Timestamp>>, AgentError> {
-        // The releases are taken before the rows are read, so each one meets rows at least as new as itself: a release that comes later, such as at the end of a switch while this read sees the row still starting, stays for the next plan.
-        let (released, pending, logins) = {
-            let mut owed = lock(&self.inner.owed);
-            owed.changed = false;
-            (
-                std::mem::take(&mut owed.released),
-                std::mem::take(&mut owed.pending),
-                owed.logins,
-            )
+    pub(super) fn turn_written(&self, process: &Process) {
+        let mut owed = lock(&self.inner.owed);
+        let state = owed.processes.entry(process.generation).or_default();
+        state.written += 1;
+        state.released.clear();
+    }
+
+    pub(super) fn turn_waiting(&self, process: &Process, group: WaitGroup) {
+        let mut owed = lock(&self.inner.owed);
+        let state = owed.processes.entry(process.generation).or_default();
+        state.sent = false;
+        state.failed = Some(group);
+        self.wake_owed(&mut owed);
+    }
+
+    /// Network recovery is shared. A quota or login probe proves recovery only for processes on the same credential, not an earlier or later token with the same name. The first turn after a switch answers the old wait without proving anything about other waits on the new account.
+    pub(super) fn turn_answered(
+        &self,
+        process: &Process,
+        answered: bool,
+        cleared: Option<WaitGroup>,
+    ) {
+        let running = lock(&self.inner.running);
+        let Some(source) = running.get(&process.agent).filter(|run| {
+            run.generation == process.generation && !run.detached.load(Ordering::SeqCst)
+        }) else {
+            return;
         };
-        let keep = |supervisor: &Self, released: Vec<(WaitGroup, u64)>| {
-            supervisor.keep_released(released);
-            supervisor.keep_pending(pending.clone());
-        };
-        let rows = match self.worker_rows().await {
-            Ok(rows) => rows,
-            Err(error) => {
-                keep(self, released);
-                return Err(error);
+        let mut owed = lock(&self.inner.owed);
+        if cleared.is_none() && owed.task.is_none() {
+            return;
+        }
+        let state = owed.processes.entry(process.generation).or_default();
+        state.sent = false;
+        let failed = state.failed.take();
+        let released = released_by(answered, cleared.filter(|group| Some(*group) == failed));
+        let login = state.login.clone();
+        if released.is_empty() {
+            self.wake_owed(&mut owed);
+            return;
+        }
+        for run in running.values() {
+            if run.generation == source.generation || !idle(run) {
+                continue;
             }
+            let state = owed.processes.entry(run.generation).or_default();
+            if state.sent {
+                continue;
+            }
+            for &group in &released {
+                if (group == WaitGroup::NETWORK
+                    || (run.account == source.account && state.login == login))
+                    && !state.released.contains(&group)
+                {
+                    state.released.push(group);
+                }
+            }
+        }
+        self.wake_owed(&mut owed);
+    }
+
+    /// A replacement can launch and stop without receiving its first turn. Only the binding that actually failed determines whether the wait is still current. The default login has no durable version, so a refused default login gets one check at startup.
+    pub(super) async fn recover_wait(
+        &self,
+        row: &WorkerProcessRow,
+    ) -> Result<Option<String>, AgentError> {
+        let Some(wait) = row
+            .wait
+            .as_ref()
+            .filter(|wait| wait.reason != WaitReason::Network)
+        else {
+            return Ok(None);
         };
-        if !rows
+        let Ok(current) = self.current_account().await else {
+            return Ok(None);
+        };
+        let changed = match agents::routes::waiting(self.inner.store.read(), row.id).await? {
+            Some(route) => match current {
+                Some(stamp) => {
+                    stamp.name != route.account || Some(stamp.added_at) != route.account_added_at
+                }
+                None => !route.account.is_default() || wait.reason == WaitReason::Login,
+            },
+            // Rows created before launch history only identify refused logins.
+            None => wait.reason == WaitReason::Login,
+        };
+        Ok(changed.then(|| rerun_turn(wait.reason).to_owned()))
+    }
+
+    /// Only a live, idle generation on the selected binding is eligible. A sent probe keeps its place in the plan until the result, so the next worker does not probe beside it.
+    async fn serve_owed_turns(
+        &self,
+        login: Option<&accounts::LoginMark>,
+    ) -> Result<Option<Schedule>, AgentError> {
+        let rows = self.worker_rows().await?;
+        let waiting = rows
             .iter()
-            .any(|row| row.wait.is_some() && row.state.is_running())
-        {
-            // A release ends the waits there are now; a turn that reaches a limit later waits for its own reset.
+            .any(|row| row.wait.is_some() && row.state.is_running());
+        if !waiting && lock(&self.inner.switch_turns).is_empty() {
             return Ok(None);
         }
-        match self.is_paused().await {
-            Ok(false) => {}
-            Ok(true) => {
-                keep(self, released);
-                return Ok(Some(None));
-            }
-            Err(error) => {
-                keep(self, released);
-                return Err(error.into());
-            }
+        if self.is_paused().await? {
+            return Ok(Some(Schedule::default()));
         }
-        // A process that started with another account than the project's waits for its own switch, which runs its turn after it with the project's account. Nothing else switches a process whose turn waits, such as after `fld account update`, so the loop starts the switch. A new login of Claude Code restarts each process on it whose login was refused the same way, once per change and with the backoff of [`relogin_due`]; a process that cannot start again now, such as a working one, is looked at again in the next plan, and only a restart that ran counts.
-        let current = self.current_account().await.ok();
-        let on_own_login = matches!(current, Some(None));
+        let Ok(current) = self.current_account().await else {
+            return Ok(Some(Schedule::RECHECK));
+        };
+        let held = self.retry_switch_turns();
+        if !waiting {
+            return Ok(held.then_some(Schedule::RECHECK));
+        }
         let now = self.inner.clock.now();
-        let mut restarting = BTreeSet::new();
-        let mut relogin_next: Option<Timestamp> = None;
-        for row in &rows {
-            if row.wait.is_none()
-                || row.state != WorkerState::Idle
-                || !self.can_take_turn(&row.agent)
-                || lock(&self.inner.refreshing).contains(&row.agent)
-            {
-                continue;
+        let mut turns = Vec::new();
+        let mut due = Vec::new();
+        let mut next = None;
+        {
+            let notices = held.then(|| lock(&self.inner.switch_turns));
+            let refreshing = lock(&self.inner.refreshing);
+            let running = lock(&self.inner.running);
+            let mut owed = lock(&self.inner.owed);
+            if owed.changed {
+                return Ok(Some(Schedule::default()));
             }
-            if !self.runs_account(&row.agent, current.as_ref()) {
-                self.switch_soon(&row.agent);
-            } else if let Some(wait) = row
-                .wait
-                .as_ref()
-                .filter(|wait| logins > 0 && on_own_login && wait.reason == WaitReason::Login)
-            {
-                let done = lock(&self.inner.owed).relogins.get(&row.agent).copied();
-                if done.is_some_and(|(login, _)| login >= logins) {
+            for (index, row) in rows.iter().enumerate() {
+                let Some(wait) = &row.wait else { continue };
+                let Some(run) = running.get(&row.agent) else {
+                    continue;
+                };
+                if refreshing.contains(&row.agent)
+                    || notices
+                        .as_ref()
+                        .is_some_and(|turns| turns.contains_key(&row.agent))
+                    || row.pid != run.pid.map(i64::from)
+                    || run.detached.load(Ordering::SeqCst)
+                    || run.reaped.load(Ordering::SeqCst)
+                {
                     continue;
                 }
-                let last = done.map(|(_, at)| at);
-                if relogin_due(last, wait.tries, now) {
-                    restarting.insert(row.agent.clone());
-                    self.restart_soon(&row.agent, logins);
-                } else if let Some(at) = relogin_at(last, wait.tries) {
-                    relogin_next = Some(relogin_next.map_or(at, |next| next.min(at)));
-                }
-            }
-        }
-        let mut waiting: Vec<(&WorkerProcessRow, WaitingTurn<AgentName>)> = rows
-            .iter()
-            .filter(|row| {
-                row.state == WorkerState::Idle
-                    && !restarting.contains(&row.agent)
-                    && self.can_take_turn(&row.agent)
-                    && self.runs_account(&row.agent, current.as_ref())
-            })
-            .filter_map(|row| {
-                let wait = row.wait.as_ref()?;
-                let sent = lock(&self.inner.owed).sent.get(&row.agent) == Some(&wait.tried_at);
-                (!sent).then(|| {
-                    (
-                        row,
-                        WaitingTurn {
-                            key: row.agent.clone(),
-                            group: wait.group(),
-                            since: wait.since,
-                            tried_at: wait.tried_at,
-                            tries: wait.tries,
-                            resets_at: wait.resets_at,
-                        },
-                    )
-                })
-            })
-            .collect();
-        waiting.sort_by(|a, b| (a.1.since, &a.1.key).cmp(&(b.1.since, &b.1.key)));
-        // A re-run on its way keeps its place in its group, so the plan does not run the group's next turn beside it as a second check while its worker shows working; the loop never sends it twice.
-        let mut turns: Vec<WaitingTurn<AgentName>> = rows
-            .iter()
-            .filter(|row| row.state.is_running())
-            .filter_map(|row| {
-                let wait = row.wait.as_ref()?;
-                (lock(&self.inner.owed).sent.get(&row.agent) == Some(&wait.tried_at)).then(|| {
-                    WaitingTurn {
-                        key: row.agent.clone(),
-                        group: wait.group(),
-                        since: wait.since,
-                        tried_at: wait.tried_at,
-                        tries: wait.tries,
-                        resets_at: wait.resets_at,
+                let state = owed.processes.entry(run.generation).or_default();
+                let ready = row.state == WorkerState::Idle && idle(run) && !state.sent;
+                if run.account != current {
+                    if ready {
+                        self.switch_soon(&row.agent);
                     }
-                })
-            })
-            .collect();
-        turns.extend(waiting.iter().map(|(_, turn)| turn.clone()));
-        turns.sort_by(|a, b| (a.since, &a.key).cmp(&(b.since, &b.key)));
-        let mut plan = rerun_plan(now, &turns, &[]);
-        // A release runs each waiting turn of its group again once, in the plan that finds the worker idle, unless a turn reached the worker after the release, such as the own turn of a resume, which is that re-run. A release that meets a worker whose process starts, or an idle one that cannot take the turn now, stays for a later plan; one that meets nobody it is owed to ends.
-        let turned = lock(&self.inner.owed).turned.clone();
-        let owed_to =
-            |agent: &AgentName, epoch: u64| turned.get(agent).is_none_or(|turn| *turn < epoch);
-        let mut kept_released: Vec<(WaitGroup, u64)> = Vec::new();
-        let mut kept_pending: HashMap<AgentName, Vec<(WaitGroup, u64)>> = HashMap::new();
-        for row in &rows {
-            let Some(wait) = row.wait.as_ref() else {
-                continue;
-            };
-            let group = wait.group();
-            if lock(&self.inner.owed).sent.get(&row.agent) == Some(&wait.tried_at) {
-                // Its re-run is on its way already.
-                continue;
-            }
-            let shared = released
-                .iter()
-                .copied()
-                .filter(|(released, epoch)| *released == group && owed_to(&row.agent, *epoch))
-                .max_by_key(|(_, epoch)| *epoch);
-            let own = pending
-                .get(&row.agent)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|(released, epoch)| *released == group && owed_to(&row.agent, *epoch))
-                .max_by_key(|(_, epoch)| *epoch);
-            if shared.is_none() && own.is_none() {
-                continue;
-            }
-            let ready = turns
-                .iter()
-                .any(|turn| turn.key == row.agent && turn.group == group);
-            if ready {
-                if !plan.due.contains(&row.agent) {
-                    plan.due.push(row.agent.clone());
+                    continue;
                 }
-            } else if row.state == WorkerState::Starting
-                || (row.state == WorkerState::Idle && !restarting.contains(&row.agent))
-            {
-                if let Some((group, epoch)) = shared {
-                    add_release(&mut kept_released, group, epoch);
+                if !ready && !state.sent {
+                    continue;
                 }
-                if let Some((group, epoch)) = own {
-                    add_release(
-                        kept_pending.entry(row.agent.clone()).or_default(),
-                        group,
-                        epoch,
-                    );
+                if ready
+                    && current.is_none()
+                    && wait.reason == WaitReason::Login
+                    && state.login.as_ref() != login
+                {
+                    if relogin_due(state.relogin, wait.tries, now) {
+                        self.restart_soon(&row.agent, run.generation);
+                        continue;
+                    }
+                    if let Some(at) = relogin_at(state.relogin, wait.tries) {
+                        next = Some(next.map_or(at, |old: Timestamp| old.min(at)));
+                    }
                 }
+                let key = (index, run.generation, state.written);
+                if ready && state.released.contains(&wait.group()) {
+                    due.push(key);
+                }
+                turns.push(WaitingTurn {
+                    key,
+                    group: wait.group(),
+                    since: wait.since,
+                    tried_at: wait.tried_at,
+                    tries: wait.tries,
+                    resets_at: wait.resets_at,
+                });
             }
         }
-        self.keep_released(kept_released);
-        self.keep_pending(kept_pending);
-        for agent in &plan.due {
-            let Some((row, turn)) = waiting.iter().find(|(_, turn)| &turn.key == agent) else {
+        turns.sort_by_key(|turn| (turn.since, &rows[turn.key.0].agent));
+        let plan = rerun_plan(now, &turns, &[]);
+        if let Some(at) = plan.next_at {
+            next = Some(next.map_or(at, |old| old.min(at)));
+        }
+        for (index, generation, written) in due.into_iter().chain(plan.due) {
+            let row = &rows[index];
+            let Some(wait) = &row.wait else { continue };
+            if lock(&self.inner.owed)
+                .processes
+                .get(&generation)
+                .is_none_or(|state| state.sent)
+            {
                 continue;
-            };
-            let text = rerun_turn(turn.group.reason).to_owned();
+            }
             let text = self
-                .with_catch_up(row, Some(text), &BTreeSet::new())
+                .with_catch_up(
+                    row,
+                    Some(rerun_turn(wait.reason).to_owned()),
+                    &BTreeSet::new(),
+                )
                 .await
                 .unwrap_or_default();
-            lock(&self.inner.owed)
-                .sent
-                .insert(agent.clone(), turn.tried_at);
-            tracing::info!(%agent, reason = turn.group.reason.as_str(), "fold runs a worker's waiting turn again");
-            self.send_turn(agent, &text);
+            let refreshing = lock(&self.inner.refreshing);
+            let running = lock(&self.inner.running);
+            let Some(run) = running.get(&row.agent).filter(|run| {
+                run.generation == generation && idle(run) && !refreshing.contains(&row.agent)
+            }) else {
+                continue;
+            };
+            let mut owed = lock(&self.inner.owed);
+            let Some(state) = owed.processes.get_mut(&generation) else {
+                continue;
+            };
+            if state.written != written || state.sent {
+                continue;
+            }
+            if run.input.send(Input::Turn(text)).is_ok() {
+                if !state.released.contains(&wait.group()) {
+                    // A timed probe can be the first turn after a restart on the same binding.
+                    state.failed = Some(wait.group());
+                }
+                state.sent = true;
+                tracing::info!(agent = %row.agent, reason = wait.reason.as_str(), "fold runs a worker's waiting turn again");
+            }
         }
-        let next_at = match (plan.next_at, relogin_next) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        Ok(Some(next_at))
+        Ok(Some(Schedule {
+            due: next,
+            recheck_binding: held,
+        }))
     }
 
     async fn worker_rows(&self) -> Result<Vec<WorkerProcessRow>, AgentError> {
@@ -350,76 +370,37 @@ impl Supervisor {
             .acquire()
             .await
             .map_err(StoreError::from)?;
-        // An ended row takes no turn and keeps no release, so only the running ones count.
         Ok(agents::list_running_worker_processes(&mut conn).await?)
-    }
-
-    /// Puts back the releases of single workers that a plan did not use.
-    fn keep_pending(&self, pending: HashMap<AgentName, Vec<(WaitGroup, u64)>>) {
-        let mut owed = lock(&self.inner.owed);
-        for (agent, releases) in pending {
-            let kept = owed.pending.entry(agent).or_default();
-            for (group, epoch) in releases {
-                add_release(kept, group, epoch);
-            }
-        }
-    }
-
-    /// Puts back releases that a plan did not use, beside any that came meanwhile.
-    fn keep_released(&self, released: Vec<(WaitGroup, u64)>) {
-        let mut owed = lock(&self.inner.owed);
-        for (group, epoch) in released {
-            add_release(&mut owed.released, group, epoch);
-        }
-    }
-
-    /// Whether the process of `agent` runs with the project's account `current`, or the account cannot be told (`None`), and no restart of it is under way.
-    fn runs_account(&self, agent: &AgentName, current: Option<&Option<AccountStamp>>) -> bool {
-        if lock(&self.inner.refreshing).contains(agent) {
-            return false;
-        }
-        current.is_none_or(|current| {
-            lock(&self.inner.running)
-                .get(agent)
-                .is_some_and(|run| &run.account == current)
-        })
-    }
-
-    /// Whether `agent` has a running process with no user turn in its queue, which a turn written now starts at once.
-    fn can_take_turn(&self, agent: &AgentName) -> bool {
-        lock(&self.inner.running)
-            .get(agent)
-            .is_some_and(|run| run.open_turns.load(Ordering::SeqCst) == 0)
     }
 }
 
-/// The loop that runs owed turns again. It holds the supervisor weakly between its reads, so the project's handle can drop, and it ends once no row waits; the next wait starts it again.
+fn idle(run: &Running) -> bool {
+    !run.detached.load(Ordering::SeqCst)
+        && !run.reaped.load(Ordering::SeqCst)
+        && run.open_turns.load(Ordering::SeqCst) == 0
+}
+
+/// The loop holds the supervisor weakly between reads. It ends when no row or held notice waits.
 async fn run_owed_turns(inner: Weak<Inner>, wake: Arc<Notify>) {
     loop {
         let Some(strong) = inner.upgrade() else {
             return;
         };
         let supervisor = Supervisor { inner: strong };
+        lock(&supervisor.inner.owed).changed = false;
         let index = supervisor
             .accounts_dir()
             .map(|dir| accounts::index_path(&dir));
         let seen = index_mark(index.as_deref()).await;
-        supervisor.note_login(supervisor.login_mark().await);
-        let next = match supervisor.serve_owed_turns().await {
+        let login = supervisor.login_mark().await;
+        let next = match supervisor.serve_owed_turns(login.as_ref()).await {
             Ok(Some(next)) => next,
             Ok(None) => {
-                // A wait recorded after the read finds this loop still going and only wakes it, so the loop ends only when nothing changed since.
                 let mut owed = lock(&supervisor.inner.owed);
                 if owed.changed {
                     continue;
                 }
                 drop(owed.task.take());
-                // The next wait starts from the login there is then.
-                owed.login_seen = None;
-                owed.logins = 0;
-                owed.relogins.clear();
-                owed.pending.clear();
-                owed.turned.clear();
                 return;
             }
             Err(error) => {
@@ -427,50 +408,50 @@ async fn run_owed_turns(inner: Weak<Inner>, wake: Arc<Notify>) {
                     code = code_of(&error),
                     "could not run the waiting turns again; fold tries again soon"
                 );
-                supervisor
-                    .inner
-                    .clock
-                    .now()
-                    .checked_add(fold_core::turn_waits::NETWORK_FIRST_WAIT)
+                Schedule {
+                    due: supervisor
+                        .inner
+                        .clock
+                        .now()
+                        .checked_add(fold_core::turn_waits::NETWORK_FIRST_WAIT),
+                    recheck_binding: !lock(&supervisor.inner.switch_turns).is_empty(),
+                }
             }
         };
         let clock = supervisor.inner.clock.clone();
+        let recheck = next
+            .recheck_binding
+            .then(|| Instant::now() + BINDING_RECHECK);
         drop(supervisor);
         loop {
             tokio::select! {
                 () = wake.notified() => break,
                 () = tokio::time::sleep(OWED_POLL) => {}
             }
-            if next.is_some_and(|next| clock.now() >= next) || inner.strong_count() == 0 {
+            if next.due.is_some_and(|due| clock.now() >= due)
+                || recheck.is_some_and(|at| Instant::now() >= at)
+                || inner.strong_count() == 0
+            {
                 break;
             }
-            // `fld account update` changes no project and tells no daemon, so a new token shows only in the host's accounts index; a waiting turn then switches to it and runs again at once.
+            // Neither the host's account index nor Claude Code's own login changes through the project bus.
             if index_mark(index.as_deref()).await != seen {
                 break;
             }
-            // `claude login` tells no daemon either: a new login shows only in its credentials.
             let Some(strong) = inner.upgrade() else {
                 return;
             };
             let supervisor = Supervisor { inner: strong };
-            if supervisor.note_login(supervisor.login_mark().await) {
+            if supervisor.login_mark().await != login {
                 break;
             }
         }
     }
 }
 
-/// What tells one version of the accounts index from the next, which every change renames into place: its inode and its time of change.
+/// Every edit renames a fresh index into place.
 async fn index_mark(index: Option<&Path>) -> Option<(u64, SystemTime)> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = tokio::fs::metadata(index?).await.ok()?;
     Some((meta.ino(), meta.modified().ok()?))
-}
-
-/// Adds the release of `group` at `epoch` to `releases`, which holds one release per group, the newest: it is owed to every turn that an older one is owed to.
-fn add_release(releases: &mut Vec<(WaitGroup, u64)>, group: WaitGroup, epoch: u64) {
-    match releases.iter_mut().find(|(held, _)| *held == group) {
-        Some(held) => held.1 = held.1.max(epoch),
-        None => releases.push((group, epoch)),
-    }
 }

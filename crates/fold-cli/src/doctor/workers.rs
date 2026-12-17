@@ -24,7 +24,7 @@ const SIGN_IN_WORDS: [&str; 10] = [
 ];
 
 /// What a person does about a login that the API refuses.
-const LOGIN_FIX: &str = "give the project's account a working token with `fld account update <name>`, sign Claude Code in with `claude login` for the account default, or switch the account; fold then runs each waiting turn again in its session";
+const LOGIN_FIX: &str = "for default, run `claude auth login`. For a native login on Linux, run `fld account login <new-name>`, then `fld account use <new-name>` in the project. For a setup token, use `fld account update <name>`";
 
 /// Which workers of the project cannot work for a reason outside fold, as the running daemon knows them. `socket` is the socket of a daemon that answers, `slug` the project's registered slug and `started_at` the daemon's start, when it reports one.
 pub(super) fn workers_check(
@@ -208,7 +208,9 @@ mod tests {
         let fix = check.fix.unwrap();
         assert!(
             fix.contains("`fld account update <name>`")
-                && fix.contains("`claude login`")
+                && fix.contains("`claude auth login`")
+                && fix.contains("`fld account login <new-name>`")
+                && fix.contains("`fld account use <new-name>`")
                 && fix.contains("usage limit"),
             "{fix}"
         );
@@ -251,7 +253,7 @@ mod tests {
                 "the last turn of api-worker failed because Claude Code is not signed in; before the daemon started at {start}, the last turn of web-worker failed because Claude Code was not signed in"
             )
         );
-        assert!(check.fix.unwrap().contains("runs each waiting turn again"));
+        assert_eq!(check.fix.as_deref(), Some(LOGIN_FIX));
     }
 
     #[test]

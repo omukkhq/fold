@@ -122,7 +122,7 @@ enum Command {
     #[cfg(feature = "dev-seed")]
     #[command(hide = true)]
     Dev(seed::DevArgs),
-    /// Keep the Claude subscriptions that the projects' workers run with: add one with the token of claude setup-token on stdin, list, remove, and use one for the project in this folder
+    /// Sign in to Claude Code on the host, list accounts, or select an account for a project
     Account(commands::account::AccountArgs),
 }
 
@@ -607,6 +607,10 @@ mod tests {
         assert_eq!(
             host_command(&parsed(&["fld", "token", "list"])),
             Some(("token", None))
+        );
+        assert_eq!(
+            host_command(&parsed(&["fld", "account", "login", "work"])),
+            Some(("account", None))
         );
         assert_eq!(
             host_command(&parsed(&[

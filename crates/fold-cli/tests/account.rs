@@ -44,6 +44,39 @@ impl Sandbox {
         fs::create_dir_all(self.path("bin")).unwrap();
         let script = format!(
             r#"#!/bin/sh
+if [ "$*" = --version ]; then
+  echo '2.1.348 (Claude Code)'
+  exit 0
+fi
+if [ "$1" = auth ]; then
+  fixture='{fixture}'
+  echo "$*" >> "$fixture/auth-runs"
+  case "$CLAUDE_CONFIG_DIR" in "$fixture"/data/fold/accounts/native-*) ;; *) exit 11 ;; esac
+  [ "$CLAUDE_CONFIG_DIR" = "$(pwd -P)" ] || exit 12
+  [ -z "$ANTHROPIC_API_KEY$ANTHROPIC_AUTH_TOKEN$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_BASE_URL$CLAUDE_CODE_USE_VERTEX$CLAUDE_CODE_USE_BEDROCK$CLAUDE_CODE_USE_FOUNDRY$CLAUDE_CODE_SESSION_ID" ] || exit 13
+  [ "$FOLD_NATIVE_ACCOUNT" = 1 ] && [ "$FOLD_ACCOUNT" = work ] || exit 14
+  case "$*" in
+    "auth login")
+      [ -t 0 ] && [ ! -e .credentials.json ] || exit 15
+      umask 077
+      if [ ! -f "$fixture/no-credentials" ]; then
+        echo '{{"fixture":"{TOKEN_A}"}}' > .credentials.json
+      fi
+      if [ -f "$fixture/cancel" ]; then exit 1; fi ;;
+    "auth status --json")
+      if [ -t 0 ]; then exit 16; fi
+      echo '{TOKEN_B}' >&2
+      if [ -f "$fixture/status" ]; then
+        IFS= read -r status < "$fixture/status"
+        printf '%s\n' "$status"
+      else
+        echo '{{"loggedIn":true,"authMethod":"claude.ai","email":"{TOKEN_A}"}}'
+      fi
+      if [ -f "$fixture/status-failed" ]; then exit 1; fi ;;
+    *) exit 17 ;;
+  esac
+  exit 0
+fi
 case "$CLAUDE_CODE_OAUTH_TOKEN" in
   {TOKEN_A}) token=A ;;
   {TOKEN_B}) token=B ;;
@@ -71,6 +104,7 @@ else
   echo '{{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{{"input_tokens":12,"output_tokens":2}}}}'
 fi
 "#,
+            fixture = self.dir.path().canonicalize().unwrap().display(),
             runs = self.path("check-runs").display(),
             result = self.path("check-result.json").display(),
             exit = self.path("check-exit").display(),
@@ -109,7 +143,7 @@ fi
         self.path("data/fold/accounts")
     }
 
-    /// Claude Code's own login in the sandbox's home, as `claude login` leaves it.
+    /// Claude Code's own login in the sandbox's home, as `claude auth login` leaves it.
     fn claude_login(&self) {
         fs::create_dir_all(self.path("home/.claude")).unwrap();
         fs::write(self.path("home/.claude/.credentials.json"), "{}\n").unwrap();
@@ -143,6 +177,34 @@ fi
 
     fn fold(&self, args: &[&str]) -> Output {
         self.command(args).stdin(Stdio::null()).output().unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn login(&self) -> Output {
+        // The stand-in checks for a terminal but never reads it. Only the fixture is on PATH.
+        let terminal = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/ptmx")
+            .unwrap();
+        let output = self
+            .command(&["account", "login", "work"])
+            .env("PATH", self.path("bin"))
+            .env("FOLD_ACCOUNT", "other")
+            .env("CLAUDE_CONFIG_DIR", self.path("home/.claude"))
+            .env("ANTHROPIC_API_KEY", TOKEN_B)
+            .env("ANTHROPIC_AUTH_TOKEN", TOKEN_B)
+            .env("CLAUDE_CODE_OAUTH_TOKEN", TOKEN_B)
+            .env("ANTHROPIC_BASE_URL", "https://example.invalid")
+            .env("CLAUDE_CODE_USE_VERTEX", "1")
+            .env("CLAUDE_CODE_USE_BEDROCK", "1")
+            .env("CLAUDE_CODE_USE_FOUNDRY", "1")
+            .env("CLAUDE_CODE_SESSION_ID", "other")
+            .stdin(terminal)
+            .output()
+            .unwrap();
+        holds_no_token(&output);
+        output
     }
 
     /// `fld <args>` with `input` on its stdin, a pipe.
@@ -270,6 +332,167 @@ fn holds_no_token(output: &Output) {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn login_registers_a_separate_native_profile_without_a_turn_and_remove_only_detaches_it() {
+    let sandbox = Sandbox::new();
+    sandbox.claude_login();
+    let project = sandbox.project();
+    let signed_in = sandbox.login();
+    assert!(signed_in.status.success(), "{}", stderr(&signed_in));
+    assert!(stdout(&signed_in).contains("fld account use work"));
+    let name = fold_core::accounts::AccountName::parse("work").unwrap();
+    let home = fold_daemon::services::agents::accounts::native_dir(&sandbox.accounts(), &name)
+        .unwrap()
+        .unwrap();
+    assert_eq!(mode(&home), 0o700);
+    let credential = home.join(".credentials.json");
+    assert_eq!(mode(&credential), 0o600);
+    let initial = fs::read(&credential).unwrap();
+    let config = project.join(".fold/config.toml");
+    let selection = || {
+        ProjectConfig::from_toml(&fs::read_to_string(&config).unwrap())
+            .unwrap()
+            .account
+    };
+    assert_eq!(selection(), None, "connecting does not select an account");
+    let duplicate = sandbox.login();
+    assert!(!duplicate.status.success());
+    assert!(stderr(&duplicate).contains("account_exists"));
+    let update = sandbox.fold_with_input(&["account", "update", "work"], TOKEN_B);
+    assert!(!update.status.success());
+    holds_no_token(&update);
+
+    let _daemon = sandbox.serve();
+    let used = sandbox.use_account(&project, "work");
+    assert!(used.status.success(), "{}", stderr(&used));
+    assert_eq!(selection().as_ref(), Some(&name));
+    let listed = sandbox.fold(&["account", "list"]);
+    holds_no_token(&listed);
+    assert!(stdout(&listed).contains("work (native Claude login)"));
+    assert!(stdout(&listed).ends_with(" used by app\n"));
+    let preview = sandbox.preview(None);
+    let account = &preview["projects"][0]["account"];
+    assert_eq!(account["kind"], "native");
+    assert_eq!(account["status"], "unverified");
+    let text = sandbox.fold(&["account", "preview"]);
+    holds_no_token(&text);
+    assert!(stdout(&text).contains("work (native Claude login, unverified)"));
+    for report in [stdout(&listed), stdout(&text), preview.to_string()] {
+        assert!(!report.contains(home.to_str().unwrap()));
+    }
+    let in_use = sandbox.fold(&["account", "remove", "work"]);
+    assert!(stderr(&in_use).contains("account_in_use"));
+    assert!(sandbox.use_account(&project, "default").status.success());
+    let removed = sandbox.fold(&["account", "remove", "work"]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(stdout(&removed).contains("unlinked account work"));
+    assert!(stdout(&removed).contains("revoke access"));
+    assert_eq!(fs::read(&credential).unwrap(), initial);
+    assert_eq!(
+        fs::read(sandbox.path("home/.claude/.credentials.json")).unwrap(),
+        b"{}\n"
+    );
+    assert!(!stdout(&sandbox.fold(&["account", "list"])).contains("work"));
+    assert_eq!(
+        fs::read_to_string(sandbox.path("auth-runs")).unwrap(),
+        "auth login\nauth status --json\n"
+    );
+    assert!(sandbox.check_runs().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_and_preview_reject_broken_native_logins_but_list_keeps_the_registration() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    assert!(sandbox.login().status.success());
+    fs::write(project.join(".fold/config.toml"), "account = \"work\"\n").unwrap();
+    let name = fold_core::accounts::AccountName::parse("work").unwrap();
+    let credential =
+        fold_daemon::services::agents::accounts::native_dir(&sandbox.accounts(), &name)
+            .unwrap()
+            .unwrap()
+            .join(".credentials.json");
+    let doctor = || {
+        let output = sandbox
+            .command(&["doctor", "--socket", sandbox.socket().to_str().unwrap()])
+            .env("PATH", sandbox.path("empty-bin"))
+            .output()
+            .unwrap();
+        holds_no_token(&output);
+        stdout(&output)
+    };
+    assert!(doctor().contains("ok   account: the workers and fld claude use the account work"));
+    let unavailable = || {
+        let report = doctor();
+        assert!(report.contains("fail account: the project names the account work"));
+        assert!(report.contains("check the native login files and their permissions"));
+        assert!(!report.contains("every project uses Claude Code's own login"));
+        let preview = sandbox.preview(None);
+        let account = &preview["projects"][0]["account"];
+        assert_eq!(account["name"], "work");
+        assert_eq!(account["status"], "unavailable");
+        let text = sandbox.fold(&["account", "preview"]);
+        holds_no_token(&text);
+        assert!(stdout(&text).contains("work (missing or unusable on this host, unavailable)"));
+        let listed = sandbox.fold(&["account", "list"]);
+        holds_no_token(&listed);
+        assert!(stdout(&listed).contains("work (native Claude login)"));
+    };
+    fs::set_permissions(&credential, fs::Permissions::from_mode(0o644)).unwrap();
+    unavailable();
+    fs::remove_file(&credential).unwrap();
+    unavailable();
+    assert_eq!(
+        fs::read_to_string(sandbox.path("auth-runs")).unwrap(),
+        "auth login\nauth status --json\n"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn login_refuses_noninteractive_input_cancelled_unverified_and_credentialless_logins() {
+    let sandbox = Sandbox::new();
+    let noninteractive = sandbox.fold(&["account", "login", "work"]);
+    assert!(!noninteractive.status.success());
+    assert!(stderr(&noninteractive).contains("terminal"));
+    assert!(!sandbox.path("auth-runs").exists());
+    fs::write(sandbox.path("cancel"), []).unwrap();
+    assert!(!sandbox.login().status.success());
+    assert_eq!(
+        fs::read_to_string(sandbox.path("auth-runs")).unwrap(),
+        "auth login\n"
+    );
+    fs::remove_file(sandbox.path("cancel")).unwrap();
+    for marker in ["status-failed", "no-credentials"] {
+        fs::write(sandbox.path(marker), []).unwrap();
+        let result = sandbox.login();
+        assert!(!result.status.success(), "{marker}");
+        fs::remove_file(sandbox.path(marker)).unwrap();
+    }
+    for status in [
+        r#"{"loggedIn":false,"authMethod":"claude.ai"}"#,
+        r#"{"loggedIn":true,"authMethod":"api_key"}"#,
+        r#"{"loggedIn":true}"#,
+        r#"{"loggedIn":true,"authMethod":"claude.ai","loggedIn":false}"#,
+        TOKEN_A,
+    ] {
+        fs::write(sandbox.path("status"), status).unwrap();
+        let result = sandbox.login();
+        assert!(!result.status.success());
+        assert!(stderr(&result).contains("did not confirm"));
+    }
+    let listed = sandbox.fold(&["account", "list"]);
+    assert!(listed.status.success() && listed.stdout.is_empty());
+    assert!(sandbox.check_runs().is_empty());
+    fs::remove_file(sandbox.path("status")).unwrap();
+    assert!(
+        sandbox.login().status.success(),
+        "failed attempts do not reserve the name"
+    );
+}
+
 #[test]
 fn add_reads_the_token_from_stdin_into_a_private_file_and_list_never_shows_it() {
     let sandbox = Sandbox::new();
@@ -384,6 +607,8 @@ fn a_token_comes_only_from_stdin_and_a_bad_one_is_refused_with_its_reason() {
     );
     assert!(stderr(&unknown).contains("hint: run `fld account list`"));
     for args in [
+        &["account", "login", "default"][..],
+        &["account", "login", "system-default"][..],
         &["account", "add", "default"][..],
         &["account", "add", "system-default"][..],
         &["account", "update", "system-default"][..],
@@ -449,7 +674,7 @@ fn use_goes_through_the_daemon_and_remove_is_refused_while_a_project_uses_the_ac
     let text = stderr(&refused);
     assert!(text.contains("account_not_found: "), "{text}");
     assert!(
-        text.contains("sign in with `claude login`, then run `fld account use default`"),
+        text.contains("sign in with `claude auth login`, then run `fld account use default`"),
         "{text}"
     );
     sandbox.claude_login();
@@ -797,7 +1022,7 @@ fn preview_distinguishes_native_missing_and_unreadable_accounts_without_guessing
     );
     let text = sandbox.fold(&["account", "preview"]);
     holds_no_token(&text);
-    assert!(stdout(&text).contains("work-b (missing from this host, unavailable)"));
+    assert!(stdout(&text).contains("work-b (missing or unusable on this host, unavailable)"));
 
     fs::remove_file(&config).unwrap();
     let outside = sandbox.path("outside.toml");

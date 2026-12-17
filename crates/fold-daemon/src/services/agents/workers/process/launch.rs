@@ -2,7 +2,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use fold_core::accounts::{AccountName, AccountStamp, AccountToken};
+use fold_core::accounts::{AccountName, AccountStamp};
 use fold_core::config::RoleSettings;
 use fold_core::events::types;
 use fold_core::roles::{
@@ -23,7 +23,9 @@ use super::claude::{self, FilesError};
 use super::stderr::StderrTail;
 use super::{Control, Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary};
 use crate::push::StdinSink;
+use crate::services::agents::claude::advisor_supported;
 use crate::services::agents::workers::code_of;
+use crate::services::agents::workers::new_session;
 use crate::services::agents::{AgentError, accounts};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
@@ -108,10 +110,11 @@ impl Supervisor {
             &role_settings,
         );
         let launcher = lock(&self.inner.launcher).clone();
-        let advisor = resolve_advisor(row.role, area_profile.as_ref(), &role_settings);
+        let advisor = resolve_advisor(row.role, area_profile.as_ref(), &role_settings)
+            .filter(|_| advisor_supported(launcher.claude_version));
         let account = match config.account.as_ref() {
             None => None,
-            Some(name) => match account_token(&launcher, name).await {
+            Some(name) => match account_binding(&launcher, name).await {
                 Ok(Some(found)) => Some(found),
                 Ok(None) => {
                     tracing::warn!(agent = %row.agent, account = %name, "the project names an account this host does not have");
@@ -126,6 +129,22 @@ impl Supervisor {
                 }
             },
         };
+        let native_key = account
+            .as_ref()
+            .and_then(|(_, binding)| binding.native_dir())
+            .map(|dir| {
+                accounts::native_key(dir).ok_or(StoreError::Corrupt("native account reference"))
+            })
+            .transpose()?;
+        let rollover = if resume {
+            self.account_rollover(row, native_key).await?
+        } else {
+            None
+        };
+        let resume = resume && rollover.is_none();
+        let session_id = rollover
+            .as_ref()
+            .map_or(row.session_id.as_str(), |(id, _)| id.as_str());
         let fingerprint = launcher.fingerprints.get(&row.role).cloned();
         let tools: Vec<(String, String)> = launcher
             .tools
@@ -135,7 +154,7 @@ impl Supervisor {
         let launch = claude::Launch {
             agent: &row.agent,
             role: row.role,
-            session_id: &row.session_id,
+            session_id,
             resume,
             model,
             advisor,
@@ -165,6 +184,11 @@ impl Supervisor {
             .process_group(0)
             .kill_on_drop(true);
         lower_priority(&mut command, launcher.nice);
+        let login = if account.is_none() {
+            self.login_mark().await
+        } else {
+            None
+        };
         #[cfg(feature = "failpoints")]
         fail::fail_point!("worker_launch_before_spawn");
         let mut child = match command.spawn() {
@@ -201,7 +225,8 @@ impl Supervisor {
             generation,
             pid,
             resumed: resume,
-            session_id: row.session_id.clone(),
+            session_id: session_id.to_owned(),
+            native: native_key.is_some(),
             session: Arc::new(session),
             stderr: StderrTail::read(stderr),
             open_turns: Arc::clone(&open_turns),
@@ -212,6 +237,28 @@ impl Supervisor {
             session: sessions,
             exited: exited.clone(),
         };
+        if account.is_none() {
+            self.default_login_at_start(generation, login);
+        }
+        let mut route = agents::routes::Route {
+            session_id: session_id.to_owned(),
+            account: config
+                .account
+                .clone()
+                .unwrap_or_else(AccountName::default_account),
+            account_added_at: account.as_ref().map(|(stamp, _)| stamp.added_at),
+            native: native_key.is_some(),
+            native_key: native_key.map(str::to_owned),
+            model: model.map(str::to_owned),
+            advisor: advisor.map(str::to_owned),
+            pid: pid.map(i64::from),
+            started_at: row.started_at,
+        };
+        let bound = NewEvent::new(types::WORKER_ROUTE_BOUND, EventActor::fold())?.data(json!({
+            "agent": row.agent.as_str(), "role": row.role.as_str(), "runtime": "claude",
+            "account": route.account.as_str(), "fresh_session": !resume,
+        }))?;
+        let mut buffer = EventBuffer::new();
         let run = Running {
             generation,
             input: input.clone(),
@@ -238,7 +285,9 @@ impl Supervisor {
                 let found = agents::find_worker_process(tx.conn(), &row.agent)
                     .await?
                     .filter(|current| {
-                        current.id == row.id && current.state == WorkerState::Starting
+                        current.id == row.id
+                            && current.state == WorkerState::Starting
+                            && current.session_id == session_id
                     });
                 let paused = agents::pause_state(tx.conn()).await?.is_paused();
                 let mut update = None;
@@ -251,6 +300,9 @@ impl Supervisor {
                 }
                 if let Some(found) = found.as_ref().filter(|_| !paused) {
                     agents::set_worker_pid(tx, row.id, pid).await?;
+                    route.started_at = found.started_at;
+                    agents::routes::record(tx, row.id, &route).await?;
+                    buffer.append(tx, &bound, now).await?;
                     agents::forget_made_up_model(tx, row.id).await?;
                     if idle {
                         agents::set_worker_state(tx, row.id, WorkerState::Idle, now).await?;
@@ -282,18 +334,23 @@ impl Supervisor {
             Ok(found) => found,
             Err(error) => {
                 self.forget(&process);
+                self.forget_wait_generation(generation);
                 tracing::warn!(agent = %row.agent, code = error.log_code(), "could not record a worker's process");
                 // Dropping the child on return kills the process.
                 self.fail(row.id, &row.agent, "record").await?;
                 return Ok(None);
             }
         };
+        self.inner.bus.publish(buffer);
         // A paused project keeps the row `starting` for the resume, as a daemon stop keeps a running row.
         if paused {
             detached.store(true, Ordering::SeqCst);
         }
         if !starting || paused {
-            tokio::spawn(self.clone().feed(stdin, inputs, process.clone(), None));
+            tokio::spawn(
+                self.clone()
+                    .feed(stdin, inputs, process.clone(), None, None),
+            );
             tokio::spawn(
                 self.clone()
                     .drive(child, stdout, process, exit, detached, reaped),
@@ -310,12 +367,79 @@ impl Supervisor {
         let sink: StdinSink =
             Arc::new(move |text: &str| sink_input.send(Input::Turn(text.to_owned())).is_ok());
         self.inner.push.register_stdin(&row.agent, sink);
-        tokio::spawn(self.clone().feed(stdin, inputs, process.clone(), update));
+        tokio::spawn(self.clone().feed(
+            stdin,
+            inputs,
+            process.clone(),
+            update,
+            rollover.map(|(_, context)| context),
+        ));
         tokio::spawn(
             self.clone()
                 .drive(child, stdout, process, exit, detached, reaped),
         );
         Ok(Some(start))
+    }
+
+    /// A native sign-in owns its transcript directory. An older installation's sessions belong to the shared default directory, never a named native login.
+    async fn account_rollover(
+        &self,
+        row: &WorkerProcessRow,
+        native_key: Option<&str>,
+    ) -> Result<Option<(String, String)>, AgentError> {
+        let previous =
+            agents::routes::latest(self.inner.store.read(), row.id, &row.session_id).await?;
+        if previous
+            .as_ref()
+            .and_then(|route| route.native_key.as_deref())
+            == native_key
+        {
+            return Ok(None);
+        }
+        let reason = "The project changed accounts. This is a new session for the same assignment. Read your inbox and check current fold records before continuing.";
+        let context = if self.tells_owed_work(&row.agent) {
+            let text = self.fresh_instructions(row, reason, None).await?;
+            self.role_turn(row, &text).await?
+        } else {
+            "The account changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.".to_owned()
+        };
+        let session = new_session()?;
+        let mut buffer = EventBuffer::new();
+        let changed = self
+            .inner
+            .store
+            .write(async |tx| {
+                let Some(current) = agents::find_worker_process(tx.conn(), &row.agent).await?
+                else {
+                    return Ok::<_, AgentError>(false);
+                };
+                if current.id != row.id
+                    || current.session_id != row.session_id
+                    || current.state != WorkerState::Starting
+                    || agents::pause_state(tx.conn()).await?.is_paused()
+                {
+                    return Ok(false);
+                }
+                let now = crate::services::start_ordered_now(tx, &*self.inner.clock).await?;
+                agents::routes::change_session(tx, row.id, &session, now).await?;
+                let event = NewEvent::new(types::WORKER_REFRESHED, EventActor::fold())?.data(json!({
+                "agent":row.agent.as_str(), "role":row.role.as_str(), "reason":"account_changed"
+            }))?;
+                buffer.append(tx, &event, now).await?;
+                Ok(true)
+            })
+            .await?;
+        if !changed {
+            return Err(FoldError::new(
+                codes::WORKER_BUSY,
+                "the worker stopped or changed during account selection",
+            )
+            .with_hint("call list_workers to inspect the current assignment")
+            .into());
+        }
+        lock(&self.inner.replays).remove(&row.agent);
+        self.inner.bus.publish(buffer);
+        Ok(Some((session, context)))
     }
 
     /// Records a worker whose process could not start. A row that another start replaced, or that has ended already, is left as it is. A worker that failed before its first turn gives its claims back, unless it failed because it cannot reach fold: then it keeps them, as in a pause, for the daemon start that resumes it.
@@ -383,21 +507,23 @@ impl Supervisor {
         mut inputs: mpsc::UnboundedReceiver<Input>,
         process: Process,
         mut update: Option<Update>,
+        mut fresh: Option<String>,
     ) {
         while let Some(input) = inputs.recv().await {
-            let input = match input {
-                Input::Turn(text) => match self.holds_for_switch(&process, text).await {
-                    Some(text) => Input::KeptTurn(text),
-                    None => continue,
-                },
-                other => other,
-            };
             let (line, turn) = match input {
                 Input::Control(control) => (claude::control(control), None),
-                Input::Turn(text) | Input::KeptTurn(text) => {
+                Input::Turn(text) => {
+                    let Some(text) = self.holds_for_switch(&process, text).await else {
+                        continue;
+                    };
+                    // A switch never starts a paid turn by itself, even when the new login needs a fresh session.
                     let noted = update.take();
-                    let text = match &noted {
-                        Some(noted) => format!("{}\n\n{text}", noted.note),
+                    let prefix = fresh.take();
+                    let text = match prefix
+                        .as_deref()
+                        .or_else(|| noted.as_ref().map(|u| u.note.as_str()))
+                    {
+                        Some(note) => format!("{note}\n\n{text}"),
                         None => text,
                     };
                     (claude::turn(text), Some(noted))
@@ -410,7 +536,7 @@ impl Supervisor {
             }
             if let Some(noted) = turn {
                 process.open_turns.fetch_add(1, Ordering::SeqCst);
-                self.turn_written(&process.agent);
+                self.turn_written(&process);
                 let marked = self
                     .inner
                     .store
@@ -432,16 +558,15 @@ impl Supervisor {
     }
 }
 
-/// The stamp and token of the account `name` from the launcher's accounts folder; `None` when the host has no such account or the launcher knows no folder.
-pub(super) async fn account_token(
+async fn account_binding(
     launcher: &Launcher,
     name: &AccountName,
-) -> Result<Option<(AccountStamp, AccountToken)>, FoldError> {
+) -> Result<Option<(AccountStamp, accounts::Binding)>, FoldError> {
     let Some(dir) = launcher.accounts.clone() else {
         return Ok(None);
     };
     let name = name.clone();
-    tokio::task::spawn_blocking(move || accounts::token(&dir, &name))
+    tokio::task::spawn_blocking(move || accounts::binding(&dir, &name))
         .await
         .map_err(|_| FoldError::new(codes::INTERNAL_ERROR, "the read of the account stopped"))?
 }

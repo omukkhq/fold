@@ -127,7 +127,7 @@ impl ProjectPaths {
         self.worker_dir(agent).join(WORKER_START_DIR)
     }
 
-    /// The Claude Code session id of the last session that `fld claude` or `fld new` started as `agent`, which `fld claude --name <agent>` resumes. It holds that one id only, so each name continues its own session and never that of another.
+    /// The last interactive Claude Code session of `agent`. A named native login records its account and registration key beside the id, so a resume cannot cross login folders.
     pub fn main_session(&self, agent: &AgentName) -> PathBuf {
         self.fold_dir().join("sessions").join(agent.as_str())
     }

@@ -17,6 +17,8 @@ pub mod workers_support;
 pub mod workspaces_support;
 
 mod acceptance_100_main_conversations;
+#[cfg(target_os = "linux")]
+mod acceptance_101_native_accounts;
 mod acceptance_10_requests;
 mod acceptance_11_main_agent;
 mod acceptance_12_main_direct_change;
@@ -113,6 +115,7 @@ mod acceptance_97_supervised_plans;
 mod acceptance_98_flow_origins;
 mod acceptance_99_goal_evidence;
 mod acceptance_9_offline;
+mod account_recovery;
 mod accounts;
 #[cfg(feature = "failpoints")]
 mod accounts_failpoints;

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes\n           SET last_error = ?2, last_error_at = ?3, failed_turns = 0,\n               wait_tries = CASE WHEN wait_reason IS ?4 AND wait_limit IS ?5 THEN wait_tries + 1 ELSE 0 END,\n               wait_since = CASE WHEN wait_reason IS ?4 AND wait_limit IS ?5 THEN wait_since ELSE ?3 END,\n               wait_reason = ?4, wait_limit = ?5, wait_tried_at = ?3, wait_reset = ?6, wait_resets_at = ?7,\n               wait_account = ?8,\n               wait_route_id = CASE WHEN ?4 IN ('login', 'usage_limit') THEN (\n                   SELECT max(r.id) FROM worker_session_routes r\n                   WHERE r.worker_process_id = ?1 AND r.session_id = worker_processes.session_id\n               ) END\n           WHERE id = ?1 AND state IN ('starting', 'working', 'idle')\n           RETURNING wait_tries AS \"wait_tries!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "wait_tries!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "wait_tries"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "42cda9a51902bebe36607256bf3f3501c2bd620a197641b3ed872d257f78bd97"
+}

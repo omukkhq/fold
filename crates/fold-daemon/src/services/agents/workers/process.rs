@@ -5,16 +5,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fold_core::accounts::AccountStamp;
+use fold_core::accounts::{AccountName, AccountStamp};
 use fold_core::roles::session_fingerprint;
 use fold_core::transcript::claude_config_dir;
 use fold_core::{AgentName, Clock, ProjectPaths, Role};
 use fold_store::Store;
+use fold_store::agents::WorkerProcessRow;
+use fold_store::agents::routes::Route;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::WorkerStreams;
 use crate::push::PushTargets;
+use crate::services::agents::accounts;
 use crate::services::agents::claude::{
     ClaudeVersion, LOCATION_ENV, PermissionDecision, env_value, transcript_path,
 };
@@ -75,7 +78,7 @@ pub struct Launcher {
     pub fingerprints: BTreeMap<Role, String>,
     /// A hash of each MCP tool's schemas by tool name, as the running binary serves them; see [`Launcher::with_tools`].
     pub tools: BTreeMap<String, String>,
-    /// The folder of the host's Claude accounts, whose token a worker of a project that names an account starts with; `None` knows no account, so such a worker cannot start.
+    /// The host folder for named Claude logins and tokens. Without it a worker cannot start with a named account.
     pub accounts: Option<PathBuf>,
     /// The `nice` increment over the daemon's priority that every worker process starts with; the daemon's start sets it from the host's [`crate::services::reviews::checks::CheckSettings::nice`].
     pub nice: u8,
@@ -199,8 +202,6 @@ enum Control {
 enum Input {
     Control(Control),
     Turn(String),
-    /// A turn that goes to this process whatever account it runs with, because its switch did not happen.
-    KeptTurn(String),
     Close,
 }
 
@@ -216,10 +217,20 @@ struct Running {
     reaped: Arc<AtomicBool>,
     /// The user turns written to the process's stdin that no result has ended yet. Claude Code queues a turn written during another one, and a worker whose next turn waits in that queue has not answered it.
     open_turns: Arc<AtomicU64>,
-    /// The account whose token the process started with, `None` for Claude Code's own login. A process whose account is no longer the project's continues in its own session with the project's account once it is idle.
+    /// The account the process started with, `None` for Claude Code's own login. A process that needs another account switches when it is idle.
     account: Option<AccountStamp>,
     /// Set by a plain stop that ended the park of the stopping row, so the `worker.stopped` of the exit says so.
     park_ended: Arc<AtomicBool>,
+}
+
+enum TranscriptHome {
+    /// Without a launch record only an existing transcript establishes a location.
+    Legacy,
+    Shared,
+    Native {
+        name: AccountName,
+        key: String,
+    },
 }
 
 /// The worker processes of one project, in memory, with the task that stops a short-lived worker once its work is done. Every process is spawned with `kill_on_drop`, so none outlives the handle.
@@ -321,6 +332,8 @@ struct Process {
     session: Arc<tokio::sync::watch::Sender<Option<bool>>>,
     /// The worker row's Claude Code session id.
     session_id: String,
+    /// Native provider diagnostics can contain the private profile path or its registration key.
+    native: bool,
     stderr: stderr::StderrTail,
     /// Shared with [`Running::open_turns`].
     open_turns: Arc<AtomicU64>,
@@ -471,40 +484,99 @@ impl Supervisor {
         }
     }
 
-    /// Where the workers' Claude Code keeps the transcript of each session of `sessions`, each an id with the agent and role of its worker, in the order of `sessions`: the folder of the launcher's environment, a relative one in the folder where the worker runs, which is followed to its real path as Claude Code names it. A worker that starts apart from the project folder runs in its start folder; a session it began in the project folder, before fold started workers there, keeps its transcript in the project folder's. Each is `None` when fold cannot tell; see [`transcript_path`].
-    pub async fn transcripts(
+    /// A session follows its launch folder, never the project's selection. A native registration can disappear or be replaced under the same name.
+    pub(super) async fn transcripts(
         &self,
-        sessions: Vec<(String, AgentName, Role)>,
-    ) -> Vec<Option<PathBuf>> {
-        let env = lock(&self.inner.launcher).env.clone();
+        rows: &[WorkerProcessRow],
+        routes: &HashMap<String, Route>,
+        native_paths: bool,
+    ) -> Vec<Option<String>> {
+        let (config, accounts_dir) = {
+            let launcher = lock(&self.inner.launcher);
+            (
+                claude_config_dir(|name| env_value(&launcher.env, name)),
+                launcher.accounts.clone(),
+            )
+        };
+        let sessions: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let home = match routes.get(&row.session_id) {
+                    Some(route) if route.native && native_paths => TranscriptHome::Native {
+                        name: route.account.clone(),
+                        key: route.native_key.clone()?,
+                    },
+                    Some(route) if route.native => return None,
+                    _ if config.is_none() => return None,
+                    Some(_) => TranscriptHome::Shared,
+                    None => TranscriptHome::Legacy,
+                };
+                Some((row.session_id.clone(), row.agent.clone(), row.role, home))
+            })
+            .collect();
+        if sessions.iter().all(Option::is_none) {
+            return vec![None; rows.len()];
+        }
         let paths = self.inner.paths.clone();
-        let count = sessions.len();
         tokio::task::spawn_blocking(move || {
-            let canonical = |dir: PathBuf| dir.canonicalize().unwrap_or(dir);
-            let root = canonical(paths.root().to_owned());
-            let config = claude_config_dir(|name| env_value(&env, name));
-            let at = |folder: &Path, id: &str| {
-                config
-                    .as_deref()
-                    .and_then(|dir| transcript_path(&folder.join(dir), folder, id))
-            };
+            let root = paths
+                .root()
+                .canonicalize()
+                .unwrap_or_else(|_| paths.root().to_owned());
+            let paths = ProjectPaths::new(&root);
+            let mut homes: HashMap<AccountName, Option<PathBuf>> = HashMap::new();
             sessions
-                .iter()
-                .map(|(id, agent, role)| {
-                    if !launch::starts_apart(*role) {
-                        return at(&root, id);
-                    }
-                    let start = ProjectPaths::new(&root).worker_start_dir(agent);
-                    let own = at(&start, id);
-                    match &own {
-                        Some(path) if path.is_file() => own,
-                        _ => at(&root, id).filter(|path| path.is_file()).or(own),
-                    }
+                .into_iter()
+                .map(|session| {
+                    let (id, agent, role, home) = session?;
+                    let start = launch::starts_apart(role).then(|| paths.worker_start_dir(&agent));
+                    let folder = start.as_deref().unwrap_or(&root);
+                    let path = match home {
+                        TranscriptHome::Native { name, key } => {
+                            let dir = homes
+                                .entry(name)
+                                .or_insert_with_key(|name| {
+                                    accounts::native_dir(accounts_dir.as_deref()?, name)
+                                        .ok()
+                                        .flatten()
+                                })
+                                .as_deref()?;
+                            if accounts::native_key(dir) != Some(key.as_str()) {
+                                return None;
+                            }
+                            let path = transcript_path(dir, folder, &id)?;
+                            if path
+                                .ancestors()
+                                .take_while(|part| *part != dir)
+                                .any(Path::is_symlink)
+                            {
+                                return None;
+                            }
+                            path
+                        }
+                        TranscriptHome::Shared | TranscriptHome::Legacy => {
+                            let dir = config.as_deref()?;
+                            let at =
+                                |folder: &Path| transcript_path(&folder.join(dir), folder, &id);
+                            // A worker can keep a session it began in the project folder.
+                            let own = at(folder);
+                            match own {
+                                Some(path) if path.is_file() => path,
+                                other => start
+                                    .as_ref()
+                                    .and_then(|_| at(&root).filter(|path| path.is_file()))
+                                    .or_else(|| {
+                                        other.filter(|_| matches!(home, TranscriptHome::Shared))
+                                    })?,
+                            }
+                        }
+                    };
+                    Some(path.to_string_lossy().into_owned())
                 })
                 .collect()
         })
         .await
-        .unwrap_or_else(|_| vec![None; count])
+        .unwrap_or_else(|_| vec![None; rows.len()])
     }
 
     pub fn set_registry(&self, registry: Store) {
@@ -518,6 +590,19 @@ impl Supervisor {
     /// The process id of the agent's running process.
     pub fn pid(&self, agent: &AgentName) -> Option<u32> {
         lock(&self.inner.running).get(agent).and_then(|run| run.pid)
+    }
+
+    /// A detached process can remain in the supervisor during shutdown, and a reaped process's pid can already belong to another process.
+    pub(crate) fn live_generation(&self, agent: &AgentName, pid: u32) -> Option<u64> {
+        lock(&self.inner.running)
+            .get(agent)
+            .filter(|run| {
+                run.pid == Some(pid)
+                    && !run.detached.load(Ordering::SeqCst)
+                    && !run.reaped.load(Ordering::SeqCst)
+                    && !*run.exited.borrow()
+            })
+            .map(|run| run.generation)
     }
 
     pub fn is_running(&self, agent: &AgentName) -> bool {

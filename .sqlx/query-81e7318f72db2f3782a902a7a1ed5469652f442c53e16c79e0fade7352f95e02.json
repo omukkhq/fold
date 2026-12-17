@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT started_at FROM worker_processes\n         WHERE id = ?1 AND state = 'starting' AND pid IS NULL AND session_id <> ?2\n           AND NOT EXISTS (SELECT 1 FROM worker_previous_sessions WHERE session_id = ?2)",
+  "describe": {
+    "columns": [
+      {
+        "name": "started_at",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "started_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "81e7318f72db2f3782a902a7a1ed5469652f442c53e16c79e0fade7352f95e02"
+}

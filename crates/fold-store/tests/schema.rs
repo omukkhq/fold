@@ -24,7 +24,9 @@ INSERT INTO workspaces (id, number, task_id, worker_id, kind, path, base_revisio
 INSERT INTO review_batch_lines (workspace_id, member_id, path, start_line, end_line, member_start_line) VALUES (2, 1, 'a.rs', 1, 1, 1);
 INSERT INTO review_batch_comments (id, batch_id, number, body, created_at) VALUES (1, 1, 1, 'b', 0);
 INSERT INTO handoffs (agent_id, session_id, body, created_at) VALUES (1, 's', 'b', 0);
-INSERT INTO worker_processes (id, agent_id, role, session_id, state, started_by, started_at) VALUES (1, 1, 'review_lead', 's-1', 'working', 'human:ana', 0);
+INSERT INTO worker_processes (id, agent_id, role, session_id, state, started_by, started_at) VALUES (1, 1, 'review_lead', 's-1', 'starting', 'human:ana', 0);
+INSERT INTO worker_session_routes (worker_process_id, session_id, started_at, account) VALUES (1, 's-1', 0, 'default');
+UPDATE worker_processes SET state = 'working' WHERE id = 1;
 INSERT INTO worker_permission_questions (id, number, kind, worker_process_id, session_id, request_id, tool, input, created_at) VALUES (1, 1, 'tool', 1, 's-1', 'r-1', 'Bash', '{}', 0), (2, NULL, 'ask', 1, 's-1', 'r-2', 'AskUserQuestion', '{}', 0), (3, 2, 'tool', 1, 's-1', 'r-3', 'Bash', '{}', 0);
 INSERT INTO worker_permission_answers (question_id, behavior, answered_by, created_at) VALUES (1, 'allow', 'human:ana', 0);
 INSERT INTO worker_permission_closures (question_id, created_at) VALUES (3, 0);
@@ -88,7 +90,8 @@ INSERT INTO message_recipients (message_id,worker_id,addressed_as) VALUES (13,1,
 INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('ana','send-1',13);
 ";
 
-const APPEND_ONLY: [&str; 57] = [
+const APPEND_ONLY: [&str; 58] = [
+    "worker_session_routes",
     "goal_verification_notices",
     "flow_test_captures",
     "flow_test_origins",
@@ -149,7 +152,8 @@ const APPEND_ONLY: [&str; 57] = [
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
-const WITHOUT_CREATED_AT: [&str; 22] = [
+const WITHOUT_CREATED_AT: [&str; 23] = [
+    "worker_session_routes",
     "flow_test_captures",
     "flow_test_origins",
     "flow_test_notices",
@@ -333,6 +337,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "worker_processes",
         "worker_proposals",
         "worker_question_messages",
+        "worker_session_routes",
         "worker_start_queue",
         "worker_start_queue_proposals",
         "worker_start_queue_tasks",
