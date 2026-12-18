@@ -3,7 +3,7 @@ use std::path::Path;
 
 use fold_core::{HumanName, Timestamp};
 use fold_store::Store;
-use fold_store::projects::{self, ProjectRow};
+use fold_store::projects::{self, MainSessionProcess, ProjectRow};
 use tempfile::TempDir;
 
 #[cfg(test)]
@@ -231,4 +231,53 @@ async fn the_registry_is_private_to_its_user_when_created_and_when_opened_again(
         assert_eq!(mode(&folder.join(name)), 0o600, "{name}");
     }
     store.close().await.unwrap();
+}
+
+#[cfg(test)]
+fn main_session(pid: u32, started: &str) -> MainSessionProcess {
+    MainSessionProcess {
+        pid,
+        started: started.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_main_session_process_replaces_its_pid_and_removes_only_the_ended_rows_it_read() {
+    let (_dir, store) = registry_store().await;
+    let now = Timestamp::from_millis(5).unwrap();
+    let record = async |process: MainSessionProcess, ended: Vec<MainSessionProcess>| {
+        store
+            .write(async |tx| {
+                projects::record_main_session_process(tx, &process, &ended, now).await
+            })
+            .await
+    };
+    record(main_session(40, "100"), vec![]).await.unwrap();
+    record(main_session(50, "200"), vec![]).await.unwrap();
+    record(main_session(40, "300"), vec![]).await.unwrap();
+    assert_eq!(
+        projects::main_session_processes(store.read())
+            .await
+            .unwrap(),
+        [main_session(40, "300"), main_session(50, "200")],
+        "a newer process with the same pid replaces the row"
+    );
+
+    record(
+        main_session(60, "400"),
+        vec![main_session(40, "100"), main_session(50, "200")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        projects::main_session_processes(store.read())
+            .await
+            .unwrap(),
+        [main_session(40, "300"), main_session(60, "400")],
+        "a row that another handshake recorded after the read stays"
+    );
+
+    for process in [main_session(1, "500"), main_session(70, "")] {
+        assert!(record(process, vec![]).await.is_err());
+    }
 }

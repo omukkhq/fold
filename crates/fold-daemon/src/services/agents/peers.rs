@@ -76,10 +76,9 @@ pub async fn register_main_session(
         let chain = process_chain(adapter)?;
         let pid = *chain.get(1)?;
         let started = process_start(pid)?;
-        let ended: Vec<u32> = recorded
-            .iter()
+        let ended: Vec<MainSessionProcess> = recorded
+            .into_iter()
             .filter(|process| process.pid != pid && !runs(process))
-            .map(|process| process.pid)
             .collect();
         Some((MainSessionProcess { pid, started }, ended))
     })
@@ -265,13 +264,23 @@ fn parse_stat_start(stat: &str) -> Option<&str> {
 /// The start time of the process `pid` as `ps` gives it. `None` when the process is gone or `ps` fails.
 #[cfg(not(target_os = "linux"))]
 pub fn process_start(pid: u32) -> Option<String> {
-    let output = std::process::Command::new("/bin/ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
+    let output = start_command(pid)
         .output()
         .ok()
         .filter(|output| output.status.success())?;
     let started = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     (!started.is_empty()).then_some(started)
+}
+
+/// `ps` prints `lstart` in the local time zone and the locale's date format, so a fixed zone and locale keep a recorded start time equal to the one that a daemon started from another environment, such as launchd, reads later.
+#[cfg(any(not(target_os = "linux"), test))]
+fn start_command(pid: u32) -> std::process::Command {
+    let mut command = std::process::Command::new("/bin/ps");
+    command
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC0");
+    command
 }
 
 /// One `ps` listing of every process, read once per walk. macOS has no `/proc`. `None` when `ps` fails or lists nothing.
@@ -326,6 +335,24 @@ mod tests {
         let stat = "4242 (we (ird) name) S 17 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1234 56";
         assert_eq!(parse_stat_start(stat), Some("987654"));
         assert_eq!(parse_stat_start("4242 (short) S 17"), None);
+    }
+
+    #[test]
+    fn ps_gives_a_start_time_in_one_zone_and_locale_whatever_the_daemon_runs_with() {
+        use std::ffi::OsStr;
+        let command = start_command(42);
+        let envs: Vec<_> = command.get_envs().collect();
+        assert_eq!(
+            envs,
+            [
+                (OsStr::new("LC_ALL"), Some(OsStr::new("C"))),
+                (OsStr::new("TZ"), Some(OsStr::new("UTC0"))),
+            ]
+        );
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-o", "lstart=", "-p", "42"]
+        );
     }
 
     #[test]

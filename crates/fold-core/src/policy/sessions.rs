@@ -68,7 +68,7 @@ pub fn can_name_human(peer: HumanPeer, decides: bool) -> Result<(), PolicyDenied
         (HumanPeer::MainSession, true) => Err(PolicyDenied {
             code: codes::MAIN_SESSION_PEER_REFUSED,
             message: "a process of the main agent's session cannot act as a human for a decision",
-            hint: "run the command in your own terminal outside the main session, or decide in the web app",
+            hint: "run the command in your own terminal outside the main session, or decide in the web app; as the main agent, ask the user to do that, and relay the user's words for a plan with your fold tools",
         }),
     }
 }
@@ -116,7 +116,7 @@ mod tests {
         assert_eq!(main.code(), codes::MAIN_SESSION_PEER_REFUSED);
         assert_eq!(
             main.hint(),
-            "run the command in your own terminal outside the main session, or decide in the web app"
+            "run the command in your own terminal outside the main session, or decide in the web app; as the main agent, ask the user to do that, and relay the user's words for a plan with your fold tools"
         );
     }
 }
