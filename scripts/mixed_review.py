@@ -33,7 +33,6 @@ from pathlib import Path
 HUMAN = 'trial-operator'
 AUTHOR = 'builder'
 REVIEWER = 'inspector'
-AUTHOR_MODEL = 'claude-opus-5-5'
 NAMES = {'area_lead': 'build-dispatch', 'review_lead': 'review-dispatch',
          'task_worker': AUTHOR, 'reviewer': REVIEWER}
 
@@ -105,14 +104,16 @@ def event(kind, **fields):
 
 
 def routes(args):
-    """The reviewer model is the operator's explicit choice. fold refuses a model omp cannot run."""
+    """Both models are the operator's explicit choice. fold refuses a model omp cannot run."""
     model = args.reviewer_model
     require(re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}/[A-Za-z0-9~][A-Za-z0-9._:/@~+()-]{0,127}', model)
             is not None and ' ' not in model, 'invalid_reviewer_model')
+    require(re.fullmatch(r'claude-[a-z0-9][a-z0-9.-]{0,62}', args.author_model) is not None,
+            'invalid_author_model')
     return {
         'area_lead': (NAMES['area_lead'], 'claude', 'fold-dev-stub'),
         'review_lead': (NAMES['review_lead'], 'claude', 'fold-dev-stub'),
-        'task_worker': (AUTHOR, 'claude', AUTHOR_MODEL),
+        'task_worker': (AUTHOR, 'claude', args.author_model),
         'reviewer': (REVIEWER, 'omp', model),
     }
 
@@ -500,7 +501,7 @@ def usage(report, args):
         entry['runtime'] = row['runtime']
         model = row['model']
         reviewer = args.reviewer_model
-        entry['recorded_model'] = model if model in (None, AUTHOR_MODEL, reviewer,
+        entry['recorded_model'] = model if model in (None, args.author_model, reviewer,
                                                      reviewer.split('/', 1)[1]) else 'other'
         entry['equivalent_micro_usd'] = number(row['cost_micro_usd']) if row['cost_reports'] else None
         entry['tokens'] = ({k: number(row['tokens'][k]) for k in ('input', 'output', 'cache_read', 'cache_write')}
@@ -523,6 +524,8 @@ def main():
                         help="The account of the reviewer model's provider; default is omp's own login for it")
     parser.add_argument('--reviewer-model', required=True,
                         help='The omp reviewer model as provider/id, such as anthropic/claude-opus-5-5; fold refuses one that omp does not list')
+    parser.add_argument('--author-model', required=True,
+                        help='The Claude Code model of the author, such as claude-sonnet-5-5')
     parser.add_argument('--watchdog-fd', type=int, required=True)
     parser.add_argument('--legacy-port', action='store_true',
                         help='Give only the author an initial legacy pagination algorithm for a disposable regression exercise')

@@ -14,7 +14,7 @@ import mixed_review as trial  # noqa: E402
 
 
 ARGS = SimpleNamespace(claude_account='author', reviewer_account='review',
-                       reviewer_model='openai-codex/gpt-review-test')
+                       reviewer_model='openai-codex/gpt-review-test', author_model='claude-opus-5-5')
 
 
 def providers(anthropic='author', reviewer=('openai-codex', 'review')):
@@ -161,7 +161,10 @@ class Decisions(unittest.TestCase):
             trial.workers(view, other, 'T-3', 'P-8')
         for model in ['', 'gpt-review-test', 'openai-codex/', 'openai-codex/a b', 'Anthropic/claude']:
             with self.subTest(model=model), self.assertRaises(trial.Stop):
-                trial.routes(SimpleNamespace(reviewer_model=model))
+                trial.routes(SimpleNamespace(reviewer_model=model, author_model='claude-opus-5-5'))
+        for model in ['', 'opus', 'anthropic/claude-opus-5-5', 'claude-opus 5', 'Claude-opus-5-5']:
+            with self.subTest(author_model=model), self.assertRaises(trial.Stop):
+                trial.routes(SimpleNamespace(reviewer_model=ARGS.reviewer_model, author_model=model))
         row = {'worker': trial.REVIEWER, 'phase': 'review', 'turns': 1, 'interrupted': 0,
                'proposal_version': 1, 'runtime': 'omp', 'model': 'gpt-review-test', 'cost_reports': 0,
                'cost_micro_usd': None, 'token_reports': 0, 'advisor': None, 'subagent': None}
@@ -173,11 +176,12 @@ class Decisions(unittest.TestCase):
 
     def test_a_reviewer_on_anthropic_shares_the_authors_default_login(self):
         args = SimpleNamespace(claude_account='default', reviewer_account='default',
-                               reviewer_model='anthropic/claude-opus-5-5')
+                               reviewer_model='anthropic/claude-opus-5-5', author_model='claude-sonnet-5-5')
         text = trial.config(args)
         self.assertNotIn('account =', text)
         self.assertNotIn('[accounts]', text)
         self.assertIn('model = "anthropic/claude-opus-5-5"', text)
+        self.assertIn('[roles.task_worker]\nruntime = "claude"\nmodel = "claude-sonnet-5-5"\n', text)
         self.assertIn('[accounts]\n"openai-codex" = "review"\n', trial.config(ARGS))
         for changed in [{'claude_account': 'author'}, {'reviewer_account': 'review'},
                         {'claude_account': 'system-default'}]:
