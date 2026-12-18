@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, Days, LocalResult, NaiveDate, TimeZone};
 use clap::{Args, ValueEnum};
 use fold_cli::daemon_client::Response;
-use fold_core::{TaskId, Timestamp};
+use fold_core::{GoalId, TaskId, Timestamp};
 use hyper::Method;
 use serde_json::Value;
 
@@ -30,6 +30,11 @@ pub enum Split {
     Model,
     Worker,
     Task,
+    Goal,
+    Milestone,
+    Phase,
+    Runtime,
+    Advisor,
 }
 
 #[derive(Args, Debug)]
@@ -37,12 +42,15 @@ pub struct CostArgs {
     /// Count only the turns since a time: today, 12h, 7d, a local date such as 2026-10-01, or an RFC 3339 time; days start at local midnight
     #[arg(long, value_name = "WHEN")]
     since: Option<String>,
-    /// Print one split in full instead of the summary: role, area, model, worker or task
+    /// Print one split in full instead of the summary: role, area, model, worker, task, goal, milestone, phase, runtime or advisor
     #[arg(long, value_enum, value_name = "SPLIT")]
     by: Option<Split>,
     /// Print what one task cost, per worker that built or reviewed it, such as T-12
     #[arg(long, value_name = "TASK", conflicts_with_all = ["since", "by"])]
     task: Option<String>,
+    /// Print what the work on one goal cost, by goal version, milestone and phase, such as G-7
+    #[arg(long, value_name = "GOAL", conflicts_with_all = ["since", "by", "task"])]
+    goal: Option<String>,
     /// Print the daemon's answer as JSON
     #[arg(long)]
     json: bool,
@@ -139,7 +147,15 @@ pub fn run_cost(args: &CostArgs, out: &mut impl Write) -> Result<(), RemoteError
             action,
         )
     };
-    let lines = if let Some(task) = &args.task {
+    let lines = if let Some(goal) = &args.goal {
+        let goal: GoalId = goal.parse().map_err(fold_core::FoldError::from)?;
+        let response = ask(&format!("goals/{goal}/cost"))?;
+        if args.json {
+            json_lines(&response)?
+        } else {
+            goal_lines(&response)?
+        }
+    } else if let Some(task) = &args.task {
         let task: TaskId = task.parse().map_err(fold_core::FoldError::from)?;
         let response = ask(&format!("cost/tasks/{task}"))?;
         if args.json {
@@ -499,6 +515,460 @@ fn by_task(report: &Value, limit: Option<usize>) -> Result<Vec<String>, RemoteEr
     Ok(lines)
 }
 
+/// The cost of `amount`, an amount of the cost view.
+fn amount_cost(amount: &Value) -> Result<u64, RemoteError> {
+    number(amount, "cost_micro_usd")
+}
+
+/// The line that shows the attribution adds up: what goals own, what is shared and what has no owner, against the total.
+fn reconciliation(report: &Value) -> Result<String, RemoteError> {
+    let split = &report["attribution"];
+    let mut owned = 0_u64;
+    for entry in list(split, "owned")? {
+        owned = owned.saturating_add(amount_cost(&entry["amount"])?);
+    }
+    Ok(format!(
+        "goals {} + shared {} + unattributed {} = {}",
+        dollars(owned),
+        dollars(amount_cost(&split["shared"])?),
+        dollars(amount_cost(&split["unattributed"])?),
+        dollars(number(&report["total"], "cost_micro_usd")?)
+    ))
+}
+
+const SHARED_LABEL: &str = "Shared (leads, main, batches)";
+const UNATTRIBUTED_LABEL: &str = "Unattributed (no recorded goal)";
+
+/// The goals, the most expensive first, then the shared work and the task work of no goal.
+fn by_goal(report: &Value) -> Result<Vec<String>, RemoteError> {
+    let total = number(&report["total"], "cost_micro_usd")?;
+    let split = &report["attribution"];
+    let mut goals: Vec<(String, u64)> = Vec::new();
+    for entry in list(split, "owned")? {
+        let goal = text(entry, "goal").ok_or(RemoteError::Answer)?;
+        let cost = amount_cost(&entry["amount"])?;
+        match goals.iter_mut().find(|(name, _)| name == goal) {
+            Some((_, sum)) => *sum = sum.saturating_add(cost),
+            None => goals.push((goal.to_owned(), cost)),
+        }
+    }
+    goals.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut rows: Vec<Vec<String>> = goals
+        .into_iter()
+        .map(|(goal, cost)| vec![goal, dollars(cost), share(cost, total)])
+        .collect();
+    for (label, key) in [
+        (SHARED_LABEL, "shared"),
+        (UNATTRIBUTED_LABEL, "unattributed"),
+    ] {
+        let cost = amount_cost(&split[key])?;
+        rows.push(vec![label.to_owned(), dollars(cost), share(cost, total)]);
+    }
+    let mut lines = vec!["BY GOAL".to_owned()];
+    lines.extend(table(&rows, &[1, 2]));
+    lines.push(reconciliation(report)?);
+    Ok(lines)
+}
+
+/// Each goal version's milestones, in goal and milestone order.
+fn by_milestone(report: &Value) -> Result<Vec<String>, RemoteError> {
+    let total = number(&report["total"], "cost_micro_usd")?;
+    let split = &report["attribution"];
+    let mut rows = Vec::new();
+    for entry in list(split, "owned")? {
+        let amount = &entry["amount"];
+        let cost = amount_cost(amount)?;
+        rows.push(vec![
+            format!(
+                "{} v{} · {}",
+                text(entry, "goal").ok_or(RemoteError::Answer)?,
+                number(entry, "goal_version")?,
+                text(entry, "milestone").ok_or(RemoteError::Answer)?
+            ),
+            turns_text(number(amount, "turns")?),
+            dollars(cost),
+            share(cost, total),
+        ]);
+    }
+    for (label, key) in [
+        (SHARED_LABEL, "shared"),
+        (UNATTRIBUTED_LABEL, "unattributed"),
+    ] {
+        let amount = &split[key];
+        let cost = amount_cost(amount)?;
+        rows.push(vec![
+            label.to_owned(),
+            turns_text(number(amount, "turns")?),
+            dollars(cost),
+            share(cost, total),
+        ]);
+    }
+    let mut lines = vec!["BY MILESTONE".to_owned()];
+    lines.extend(table(&rows, &[2, 3]));
+    lines.push(reconciliation(report)?);
+    Ok(lines)
+}
+
+const REWORK_CAUSES: [(&str, &str); 4] = [
+    ("changes", "review asked for changes"),
+    ("checks", "checks failed"),
+    ("both", "both"),
+    ("unknown", "cause not recorded"),
+];
+
+const REVIEW_KINDS: [(&str, &str); 4] = [
+    ("initial", "first version"),
+    ("revision", "later version"),
+    ("conflict_only", "conflict only"),
+    ("unknown", "version not recorded"),
+];
+
+/// The sum of the parts of a rework or review split.
+fn split_total(split: &Value, parts: &[(&str, &str)]) -> Result<u64, RemoteError> {
+    parts.iter().try_fold(0_u64, |sum, (key, _)| {
+        Ok(sum.saturating_add(amount_cost(&split[*key])?))
+    })
+}
+
+/// The known cost of the measurements whose `key` is `value`.
+fn measured_cost(report: &Value, key: &str, value: &str) -> Result<u64, RemoteError> {
+    let mut sum = 0_u64;
+    for row in list(report, "measurements")? {
+        if row[key] == value {
+            sum = sum.saturating_add(row["cost_micro_usd"].as_u64().unwrap_or(0));
+        }
+    }
+    Ok(sum)
+}
+
+/// The phases of the turns, with rework by its cause and review by the version it reviewed.
+fn by_phase(report: &Value) -> Result<Vec<String>, RemoteError> {
+    let total = number(&report["total"], "cost_micro_usd")?;
+    let rework = &report["rework"];
+    let row = |label: String, cost: u64| vec![label, dollars(cost), share(cost, total)];
+    let mut rows = vec![row("Build".to_owned(), amount_cost(&rework["build"])?)];
+    for (heading, key, parts) in [
+        ("Rework", "rework", &REWORK_CAUSES),
+        ("Review", "review", &REVIEW_KINDS),
+    ] {
+        let split = &rework[key];
+        rows.push(row(heading.to_owned(), split_total(split, parts)?));
+        for (part, label) in parts {
+            rows.push(row(format!("  {label}"), amount_cost(&split[*part])?));
+        }
+    }
+    rows.push(row(
+        "Shared".to_owned(),
+        measured_cost(report, "phase", "shared")?,
+    ));
+    rows.push(row(
+        "Unknown phase".to_owned(),
+        measured_cost(report, "phase", "unknown")?,
+    ));
+    let mut lines = vec!["BY PHASE".to_owned()];
+    lines.extend(table(&rows, &[1, 2]));
+    let fixes = number(rework, "reviewer_fix_versions")?;
+    lines.push(format!(
+        "Reviewer fixes made {}.",
+        output::count(
+            usize::try_from(fixes).unwrap_or(usize::MAX),
+            "version",
+            "versions"
+        )
+    ));
+    Ok(lines)
+}
+
+/// `3 of 4`: reports out of the turns that could have one.
+fn reports_text(reports: u64, expected: u64) -> String {
+    format!("{reports} of {expected}")
+}
+
+/// The launch runtimes, with how many of their turns reported a cost.
+fn by_runtime(report: &Value) -> Result<Vec<String>, RemoteError> {
+    let total = number(&report["total"], "cost_micro_usd")?;
+    let mut runtimes: Vec<(&str, u64, u64, u64, u64)> = Vec::new();
+    for row in list(report, "measurements")? {
+        let label = match text(row, "runtime") {
+            Some("claude") => "Claude Code",
+            Some("omp") => "omp",
+            _ => "Unknown runtime",
+        };
+        let index = match runtimes.iter().position(|entry| entry.0 == label) {
+            Some(index) => index,
+            None => {
+                runtimes.push((label, 0, 0, 0, 0));
+                runtimes.len() - 1
+            }
+        };
+        let entry = &mut runtimes[index];
+        entry.1 = entry
+            .1
+            .saturating_add(row["cost_micro_usd"].as_u64().unwrap_or(0));
+        entry.2 = entry.2.saturating_add(number(row, "turns")?);
+        entry.3 = entry.3.saturating_add(number(row, "cost_reports")?);
+        entry.4 = entry
+            .4
+            .saturating_add(number(row, "turns")?)
+            .saturating_add(number(row, "interrupted")?);
+    }
+    runtimes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let rows: Vec<Vec<String>> = runtimes
+        .into_iter()
+        .map(|(label, cost, turns, reports, expected)| {
+            vec![
+                label.to_owned(),
+                turns_text(turns),
+                dollars(cost),
+                share(cost, total),
+                format!("cost reports {}", reports_text(reports, expected)),
+            ]
+        })
+        .collect();
+    let mut lines = vec!["BY RUNTIME".to_owned()];
+    if rows.is_empty() {
+        lines.push("  no turns".to_owned());
+    }
+    lines.extend(table(&rows, &[2, 3]));
+    Ok(lines)
+}
+
+/// The advisor's use by caller model, summed over measurements the way the web's cost view sums them: unknown tokens and dollars stay unknown.
+#[derive(Default)]
+struct AdvisorSum {
+    turns: u64,
+    not_applicable: u64,
+    reports: u64,
+    calls: u64,
+    tokens: Option<u64>,
+    cost: Option<u64>,
+    models: Option<Vec<(String, u64)>>,
+}
+
+impl AdvisorSum {
+    fn new() -> Self {
+        Self {
+            tokens: Some(0),
+            cost: Some(0),
+            models: Some(Vec::new()),
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, row: &Value) -> Result<(), RemoteError> {
+        let turns = number(row, "turns")?;
+        self.turns = self.turns.saturating_add(turns);
+        let advisor = &row["advisor"];
+        match text(advisor, "status") {
+            Some("not_applicable") => {
+                self.not_applicable = self.not_applicable.saturating_add(turns);
+                return Ok(());
+            }
+            Some("unavailable") => return Ok(()),
+            Some("measured") => {}
+            _ => return Err(RemoteError::Answer),
+        }
+        self.reports = self.reports.saturating_add(number(advisor, "reports")?);
+        self.calls = self.calls.saturating_add(number(advisor, "calls")?);
+        let tokens = advisor["tokens"]["total"].as_u64();
+        self.tokens = self.tokens.zip(tokens).map(|(a, b)| a.saturating_add(b));
+        let cost = advisor["cost_micro_usd"].as_u64();
+        self.cost = self.cost.zip(cost).map(|(a, b)| a.saturating_add(b));
+        match advisor["models"].as_array() {
+            None => self.models = None,
+            Some(rows) => {
+                if let Some(models) = &mut self.models {
+                    for entry in rows {
+                        let name = text(entry, "model").unwrap_or("unnamed model");
+                        let calls = number(entry, "calls")?;
+                        match models.iter_mut().find(|(seen, _)| seen == name) {
+                            Some((_, sum)) => *sum = sum.saturating_add(calls),
+                            None => models.push((output::escape_control(name), calls)),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The cells after the caller: the advisor's models, its consultations, tokens, own cost and coverage.
+    fn cells(&self) -> Vec<String> {
+        let applicable = self.turns.saturating_sub(self.not_applicable);
+        if self.turns > 0 && applicable == 0 {
+            return vec!["not applicable".to_owned()];
+        }
+        if self.reports == 0 {
+            return vec!["breakdown unavailable".to_owned()];
+        }
+        let models = match &self.models {
+            None => "unknown".to_owned(),
+            Some(models) if models.is_empty() => "-".to_owned(),
+            Some(models) => models
+                .iter()
+                .map(|(name, calls)| format!("{name} ×{calls}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        let cost = match self.cost {
+            _ if self.calls == 0 => "-".to_owned(),
+            Some(cost) => dollars(cost),
+            None => "not separable".to_owned(),
+        };
+        vec![
+            models,
+            self.calls.to_string(),
+            self.tokens
+                .map_or_else(|| "unknown".to_owned(), tokens_text),
+            cost,
+            reports_text(self.reports, applicable),
+        ]
+    }
+}
+
+/// The advisor by caller model: its models, consultations, tokens, the equivalent of its own model when separable, and how many turns reported it.
+fn by_advisor(report: &Value) -> Result<Vec<String>, RemoteError> {
+    let mut callers: Vec<(String, AdvisorSum)> = Vec::new();
+    for row in list(report, "measurements")? {
+        let caller =
+            text(row, "model").map_or_else(|| "unknown".to_owned(), output::escape_control);
+        let index = match callers.iter().position(|(name, _)| *name == caller) {
+            Some(index) => index,
+            None => {
+                callers.push((caller, AdvisorSum::new()));
+                callers.len() - 1
+            }
+        };
+        callers[index].1.add(row)?;
+    }
+    callers.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut rows = vec![
+        [
+            "CALLER",
+            "ADVISOR",
+            "CONSULTATIONS",
+            "TOKENS",
+            "OWN COST",
+            "REPORTS",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    ];
+    for (caller, sum) in &callers {
+        let mut row = vec![caller.clone()];
+        row.extend(sum.cells());
+        rows.push(row);
+    }
+    let mut lines = headed_table(&rows, &[2, 3, 4]);
+    if callers.is_empty() {
+        lines.push("  no turns".to_owned());
+    }
+    lines.push(
+        "The advisor's cost is part of its caller's turns; it never adds to the totals.".to_owned(),
+    );
+    Ok(lines)
+}
+
+/// What `fld cost --goal` prints: the goal's total, its parts by version, milestone and phase, its rework and review, and its task work with no recorded owner.
+fn goal_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
+    refusal(response)?;
+    let report = &response.body;
+    let total = number(&report["total"], "cost_micro_usd")?;
+    let (mut cost_reports, mut cost_expected, mut token_reports, mut turns) = (0, 0, 0, 0);
+    for row in list(report, "measurements")? {
+        cost_reports += number(row, "cost_reports")?;
+        cost_expected += number(row, "turns")? + number(row, "interrupted")?;
+        token_reports += number(row, "token_reports")?;
+        turns += number(row, "turns")?;
+    }
+    let mut lines = vec![
+        format!(
+            "{}  {}  owned {} · unattributed {} · {}",
+            text(report, "goal").ok_or(RemoteError::Answer)?,
+            dollars(total),
+            dollars(amount_cost(&report["owned_total"])?),
+            dollars(amount_cost(&report["unattributed_total"])?),
+            turns_text(number(&report["total"], "turns")?)
+        ),
+        format!(
+            "Cost reports: {} · Token reports: {}",
+            reports_text(cost_reports, cost_expected),
+            reports_text(token_reports, turns)
+        ),
+        String::new(),
+    ];
+    let mut rows = vec![
+        ["MILESTONE", "PHASE", "TURNS", "COST"]
+            .map(str::to_owned)
+            .to_vec(),
+    ];
+    for entry in list(report, "owned")? {
+        let amount = &entry["amount"];
+        rows.push(vec![
+            format!(
+                "v{} · {}",
+                number(entry, "goal_version")?,
+                text(entry, "milestone").ok_or(RemoteError::Answer)?
+            ),
+            text(entry, "phase").ok_or(RemoteError::Answer)?.to_owned(),
+            number(amount, "turns")?.to_string(),
+            dollars(amount_cost(amount)?),
+        ]);
+    }
+    lines.extend(headed_table(&rows, &[2, 3]));
+    if rows.len() == 1 {
+        lines.push("  no turn has this goal as its owner".to_owned());
+    }
+    let rework = &report["rework"];
+    let parts = |split: &Value, names: &[(&str, &str)]| -> Result<String, RemoteError> {
+        names
+            .iter()
+            .map(|(key, label)| Ok(format!("{label} {}", dollars(amount_cost(&split[*key])?))))
+            .collect::<Result<Vec<_>, RemoteError>>()
+            .map(|parts| parts.join(" · "))
+    };
+    let reworked = split_total(&rework["rework"], &REWORK_CAUSES)?;
+    lines.push(String::new());
+    lines.push(format!(
+        "REWORK  {} ({} of the goal) · {}",
+        dollars(reworked),
+        share(reworked, total),
+        parts(&rework["rework"], &REWORK_CAUSES)?
+    ));
+    lines.push(format!(
+        "REVIEW  {} · {} · reviewer fixes made {}",
+        dollars(split_total(&rework["review"], &REVIEW_KINDS)?),
+        parts(&rework["review"], &REVIEW_KINDS)?,
+        output::count(
+            usize::try_from(number(rework, "reviewer_fix_versions")?).unwrap_or(usize::MAX),
+            "version",
+            "versions"
+        )
+    ));
+    let unattributed = list(report, "unattributed")?;
+    if !unattributed.is_empty() {
+        lines.push(String::new());
+        lines.push("UNATTRIBUTED  the goal's tasks with no recorded owner".to_owned());
+        let rows: Vec<Vec<String>> = unattributed
+            .iter()
+            .map(|entry| {
+                Ok(vec![
+                    format!(
+                        "{} {}",
+                        text(entry, "task").ok_or(RemoteError::Answer)?,
+                        output::escape_control(text(entry, "title").unwrap_or_default())
+                    ),
+                    dollars(amount_cost(&entry["amount"])?),
+                ])
+            })
+            .collect::<Result<_, RemoteError>>()?;
+        lines.extend(table(&rows, &[1]));
+    }
+    lines.push(String::new());
+    lines.push("Shared work of leads, the main agent and batches is in no goal.".to_owned());
+    Ok(lines)
+}
+
 /// The sections after the project lines: the summary of role, area and top tasks, or the one split of `--by`.
 fn sections(
     report: &Value,
@@ -521,6 +991,11 @@ fn sections(
         Some(Split::Model) => section(by_model(report)?),
         Some(Split::Worker) => section(by_worker(report)?),
         Some(Split::Task) => section(by_task(report, None)?),
+        Some(Split::Goal) => section(by_goal(report)?),
+        Some(Split::Milestone) => section(by_milestone(report)?),
+        Some(Split::Phase) => section(by_phase(report)?),
+        Some(Split::Runtime) => section(by_runtime(report)?),
+        Some(Split::Advisor) => section(by_advisor(report)?),
     }
     main_note(&mut lines, main_supervised);
     Ok(lines)
@@ -1194,6 +1669,216 @@ mod tests {
         ));
     }
 
+    fn helper(status: &str, calls: u64, models: Value, cost: Value) -> Value {
+        let measured = status == "measured";
+        json!({
+            "status": status, "reports": if measured { 1 } else { 0 }, "calls": calls,
+            "tokens": if measured { tokens(calls) } else { Value::Null },
+            "models": if measured { models } else { Value::Null },
+            "cost_micro_usd": if measured { cost } else { Value::Null },
+        })
+    }
+
+    fn measurement(runtime: Value, model: Value, phase: &str, cost: u64, advisor: Value) -> Value {
+        json!({
+            "runtime": runtime, "model": model, "phase": phase, "turns": 1, "interrupted": 0,
+            "cost_micro_usd": cost, "cost_reports": 1, "token_reports": 1,
+            "advisor": advisor, "subagent": helper("unavailable", 0, Value::Null, Value::Null),
+        })
+    }
+
+    fn split(changes: u64, checks: u64, both: u64, unknown: u64) -> Value {
+        json!({"changes": amount(changes, 1, 1), "checks": amount(checks, 1, 1), "both": amount(both, 1, 1), "unknown": amount(unknown, 1, 1)})
+    }
+
+    fn kinds(initial: u64, revision: u64, conflict_only: u64, unknown: u64) -> Value {
+        json!({"initial": amount(initial, 1, 1), "revision": amount(revision, 1, 1), "conflict_only": amount(conflict_only, 1, 1), "unknown": amount(unknown, 1, 1)})
+    }
+
+    /// [`report`] with its attribution, rework and measurements: G-7 owns $6 over two milestones, $3 is shared and $1 has no owner.
+    fn attributed() -> Value {
+        let opus = json!([{"model": "claude-opus-5-5", "calls": 2, "tokens": null}]);
+        let mut body = report(10_000_000);
+        body["attribution"] = json!({
+            "owned": [
+                {"goal": "G-7", "goal_version": 1, "milestone": "MS-2", "amount": amount(4_000_000, 4, 1)},
+                {"goal": "G-7", "goal_version": 2, "milestone": "MS-3", "amount": amount(2_000_000, 2, 1)},
+            ],
+            "shared": amount(3_000_000, 3, 1),
+            "unattributed": amount(1_000_000, 1, 1),
+        });
+        body["rework"] = json!({
+            "build": amount(3_000_000, 3, 1),
+            "rework": split(1_000_000, 500_000, 0, 500_000),
+            "review": kinds(1_000_000, 500_000, 500_000, 0),
+            "reviewer_fix_versions": 1,
+            "tasks": [],
+        });
+        body["measurements"] = json!([
+            measurement(
+                json!("claude"),
+                json!("claude-sonnet-5"),
+                "build",
+                3_000_000,
+                helper("measured", 2, opus.clone(), json!(400_000))
+            ),
+            measurement(
+                json!("claude"),
+                json!("claude-sonnet-5"),
+                "rework",
+                2_000_000,
+                helper("measured", 0, json!([]), json!(0))
+            ),
+            measurement(
+                json!("omp"),
+                json!("openai-codex/gpt-6.3-astra"),
+                "review",
+                2_000_000,
+                helper("not_applicable", 0, Value::Null, Value::Null)
+            ),
+            measurement(
+                json!("claude"),
+                json!("claude-haiku-5-5"),
+                "shared",
+                3_000_000,
+                helper("measured", 1, json!(null), json!(null))
+            ),
+            measurement(
+                Value::Null,
+                Value::Null,
+                "unknown",
+                0,
+                helper("unavailable", 0, Value::Null, Value::Null)
+            ),
+        ]);
+        body
+    }
+
+    #[test]
+    fn the_goal_and_milestone_splits_add_up_with_shared_and_unattributed_work() {
+        let body = attributed();
+        assert_eq!(
+            by_goal(&body).unwrap(),
+            [
+                "BY GOAL",
+                "  G-7                               $6.00   60%",
+                "  Shared (leads, main, batches)     $3.00   30%",
+                "  Unattributed (no recorded goal)   $1.00   10%",
+                "goals $6.00 + shared $3.00 + unattributed $1.00 = $10.00",
+            ]
+        );
+        assert_eq!(
+            by_milestone(&body).unwrap()[1..3],
+            [
+                "  G-7 v1 · MS-2                     4 turns   $4.00   40%",
+                "  G-7 v2 · MS-3                     2 turns   $2.00   20%",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_phase_split_names_each_rework_cause_and_review_kind() {
+        let lines = by_phase(&attributed()).unwrap();
+        assert_eq!(
+            lines,
+            [
+                "BY PHASE",
+                "  Build                        $3.00   30%",
+                "  Rework                       $2.00   20%",
+                "    review asked for changes   $1.00   10%",
+                "    checks failed              $0.50    5%",
+                "    both                       $0.00    0%",
+                "    cause not recorded         $0.50    5%",
+                "  Review                       $2.00   20%",
+                "    first version              $1.00   10%",
+                "    later version              $0.50    5%",
+                "    conflict only              $0.50    5%",
+                "    version not recorded       $0.00    0%",
+                "  Shared                       $3.00   30%",
+                "  Unknown phase                $0.00    0%",
+                "Reviewer fixes made 1 version.",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_runtime_and_advisor_splits_keep_unknown_apart_from_zero() {
+        let body = attributed();
+        assert_eq!(
+            by_runtime(&body).unwrap(),
+            [
+                "BY RUNTIME",
+                "  Claude Code       3 turns   $8.00   80%   cost reports 3 of 3",
+                "  omp               1 turn    $2.00   20%   cost reports 1 of 1",
+                "  Unknown runtime   1 turn    $0.00    0%   cost reports 1 of 1",
+            ]
+        );
+        assert_eq!(
+            by_advisor(&body).unwrap(),
+            [
+                "CALLER                         ADVISOR                 CONSULTATIONS   TOKENS        OWN COST   REPORTS",
+                "  claude-haiku-5-5             unknown                             1     1.1k   not separable   1 of 1",
+                "  claude-sonnet-5              claude-opus-5-5 ×2                  2     2.2k           $0.40   2 of 2",
+                "  openai-codex/gpt-6.3-astra   not applicable",
+                "  unknown                      breakdown unavailable",
+                "The advisor's cost is part of its caller's turns; it never adds to the totals.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_goal_prints_its_parts_its_rework_share_and_its_task_work_without_an_owner() {
+        let body = json!({
+            "goal": "G-7",
+            "total": amount(7_000_000, 7, 2),
+            "owned_total": amount(6_000_000, 6, 2),
+            "unattributed_total": amount(1_000_000, 1, 1),
+            "owned": [
+                {"goal_version": 1, "milestone": "MS-2", "phase": "build", "amount": amount(4_000_000, 4, 1)},
+                {"goal_version": 1, "milestone": "MS-2", "phase": "rework", "amount": amount(2_000_000, 2, 1)},
+            ],
+            "unattributed": [{"task": "T-3", "title": "Fix\u{1b}[2J", "amount": amount(1_000_000, 1, 1)}],
+            "rework": {
+                "build": amount(4_000_000, 4, 1),
+                "rework": split(1_400_000, 600_000, 0, 0),
+                "review": kinds(0, 0, 0, 0),
+                "reviewer_fix_versions": 0,
+                "tasks": [],
+            },
+            "measurements": [
+                {"turns": 6, "interrupted": 1, "cost_reports": 6, "token_reports": 5},
+                {"turns": 1, "interrupted": 0, "cost_reports": 0, "token_reports": 0},
+            ],
+        });
+        assert_eq!(
+            goal_lines(&ok(body)).unwrap(),
+            [
+                "G-7  $7.00  owned $6.00 · unattributed $1.00 · 7 turns",
+                "Cost reports: 6 of 8 · Token reports: 5 of 7",
+                "",
+                "MILESTONE     PHASE    TURNS    COST",
+                "  v1 · MS-2   build        4   $4.00",
+                "  v1 · MS-2   rework       2   $2.00",
+                "",
+                "REWORK  $2.00 (29% of the goal) · review asked for changes $1.40 · checks failed $0.60 · both $0.00 · cause not recorded $0.00",
+                "REVIEW  $0.00 · first version $0.00 · later version $0.00 · conflict only $0.00 · version not recorded $0.00 · reviewer fixes made 0 versions",
+                "",
+                "UNATTRIBUTED  the goal's tasks with no recorded owner",
+                "  T-3 Fix\\u{1b}[2J   $1.00",
+                "",
+                "Shared work of leads, the main agent and batches is in no goal.",
+            ]
+        );
+        let refused = Response {
+            status: 404,
+            body: json!({"error": {"code": "not_found", "message": "no goal G-9"}}),
+        };
+        assert!(matches!(
+            goal_lines(&refused),
+            Err(RemoteError::Refused { code, .. }) if code == "not_found"
+        ));
+    }
+
     #[derive(Parser)]
     struct Cost {
         #[command(flatten)]
@@ -1213,5 +1898,16 @@ mod tests {
             .unwrap()
             .args;
         assert!(json.json);
+        let goal = Cost::try_parse_from(["fld", "--goal", "G-7", "--json"])
+            .unwrap()
+            .args;
+        assert_eq!(goal.goal.as_deref(), Some("G-7"));
+        for option in [["--task", "T-1"], ["--by", "goal"], ["--since", "7d"]] {
+            assert!(Cost::try_parse_from(["fld", "--goal", "G-7", option[0], option[1]]).is_err());
+        }
+        let advisor = Cost::try_parse_from(["fld", "--by", "advisor"])
+            .unwrap()
+            .args;
+        assert_eq!(advisor.by, Some(Split::Advisor));
     }
 }
