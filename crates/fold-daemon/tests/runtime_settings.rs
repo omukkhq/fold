@@ -572,13 +572,37 @@ async fn a_broken_omp_index_never_stops_a_claude_code_worker_on_a_named_account(
 
 #[tokio::test]
 async fn a_claude_code_role_never_starts_on_an_account_that_has_only_an_omp_login() {
-    use crate::worker_resume::MAIN;
+    use crate::worker_resume::{MAIN, until_state};
 
     let clock = ManualClock::new();
     let (_accounts, dir) = accounts_with_two(&clock);
     let mut fake = FakeClaude::new("result");
     host_accounts(&mut fake, &dir, true);
-    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    harness
+        .call(MAIN, "create_label", json!({"name": "ui", "color": "sage"}))
+        .await;
+    harness
+        .call(MAIN, "define_area", json!({"name": "web", "label": "ui"}))
+        .await;
+    let task = harness
+        .call(
+            MAIN,
+            "create_task",
+            json!({"title": "Draw the page", "labels": ["ui"]}),
+        )
+        .await["id"]
+        .clone();
+    harness
+        .call(
+            MAIN,
+            "start_worker",
+            json!({"role": "area_lead", "area": "web"}),
+        )
+        .await;
+    until_state(&harness, LEAD, WorkerState::Idle).await;
+    harness.connect(LEAD).await;
     omp_logins(&dir, clock.now(), &[("omp-a", "anthropic", "fold-omp-a")]);
     // Settings would refuse this selection; a hand edit of the file bypasses it.
     fs::write(path(&harness), "account = \"omp-a\"\n").unwrap();
@@ -595,8 +619,8 @@ async fn a_claude_code_role_never_starts_on_an_account_that_has_only_an_omp_logi
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], codes::ACCOUNT_RUNTIME_MISMATCH);
     assert_eq!(body["error"]["details"]["hint"], step);
-    // The main agent asks a person to take it.
-    harness.make_main(MAIN).await;
+    // The main agent and an area lead ask a person to take it.
+    let asks = format!("ask a human to {step}");
     let refused = harness
         .refused(
             MAIN,
@@ -605,14 +629,25 @@ async fn a_claude_code_role_never_starts_on_an_account_that_has_only_an_omp_logi
         )
         .await;
     assert_eq!(refused["code"], codes::ACCOUNT_RUNTIME_MISMATCH);
-    assert_eq!(refused["hint"], format!("ask a human to {step}"));
-    assert!(fake.runs_of("reviews").is_empty());
+    assert_eq!(refused["hint"], asks);
+    let refused = harness
+        .refused(
+            LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": [task], "name": "web-worker"}),
+        )
+        .await;
+    assert_eq!(refused["code"], codes::ACCOUNT_RUNTIME_MISMATCH);
+    assert_eq!(refused["hint"], asks);
+    for name in ["reviews", "web-worker"] {
+        assert!(fake.runs_of(name).is_empty(), "{name} never ran");
+    }
     assert!(
         listed(&harness).await["workers"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row["name"] != "reviews"),
+            .all(|row| row["name"] != "reviews" && row["name"] != "web-worker"),
         "no worker row was made"
     );
 }
