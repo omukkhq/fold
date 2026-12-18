@@ -7,12 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, apiErrorCode } from "@/api/errors";
-import {
-  reviewGoal,
-  type DecideGoal,
-  type GoalVersion,
-  type SubmitGoal,
-} from "@/api/goals";
+import { changeDelegation, reviewGoal, type GoalVersion } from "@/api/goals";
 import { keys } from "@/api/keys";
 import { sessionQuery } from "@/api/queries";
 import { HrefLink } from "@/app/HrefLink";
@@ -23,12 +18,21 @@ import { Dialog } from "@/components/overlay/Dialog";
 import { dialogActions } from "@/components/overlay/dialogStyles";
 import { FailurePanel } from "@/components/states/FailurePanel";
 import { failureText } from "@/format/failure";
+import { formatDateTime } from "@/format/time";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import { PersonName } from "@/people/PersonName";
 import { humanActor } from "@/people/names";
 import { goalPath } from "@/routes/paths";
 import { rememberGoal } from "./cache";
+import {
+  STANDING,
+  canWithdraw,
+  decisionBody,
+  decisionChoices,
+  termLines,
+  type GoalChoice,
+} from "./delegation";
 import { goalRequestKey, unconfirmed } from "./draft";
 import { GoalLoadState } from "./presentation";
 
@@ -40,26 +44,58 @@ interface Props {
   refreshing: boolean;
 }
 
-type Action = "submit" | DecideGoal["action"];
+type Action = "submit" | GoalChoice | "withdraw";
 interface Choice {
   action: Action;
-  summary: GoalVersion["summary"];
+  value: GoalVersion;
 }
 
-const LABEL = {
+const LABEL: Record<Action, string> = {
   submit: "Submit for approval",
   approve: "Approve goal",
+  approve_with_delegation: "Approve goal and delegation",
+  approve_without_delegation: "Approve goal, plan by plan",
   return: "Return for changes",
+  withdraw: "Withdraw delegation",
 };
 
-const DESCRIPTION = {
+const DESCRIPTION: Record<Action, string> = {
   submit:
     "Submit this exact version for human review. Further edits will need a new version.",
   approve:
     "This version becomes active. Each milestone plan still needs separate approval. No tasks will be created.",
+  approve_with_delegation:
+    "This version becomes active and you grant the terms below. Main then publishes the plans and changes they cover without asking you. Anything outside them still needs a decision. No tasks will be created now.",
+  approve_without_delegation:
+    "This version becomes active without its delegation. Each milestone plan still needs separate approval. No tasks will be created.",
   return:
     "Explain what needs to change. A revision will need a new decision. Any active version stays in effect.",
+  withdraw:
+    "Main stops publishing under these terms, and each further plan needs a decision. Existing tasks, claims and plans stay as they are. A withdrawn delegation does not come back.",
 };
+
+const STALE_CODES = new Set([
+  "goal_version_stale",
+  "goal_not_pending",
+  "delegation_inactive",
+]);
+
+function Terms({ value }: { value: GoalVersion }) {
+  const terms = value.draft.delegation;
+  if (!terms || !value.delegation) return null;
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-12 gap-y-4 rounded-m bg-sunken p-12 text-14">
+      {termLines(terms, formatDateTime).map((line) => (
+        <div key={line.name} className="contents">
+          <dt className="text-text-2">{line.name}</dt>
+          <dd className="wrap-anywhere">{line.value}</dd>
+        </div>
+      ))}
+      <dt className="text-text-2">Digest</dt>
+      <dd className="tabular-nums wrap-anywhere">{value.delegation.digest}</dd>
+    </dl>
+  );
+}
 
 /** A live update can replace the goal behind the dialog, never the subject of the decision. */
 function Confirm({
@@ -81,17 +117,28 @@ function Confirm({
 }) {
   const client = useQueryClient();
   const [reason, setReason] = useState("");
-  const {
-    action,
-    summary: { goal, version, outcome },
-  } = choice;
+  const { action, value } = choice;
+  const { goal, version, outcome } = value.summary;
   const mutationKey = keys.goalVersion(slug, goal, version);
   const write = useMutation({
     mutationKey,
     networkMode: "always",
     retry: false,
-    mutationFn: (body: SubmitGoal | DecideGoal) =>
-      reviewGoal(slug, goal, version, body),
+    mutationFn: (request: { request_key: string; expected_human: string }) =>
+      action === "withdraw"
+        ? changeDelegation(slug, goal, version, {
+            action: "revoke",
+            reason: reason.trim(),
+            expected_human: request.expected_human,
+          })
+        : reviewGoal(
+            slug,
+            goal,
+            version,
+            action === "submit"
+              ? request
+              : decisionBody(action, value, request, reason),
+          ),
     onSuccess: (saved) => {
       rememberGoal(client, slug, saved);
     },
@@ -99,7 +146,7 @@ function Confirm({
       const code = apiErrorCode(error);
       if (code === "auth_required") {
         void client.invalidateQueries({ queryKey: keys.session() });
-      } else if (code === "goal_version_stale" || code === "goal_not_pending") {
+      } else if (code !== null && STALE_CODES.has(code)) {
         void client.invalidateQueries({ queryKey: keys.goal(slug, goal) });
         void client.invalidateQueries({
           queryKey: keys.goalVersions(slug, goal),
@@ -113,8 +160,9 @@ function Confirm({
   const stale =
     !uncertain &&
     !write.isPending &&
-    (changed || code === "goal_version_stale" || code === "goal_not_pending");
-  const missing = action === "return" && !reason.trim();
+    (changed || (code !== null && STALE_CODES.has(code)));
+  const missing =
+    (action === "return" || action === "withdraw") && !reason.trim();
   function confirm() {
     if (
       write.isPending ||
@@ -130,12 +178,10 @@ function Confirm({
       write.mutate(write.variables, { onSuccess: close });
       return;
     }
-    const request = { request_key: goalRequestKey(), expected_human: human };
-    const body =
-      action === "submit"
-        ? request
-        : { ...request, action, reason: reason.trim() || null };
-    write.mutate(body, { onSuccess: close });
+    write.mutate(
+      { request_key: goalRequestKey(), expected_human: human },
+      { onSuccess: close },
+    );
   }
   return (
     <Dialog
@@ -172,12 +218,20 @@ function Confirm({
       <p className="text-14 text-text-2">
         Acting as <PersonName name={humanActor(human)} />
       </p>
+      {(action === "approve_with_delegation" || action === "withdraw") && (
+        <Terms value={value} />
+      )}
       {action !== "submit" && (
         <Textarea
           label={
-            action === "return" ? "Reason for return" : "Reason (optional)"
+            action === "return"
+              ? "Reason for return"
+              : action === "withdraw"
+                ? "Reason for withdrawal"
+                : "Reason (optional)"
           }
-          required={action === "return"}
+          required={action === "return" || action === "withdraw"}
+          maxLength={action === "withdraw" ? 1000 : undefined}
           value={reason}
           onChange={(event) => {
             setReason(event.target.value);
@@ -188,7 +242,9 @@ function Confirm({
       {!stale && failedRead && <GoalLoadState read={failedRead} />}
       {stale ? (
         <div role="alert" className="rounded-m bg-warn-soft p-12 text-14">
-          This version is no longer waiting for this action.{" "}
+          {action === "withdraw"
+            ? "This delegation no longer holds."
+            : "This version is no longer waiting for this action."}{" "}
           <HrefLink
             href={goalPath(slug, goal)}
             onClick={close}
@@ -236,6 +292,10 @@ function Actions({
   const submitted = review.submitted_at !== null;
   const complete =
     draft.milestones.length > 0 && draft.criteria.some((item) => item.required);
+  const withdraw = canWithdraw(value);
+  const choose = (action: Action) => {
+    setChoice({ value, action });
+  };
   return (
     <>
       {eligible && (
@@ -246,27 +306,27 @@ function Actions({
           {submitted ? (
             <>
               <p className="text-14 text-text-2">
-                Approval activates this goal only. It does not publish tasks or
-                approve any plan.
+                {value.delegation
+                  ? "This version proposes a delegation. Approve it with its delegation to grant the terms, or plan by plan to decide each plan yourself."
+                  : "Approval activates this goal only. It does not publish tasks or approve any plan."}
               </p>
               <div className="flex flex-wrap gap-8">
-                <Button
-                  variant="primary"
-                  disabled={disabled}
-                  onClick={() => {
-                    setChoice({ summary, action: "approve" });
-                  }}
-                >
-                  Approve goal v{version}
-                </Button>
-                <Button
-                  disabled={disabled}
-                  onClick={() => {
-                    setChoice({ summary, action: "return" });
-                  }}
-                >
-                  Return v{version} for changes
-                </Button>
+                {decisionChoices(value).map((action, i) => (
+                  <Button
+                    key={action}
+                    variant={i === 0 ? "primary" : undefined}
+                    disabled={disabled}
+                    onClick={() => {
+                      choose(action);
+                    }}
+                  >
+                    {action === "return"
+                      ? `Return v${String(version)} for changes`
+                      : action === "approve"
+                        ? `Approve goal v${String(version)}`
+                        : LABEL[action]}
+                  </Button>
+                ))}
               </div>
             </>
           ) : complete ? (
@@ -275,7 +335,7 @@ function Actions({
               variant="primary"
               disabled={disabled}
               onClick={() => {
-                setChoice({ summary, action: "submit" });
+                choose("submit");
               }}
             >
               Submit v{version} for approval
@@ -288,6 +348,30 @@ function Actions({
           )}
         </Card>
       )}
+      {value.delegation && !eligible && (
+        <Card>
+          <h2 className="font-title text-16 font-semibold">
+            Delegation of {summary.goal} v{version}
+          </h2>
+          <p className="text-14 text-text-2">
+            {STANDING[value.delegation.standing]}
+            {withdraw &&
+              ". Main publishes the plans and changes these terms cover without asking you."}
+          </p>
+          <Terms value={value} />
+          {withdraw && (
+            <Button
+              className="self-start"
+              disabled={disabled}
+              onClick={() => {
+                choose("withdraw");
+              }}
+            >
+              {LABEL.withdraw}
+            </Button>
+          )}
+        </Card>
+      )}
       {choice && (
         <Confirm
           slug={slug}
@@ -296,9 +380,11 @@ function Actions({
           failedRead={failedRead}
           refreshing={refreshing}
           changed={
-            !eligible ||
-            version !== choice.summary.version ||
-            submitted !== (choice.action !== "submit")
+            choice.action === "withdraw"
+              ? !withdraw
+              : !eligible ||
+                version !== choice.value.summary.version ||
+                submitted !== (choice.action !== "submit")
           }
           close={() => {
             setChoice(undefined);

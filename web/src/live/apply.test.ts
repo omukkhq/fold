@@ -194,7 +194,12 @@ describe("patch rules", () => {
     expect(refreshes(keys.tasks(slug))).toBe(false);
   });
 
-  it.each(["goal.submitted", "goal.decided"])(
+  it.each([
+    "goal.submitted",
+    "goal.decided",
+    "goal.delegation_granted",
+    "goal.delegation_revoked",
+  ])(
     "%s refreshes decision history and plan eligibility without publishing work",
     (type) => {
       applyEvent(client, slug, ev(type, { data: { goal: "G-2", version: 3 } }));

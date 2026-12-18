@@ -120,7 +120,7 @@ function Editor({ slug, latest, human }: EditorProps & { human: string }) {
         </Button>
       }
       title={goal ? `Revise ${goal} from v${String(version)}` : label}
-      description="Plan by plan. Saving a draft does not approve work or create tasks."
+      description="Saving a draft does not approve work, grant a delegation or create tasks."
       footer={
         <div className="flex flex-col gap-10">
           {stale ? (

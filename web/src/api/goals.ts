@@ -12,6 +12,11 @@ export type DecideGoal = Schemas["DecideGoalBody"];
 export type GoalVersion = Schemas["GoalVersionView"];
 export type GoalProgress = Schemas["GoalProgress"];
 export type LinkGoalEvidence = Schemas["LinkGoalEvidenceBody"];
+export type Delegation = Schemas["DelegationBody"];
+export type DelegationOperation = Schemas["DelegatedOpBody"];
+export type DelegationTaskKind = Schemas["DelegatedKindBody"];
+export type DelegationStanding = Schemas["DelegationStanding"];
+export type ChangeDelegation = Schemas["GoalDelegationBody"];
 type GoalPage = Schemas["GoalPageView"];
 
 export const goalsQuery = (slug: string) =>
@@ -137,4 +142,19 @@ export function reviewGoal(
           },
         ),
       );
+}
+
+/** Grants or withdraws the delegation of the active approved version. */
+export function changeDelegation(
+  slug: string,
+  goal: string,
+  version: number,
+  body: ChangeDelegation,
+): Promise<GoalVersion> {
+  return unwrap(
+    api.POST(
+      "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/delegation",
+      { params: { path: { slug, goal, version } }, body },
+    ),
+  );
 }

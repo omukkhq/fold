@@ -12,6 +12,7 @@ import {
   Textarea,
   TextField,
 } from "@/components/form/controls";
+import { KINDS, OPERATIONS } from "./delegation";
 import type { GoalFields } from "./draft";
 
 const KEY_HINT =
@@ -274,6 +275,146 @@ function Milestones() {
   );
 }
 
+function Choices({
+  name,
+  label,
+  choices,
+}: {
+  name: "delegation.operations" | "delegation.kinds";
+  label: string;
+  choices: { value: string; label: string }[];
+}) {
+  const { control } = useFormContext<GoalFields>();
+  return (
+    <Controller
+      control={control}
+      name={name}
+      render={({ field }) => {
+        const selected: string[] = field.value;
+        return (
+          <fieldset className="flex min-w-0 flex-wrap gap-12">
+            <legend className="pb-6 font-title text-13 font-semibold text-text-2">
+              {label}
+            </legend>
+            {choices.map((choice) => (
+              <Checkbox
+                key={choice.value}
+                label={choice.label}
+                checked={selected.includes(choice.value)}
+                onCheckedChange={(on) => {
+                  field.onChange(
+                    on
+                      ? [...selected, choice.value]
+                      : selected.filter((item) => item !== choice.value),
+                  );
+                }}
+              />
+            ))}
+          </fieldset>
+        );
+      }}
+    />
+  );
+}
+
+/** Terms a person grants later, with the approval or on their own; the draft itself grants nothing. */
+function DelegationTerms() {
+  const { control, register } = useFormContext<GoalFields>();
+  const enabled = useWatch({ control, name: "delegation.enabled" });
+  return (
+    <section className={SECTION}>
+      <h3 className="font-title text-18 font-semibold">Delegation</h3>
+      <Controller
+        control={control}
+        name="delegation.enabled"
+        render={({ field }) => (
+          <Checkbox
+            label="Propose bounded planning"
+            checked={field.value}
+            onCheckedChange={field.onChange}
+          />
+        )}
+      />
+      <p className="text-14 text-text-2">
+        {enabled
+          ? "Once a person grants these exact terms, main publishes the plans and changes they cover without asking. Anything else still needs a decision."
+          : "Plan by plan: a person decides each milestone plan."}
+      </p>
+      {enabled && (
+        <div className={ROW}>
+          <Choices
+            name="delegation.operations"
+            label="Operations"
+            choices={OPERATIONS}
+          />
+          <TextField
+            label="Areas"
+            required
+            hint="Area names, separated by commas."
+            {...register("delegation.areas")}
+          />
+          <Choices name="delegation.kinds" label="Task kinds" choices={KINDS} />
+          <div className="grid gap-12 sm:grid-cols-2">
+            <TextField
+              label="Models"
+              hint="Separated by commas. Leave empty to permit no model."
+              {...register("delegation.models")}
+            />
+            <TextField
+              label="Areas that need a human review mark"
+              hint="Separated by commas. Each is also in Areas."
+              {...register("delegation.humanReviewAreas")}
+            />
+          </div>
+          <Controller
+            control={control}
+            name="delegation.allowMainApproves"
+            render={({ field }) => (
+              <Checkbox
+                label="Main may approve a delegated task's proposal"
+                checked={field.value}
+                onCheckedChange={field.onChange}
+              />
+            )}
+          />
+          <div className="grid gap-12 sm:grid-cols-3">
+            <TextField
+              label="Tasks per revision"
+              type="number"
+              required
+              min={1}
+              max={100}
+              {...register("delegation.maxTasks")}
+            />
+            <TextField
+              label="Revisions"
+              type="number"
+              required
+              min={1}
+              max={1000}
+              {...register("delegation.maxRevisions")}
+            />
+            <TextField
+              label="Retries per failure"
+              type="number"
+              required
+              min={0}
+              max={20}
+              {...register("delegation.maxRetries")}
+            />
+          </div>
+          <TextField
+            label="Expires"
+            type="datetime-local"
+            hint="Leave empty to end it only by a withdrawal or a newer approved version."
+            {...register("delegation.expires")}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function DraftFields() {
   const { register } = useFormContext<GoalFields>();
   return (
@@ -286,6 +427,7 @@ export function DraftFields() {
       </div>
       <Criteria />
       <Milestones />
+      <DelegationTerms />
     </>
   );
 }

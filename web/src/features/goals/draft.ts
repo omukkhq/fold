@@ -1,11 +1,20 @@
 import { ApiError, apiErrorCode } from "@/api/errors";
 import type { DraftGoal, GoalDraft } from "@/api/goals";
 import { failureText } from "@/format/failure";
+import {
+  delegationFields,
+  delegationTerms,
+  type DelegationFields,
+} from "./delegation";
 
 // A separate text area per item preserves line breaks in drafts written by other clients.
-export type GoalFields = Omit<GoalDraft, "constraints" | "exclusions"> & {
+export type GoalFields = Omit<
+  GoalDraft,
+  "constraints" | "exclusions" | "delegation"
+> & {
   constraints: { text: string }[];
   exclusions: { text: string }[];
+  delegation: DelegationFields;
 };
 
 export function fieldsOf(draft?: GoalDraft): GoalFields {
@@ -16,6 +25,7 @@ export function fieldsOf(draft?: GoalDraft): GoalFields {
     exclusions: draft?.exclusions.map((text) => ({ text })) ?? [],
     criteria: draft?.criteria ?? [],
     milestones: draft?.milestones ?? [],
+    delegation: delegationFields(draft?.delegation),
   };
 }
 
@@ -31,10 +41,15 @@ export function submission(
   human: string,
   previous: DraftGoal | undefined,
 ): DraftGoal {
+  const terms = delegationTerms(fields.delegation);
   const draft: GoalDraft = {
-    ...fields,
+    outcome: fields.outcome,
+    rationale: fields.rationale,
     constraints: fields.constraints.map((entry) => entry.text),
     exclusions: fields.exclusions.map((entry) => entry.text),
+    criteria: fields.criteria,
+    milestones: fields.milestones,
+    ...(terms ? { delegation: terms } : {}),
   };
   if (
     previous?.expected_goal_version === version &&
@@ -58,6 +73,7 @@ const PARTS = [
   "exclusions",
   "criteria",
   "milestones",
+  "delegation",
 ] as const;
 
 export function changedParts(base: GoalDraft, latest: GoalDraft): string {

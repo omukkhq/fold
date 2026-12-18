@@ -72,6 +72,8 @@ const first: GoalVersion = {
     ],
   },
   milestone_ids: { store: "MS-2", sync: "MS-3" },
+  planning: "plan_by_plan",
+  delegation: null,
 };
 const second: GoalVersion = {
   summary: {
@@ -82,6 +84,8 @@ const second: GoalVersion = {
   },
   draft: { ...first.draft, outcome: "Save online", milestones: [] },
   milestone_ids: {},
+  planning: "plan_by_plan",
+  delegation: null,
 };
 
 const ready: GoalVersion = {
@@ -153,6 +157,7 @@ const progress: GoalProgress = {
   required: 1,
   verified: 0,
   next: "Verify restart on the phone.",
+  delegation: null,
   criteria: [
     {
       key: "restart",
@@ -954,6 +959,157 @@ describe("goal review", () => {
     expect(
       history.getByRole("link", { name: /store v2/ }).getAttribute("href"),
     ).toBe("/p/demo/plan-reviews/store/2");
+  });
+});
+
+describe("goal delegation", () => {
+  const subject = `${base}/goals/G-7`;
+  const version = `${subject}/versions/1`;
+  const digest = "a".repeat(64);
+  const terms = {
+    operations: ["publish", "split"] as ("publish" | "split")[],
+    areas: ["web"],
+    kinds: ["proposal"] as "proposal"[],
+    models: [],
+    human_review_areas: [],
+    allow_main_approves: false,
+    limits: { max_tasks_per_revision: 5, max_revisions: 2, max_retries: 1 },
+  };
+  const state = {
+    standing: "proposed" as const,
+    digest,
+    expires_at: null,
+    granted_by: null,
+    granted_at: null,
+    revoked_by: null,
+    revoked_at: null,
+    revoke_reason: null,
+  };
+  const bounded: GoalVersion = {
+    ...submitted,
+    draft: { ...submitted.draft, delegation: terms },
+    planning: "bounded",
+    delegation: state,
+  };
+  const granted: GoalVersion = {
+    ...approved,
+    draft: bounded.draft,
+    planning: "bounded",
+    delegation: {
+      ...state,
+      standing: "granted",
+      granted_by: "human:tanim",
+      granted_at: 1700000002000,
+    },
+  };
+
+  it("grants only the terms on screen, waits for the reply and withdraws with a reason", async () => {
+    let finish: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let current = bounded;
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: () => ({ body: current }),
+      [`GET ${subject}/progress`]: { body: progress },
+      [`POST ${version}/decision`]: async () => {
+        await pending;
+        current = granted;
+        return { body: granted };
+      },
+      [`POST ${version}/delegation`]: () => {
+        current = {
+          ...granted,
+          delegation: {
+            ...state,
+            granted_by: "human:tanim",
+            granted_at: 1700000002000,
+            standing: "revoked",
+            revoked_by: "human:tanim",
+            revoked_at: 1700000003000,
+            revoke_reason: "Review each plan",
+          },
+        };
+        return { body: current };
+      },
+    });
+    open("goals/G-7?version=1");
+    expect(
+      await screen.findByRole("button", { name: "Approve goal, plan by plan" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Approve goal v1" }),
+    ).toBeNull();
+    await click("Approve goal and delegation");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(digest)).toBeTruthy();
+    expect(within(dialog).getByText("web")).toBeTruthy();
+    await userEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Approve goal and delegation · v1",
+      }),
+    );
+    expect(
+      await within(dialog).findByRole("button", { name: /Saving/ }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Withdraw delegation" }),
+    ).toBeNull();
+    finish?.();
+    await click("Withdraw delegation");
+    const withdraw = await screen.findByRole("dialog");
+    const confirm = within(withdraw).getByRole("button", {
+      name: "Withdraw delegation · v1",
+    });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    fill("Reason for withdrawal", "Review each plan");
+    await userEvent.click(confirm);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Withdraw delegation" }),
+      ).toBeNull();
+    });
+    const writes = calls.filter((call) => call.method !== "GET");
+    expect(writes.map((call) => call.path)).toEqual([
+      `${version}/decision`,
+      `${version}/delegation`,
+    ]);
+    expect(writes[0]?.body).toMatchObject({
+      action: "approve_with_delegation",
+      delegation_digest: digest,
+      expected_human: "tanim",
+    });
+    expect(writes[1]?.body).toEqual({
+      action: "revoke",
+      reason: "Review each plan",
+      expected_human: "tanim",
+    });
+  });
+
+  it("approves plan by plan without naming the terms", async () => {
+    let current = bounded;
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: () => ({ body: current }),
+      [`GET ${subject}/progress`]: { body: progress },
+      [`POST ${version}/decision`]: () => {
+        current = { ...granted, delegation: { ...state } };
+        return { body: current };
+      },
+    });
+    open("goals/G-7?version=1");
+    await click("Approve goal, plan by plan");
+    await click("Approve goal, plan by plan · v1");
+    await screen.findByText(/Active v1/);
+    expect(
+      screen.queryByRole("button", { name: "Withdraw delegation" }),
+    ).toBeNull();
+    const writes = calls.filter((call) => call.method !== "GET");
+    expect(writes[0]?.body).toMatchObject({
+      action: "approve_without_delegation",
+    });
+    expect(writes[0]?.body).not.toHaveProperty("delegation_digest");
   });
 });
 

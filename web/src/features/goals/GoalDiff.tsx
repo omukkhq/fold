@@ -5,6 +5,8 @@ import { Button } from "@/components/button/Button";
 import { Card } from "@/components/card/Card";
 import { TextField } from "@/components/form/controls";
 import { Skeleton } from "@/components/states/Skeleton";
+import { formatDateTime } from "@/format/time";
+import { delegationChanges } from "./delegation";
 import { GoalLoadState } from "./presentation";
 
 interface Change {
@@ -73,6 +75,12 @@ function changes(previous: GoalVersion, current: GoalVersion) {
     field(`${name} · Criteria`, a?.criteria.join(", "), b?.criteria.join(", "));
     field(`${name} · Prerequisites`, a?.needs.join(", "), b?.needs.join(", "));
   });
+  for (const row of delegationChanges(
+    from.delegation,
+    to.delegation,
+    formatDateTime,
+  ))
+    result.push(row);
   return result;
 }
 

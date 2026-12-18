@@ -1,0 +1,253 @@
+import type {
+  DecideGoal,
+  Delegation,
+  DelegationOperation,
+  DelegationStanding,
+  DelegationTaskKind,
+  GoalVersion,
+} from "@/api/goals";
+
+export const OPERATIONS: { value: DelegationOperation; label: string }[] = [
+  { value: "publish", label: "Publish the first plan of a milestone" },
+  { value: "split", label: "Split an unstarted task" },
+  { value: "order", label: "Order two unstarted tasks" },
+  {
+    value: "add_prerequisite",
+    label: "Add a prerequisite to an unstarted task",
+  },
+  { value: "retry", label: "Retry a failed criterion or flow test" },
+];
+
+export const KINDS: { value: DelegationTaskKind; label: string }[] = [
+  { value: "proposal", label: "Proposal" },
+  { value: "no_proposal", label: "No proposal" },
+  { value: "human", label: "Human" },
+];
+
+/** The form keeps every field as the person typed it; lists are comma separated so a name is never split across rows. */
+export interface DelegationFields {
+  enabled: boolean;
+  operations: DelegationOperation[];
+  areas: string;
+  kinds: DelegationTaskKind[];
+  models: string;
+  humanReviewAreas: string;
+  allowMainApproves: boolean;
+  maxTasks: string;
+  maxRevisions: string;
+  maxRetries: string;
+  /** A `datetime-local` value in the person's time zone; empty for no expiry. */
+  expires: string;
+}
+
+function list(text: string): string[] {
+  return Array.from(
+    new Set(
+      text
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+export function expiryInput(at: number): string {
+  const d = new Date(at);
+  return `${String(d.getFullYear())}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function expiryMillis(text: string): number | null {
+  if (!text.trim()) return null;
+  const at = new Date(text).getTime();
+  return Number.isFinite(at) ? at : null;
+}
+
+export function delegationFields(terms?: Delegation | null): DelegationFields {
+  return {
+    enabled: !!terms,
+    operations: terms?.operations ?? ["publish"],
+    areas: terms?.areas.join(", ") ?? "",
+    kinds: terms?.kinds ?? ["proposal"],
+    models: terms?.models?.join(", ") ?? "",
+    humanReviewAreas: terms?.human_review_areas?.join(", ") ?? "",
+    allowMainApproves: terms?.allow_main_approves ?? false,
+    maxTasks: String(terms?.limits.max_tasks_per_revision ?? 10),
+    maxRevisions: String(terms?.limits.max_revisions ?? 5),
+    maxRetries: String(terms?.limits.max_retries ?? 1),
+    expires:
+      terms?.expires_at === undefined || terms.expires_at === null
+        ? ""
+        : expiryInput(terms.expires_at),
+  };
+}
+
+/** The terms of a draft, or null for a goal planned plan by plan. The daemon checks the ranges and the area names; a limit that is not a whole number is sent as 0, which the daemon refuses with the field's name. */
+export function delegationTerms(fields: DelegationFields): Delegation | null {
+  if (!fields.enabled) return null;
+  const number = (text: string) => {
+    const value = Number(text);
+    return Number.isInteger(value) ? value : 0;
+  };
+  const expires = expiryMillis(fields.expires);
+  return {
+    operations: OPERATIONS.map((op) => op.value).filter((op) =>
+      fields.operations.includes(op),
+    ),
+    areas: list(fields.areas),
+    kinds: KINDS.map((kind) => kind.value).filter((kind) =>
+      fields.kinds.includes(kind),
+    ),
+    models: list(fields.models),
+    human_review_areas: list(fields.humanReviewAreas),
+    allow_main_approves: fields.allowMainApproves,
+    limits: {
+      max_tasks_per_revision: number(fields.maxTasks),
+      max_revisions: number(fields.maxRevisions),
+      max_retries: number(fields.maxRetries),
+    },
+    ...(expires === null ? {} : { expires_at: expires }),
+  };
+}
+
+function names(items?: string[]): string {
+  return items?.length ? items.join(", ") : "none";
+}
+
+/** One line per term, in the order a person reads them before a grant. */
+export function termLines(
+  terms: Delegation,
+  formatTime: (at: number) => string,
+): { name: string; value: string }[] {
+  return [
+    {
+      name: "Operations",
+      value: names(
+        terms.operations.map(
+          (op) => OPERATIONS.find((item) => item.value === op)?.label ?? op,
+        ),
+      ),
+    },
+    { name: "Areas", value: names(terms.areas) },
+    {
+      name: "Task kinds",
+      value: names(
+        terms.kinds.map(
+          (kind) => KINDS.find((item) => item.value === kind)?.label ?? kind,
+        ),
+      ),
+    },
+    { name: "Models", value: names(terms.models) },
+    { name: "Human review mark in", value: names(terms.human_review_areas) },
+    {
+      name: "Main approves proposals",
+      value: terms.allow_main_approves ? "Allowed" : "Not allowed",
+    },
+    {
+      name: "Limits",
+      value: `${String(terms.limits.max_tasks_per_revision)} tasks per revision · ${String(terms.limits.max_revisions)} revisions · ${String(terms.limits.max_retries)} retries per failure`,
+    },
+    {
+      name: "Expires",
+      value:
+        terms.expires_at === undefined || terms.expires_at === null
+          ? "Never"
+          : formatTime(terms.expires_at),
+    },
+  ];
+}
+
+/** The delegation part of a version comparison: one row per term that differs, and one row when only one side proposes terms. */
+export function delegationChanges(
+  before: Delegation | null | undefined,
+  after: Delegation | null | undefined,
+  formatTime: (at: number) => string,
+): { name: string; before: string | undefined; after: string | undefined }[] {
+  const planning = {
+    name: "Delegation",
+    before: before ? "Bounded planning" : "Plan by plan",
+    after: after ? "Bounded planning" : "Plan by plan",
+  };
+  if (!before)
+    return after
+      ? [
+          planning,
+          ...termLines(after, formatTime).map((line) => ({
+            name: `Delegation · ${line.name}`,
+            before: undefined,
+            after: line.value,
+          })),
+        ]
+      : [];
+  if (!after)
+    return [
+      planning,
+      ...termLines(before, formatTime).map((line) => ({
+        name: `Delegation · ${line.name}`,
+        before: line.value,
+        after: undefined,
+      })),
+    ];
+  const old = termLines(before, formatTime);
+  return termLines(after, formatTime).flatMap((line, i) =>
+    old[i]?.value === line.value
+      ? []
+      : [
+          {
+            name: `Delegation · ${line.name}`,
+            before: old[i]?.value,
+            after: line.value,
+          },
+        ],
+  );
+}
+
+export type GoalChoice =
+  | "approve"
+  | "approve_with_delegation"
+  | "approve_without_delegation"
+  | "return";
+
+/** A version with terms takes an explicit choice about them; one without keeps the single approval. */
+export function decisionChoices(value: GoalVersion): GoalChoice[] {
+  return value.delegation
+    ? ["approve_with_delegation", "approve_without_delegation", "return"]
+    : ["approve", "return"];
+}
+
+/** The decision body names the digest of the terms on screen, so a grant can only be of what the person read. */
+export function decisionBody(
+  choice: GoalChoice,
+  value: GoalVersion,
+  request: { request_key: string; expected_human: string },
+  reason: string,
+): DecideGoal {
+  const body: DecideGoal = {
+    ...request,
+    action: choice,
+    reason: reason.trim() || null,
+  };
+  if (choice === "approve_with_delegation") {
+    if (!value.delegation)
+      throw new Error("this version proposes no delegation");
+    body.delegation_digest = value.delegation.digest;
+  }
+  return body;
+}
+
+/** Only a delegation that holds can be withdrawn; an ended one stays ended. */
+export function canWithdraw(value: GoalVersion): boolean {
+  return value.delegation?.standing === "granted";
+}
+
+export const STANDING: Record<DelegationStanding, string> = {
+  none: "Plan by plan",
+  proposed: "Proposed, not granted",
+  granted: "Granted",
+  revoked: "Withdrawn",
+  expired: "Expired",
+  superseded: "Ended by a newer approved version",
+};
