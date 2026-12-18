@@ -446,6 +446,7 @@ impl Native {
         self.rpc.check_account(None).await?;
         // A message that starts with a slash must never execute a native command.
         let message = format!("fold review: {} version {version}.\n{text}", args.proposal);
+        turn.prompting();
         *turn = self.rpc.prompt(message).await?;
         emit(Event::Started)?;
         self.dispatch(args, tools, turn).await?;
@@ -564,9 +565,10 @@ async fn serve(
             .await
             .map_err(|_| Failure::Rejected("interrupted"))?
         {
-            Err(Failure::Login | Failure::Rejected("login")) => {
+            Err(Failure::Login | Failure::Rejected("login")) if turn.prompted() => {
                 child.interrupt(&args.session_id, turn, "login").await
             }
+            Err(Failure::Login | Failure::Rejected("login")) => turn.partial("login"),
             other => other?,
         };
         let login =
@@ -601,6 +603,8 @@ pub(crate) async fn run(args: Args) -> io::Result<()> {
         stopped = stop => stopped.map_or(Err(Failure::Protocol), |r| r.map_err(Failure::from)),
         result = serve(&args, &mut rx, &mut native, &mut active) => result,
     };
+    // The daemon's stop before the prompt left omp without a turn: nothing to abort and no turn to report.
+    let active = active.filter(|turn| result.is_err() || turn.prompted());
     let mut aborted = false;
     if let Some(turn) = &active {
         let error = match result {

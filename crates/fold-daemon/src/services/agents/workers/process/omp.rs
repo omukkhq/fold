@@ -257,6 +257,17 @@ impl Supervisor {
         {
             return None;
         }
+        // A reviewer that fold stops takes no new turn, which the stop would only abort: a version that came meanwhile starts it again through its owed review after the exit.
+        if active.state == fold_core::WorkerState::Stopping {
+            return None;
+        }
+        if self.inner.finishing.borrow().contains(&process.agent) {
+            lock(&self.inner.finishing_turns)
+                .entry(process.agent.clone())
+                .or_default()
+                .push(text);
+            return None;
+        }
         let current = self.pin(&active).await.ok()?;
         if process.open_turns.load(Ordering::SeqCst) > 0 {
             // Keep the wake, not a second copy of the authority. after_turn serves it against the then-current version.

@@ -271,6 +271,8 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
         relaunched[reviewer_launches.len()..],
         [("default".to_owned(), false)]
     );
+    // The fake omp settles v1's turn only once v2 exists, so v2 reaches fold while it stops the reviewer after its verdict.
+    fs::write(home.join("settle-after-1"), []).unwrap();
     fs::write(home.join("go-1"), []).unwrap();
     let detail = eventually(WAIT, async || {
         let detail = get(&run.api, &path).await;
@@ -282,8 +284,9 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
     })
     .await;
     assert_eq!(detail["reviews"][0]["verdict"], "request_changes");
+    fs::write(home.join("added-2"), []).unwrap();
 
-    // (a) The author's v2 goes back to the same reviewer and claim; the fake omp's verdict for v1 is refused before it reviews v2.
+    // (a) The stopping reviewer takes no turn for v2: v2 goes back to the same reviewer and claim in one more launch after the stop, and the fake omp's verdict for v1 is refused before it reviews v2.
     fs::write(home.join("hold-2"), []).unwrap();
     assert_eq!(marker(&home, "ready-2").await, session);
     let pending = ledger(&home, &proposal).await;
@@ -402,7 +405,7 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
             format!("{proposal} 2 {session} resumed"),
         ]
     );
-    // Only the first two launches, the login wait's and the start after the login came back, opened the session afresh. v2 runs in the process of v1's verdict or in one more launch, as the stop after that verdict and the new version meet.
+    // Five launches, all on omp's own login: the login wait's and the start after the login came back, which opened the session afresh, then the resume after the pause, the one after the first daemon stop, and v2's after the stop that followed v1's verdict.
     let fresh: Vec<_> = launches(&home, REVIEWER)
         .await
         .into_iter()
@@ -411,8 +414,7 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
             fresh
         })
         .collect();
-    assert_eq!(fresh[..2], [true, true]);
-    assert!(fresh[2..].iter().all(|fresh| !fresh), "{fresh:?}");
+    assert_eq!(fresh, [true, true, false, false, false]);
     // Each native assistant message costs a synthetic $0.001 of the session's running total. The pause's interrupt reported 3 messages; the process the first daemon stop ended never reported its total, and the resumed session counted on from the last one reported, 6 more to v1's verdict; v2 added 5 before the second daemon stop. Their sum is the session's final total, so no resumed total counted twice.
     let cost = get(&run.api, "/cost").await;
     let rows: Vec<_> = cost["measurements"]
@@ -431,19 +433,13 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
             )
         })
         .collect();
-    // v1's two turns are the refused login's and the verdict's. When v2 reaches the process that is stopping after v1's verdict, that process ends a turn omp never received: a row without a version that reports no cost.
-    let (versioned, unversioned): (Vec<_>, Vec<_>) =
-        rows.into_iter().partition(|row| row.0.is_some());
+    // v1's two turns are the refused login's and the verdict's. The process stopping after v1's verdict got no turn for v2, so no row lacks a version.
     assert_eq!(
-        versioned,
+        rows,
         [
             (Some(1), "review", 2, 2, 2, 9000),
             (Some(2), "review", 0, 1, 1, 5000)
         ],
-        "{cost}"
-    );
-    assert!(
-        unversioned.iter().all(|row| row.2 == 0 && row.4 == 0),
         "{cost}"
     );
     let errors = fs::read_to_string(home.join("rpc.errors")).unwrap();

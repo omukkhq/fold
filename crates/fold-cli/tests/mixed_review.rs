@@ -180,6 +180,12 @@ def review(message):
     result = tool('submit_review', decision)
     assert result['verdict'] == decision['verdict'] and result['version'] == 'v' + number
     tool('submit_review', decision, denied=True)
+    # Settle the turn only once the next version exists, so it reaches fold while fold stops the reviewer after this verdict.
+    if (home / ('settle-after-' + number)).exists():
+        deadline = time.monotonic() + 30
+        while not (home / ('added-' + str(int(number) + 1))).exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
     # Hold the turn open after the verdict committed, so the test can end the daemon before the turn settles.
     if (home / ('hold-' + number)).exists():
         held = home / ('submitted-' + number)
@@ -238,9 +244,6 @@ while True:
         status = review(req['message'])
         send('prompt_result', id=req['id'], agentInvoked=True, status=status)
         send('session_settled')
-    elif cmd == 'abort':
-        # A stop can reach the reviewer between turns. With no turn to abort, omp acknowledges it.
-        respond(req)
     else:
         raise AssertionError(cmd)
 "#;

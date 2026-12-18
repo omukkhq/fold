@@ -498,6 +498,8 @@ pub(super) struct Turn {
     tokens: Tokens,
     final_message: bool,
     result: bool,
+    /// Whether the prompt may have reached omp, which only then can run the turn.
+    prompted: bool,
     pub error: Option<&'static str>,
 }
 
@@ -505,8 +507,17 @@ impl Turn {
     fn new(id: String) -> Self {
         Self {
             id,
+            prompted: true,
             ..Self::default()
         }
+    }
+
+    pub(super) fn prompting(&mut self) {
+        self.prompted = true;
+    }
+
+    pub(super) fn prompted(&self) -> bool {
+        self.prompted
     }
 
     pub(super) fn request(&mut self) -> Option<Request> {

@@ -531,7 +531,15 @@ impl Supervisor {
             return Ok(());
         }
         let versions = held.as_slice();
-        let turn = reviewer_turn(versions);
+        // An omp reviewer's turns that fold held while it stopped the reviewer after its verdict, such as a message's notice, go with this turn.
+        let finished = lock(&self.inner.finishing_turns)
+            .get(agent)
+            .cloned()
+            .unwrap_or_default();
+        let turn = std::iter::once(reviewer_turn(versions))
+            .chain(finished)
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let told = OwnWork {
             reviews: versions.to_vec(),
             ..OwnWork::default()
@@ -545,12 +553,14 @@ impl Supervisor {
             }
             Err(AgentError::Fold(error)) if error.code() == codes::WORKER_EXISTS => {
                 if let Some(run) = lock(&self.inner.running).get(agent) {
+                    lock(&self.inner.finishing_turns).remove(agent);
                     let _ = run.input.send(Input::Turn(turn));
                 }
                 return Ok(());
             }
             Err(error) => return Err(error),
         };
+        lock(&self.inner.finishing_turns).remove(agent);
         drop(resuming);
         let outcome = match watch {
             Some(watch) => watch.outcome().await,
