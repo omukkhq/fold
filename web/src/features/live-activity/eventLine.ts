@@ -1353,6 +1353,10 @@ const SPECS: Record<EventType, Spec> = {
     },
   },
   "workers.account_changed": { icon: Bot, text: accountChangedText },
+  "workers.roles_changed": {
+    icon: Bot,
+    text: () => "changed the runtime or model for new assignments",
+  },
   "worker.waiting": { icon: Hourglass, text: waitingText },
   "worker.wait_ended": {
     icon: Play,

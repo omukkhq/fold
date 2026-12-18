@@ -17,7 +17,7 @@ import { restartBody, restartFailure } from "./restart";
 
 const FIELD_LABEL = "text-14 leading-tight font-semibold text-text";
 
-/** The button that starts one worker again in a new Claude Code session, and the dialog that asks first. The confirm stays pending until the daemon answers. */
+/** The button that starts one worker again in a new session, and the dialog that asks first. The confirm stays pending until the daemon answers. */
 export function RestartWorker({
   slug,
   name,
@@ -94,10 +94,10 @@ export function RestartWorker({
               <div className={dialogBody}>
                 <div className="flex flex-col gap-16 px-24 pt-18 pb-20">
                   <RadixDialog.Description className="text-14 text-text-2">
-                    fold stops the worker when it runs, then starts it with a
-                    new Claude Code session and its role's first turn. It
-                    forgets its current session but keeps its name, its claims
-                    and the workers it started.
+                    fold stops the worker if it is running, then starts a new
+                    session on the assignment’s runtime. It forgets its current
+                    session but keeps its name, its claims and the workers it
+                    started.
                   </RadixDialog.Description>
                   {previousSessions.length > 0 ? (
                     <p className="text-13 text-text-2">

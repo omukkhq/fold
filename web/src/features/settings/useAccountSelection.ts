@@ -4,18 +4,18 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { keys } from "@/api/keys";
-import { setProjectAccount } from "@/api/workers";
+import { type AccountProvider, setProjectAccount } from "@/api/workers";
 import { useLiveStatus } from "@/live/status";
 import { accountFailure } from "./accountModel";
 
-function accountWrites(slug: string) {
-  return ["account-write", slug] as const;
+function accountWrites(slug: string, provider: AccountProvider) {
+  return ["account-write", slug, provider] as const;
 }
 
 /** A switch can outlive the Inbox item or Settings panel that started it. */
-export function useAccountStatus(slug: string) {
+export function useAccountStatus(slug: string, provider: AccountProvider) {
   const last = useMutationState({
-    filters: { mutationKey: accountWrites(slug) },
+    filters: { mutationKey: accountWrites(slug, provider) },
     select: (mutation) => mutation.state,
   }).at(-1);
   return {
@@ -23,17 +23,27 @@ export function useAccountStatus(slug: string) {
       last?.status === "pending" && typeof last.variables === "string"
         ? last.variables
         : undefined,
-    failure: last?.status === "error" ? accountFailure(last.error) : null,
+    failure:
+      last?.status === "error" ? accountFailure(last.error, provider) : null,
   };
 }
 
-export function useAccountSelection(slug: string) {
+export function useAccountSelection(
+  slug: string,
+  provider: AccountProvider,
+  expected: string,
+) {
   const client = useQueryClient();
-  const status = useAccountStatus(slug);
+  const status = useAccountStatus(slug, provider);
   const reconnecting = useLiveStatus().state === "reconnecting";
   const write = useMutation({
-    mutationKey: accountWrites(slug),
-    mutationFn: (account: string) => setProjectAccount(slug, account),
+    mutationKey: accountWrites(slug, provider),
+    mutationFn: (account: string) =>
+      setProjectAccount(slug, {
+        provider,
+        account,
+        expected_account: expected,
+      }),
     // A refusal or a lost response also calls for fresh choices in both places.
     onSettled: () =>
       Promise.all([

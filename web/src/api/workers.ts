@@ -1,5 +1,5 @@
 import { api } from "./client";
-import { unwrap } from "./result";
+import { expectOk, unwrap } from "./result";
 import type { components } from "./schema";
 
 type Schemas = components["schemas"];
@@ -21,6 +21,12 @@ export type NeedsYouItem = Schemas["NeedsYouEntry"];
 export type NeedsYouKind = Schemas["NeedsYouItemKind"];
 export type WorkerOutput = Schemas["WorkerOutput"];
 export type ProjectAccount = Schemas["ProjectAccountEntry"];
+export type ProviderAccount = Schemas["ProviderAccountEntry"];
+export type AccountProvider = Schemas["AccountProvider"];
+export type RuntimeEntry = Schemas["RuntimeEntry"];
+export type WorkerRuntime = Schemas["WorkerRuntime"];
+export type RoleSettingsChange = Schemas["RoleSettingsChange"];
+export type ApplyRoleSettingsBody = Schemas["ApplyRoleSettingsBody"];
 export type SetupPreflightAnswer = Schemas["SetupPreflightAnswer"];
 
 /** The areas in name order and every worker fold runs or ran, in start order. */
@@ -36,15 +42,40 @@ export function listWorkers(
   );
 }
 
-/** A named human chooses the project's Claude account, `default` for Claude Code's own login; it answers with the account and the accounts it can choose, by name only. Rejects with `account_not_found` or `invalid_account_name`. */
+/** Only names cross the wire. The empty expectation guards an unselected provider. */
 export function setProjectAccount(
   slug: string,
-  account: string,
-): Promise<ProjectAccount> {
+  body: Schemas["SetProjectAccountBody"],
+): Promise<ProviderAccount> {
   return unwrap(
     api.PUT("/api/v1/projects/{slug}/account", {
       params: { path: { slug } },
-      body: { account },
+      body,
+    }),
+  );
+}
+
+export function setAgentSettings(
+  slug: string,
+  body: Schemas["SetAgentSettingsBody"],
+) {
+  return unwrap(
+    api.PUT("/api/v1/projects/{slug}/agent-settings", {
+      params: { path: { slug } },
+      body,
+    }),
+  );
+}
+
+export function applyRoleSettings(
+  slug: string,
+  name: string,
+  body: ApplyRoleSettingsBody,
+) {
+  return expectOk(
+    api.POST("/api/v1/projects/{slug}/workers/{name}/apply-settings", {
+      params: { path: { slug, name } },
+      body,
     }),
   );
 }
@@ -71,7 +102,7 @@ export function stopWorker(slug: string, name: string): Promise<WorkerProcess> {
   );
 }
 
-/** A named human starts a worker again in a new Claude Code session; it answers with the worker in its new session. Rejects with the daemon's codes, such as `project_paused` or `worker_limit_reached`. */
+/** A restart keeps the assignment's runtime. Applying changed role settings is a separate action. */
 export function restartWorker(
   slug: string,
   name: string,

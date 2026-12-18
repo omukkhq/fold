@@ -1,4 +1,8 @@
-import type { NeedsYouItem, NeedsYouKind } from "@/api/workers";
+import type {
+  AccountProvider,
+  NeedsYouItem,
+  NeedsYouKind,
+} from "@/api/workers";
 import { taskPath } from "@/features/board/card";
 import { messagesHref } from "@/features/messages/search";
 import { changesChecksFile } from "@/features/proposals/checksFile";
@@ -53,6 +57,7 @@ export interface NeedsYouLine {
   actions: readonly NeedsYouActionKind[];
   /** The other accounts of the host that the line's Switch to buttons make the project's, by name, in the daemon's order; empty for every other line. */
   switchTo: readonly string[];
+  selection: { provider: AccountProvider; selected: string } | null;
   /** The second line says what the person or fold does, so it wraps whole instead of being cut: a row that opens nothing, a stalled worker with its restart, a stale claim, and the waits for the network, a usage limit or a working login. */
   wholeTitle: boolean;
 }
@@ -301,10 +306,12 @@ export function loginRefusedText(account: string | null | undefined): string {
 export function limitText(
   item: Pick<NeedsYouItem, "limit" | "reset" | "resets_at"> & {
     account?: string | null;
+    provider?: string | null;
   },
   now: number,
 ): string {
-  const who = item.account ?? "Claude Code";
+  const who =
+    item.account ?? (item.provider === "openai" ? "OpenAI" : "Claude Code");
   const reached = `${who} reached its ${limitWords(item.limit)}`;
   const reset = markedText(item.reset);
   if (reset !== null) {
@@ -322,8 +329,17 @@ function lineOf(
   index: number,
   now: number,
 ): NeedsYouLine {
+  const incident = item.kind === "usage_limit" || item.kind === "login_refused";
+  const provider = item.provider ?? null;
+  const selected = item.selected_account ?? item.account ?? "";
+  // Without the provider of the failed launch, no switch is offered rather than one for a guessed provider.
+  const selection: NeedsYouLine["selection"] =
+    incident && provider ? { provider, selected } : null;
   const base = {
-    key: `${item.kind}:${item.message ?? item.question ?? item.proposal ?? item.request ?? item.task ?? item.commit ?? String(index)}`,
+    key: incident
+      ? `${slug}:${item.kind}:${provider ?? ""}:${item.account ?? ""}:${selected}:${item.limit ?? ""}`
+      : `${item.kind}:${item.message ?? item.question ?? item.proposal ?? item.request ?? item.task ?? item.commit ?? String(index)}`,
+    selection,
     kind: item.kind,
     task: item.task,
     title:
@@ -578,7 +594,10 @@ function lineOf(
         chip: null,
         task: null,
         title: waitersText(item.agents, markedText(item.reason)),
-        text: loginRefusedText(item.account),
+        text:
+          provider === "openai" && !item.account
+            ? "The OpenAI login was refused"
+            : loginRefusedText(item.account),
         href: projectPath(slug, "agents"),
         wholeTitle: true,
       };

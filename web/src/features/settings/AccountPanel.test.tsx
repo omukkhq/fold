@@ -35,7 +35,7 @@ function show(canWrite = true) {
 }
 
 function select(): HTMLSelectElement {
-  return screen.getByLabelText<HTMLSelectElement>("Account");
+  return screen.getByLabelText<HTMLSelectElement>("Anthropic account");
 }
 
 describe("AccountPanel", () => {
@@ -63,7 +63,9 @@ describe("AccountPanel", () => {
       },
     });
     show();
-    expect((await screen.findByLabelText("Account")).tagName).toBe("SELECT");
+    expect((await screen.findByLabelText("Anthropic account")).tagName).toBe(
+      "SELECT",
+    );
     expect(select().value).toBe("default");
     expect(
       screen.getByText(/finish its turn on the previous account/),
@@ -78,8 +80,43 @@ describe("AccountPanel", () => {
     });
     expect(select().value).toBe("work-b");
     expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
+      provider: "anthropic",
       account: "work-b",
+      expected_account: "default",
     });
+  });
+
+  it("requires a deliberate first OpenAI choice and keeps the Claude selection independent", async () => {
+    let account: string | null = null;
+    const accounts = ["gpt-1", "gpt-2"];
+    const calls = stubFetch({
+      [WORKERS]: () => ({
+        body: workerList({ openai_account: { account, accounts } }),
+      }),
+      [CHOOSE]: () => {
+        account = "gpt-2";
+        return { body: { account, accounts } };
+      },
+    });
+    show();
+    const openai =
+      await screen.findByLabelText<HTMLSelectElement>("OpenAI account");
+    expect(openai.value).toBe("");
+    expect([...openai.options].map((option) => option.value)).toEqual([
+      "",
+      ...accounts,
+    ]);
+    await userEvent.selectOptions(openai, "gpt-2");
+    await waitFor(() => {
+      const current =
+        screen.getByLabelText<HTMLSelectElement>("OpenAI account");
+      expect(current.disabled).toBe(false);
+      expect(current.value).toBe("gpt-2");
+    });
+    expect(select().value).toBe("default");
+    expect(
+      calls.filter((call) => call.method === "PUT").map((call) => call.body),
+    ).toEqual([{ provider: "openai", expected_account: "", account: "gpt-2" }]);
   });
 
   it("blocks a stale choice and shares a pending selection with Needs you", async () => {
@@ -106,10 +143,15 @@ describe("AccountPanel", () => {
     render(
       <QueryClientProvider client={client}>
         <AccountPanel slug="demo" canWrite className="" />
-        <LimitActions slug="demo" accounts={["work-b"]} />
+        <LimitActions
+          slug="demo"
+          provider="anthropic"
+          selected="work-a"
+          accounts={["work-b"]}
+        />
       </QueryClientProvider>,
     );
-    await screen.findByLabelText("Account");
+    await screen.findByLabelText("Anthropic account");
     const button = await screen.findByRole<HTMLButtonElement>("button", {
       name: "Switch account",
     });
@@ -142,7 +184,7 @@ describe("AccountPanel", () => {
       },
     });
     show();
-    await screen.findByLabelText("Account");
+    await screen.findByLabelText("Anthropic account");
     expect(select().value).toBe("work-a");
     await userEvent.selectOptions(select(), "work-b");
     const alert = await screen.findByRole("alert");
@@ -163,7 +205,7 @@ describe("AccountPanel", () => {
       [WORKERS]: () => workers({ account: "reserved", accounts }),
     });
     show();
-    await screen.findByLabelText("Account");
+    await screen.findByLabelText("Anthropic account");
     expect(select().selectedOptions[0]?.textContent).toBe(
       "reserved (unavailable)",
     );
@@ -193,7 +235,7 @@ describe("AccountPanel", () => {
     expect(screen.queryByLabelText("Account")).toBeNull();
     broken = false;
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await screen.findByLabelText("Account");
+    await screen.findByLabelText("Anthropic account");
     expect(select().value).toBe("work-a");
   });
 
@@ -205,9 +247,14 @@ describe("AccountPanel", () => {
       }),
     });
     show(false);
-    await screen.findByLabelText("Account");
+    await screen.findByLabelText("Anthropic account");
     expect(select().disabled).toBe(true);
-    expect(screen.getByText(/fld account login <name>/)).toBeTruthy();
+    expect(
+      screen.getByText(/fld account login <name> on the host/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/fld account login <name> --provider openai/),
+    ).toBeTruthy();
     cleanup();
     stubFetch({ [WORKERS]: errorReply(503, "project_unavailable") });
     show();

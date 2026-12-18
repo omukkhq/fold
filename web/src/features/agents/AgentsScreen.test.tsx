@@ -74,8 +74,8 @@ const team = workerList({
     workerProcess("review", { role: "review_lead", area: null, state: "idle" }),
   ],
   roles: [
-    { role: "area_lead", cache_ttl: "1h", model: null },
-    { role: "review_lead", cache_ttl: "1h", model: null },
+    { role: "area_lead", runtime: "claude", cache_ttl: "1h", model: null },
+    { role: "review_lead", runtime: "claude", cache_ttl: "1h", model: null },
   ],
 });
 
@@ -289,8 +289,173 @@ describe("AgentsScreen", () => {
       detail.getByText("Latest model").nextElementSibling?.textContent,
     ).toBe("claude-sonnet-4-6");
     expect(
-      detail.getByText(/abcd1234 · work-old · account changed/),
+      detail.getByText(/abcd1234 · work-old · binding changed/),
     ).toBeTruthy();
+  });
+
+  it("shows an omp reviewer's own login and launch without presenting unknown cost as zero", async () => {
+    const run = workerProcess("review-1", {
+      role: "reviewer",
+      area: null,
+      state: "idle",
+      proposals: ["P-1"],
+      route: {
+        runtime: "omp",
+        account: "gpt-1",
+        running: true,
+        native: false,
+        model: "openai-codex/gpt-6.3-astra",
+      },
+      waits_for: "login",
+      cost_micro_usd: 0,
+      transcript: null,
+    });
+    const list = workerList({
+      workers: [run],
+      account: selection,
+      openai_account: {
+        account: "gpt-2",
+        accounts: ["gpt-1", "gpt-2", "gpt-3"],
+      },
+    });
+    const calls = stubFetch(
+      routes({
+        [`GET ${BASE}/workers`]: { body: list },
+        [`PUT ${BASE}/account`]: errorReply(409, "stale_version"),
+      }),
+    );
+    await setup([], list);
+    const line = row("review-1").textContent;
+    expect(line).toContain("Running on gpt-1");
+    expect(line).toContain("Selected gpt-2");
+    expect(line).not.toContain("work-b");
+    expect(line).toContain("Runtime omp");
+    expect(line).toContain("Not reported");
+    expect(
+      within(await openRow("review-1")).queryByText("Transcript"),
+    ).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Switch account" }),
+    );
+    expect(screen.queryByRole("menuitem", { name: "work-a" })).toBeNull();
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "gpt-3" }),
+    );
+    await screen.findByText(/The selection changed/);
+    expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
+      provider: "openai",
+      expected_account: "gpt-2",
+      account: "gpt-3",
+    });
+  });
+
+  it("requires a fresh handoff decision if the selected destination changes while the dialog is open", async () => {
+    const astra = "openai-codex/gpt-6.3-astra";
+    const run = workerProcess("review-1", {
+      role: "reviewer",
+      area: null,
+      state: "idle",
+      proposals: ["P-1"],
+      route: launched,
+      planned_runtime: "claude",
+      planned_model: "sonnet",
+    });
+    const list = workerList({
+      workers: [run],
+      roles: [
+        { role: "reviewer", runtime: "omp", model: astra, cache_ttl: "1h" },
+      ],
+      account: selection,
+      openai_account: { account: "gpt-1", accounts: ["gpt-1", "gpt-2"] },
+    });
+    const updated = {
+      ...list,
+      openai_account: { account: "gpt-2", accounts: ["gpt-2"] },
+    };
+    const calls = stubFetch(
+      routes({
+        [`GET ${BASE}/workers`]: { body: updated },
+        [`GET ${BASE}/agents`]: { body: { agents: [] } },
+        [`POST ${BASE}/workers/review-1/apply-settings`]: { status: 204 },
+      }),
+    );
+    const client = await setup([], list);
+    const handoff = { name: "Continue with current role settings" };
+    await userEvent.click(await screen.findByRole("button", handoff));
+    expect((await screen.findByRole("dialog")).textContent).toContain(
+      "OpenAI · gpt-1",
+    );
+    act(() => {
+      client.setQueryData(keys.workers("demo"), updated);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+    await userEvent.click(await screen.findByRole("button", handoff));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("P-1");
+    expect(dialog.textContent).toContain("OpenAI · gpt-2");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Confirm handoff" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(
+      calls.filter((call) => call.method === "POST").map((call) => call.body),
+    ).toEqual([
+      {
+        expected_session: run.session_id,
+        expected_runtime: "omp",
+        expected_model: astra,
+        expected_account: "gpt-2",
+      },
+    ]);
+  });
+
+  it("does not offer to replace a busy or overridden assignment, or one waiting for permission", async () => {
+    const worker = workerProcess("web-lead", {
+      state: "idle",
+      route: launched,
+      planned_runtime: "claude",
+      planned_model: "sonnet",
+    });
+    stubFetch(
+      routes({
+        [`GET ${BASE}/worker-questions`]: {
+          body: { items: [permissionQuestion({ worker: "web-lead" })] },
+        },
+      }),
+    );
+    await setup(
+      [],
+      workerList({
+        roles: [
+          {
+            role: "area_lead",
+            runtime: "claude",
+            model: "opus",
+            cache_ttl: "1h",
+          },
+        ],
+        workers: [
+          worker,
+          { ...worker, name: "busy", state: "working" },
+          { ...worker, name: "pinned", requested_model: "sonnet" },
+        ],
+      }),
+    );
+    await screen.findByText("Answer the permission request first.");
+    expect(row("busy").textContent).toContain("Wait until the worker is idle.");
+    expect(row("pinned").textContent).toContain(
+      "A model override takes precedence.",
+    );
+    expect(
+      screen.queryByRole("button", {
+        name: "Continue with current role settings",
+      }),
+    ).toBeNull();
   });
 
   it("shows a known running account but no fallback selection when config is unavailable", async () => {
@@ -887,6 +1052,54 @@ describe("AgentsScreen", () => {
     expect(searches.at(-1)).toEqual({});
   });
 
+  it("shows runtime coverage and links review and rework to the recorded versions", async () => {
+    const view = projectCost(localDayStart(Date.now()));
+    stubFetch(
+      routes({
+        [`GET ${BASE}/cost`]: {
+          body: {
+            ...view,
+            measurements: view.measurements.map((entry) =>
+              entry.runtime === "omp"
+                ? { ...entry, cost_reports: 2, token_reports: 5 }
+                : entry,
+            ),
+          },
+        },
+      }),
+    );
+    await setup([], team, { tab: "cost" });
+    const panel = within(
+      await screen.findByRole("region", { name: "Usage breakdown" }),
+    );
+    expect(
+      panel.getByText("Cost reports: 36 of 40 · Token reports: 39 of 40"),
+    ).toBeTruthy();
+    expect(
+      panel.getByText(
+        /Advisor: Breakdown unavailable · Native subagent: Breakdown unavailable/,
+      ),
+    ).toBeTruthy();
+    const runtimes = panel.getByRole("list", { name: "Usage by runtime" });
+    expect(within(runtimes).getByText("Unknown runtime")).toBeTruthy();
+    expect(
+      within(runtimes).getByText("omp").closest("li")?.textContent,
+    ).toContain("Tokens: 300.0k (partial) · Cost: $1.50 (partial)");
+    await userEvent.click(panel.getByRole("button", { name: "Milestone" }));
+    expect(
+      panel.getByRole("link", { name: /G-2 v3 · MS-5/ }).getAttribute("href"),
+    ).toBe("/p/demo/goals/G-2?version=3&milestone=MS-5");
+    expect(panel.getByText("Shared")).toBeTruthy();
+    expect(panel.getByText("Unattributed")).toBeTruthy();
+    await userEvent.click(panel.getByRole("button", { name: "Proposal" }));
+    expect(
+      panel.getByRole("link", { name: /P-3 v2 · Review/ }).getAttribute("href"),
+    ).toBe("/p/demo/proposals/P-3?version=2");
+    expect(
+      panel.getByRole("link", { name: /P-7 v1 · Rework/ }).getAttribute("href"),
+    ).toBe("/p/demo/proposals/P-7?version=1");
+  });
+
   it("leaves out the main agent's note when fold runs the main agent and counts its cost", async () => {
     stubFetch(
       routes({
@@ -898,12 +1111,53 @@ describe("AgentsScreen", () => {
     expect(screen.queryByText(/does not supervise/)).toBeNull();
   });
 
+  it("keeps measured zeros visible when no turn reports a cost", async () => {
+    const view = projectCost(localDayStart(Date.now()));
+    const zero = tokens(0);
+    stubFetch(
+      routes({
+        [`GET ${BASE}/cost`]: {
+          body: {
+            ...view,
+            total: { ...view.total, tokens: zero, cost_micro_usd: 0 },
+            measurements: view.measurements.map((entry) => ({
+              ...entry,
+              cost_micro_usd: null,
+              cost_reports: 0,
+              tokens: zero,
+              advisor: { reports: entry.turns, calls: 0, tokens: zero },
+            })),
+          },
+        },
+      }),
+    );
+    await setup([], team, { tab: "cost" });
+    expect(await screen.findByText("Cost reports unavailable.")).toBeTruthy();
+    const totals = screen.getByRole("list", { name: "Totals" });
+    expect(within(totals).queryByText("$0.00")).toBeNull();
+    const panel = screen.getByRole("region", { name: "Tokens" });
+    expect(within(panel).getByText("Cache read")).toBeTruthy();
+    expect(within(panel).queryByText(/No turn/)).toBeNull();
+    const runtimes = screen.getByRole("list", { name: "Usage by runtime" });
+    expect(
+      within(runtimes).getByText("omp").closest("li")?.textContent,
+    ).toContain("Advisor: 0 calls · 0 tokens · 6 of 6 reports");
+  });
+
   it("shows the Tokens panel's empty state while no turn reported its tokens", async () => {
     const view = projectCost(localDayStart(Date.now()));
     stubFetch(
       routes({
         [`GET ${BASE}/cost`]: {
-          body: { ...view, total: { ...view.total, tokens: tokens(0) } },
+          body: {
+            ...view,
+            total: { ...view.total, tokens: tokens(0) },
+            measurements: view.measurements.map((entry) => ({
+              ...entry,
+              token_reports: 0,
+              tokens: tokens(0),
+            })),
+          },
         },
       }),
     );
@@ -920,6 +1174,7 @@ describe("AgentsScreen", () => {
       routes({
         [`GET ${BASE}/cost`]: {
           body: projectCost(0, {
+            measurements: [],
             total: {
               cost_micro_usd: 0,
               tokens: tokens(0),

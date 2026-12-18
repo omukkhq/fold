@@ -271,7 +271,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** A named human selects a Claude account for future launches, or `default` for Claude Code's own login. Idle workers can switch at once; a busy worker first finishes its turn. A different login folder requires a new session for the same assignment. `fld claude` keeps its account until its next start. The answer confirms selection, not activation. */
+        /** Select a login for one provider. Managed assignments on that provider switch at safe turn boundaries, with a new session if necessary. Personal terminals stay as they are. The answer confirms selection, not activation. */
         put: operations["set_project_account"];
         post?: never;
         delete?: never;
@@ -325,6 +325,23 @@ export interface paths {
         put?: never;
         /** Puts the changes that supervised workers made in the project folder into a new stash entry, `stash@{0}`, and brings those paths back to the checkout record's entries, as Put aside on the web app's Needs you item asks; the human's other changes stay, and `fld unstash` brings the worker's change back. For a human, over the socket or over HTTP with the session cookie. */
         post: operations["restore_agent_changes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/agent-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save role defaults for new assignments together. Existing work keeps its current settings. */
+        put: operations["set_agent_settings"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2549,6 +2566,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/workers/{name}/apply-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Explicitly continue one assignment with the role settings a human confirmed. */
+        post: operations["apply_role_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/workers/{name}/restart": {
         parameters: {
             query?: never;
@@ -2558,7 +2592,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** A named human starts a worker of any role again in a new Claude Code session, for example when its session is broken. A running worker's process ends first, and the worker keeps its place under the worker limits. A stopped or failed task worker or reviewer starts only within the worker limits, but a human's restart never waits for the resumes that fold owes other workers. The worker keeps its name, claims, bound tasks and proposals and the workers it started; its old session id stays in `previous_sessions`, and the new session gets the role's first turn. */
+        /** A named human restarts a worker in a new session on its assigned runtime. A running worker's process ends first. The worker keeps its name, claims, bound tasks and proposals; the prior session stays in `previous_sessions`. */
         post: operations["restart_worker"];
         delete?: never;
         options?: never;
@@ -2742,6 +2776,8 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @enum {string} */
+        AccountProvider: "anthropic" | "openai";
         /**
          * @description What the worker does: `working` while a call has been open for a minute or more, `silent` after `stall_minutes` with no call open and no output, `long_call` once a command has been open for twice Claude Code's ten-minute limit (or a subagent or another tool wrote nothing for that time), `stopped` once its process ended because a person, an agent or fold asked for the stop, `failed` once its process ended without anyone asking, by a crash or a failure, and without a report, `waits_for_slot` while fold owes it a resume that the worker limits hold, which fold starts once a place is free, `waits_for_network` while its last turn could not reach the model, which fold runs again once the model answers, `waits_for_usage_limit` while its last turn reached a usage limit, which fold runs again after the reset, `waits_for_login` while the API refused the login of its last turn, which fold runs again once the project's login changes or works, and `parked` while it waits for the go of the agent that stopped it with `stop_worker`'s `wait_for`. `working`, `stopped`, `waits_for_slot`, `parked` and the waits are never stalls.
          * @enum {string}
@@ -2863,6 +2899,15 @@ export interface components {
             behavior: components["schemas"]["Behavior"];
             /** @description A note for the worker: the tool error it gets with `deny`, or what it reads with the answer after a restart. */
             message?: string | null;
+        };
+        /** @description Explicit consent to move one assignment, not a bulk change to running work. */
+        ApplyRoleSettingsBody: {
+            expected_account: string;
+            expected_model: string | null;
+            /** @description The destination runtime, model and account the operator confirmed. */
+            expected_runtime: components["schemas"]["WorkerRuntime"];
+            /** @description The current session of the assignment. */
+            expected_session: string;
         };
         ApproveDraftBody: {
             /**
@@ -3773,7 +3818,7 @@ export interface components {
         CostAmount: {
             /**
              * Format: int64
-             * @description Millionths of a US dollar, as Claude Code reported them.
+             * @description Known equivalent in millionths of a US dollar, not an invoice. See measurements for coverage.
              */
             cost_micro_usd: number;
             tokens: components["schemas"]["TokenCounts"];
@@ -3786,10 +3831,12 @@ export interface components {
             workers: number;
         };
         /**
-         * @description Which part of a task's cost a worker's turns are: `build` for a task worker's, `review` for a reviewer's.
+         * @description Which part of a task's cost a worker's turns are: `review` for turns bound to a proposal, `build` for the others.
          * @enum {string}
          */
         CostPartKind: "build" | "review";
+        /** @enum {string} */
+        CostPhase: "build" | "rework" | "review" | "shared" | "unknown";
         /** @description The cost of one role's turns in one slot of `slot_minutes`. */
         CostSlot: {
             /** Format: int64 */
@@ -4133,7 +4180,7 @@ export interface components {
             workspace: string | null;
         };
         /** @enum {string} */
-        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.route_bound" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published" | "goal.evidence_linked" | "goal.achieved" | "goal.regression_reported" | "milestone.verified" | "goal.verification_needed";
+        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.route_bound" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "workers.roles_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published" | "goal.evidence_linked" | "goal.achieved" | "goal.regression_reported" | "milestone.verified" | "goal.verification_needed";
         /**
          * @description `needs`: this task needs the other task. `needed_by`: the other task needs this one.
          * @enum {string}
@@ -4823,6 +4870,20 @@ export interface components {
         };
         /** @enum {string} */
         HeldClaimKind: "implementation" | "review";
+        /** @description A subset of the turn usage, not extra tokens or a separate charge. */
+        HelperUsage: {
+            /**
+             * Format: int64
+             * @description Advisor iterations or distinct nested model requests.
+             */
+            calls: number;
+            /**
+             * Format: int64
+             * @description Turns with an attributable report, including measured zero.
+             */
+            reports: number;
+            tokens: components["schemas"]["TokenCounts"];
+        };
         /** @description Why the task waits for a person. */
         HoldBody: {
             /** @description Plain text, not empty, at most 500 characters. */
@@ -5512,7 +5573,7 @@ export interface components {
             /** Format: int64 */
             cost_micro_usd: number;
             /**
-             * @description Null for turns that ended before Claude Code named a model.
+             * @description Null for turns with no model on record.
              * @example claude-sonnet-5
              */
             model: string | null;
@@ -5547,7 +5608,7 @@ export interface components {
         /** @description One item that waits for a human. Only the ids its kind has are set. */
         NeedsYouEntry: {
             /**
-             * @description The project's account of a `usage_limit` when fold lists the item, and the account whose login the API refused in the newest turn of a `login_refused`; `default` for Claude Code's own login; null for every other kind.
+             * @description The account of a waiting turn, even after a switch; `default` for Claude Code's own login. Null when not known.
              * @example work-a
              */
             account: string | null;
@@ -5626,6 +5687,7 @@ export interface components {
             paths: string[];
             /** @example P-3 */
             proposal: string | null;
+            provider?: components["schemas"]["AccountProvider"] | null;
             /**
              * @description The permission question of a `permission`.
              * @example pq-3
@@ -5656,6 +5718,11 @@ export interface components {
              */
             run?: string | null;
             screen: components["schemas"]["NeedsYouScreen"];
+            /**
+             * @description The current project selection for this provider, empty if none. Sent for `usage_limit` and `login_refused`.
+             * @example work-b
+             */
+            selected_account?: string | null;
             /**
              * Format: int64
              * @description UTC milliseconds since the item waits.
@@ -5982,7 +6049,7 @@ export interface components {
          * @enum {string}
          */
         PresenceState: "active" | "idle" | "offline";
-        /** @description A Claude Code session a worker had before its current one. */
+        /** @description A session a worker had before its current one. */
         PreviousSessionEntry: {
             /** @description The account at the last launch of this session, absent when there is no launch record. */
             account?: string | null;
@@ -5992,7 +6059,7 @@ export interface components {
              */
             ended_at: number;
             reason: components["schemas"]["SessionEndReason"];
-            /** @description The session id, which names the session's Claude Code transcript. */
+            runtime?: components["schemas"]["WorkerRuntime"] | null;
             session_id: string;
         };
         /** @description The Claude account selected for future launches, not evidence that each worker has switched. The host offers account names, never credentials. */
@@ -6034,7 +6101,10 @@ export interface components {
              */
             week_micro_usd: number;
         };
-        /** @description What the project's supervised workers cost since `since`, from the values Claude Code reported for each turn; fold keeps no price table. The main agent is the user's own Claude Code session, which fold does not supervise, so its cost is not here. */
+        /**
+         * @description Reported equivalents for supervised workers since `since`. No price table
+         *     or interactive sessions outside the supervisor are included.
+         */
         ProjectCostView: {
             /** @description The most expensive first. */
             by_area: components["schemas"]["AreaCost"][];
@@ -6047,6 +6117,8 @@ export interface components {
              * @description UTC milliseconds of the end of the oldest turn in the range; null without a turn.
              */
             first_turn_at: number | null;
+            /** @description The same total split by launch runtime, assignment and phase, with report coverage. */
+            measurements: components["schemas"]["TurnMeasurement"][];
             /**
              * Format: int64
              * @description The `since` of the request; null for all time.
@@ -6405,6 +6477,15 @@ export interface components {
             tree: string;
             /** Format: int32 */
             version: number;
+        };
+        /**
+         * @description The selected name and host registrations for one provider. Selection does
+         *     not establish that workers have switched or that the provider will accept a turn.
+         */
+        ProviderAccountEntry: {
+            /** @description Null when no OpenAI account is selected. Claude Code's own login is `default`. */
+            account: string | null;
+            accounts: string[];
         };
         PublishedPlanTask: {
             /** @example T-12 */
@@ -7388,7 +7469,22 @@ export interface components {
              * @example sonnet
              */
             model: string | null;
+            /** @description An unsupported legacy model is not disclosed or editable here. */
+            model_unavailable?: boolean;
+            /** @description A conflicting reviewer setting that must be resolved before enabling omp. */
+            omp_blocked?: string | null;
             role: components["schemas"]["WorkerRole"];
+            runtime: components["schemas"]["WorkerRuntime"];
+        };
+        RoleSettingsChange: {
+            /** @description The selected account of the destination provider when the change was previewed. Required for a provider change, including `default` for Claude Code's own login. */
+            expected_account?: string | null;
+            expected_model: string | null;
+            expected_runtime: components["schemas"]["WorkerRuntime"];
+            /** @description Null clears the role's model rather than pinning a specific model. */
+            model: string | null;
+            role: components["schemas"]["WorkerRole"];
+            runtime: components["schemas"]["WorkerRuntime"];
         };
         /** @description The command that runs now in a running run. */
         RunningCheck: {
@@ -7411,13 +7507,25 @@ export interface components {
             position: number;
             setup: boolean;
         };
+        /** @description A runtime and the provider whose selected account its launches use. */
+        RuntimeEntry: {
+            /**
+             * @description A model the runtime accepts, shown as an example only; null when fold names none.
+             * @example openai-codex/gpt-6.3-astra
+             */
+            example_model: string | null;
+            provider: components["schemas"]["AccountProvider"];
+            /** @description A role on this runtime must name its model, because the runtime has no role default. */
+            requires_model: boolean;
+            runtime: components["schemas"]["WorkerRuntime"];
+        };
         /** @description The note a send-back gives the task worker of the task. */
         SendBackBody: {
             /** @description What to change: plain text, not empty. */
             note: string;
         };
         /**
-         * @description Why a worker left a session: a hand-off, lost session, explicit restart or change to a different Claude Code login folder.
+         * @description Why a worker left a session: a hand-off, lost session, explicit restart or change of login.
          * @enum {string}
          */
         SessionEndReason: "handoff" | "lost" | "requested" | "account_changed";
@@ -7446,6 +7554,12 @@ export interface components {
             /** @description The name the request acts under; null before a sign-in gives one. */
             human: string | null;
         };
+        /** @description Only explicitly changed role rows are saved. */
+        SetAgentSettingsBody: {
+            /** @description Required for a new data destination, in either direction. */
+            confirm_provider_change: boolean;
+            roles: components["schemas"]["RoleSettingsChange"][];
+        };
         SetHostNotifyBody: {
             /** @description The address people open fold at, with its scheme; null or empty for notices without links. */
             web_url?: string | null;
@@ -7453,10 +7567,15 @@ export interface components {
         /** @description The account a person chooses for the project. */
         SetProjectAccountBody: {
             /**
-             * @description The name of one of the host's accounts, or `default` for Claude Code's own login; null and `system-default` mean `default` too.
+             * @description A named login. For Claude, null, `default` and `system-default` select
+             *     Claude Code's own login. Null clears an unused OpenAI selection.
              * @example work-a
              */
             account: string | null;
+            /** @description Reject changes since this selection was seen. Empty string means none. */
+            expected_account?: string | null;
+            /** @description Defaults to `anthropic` for existing clients. */
+            provider?: components["schemas"]["AccountProvider"];
         };
         SetProjectNotifyBody: {
             /** @description Whether the host's targets get the project's notices too. */
@@ -7809,10 +7928,11 @@ export interface components {
             /** Format: int64 */
             turns: number;
         };
-        /** @description What one task cost in all: its task workers' turns and the turns of the reviewers of its proposals, from the values Claude Code reported. */
+        /** @description Reported equivalents for the task workers and the reviewers of the task's proposals. */
         TaskCostView: {
             /** Format: int64 */
             build_micro_usd: number;
+            measurements: components["schemas"]["TurnMeasurement"][];
             /** Format: int64 */
             review_micro_usd: number;
             /** @example T-12 */
@@ -8249,7 +8369,7 @@ export interface components {
              */
             task: string | null;
         };
-        /** @description The tokens of turns, each turn's own from the usage Claude Code reported for it, so a resumed session counts none twice. A stop's interrupt adds none. */
+        /** @description The tokens of turns, each turn's own from the reported usage. A stop's interrupt adds none. */
         TokenCounts: {
             /** Format: int64 */
             cache_read: number;
@@ -8296,6 +8416,56 @@ export interface components {
             entries: components["schemas"]["TreeEntryView"][];
             /** @description The directory listed; empty for the root. */
             path: string;
+        };
+        /**
+         * @description One non-overlapping part of the total. Owner and revision describe the work
+         *     at the time, not the current goal draft or the proposal's latest revision.
+         */
+        TurnMeasurement: {
+            advisor: components["schemas"]["HelperUsage"] | null;
+            /** @description The area the cost view counts the turns for: null for the review lead, the reviewers and the main agent, which serve every area. */
+            area: string | null;
+            /**
+             * Format: int64
+             * @description Reported API-price equivalent subtotal; null without a report. Not billed spend.
+             */
+            cost_micro_usd: number | null;
+            /**
+             * Format: int64
+             * @description Reports out of `turns + interrupted`.
+             */
+            cost_reports: number;
+            goal: string | null;
+            /** Format: int32 */
+            goal_version: number | null;
+            /**
+             * Format: int64
+             * @description Interruptions are not turns, but their reported cost still counts.
+             */
+            interrupted: number;
+            milestone: string | null;
+            /** @description The worker's model at the end of the turn. */
+            model: string | null;
+            /** @description The part of the task's cost, the same split as the task's build and review amounts. A shared turn is `build`. */
+            part: components["schemas"]["CostPartKind"];
+            phase: components["schemas"]["CostPhase"];
+            proposal: string | null;
+            /** Format: int32 */
+            proposal_version: number | null;
+            role: components["schemas"]["WorkerRole"];
+            runtime: components["schemas"]["WorkerRuntime"] | null;
+            subagent: components["schemas"]["HelperUsage"] | null;
+            /** @description The task built or reviewed. Null for shared work. */
+            task: string | null;
+            /**
+             * Format: int64
+             * @description Usage reports out of `turns`. For historical data only nonzero usage is identifiable.
+             */
+            token_reports: number;
+            tokens: components["schemas"]["TokenCounts"];
+            /** Format: int64 */
+            turns: number;
+            worker: string;
         };
         /**
          * @description The cause outside a worker that its last turn waits for.
@@ -8509,11 +8679,15 @@ export interface components {
             main_label: string;
             /** @description Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on. */
             main_supervised: boolean;
+            /** @description The OpenAI selection and available registrations. */
+            openai_account: components["schemas"]["ProviderAccountEntry"];
             pause: components["schemas"]["PauseEntry"];
             /** @description The task worker and reviewer starts that wait for a place, in the order fold runs them. */
             queue?: components["schemas"]["QueuedStartEntry"][] | null;
-            /** @description Each role with the cache time a new worker of the role gets; empty when fold cannot read `.fold/config.toml`. */
+            /** @description Settings for new assignments; empty when fold cannot read `.fold/config.toml`. */
             roles: components["schemas"]["RoleEntry"][];
+            /** @description Each runtime a role can use, with the provider whose account selection its launches take. */
+            runtimes: components["schemas"]["RuntimeEntry"][];
             /** @description Every worker that is not stopped and the 5 that stopped last, in start order. */
             workers: components["schemas"]["WorkerProcessEntry"][];
         };
@@ -8559,7 +8733,7 @@ export interface components {
             wait_for: string;
         };
         /**
-         * @description One worker agent and its supervised Claude Code process. The totals add up over every process of the worker.
+         * @description One worker agent and its supervised process. The totals add up over every process of the worker.
          *
          *     The agents route has its own `WorkerEntry`, so the schema takes another name: two schemas of one name leave only one in the OpenAPI document.
          */
@@ -8572,7 +8746,7 @@ export interface components {
             /** Format: int64 */
             cache_read_tokens: number;
             /**
-             * @description The prompt cache time of the worker's role from `.fold/config.toml`, `1h` or `5m`; null when fold cannot read the file.
+             * @description Claude Code prompt cache time of the role, `1h` or `5m`; null for omp or an unreadable config.
              * @example 5m
              */
             cache_ttl: string | null;
@@ -8585,7 +8759,7 @@ export interface components {
             context_tokens: number;
             /**
              * Format: int64
-             * @description The cost Claude Code reported, in millionths of a US dollar.
+             * @description Reported cost in millionths of a US dollar. Unreported usage is not included.
              */
             cost_micro_usd: number;
             /**
@@ -8609,7 +8783,7 @@ export interface components {
              */
             hint: string | null;
             /**
-             * @description Claude Code's error text of the worker's latest failed turn, or the last stderr lines of its latest process that exited with an error, at most 1000 characters; null once a turn ends without an error.
+             * @description The runtime error of the latest failed turn, or the last stderr lines of its latest process that exited with an error, at most 1000 characters; null once a turn ends without an error.
              * @example Invalid API key · Please run /login
              */
             last_error: string | null;
@@ -8618,9 +8792,9 @@ export interface components {
              * @description UTC milliseconds of `last_error`; null without one.
              */
             last_error_at: number | null;
-            /** @description The model Claude Code reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none. */
+            /** @description The model reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none. */
             model: string | null;
-            /** @description The worker's turns failed often enough in a row without reaching the model that it cannot work until a human fixes Claude Code; the daemon decides it, and the human's list of what waits for them holds an item for it. */
+            /** @description The worker's turns repeatedly failed before reaching the model and require human attention. */
             model_unreachable: boolean;
             /**
              * @description The worker's agent name.
@@ -8630,6 +8804,10 @@ export interface components {
             /** @description The worker is idle or working in a session that last read other skill text than the fld that runs the daemon writes for its role. Its next turn starts with a note to load its role skill again, and once fold writes that turn this is false; false for a worker that is starting or stopping or does not run. */
             older_fold: boolean;
             parked: components["schemas"]["WorkerParkEntry"] | null;
+            /** @description Role model pinned to this assignment, absent for the role default. */
+            planned_model?: string | null;
+            /** @description Runtime pinned to this assignment, independent of later project settings. */
+            planned_runtime: components["schemas"]["WorkerRuntime"];
             /** @description The sessions the worker had before its current one, oldest first. */
             previous_sessions: components["schemas"]["PreviousSessionEntry"][];
             /** @description The proposals a reviewer is bound to. */
@@ -8641,7 +8819,7 @@ export interface components {
             requested_model?: string | null;
             role: components["schemas"]["WorkerRole"];
             route?: components["schemas"]["WorkerRouteEntry"] | null;
-            /** @description The worker's current Claude Code session, whose transcript Claude Code keeps under this id. */
+            /** @description The worker's current session. A session is private to its runtime. */
             session_id: string;
             /**
              * Format: int64
@@ -8671,7 +8849,7 @@ export interface components {
             waits_for: components["schemas"]["TurnWaitReason"] | null;
         };
         /**
-         * @description `starting` until Claude Code reports its session, `working` during a turn, `idle` between turns, `stopping` while fold ends the process, then `stopped` or `failed`.
+         * @description `starting` until the runtime reports its session, `working` during a turn, `idle` between turns, `stopping` while fold ends the process, then `stopped` or `failed`.
          * @enum {string}
          */
         WorkerProcessState: "starting" | "working" | "idle" | "stopping" | "stopped" | "failed";
@@ -8718,14 +8896,14 @@ export interface components {
             account: string;
             advisor?: string | null;
             model?: string | null;
-            /** @description Whether this launch used a named, isolated Claude Code login folder. */
+            /** @description Whether this launch used a named native login binding. */
             native: boolean;
             /** @description True only while the supervisor still has this process attached. False describes a past launch, not a pending selection. */
             running: boolean;
             runtime: components["schemas"]["WorkerRuntime"];
         };
         /** @enum {string} */
-        WorkerRuntime: "claude";
+        WorkerRuntime: "claude" | "omp";
         WorkerWorkspace: {
             /**
              * @description The revision the workspace is based on.
@@ -10195,16 +10373,16 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The project's account after the change */
+            /** @description The project's account for this provider after the change */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectAccountEntry"];
+                    "application/json": components["schemas"]["ProviderAccountEntry"];
                 };
             };
-            /** @description `invalid_account_name` */
+            /** @description `invalid_account_name` or `invalid_request` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10231,7 +10409,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `project_not_found`, or `account_not_found` with the name in `details.account`: the host has no such account, or the account is `default` while Claude Code has no login of its own on the host */
+            /** @description `project_not_found` or `account_not_found` */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -10240,7 +10418,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `invalid_config`: `.fold/config.toml` is not valid */
+            /** @description `stale_version`, `account_in_use` or `invalid_config` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10511,6 +10689,96 @@ export interface operations {
                 };
             };
             /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_agent_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAgentSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description All roles after saving the changed rows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleEntry"][];
+                };
+            };
+            /** @description `invalid_request`, including unconfirmed provider changes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` or `account_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `stale_version`, `invalid_config` or `main_not_supervised` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `accounts_io` or internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -22960,6 +23228,96 @@ export interface operations {
                 };
             };
             /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    apply_role_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The worker's agent name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyRoleSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description The assignment accepted the settings */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_request` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found`, `worker_process_not_found` or `account_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, or `invalid_config` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `accounts_io` or internal error */
             500: {
                 headers: {
                     [name: string]: unknown;

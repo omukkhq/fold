@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/errors";
 import type { ProjectAccount } from "@/api/workers";
+import { workerList, workerProcess } from "@/test/workers";
 import {
   DEFAULT_ACCOUNT,
   accountFailure,
   accountHint,
   accountOptions,
+  projectAccount,
+  providerOf,
+  providers,
+  runtimeAccount,
+  runtimesOf,
   shownValue,
+  waitingProviders,
 } from "./accountModel";
 
 function view(fields: Partial<ProjectAccount> = {}): ProjectAccount {
@@ -91,5 +98,40 @@ describe("accountModel", () => {
     const lost = accountFailure(new Error("offline"));
     expect(lost.code).toBeNull();
     expect(lost.text).toContain("Check the selected account");
+  });
+
+  it("pairs runtimes with providers only as the daemon lists them", () => {
+    const list = workerList({
+      openai_account: { account: "gpt-1", accounts: ["gpt-1"] },
+    });
+    expect(providerOf(list, "omp")).toBe("openai");
+    expect(providerOf(list, "claude")).toBe("anthropic");
+    expect(providers(list)).toEqual(["anthropic", "openai"]);
+    expect(runtimesOf(list, "openai")).toEqual(["omp"]);
+    expect(runtimeAccount(list, "omp")?.account).toBe("gpt-1");
+    expect(runtimeAccount(list, "claude")?.account).toBe(DEFAULT_ACCOUNT);
+    const unpaired = workerList({ runtimes: [] });
+    expect(providerOf(unpaired, "omp")).toBeNull();
+    expect(runtimeAccount(unpaired, "omp")).toBeNull();
+    expect(projectAccount(workerList({ limits: null }), "anthropic")).toBe(
+      null,
+    );
+  });
+
+  it("finds the providers whose workers wait for a login or a usage limit", () => {
+    const list = workerList({
+      workers: [
+        workerProcess("a", { waits_for: "login" }),
+        workerProcess("b", {
+          waits_for: "usage_limit",
+          planned_runtime: "omp",
+        }),
+        workerProcess("c", { waits_for: "network", planned_runtime: "omp" }),
+      ],
+    });
+    expect([...waitingProviders(list)]).toEqual(["anthropic", "openai"]);
+    expect(
+      waitingProviders(workerList({ workers: list.workers.slice(2) })).size,
+    ).toBe(0);
   });
 });

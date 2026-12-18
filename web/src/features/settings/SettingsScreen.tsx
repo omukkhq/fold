@@ -17,6 +17,7 @@ import { FailurePanel } from "@/components/states/FailurePanel";
 import { Skeleton } from "@/components/states/Skeleton";
 import { ErrorNote } from "../workers/parts";
 import { AccountPanel } from "./AccountPanel";
+import { AgentPanel } from "./AgentPanel";
 import {
   checkWebUrl,
   hostTargetsHint,
@@ -40,7 +41,11 @@ function Section({
   children: ReactNode;
 }) {
   return (
-    <section aria-label={title} className="flex flex-col gap-12">
+    <section
+      id={title.toLowerCase()}
+      aria-label={title}
+      className="flex flex-col gap-12"
+    >
       <div className="flex flex-col gap-4">
         <h2 className="font-title text-18 leading-tight font-semibold text-text">
           {title}
@@ -190,11 +195,11 @@ function WebUrlForm({
   );
 }
 
-/** Where fold sends the project's notices: its own targets and the host's, each with the events it selected. */
+/** Project-wide choices, kept separate from account sign-in on the host. */
 export function SettingsScreen({ slug }: { slug: string }) {
   const project = useQuery(projectNotifyQuery(slug));
   const session = useQuery(sessionQuery());
-  const canWrite = (session.data?.human ?? null) !== null;
+  const canWrite = !session.isError && (session.data?.human ?? null) !== null;
   const refresh = useRefreshNotify();
   const [secret, setSecret] = useState<NotifyTargetAdded | null>(null);
   const [host, setHost] = useState(false);
@@ -209,15 +214,12 @@ export function SettingsScreen({ slug }: { slug: string }) {
             Settings
           </h1>
           <p className="max-w-measure text-15 text-text-2">
-            The Claude account selected for this project, and where fold sends a
-            notice to a webhook, Slack or Discord when something on the project
-            changes. A notice names ids, titles, columns and links, never a
-            message, a review text or a diff.
+            Choose this project’s accounts, agent settings and notice targets.
           </p>
           {canWrite ? null : (
             <p className="max-w-measure text-15 text-text-2">
-              Sign in as a person first: only a person changes the account and
-              where notices go.
+              Sign in as a person to change accounts, agent settings and
+              notices.
             </p>
           )}
         </div>
@@ -231,10 +233,21 @@ export function SettingsScreen({ slug }: { slug: string }) {
           />
         ) : null}
         <Section
-          title="Claude account"
-          text="This selection applies to new worker processes and new fld claude processes. A running terminal session keeps its account. Check Agents to see which account each worker started with."
+          title="Accounts"
+          text="Choosing a login changes only that provider for this project. New fld claude sessions use the Anthropic selection. Running terminals keep their login."
         >
           <AccountPanel slug={slug} canWrite={canWrite} className={PANEL} />
+        </Section>
+        <Section
+          title="Agents"
+          text="New assignments use saved settings. Existing assignments keep their runtime and model until you explicitly move them in Agents."
+        >
+          <AgentPanel
+            key={`${slug}:${session.data?.human ?? ""}`}
+            slug={slug}
+            canWrite={canWrite}
+            className={PANEL}
+          />
         </Section>
         <Section
           title="Notices"
@@ -244,6 +257,10 @@ export function SettingsScreen({ slug }: { slug: string }) {
               : "The targets of this project and of the host."
           }
         >
+          <p className="max-w-measure text-14 text-text-2">
+            Notices to a webhook, Slack or Discord include IDs, titles, columns
+            and links, never a message, review text or diff.
+          </p>
           {project.isError ? (
             <FailurePanel
               title="Could not load the notice settings"

@@ -1,0 +1,370 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { apiErrorCode } from "@/api/errors";
+import { keys } from "@/api/keys";
+import { workersQuery } from "@/api/queries";
+import {
+  type RoleEntry,
+  type RoleSettingsChange,
+  type WorkerList,
+  setAgentSettings,
+} from "@/api/workers";
+import { HrefLink } from "@/app/HrefLink";
+import { Button } from "@/components/button/Button";
+import { Checkbox, Select, TextField } from "@/components/form/controls";
+import { FailurePanel } from "@/components/states/FailurePanel";
+import { Skeleton } from "@/components/states/Skeleton";
+import { useLiveStatus } from "@/live/status";
+import { projectPath } from "@/routes/paths";
+import { ErrorNote } from "../workers/parts";
+import { MODELS } from "../workers/startLead";
+import { roleName } from "../workers/team";
+import { runtimeAccount, runtimeNames } from "./accountModel";
+import {
+  blockedRole,
+  changeRole,
+  conflictingRole,
+  consentText,
+  destination,
+  missingModel,
+  modelEntry,
+  modelOnRuntime,
+  settingsFailure,
+} from "./agentModel";
+import { useAccountStatus } from "./useAccountSelection";
+
+function RoleRow({
+  list,
+  entry,
+  draft,
+  disabled,
+  onChange,
+}: {
+  list: WorkerList;
+  entry: RoleEntry;
+  draft?: RoleSettingsChange;
+  disabled: boolean;
+  onChange: (change: RoleSettingsChange) => void;
+}) {
+  const name = roleName(entry.role);
+  if (entry.role === "main" && !list.main_supervised) {
+    return (
+      <p className="text-15 text-text">
+        Main · Personal session · Your preferences
+      </p>
+    );
+  }
+  const runtime = draft?.runtime ?? entry.runtime;
+  const model = draft ? draft.model : entry.model;
+  const entryOf = modelEntry(list, runtime);
+  const reviewer = entry.role === "reviewer";
+  const blocked = blockedRole(list, entry, runtime);
+  const other = runtime === "omp" ? "claude" : "omp";
+  const alternative = reviewer ? blockedRole(list, entry, other) : null;
+  const conflict = draft && conflictingRole(list, draft);
+  const areaOverrides =
+    entry.role === "area_lead" || entry.role === "task_worker"
+      ? list.areas.flatMap((area) =>
+          area.model ? [`${area.name}: ${area.model}`] : [],
+        )
+      : [];
+  return (
+    <div className="flex min-w-0 flex-col gap-6 wrap-anywhere">
+      <div className="grid grid-cols-1 items-end gap-10 sm:grid-cols-2">
+        <Select
+          label={`${name} runtime`}
+          disabled={disabled || !reviewer || (!!blocked && !!alternative)}
+          value={runtime}
+          onChange={(event) => {
+            const next = event.target.value === "omp" ? "omp" : "claude";
+            onChange(
+              changeRole(list, entry, next, modelOnRuntime(entry, next)),
+            );
+          }}
+        >
+          <option
+            value="claude"
+            disabled={runtime !== "claude" && !!alternative}
+          >
+            Claude Code
+          </option>
+          {reviewer ? (
+            <option value="omp" disabled={runtime !== "omp" && !!alternative}>
+              omp
+            </option>
+          ) : null}
+        </Select>
+        {entryOf.required && !entry.model_unavailable ? (
+          <TextField
+            label={`${name} model`}
+            hint={
+              entryOf.example
+                ? `Required for ${runtimeNames[runtime]}, such as ${entryOf.example}.`
+                : `Required for ${runtimeNames[runtime]}.`
+            }
+            disabled={disabled || !!blocked}
+            value={model ?? ""}
+            placeholder={entryOf.example ?? undefined}
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(event) => {
+              onChange(
+                changeRole(list, entry, runtime, event.target.value || null),
+              );
+            }}
+          />
+        ) : (
+          <Select
+            label={`${name} model`}
+            disabled={disabled || !!blocked}
+            value={model ?? ""}
+            onChange={(event) => {
+              onChange(
+                changeRole(list, entry, runtime, event.target.value || null),
+              );
+            }}
+          >
+            {entry.model_unavailable ? (
+              <option value="">Unavailable</option>
+            ) : (
+              <>
+                <option value="">Role default</option>
+                {MODELS.map((alias) => (
+                  <option key={alias} value={alias}>
+                    {alias}
+                  </option>
+                ))}
+                {entry.model &&
+                entry.runtime === runtime &&
+                !MODELS.some((alias) => alias === entry.model) ? (
+                  <option value={entry.model}>{entry.model}</option>
+                ) : null}
+              </>
+            )}
+          </Select>
+        )}
+      </div>
+      {areaOverrides.length ? (
+        <p className="text-13 text-text-2">
+          Area model overrides: {areaOverrides.join(", ")}
+        </p>
+      ) : null}
+      {blocked ? <p className="text-14 text-warn">{blocked}</p> : null}
+      {alternative && alternative !== blocked ? (
+        <p className="text-14 text-text-2">
+          {runtimeNames[other]} unavailable: {alternative}
+        </p>
+      ) : null}
+      {draft ? (
+        <p className="text-14 text-text">
+          Changed ·{" "}
+          {destination(list, runtime, model, draft.expected_account ?? "")}
+        </p>
+      ) : null}
+      {conflict ? (
+        <p className="text-14 text-warn">
+          Now saved:{" "}
+          {destination(
+            list,
+            entry.runtime,
+            entry.model,
+            runtimeAccount(list, entry.runtime)?.account ?? "",
+          )}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export function AgentPanel({
+  slug,
+  canWrite,
+  className,
+}: {
+  slug: string;
+  canWrite: boolean;
+  className: string;
+}) {
+  const workers = useQuery(workersQuery(slug));
+  const client = useQueryClient();
+  const reconnecting = useLiveStatus().state === "reconnecting";
+  const claude = useAccountStatus(slug, "anthropic");
+  const openai = useAccountStatus(slug, "openai");
+  const [changes, setChanges] = useState<RoleSettingsChange[]>([]);
+  const [confirmed, setConfirmed] = useState(false);
+  const save = useMutation({
+    mutationFn: () =>
+      setAgentSettings(slug, {
+        roles: changes,
+        confirm_provider_change: confirmed,
+      }),
+    onSuccess: () => {
+      setChanges([]);
+    },
+    onSettled: () => {
+      setConfirmed(false);
+      return Promise.all([
+        client.invalidateQueries({ queryKey: keys.workers(slug) }),
+        client.invalidateQueries({ queryKey: keys.needsYou(slug) }),
+      ]);
+    },
+  });
+  if (workers.isPending) return <Skeleton />;
+  const list = workers.data;
+  if (!list || !list.limits || !list.roles.length) {
+    return (
+      <FailurePanel
+        title={
+          workers.isError
+            ? "Could not load the role settings"
+            : "Role settings unknown"
+        }
+        text={
+          workers.isError
+            ? settingsFailure(workers.error).text
+            : "fold could not read .fold/config.toml. Check the file, then try again."
+        }
+        code={apiErrorCode(workers.error)}
+        action={
+          <Button
+            icon={<RefreshCw aria-hidden="true" size={16} />}
+            pending={workers.isFetching}
+            pendingLabel="Loading role settings…"
+            onClick={() => void workers.refetch()}
+          >
+            Try again
+          </Button>
+        }
+      />
+    );
+  }
+  const locked =
+    !canWrite ||
+    workers.isFetching ||
+    workers.isStale ||
+    workers.isError ||
+    reconnecting ||
+    save.isPending ||
+    claude.pending !== undefined ||
+    openai.pending !== undefined;
+  const conflict = changes.some((change) => conflictingRole(list, change));
+  const consent = consentText(list, changes, roleName);
+  const unnamed = changes.filter((change) => missingModel(list, change));
+  const update = (next: RoleSettingsChange[]) => {
+    setConfirmed(false);
+    save.reset();
+    setChanges(
+      next.filter(
+        (change) =>
+          change.runtime !== change.expected_runtime ||
+          change.model !== change.expected_model,
+      ),
+    );
+  };
+  return (
+    <div className={`${className} wrap-anywhere`}>
+      {list.roles.map((entry) => (
+        <RoleRow
+          key={entry.role}
+          entry={entry}
+          list={list}
+          draft={changes.find((change) => change.role === entry.role)}
+          disabled={locked || conflict}
+          onChange={(change) => {
+            update([
+              ...changes.filter((row) => row.role !== entry.role),
+              change,
+            ]);
+          }}
+        />
+      ))}
+      {conflict && !save.isPending ? (
+        <div className="flex flex-col items-start gap-8">
+          <p role="alert" className="text-14 text-warn">
+            Settings or accounts changed. Review the current choices before
+            saving your edits.
+          </p>
+          <Button
+            size="sm"
+            disabled={locked}
+            onClick={() => {
+              update(
+                changes.flatMap((change) => {
+                  const current = list.roles.find(
+                    (entry) => entry.role === change.role,
+                  );
+                  return current
+                    ? [changeRole(list, current, change.runtime, change.model)]
+                    : [];
+                }),
+              );
+            }}
+          >
+            Review latest choices
+          </Button>
+        </div>
+      ) : consent ? (
+        <Checkbox
+          checked={confirmed}
+          disabled={locked}
+          onCheckedChange={setConfirmed}
+          label={consent}
+        />
+      ) : null}
+      <div className="flex flex-wrap items-center gap-12">
+        <Button
+          variant="primary"
+          disabled={
+            locked ||
+            !changes.length ||
+            conflict ||
+            unnamed.length > 0 ||
+            (consent !== null && !confirmed)
+          }
+          pending={save.isPending}
+          pendingLabel="Saving agent settings…"
+          onClick={() => {
+            save.mutate();
+          }}
+        >
+          Save changes
+        </Button>
+        {changes.length ? (
+          <Button
+            disabled={save.isPending}
+            onClick={() => {
+              update([]);
+            }}
+          >
+            Discard changes
+          </Button>
+        ) : null}
+        <HrefLink
+          href={projectPath(slug, "agents")}
+          className="text-14 text-text underline underline-offset-2"
+        >
+          View assignments in Agents
+        </HrefLink>
+      </div>
+      {unnamed.length ? (
+        <p className="text-14 text-text-2">
+          Enter a model for{" "}
+          {unnamed.map((change) => roleName(change.role)).join(", ")}.
+        </p>
+      ) : null}
+      <p role="status" className="text-14 text-text-2 empty:hidden">
+        {reconnecting || workers.isError
+          ? "Updates paused. Check the settings after reconnecting."
+          : workers.isFetching
+            ? "Refreshing settings…"
+            : save.isSuccess
+              ? "Role settings saved for new assignments."
+              : null}
+      </p>
+      {save.isError ? (
+        <ErrorNote failure={settingsFailure(save.error)} />
+      ) : null}
+    </div>
+  );
+}

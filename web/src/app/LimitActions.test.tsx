@@ -23,7 +23,12 @@ function show(accounts: readonly string[] = ["work-b", "personal"]) {
   const invalidated = vi.spyOn(client, "invalidateQueries");
   render(
     <QueryClientProvider client={client}>
-      <LimitActions slug="demo" accounts={accounts} />
+      <LimitActions
+        slug="demo"
+        provider="anthropic"
+        selected="work-a"
+        accounts={accounts}
+      />
     </QueryClientProvider>,
   );
   return { client, invalidated };
@@ -88,6 +93,8 @@ describe("LimitActions", () => {
     expect(opener().disabled).toBe(true);
     await waitFor(() => {
       expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
+        provider: "anthropic",
+        expected_account: "work-a",
         account: "work-b",
       });
     });

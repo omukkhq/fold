@@ -1,0 +1,106 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { keys } from "@/api/keys";
+import { applyRoleSettings } from "@/api/workers";
+import { Button } from "@/components/button/Button";
+import { Dialog } from "@/components/overlay/Dialog";
+import { settingsFailure } from "../settings/agentModel";
+import { ErrorNote } from "./parts";
+import type { TeamRow } from "./team";
+
+/** The parent keys the dialog to one assignment session and destination. */
+export function RoleHandoff({
+  slug,
+  name,
+  assignment,
+  handoff,
+  canWrite,
+}: {
+  slug: string;
+  name: string;
+  assignment: string | null;
+  handoff: NonNullable<TeamRow["handoff"]>;
+  canWrite: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const client = useQueryClient();
+  const move = useMutation({
+    mutationFn: () => applyRoleSettings(slug, name, handoff.body),
+    onSuccess: () => {
+      setOpen(false);
+    },
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: keys.workers(slug) }),
+        client.invalidateQueries({ queryKey: keys.needsYou(slug) }),
+        client.invalidateQueries({ queryKey: keys.workerQuestions(slug) }),
+        client.invalidateQueries({ queryKey: keys.agents(slug) }),
+      ]),
+  });
+  return (
+    <div className="mx-16 mb-10 flex flex-wrap items-center gap-8 text-14 wrap-anywhere text-text-2">
+      <span>Saved role: {handoff.destination}</span>
+      {handoff.blocked ? <span>{handoff.blocked}</span> : null}
+      {canWrite && (!handoff.blocked || open) ? (
+        <Dialog
+          open={open}
+          onOpenChange={(next) => {
+            if (move.isPending) return;
+            move.reset();
+            setOpen(next);
+          }}
+          trigger={
+            <Button
+              size="sm"
+              className="h-auto max-w-full whitespace-normal"
+              disabled={move.isPending || move.isSuccess}
+            >
+              Continue with current role settings
+            </Button>
+          }
+          title={`Move @${name} to the saved role settings?`}
+          description="This starts a fresh session for the same assignment. Fold keeps its work and messages. Private provider conversations are not transferred."
+          footer={
+            <div className="flex flex-wrap justify-end gap-8">
+              <Button
+                disabled={move.isPending}
+                onClick={() => {
+                  setOpen(false);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!!handoff.blocked}
+                pending={move.isPending}
+                pendingLabel="Moving assignment…"
+                onClick={() => {
+                  move.mutate();
+                }}
+              >
+                Confirm handoff
+              </Button>
+            </div>
+          }
+        >
+          <p className="max-w-measure text-15 wrap-anywhere text-text">
+            Send the assignment{assignment ? ` (${assignment})` : ""} and its
+            current fold context to {handoff.destination}.
+          </p>
+          {handoff.blocked ? (
+            <p role="status" className="text-14 text-warn">
+              {handoff.blocked}
+            </p>
+          ) : null}
+          {move.isError ? (
+            <ErrorNote failure={settingsFailure(move.error)} />
+          ) : null}
+        </Dialog>
+      ) : null}
+      {move.isSuccess ? (
+        <span role="status">Handoff accepted. Check the next launch.</span>
+      ) : null}
+    </div>
+  );
+}

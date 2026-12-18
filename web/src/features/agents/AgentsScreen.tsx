@@ -13,6 +13,9 @@ import {
 } from "@/api/queries";
 import { labelsQuery } from "@/api/tasks";
 import { switchPendingLabel } from "@/app/limitActionsModel";
+import { HrefLink } from "@/app/HrefLink";
+import { LimitActions } from "@/app/LimitActions";
+import { projectPath } from "@/routes/paths";
 import { Button } from "@/components/button/Button";
 import { TAB_BY_STATE, TAB_LIST } from "@/components/overlay/tabStyles";
 import {
@@ -24,7 +27,10 @@ import { ReconnectingBanner } from "@/components/states/ReconnectingBanner";
 import { Skeleton } from "@/components/states/Skeleton";
 import { CostTab } from "@/features/cost/CostTab";
 import { COST_RANGES } from "@/features/cost/cost";
-import { projectAccount } from "@/features/settings/accountModel";
+import {
+  projectAccount,
+  waitingProviders,
+} from "@/features/settings/accountModel";
 import { useAccountStatus } from "@/features/settings/useAccountSelection";
 import { ErrorNote } from "@/features/workers/parts";
 import { PermissionPanel } from "@/features/workers/PermissionPanel";
@@ -60,10 +66,12 @@ export function AgentsScreen({
 }) {
   const list = useSuspenseQuery(workersQuery(slug));
   const workers = list.data;
-  const selection = projectAccount(workers);
+  const selection = projectAccount(workers, "anthropic");
+  const openai = projectAccount(workers, "openai");
   const live = useLiveStatus();
   const retry = useLiveRetry();
-  const account = useAccountStatus(slug);
+  const account = useAccountStatus(slug, "anthropic");
+  const omp = useAccountStatus(slug, "openai");
   const stale =
     live.state === "reconnecting" || list.isRefetchError || list.isStale;
   const { data: agents } = useSuspenseQuery(agentsQuery(slug));
@@ -79,11 +87,20 @@ export function AgentsScreen({
     queryFn: skipToken,
   });
   const [starting, setStarting] = useState(false);
-  const human = session.data?.human ?? null;
+  const human = session.isError ? null : (session.data?.human ?? null);
   const open = questions.data ?? [];
   const groups = teamGroups({
     workers,
     stale,
+    checkingSettings:
+      list.isFetching ||
+      !questions.isSuccess ||
+      questions.isFetching ||
+      questions.isStale ||
+      account.pending !== undefined ||
+      omp.pending !== undefined,
+    checkingBatches:
+      !batches.isSuccess || batches.isFetching || batches.isStale,
     agents,
     questions: open,
     steps: steps.data ?? NO_STEPS,
@@ -93,6 +110,7 @@ export function AgentsScreen({
     human,
   });
   const scope = teamScopeNote(agents, workers.workers);
+  const waiting = waitingProviders(workers);
   const asking = search.question;
   const tab = search.tab ?? "team";
   const range = search.range ?? "all";
@@ -174,7 +192,17 @@ export function AgentsScreen({
                   </button>
                 ))}
               </div>
-            ) : null}
+            ) : (
+              <HrefLink
+                href={`${projectPath(slug, "settings")}#agents`}
+                className={cn(
+                  "text-14 text-text underline underline-offset-2",
+                  focusRing,
+                )}
+              >
+                Role settings
+              </HrefLink>
+            )}
           </div>
           <RadixTabs.Content
             value="team"
@@ -202,11 +230,12 @@ export function AgentsScreen({
                   "Selection unknown · Check .fold/config.toml"
                 ) : (
                   <>
-                    {stale ? "Last selection" : "Selected"}{" "}
+                    Anthropic · {stale ? "Last selection" : "Selected"}{" "}
                     <span className="font-semibold text-text">
                       {selection.account}
                     </span>
-                    {selection.accounts.includes(selection.account)
+                    {selection.account &&
+                    selection.accounts.includes(selection.account)
                       ? null
                       : " · Not available on this host"}
                   </>
@@ -223,13 +252,65 @@ export function AgentsScreen({
                   ? " · Refreshing worker status…"
                   : null}
               </p>
+              {openai && (openai.account || openai.accounts.length > 0) ? (
+                <p>
+                  OpenAI · {stale ? "Last selection" : "Selected"}{" "}
+                  <span className="font-semibold text-text">
+                    {openai.account ?? "None"}
+                  </span>
+                  {openai.account && !openai.accounts.includes(openai.account)
+                    ? " · Not available on this host"
+                    : null}
+                  <span role="status">
+                    {omp.pending !== undefined
+                      ? ` · ${switchPendingLabel(omp.pending)}`
+                      : null}
+                  </span>
+                </p>
+              ) : null}
               <p>
                 Worker accounts and launch models show how fold started the
                 process. They do not confirm the provider login or the model
-                that answered.
+                that answered.{" "}
+                <HrefLink
+                  href={`${projectPath(slug, "settings")}#accounts`}
+                  className={cn(
+                    "text-text underline underline-offset-2",
+                    focusRing,
+                  )}
+                >
+                  Manage accounts
+                </HrefLink>
               </p>
             </div>
-            {account.failure ? <ErrorNote failure={account.failure} /> : null}
+            {waiting.has("anthropic") && selection?.account ? (
+              <LimitActions
+                key={`${slug}:anthropic:${selection.account}`}
+                slug={slug}
+                provider="anthropic"
+                selected={selection.account}
+                accounts={selection.accounts.filter(
+                  (name) => name !== selection.account,
+                )}
+                refreshing={stale || list.isFetching}
+              />
+            ) : account.failure ? (
+              <ErrorNote failure={account.failure} />
+            ) : null}
+            {waiting.has("openai") && openai?.account ? (
+              <LimitActions
+                key={`${slug}:openai:${openai.account}`}
+                slug={slug}
+                provider="openai"
+                selected={openai.account}
+                accounts={openai.accounts.filter(
+                  (name) => name !== openai.account,
+                )}
+                refreshing={stale || list.isFetching}
+              />
+            ) : omp.failure ? (
+              <ErrorNote failure={omp.failure} />
+            ) : null}
             {isEmptyTeam(groups) ? (
               <EmptyTeam onStartLead={startLead} />
             ) : (

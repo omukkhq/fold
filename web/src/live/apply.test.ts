@@ -1471,7 +1471,11 @@ describe("invalidation rules", () => {
     expect(hit(keys.needsYou(slug))).toBe(true);
   });
 
-  it.each(["workers.account_changed", "worker.route_bound"])(
+  it.each([
+    "workers.account_changed",
+    "workers.roles_changed",
+    "worker.route_bound",
+  ])(
     "refreshes only this project's account and recovery choices after %s",
     (type) => {
       applyEvent(client, slug, ev(type));

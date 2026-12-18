@@ -48,7 +48,7 @@ function CopyText({
   );
 }
 
-/** The worker's Claude Code session id and the path of its transcript, each copied when clicked; they sit in the worker's open row as label and value pairs of a two-column grid. */
+/** The worker's session ID and, for Claude Code, its transcript path. */
 export function SessionLine({ session }: { session: SessionView }) {
   const transcript = transcriptCopy(session);
   return (
@@ -57,14 +57,18 @@ export function SessionLine({ session }: { session: SessionView }) {
       <span className="min-w-0">
         <CopyText target={sessionCopy(session)}>{session.short}</CopyText>
       </span>
-      <span className={KEY}>Transcript</span>
-      {transcript === null ? (
-        <span className="text-13 text-text-2">transcript path unknown</span>
-      ) : (
-        <span className="min-w-0">
-          <CopyText target={transcript}>{transcript.text}</CopyText>
-        </span>
-      )}
+      {session.transcript !== undefined ? (
+        <>
+          <span className={KEY}>Transcript</span>
+          {transcript === null ? (
+            <span className="text-13 text-text-2">transcript path unknown</span>
+          ) : (
+            <span className="min-w-0">
+              <CopyText target={transcript}>{transcript.text}</CopyText>
+            </span>
+          )}
+        </>
+      ) : null}
     </>
   );
 }

@@ -18,6 +18,7 @@ import { PersonName } from "@/people/PersonName";
 import { projectPath } from "@/routes/paths";
 import { ErrorTitle, RowErrorText, StatePill, StepText } from "./parts";
 import { RestartWorker } from "./RestartWorker";
+import { RoleHandoff } from "./RoleHandoff";
 import { SessionLine } from "./SessionLine";
 import { StopWorker } from "./StopWorker";
 import {
@@ -200,6 +201,16 @@ function Row({
           ) : null}
         </div>
       </div>
+      {row.handoff ? (
+        <RoleHandoff
+          key={`${slug}:${human ?? ""}:${row.handoff.body.expected_session}:${row.handoff.destination}:${row.bound.kind === "ids" ? row.bound.text : ""}`}
+          slug={slug}
+          name={row.name}
+          assignment={row.bound.kind === "ids" ? row.bound.text : null}
+          handoff={row.handoff}
+          canWrite={human !== null}
+        />
+      ) : null}
       {open ? (
         <Detail id={detailId} slug={slug} row={row} human={human} />
       ) : null}
@@ -262,8 +273,8 @@ function Detail({
             className="bg-surface"
           />
           <span className="max-w-measure text-13 text-text-2">
-            Stops the worker and starts it again with a new Claude Code session.
-            It keeps its name, its claims and its workers.
+            Starts a fresh session with this assignment’s runtime and model. It
+            keeps its name, claims and workers.
           </span>
         </div>
       ) : null}

@@ -114,8 +114,18 @@ describe("failures", () => {
 describe("defaultModelText", () => {
   it("names the model the config sets for the role", () => {
     const roles = [
-      { role: "area_lead" as const, cache_ttl: "1h", model: "opus" },
-      { role: "review_lead" as const, cache_ttl: "1h", model: null },
+      {
+        role: "area_lead" as const,
+        runtime: "claude" as const,
+        cache_ttl: "1h",
+        model: "opus",
+      },
+      {
+        role: "review_lead" as const,
+        runtime: "claude" as const,
+        cache_ttl: "1h",
+        model: null,
+      },
     ];
     expect(defaultModelText(roles, "area_lead")).toBe(
       "The role's model from the project config (opus)",

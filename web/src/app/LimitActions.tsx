@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Repeat } from "lucide-react";
 import { sessionQuery } from "@/api/queries";
+import type { AccountProvider } from "@/api/workers";
+import { providerNames } from "../features/settings/accountModel";
 import { Button } from "@/components/button/Button";
 import { Menu } from "@/components/overlay/Menu";
 import { cn } from "@/lib/cn";
 import { useAccountSelection } from "../features/settings/useAccountSelection";
 import { ErrorNote } from "../features/workers/parts";
-import { PauseControl } from "./PauseControl";
 import {
   SWITCH_ACCOUNT,
   switchItems,
@@ -16,25 +17,32 @@ import {
 /** Account selection does not resume a paused project or confirm that a worker started. */
 export function LimitActions({
   slug,
+  provider,
+  selected,
   accounts,
   refreshing = false,
   className,
 }: {
   slug: string;
+  provider: AccountProvider;
+  selected: string;
   accounts: readonly string[];
   refreshing?: boolean;
   className?: string;
 }) {
   const session = useQuery(sessionQuery());
-  const { pending, failure, reconnecting, select } = useAccountSelection(slug);
-  const named = (session.data?.human ?? null) !== null;
+  const { pending, failure, reconnecting, select } = useAccountSelection(
+    slug,
+    provider,
+    selected,
+  );
+  const named = !session.isError && (session.data?.human ?? null) !== null;
   const items = named ? switchItems(accounts) : null;
   return (
     <div
       className={cn("flex max-w-full flex-col items-start gap-6", className)}
     >
       <div className="flex max-w-full flex-wrap items-center gap-6">
-        <PauseControl slug={slug} className="items-start" />
         {items === null ? null : (
           <Menu
             minTriggerWidth
@@ -67,13 +75,16 @@ export function LimitActions({
           />
         )}
       </div>
-      {items === null ? null : (
-        <p className="text-13 text-text-2">
-          {reconnecting
-            ? "Live updates paused. Check the choices after reconnecting."
-            : "This selects the project account. Check Agents for each worker's launch. A pause stays in effect."}
-        </p>
-      )}
+      <p className="text-13 wrap-anywhere text-text-2">
+        {providerNames[provider]} · Selected: {selected || "None"}.{" "}
+        {reconnecting
+          ? "Live updates paused. Check the choices after reconnecting."
+          : !named
+            ? "Sign in as a person to choose a login."
+            : items === null
+              ? "No other login available. Check Settings → Accounts."
+              : "A switch affects only this provider’s managed agents. A new session may be needed. Check launches in Agents."}
+      </p>
       {failure === null ? null : <ErrorNote failure={failure} />}
     </div>
   );

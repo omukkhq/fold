@@ -8,7 +8,14 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TaskStatus } from "@/api/board";
@@ -572,6 +579,7 @@ describe("Inbox, Needs you", () => {
       [
         needsItem({
           kind: "usage_limit",
+          provider: "anthropic",
           screen: "worker",
           agents: ["web-lead"],
           limit: "weekly",
@@ -602,9 +610,50 @@ describe("Inbox, Needs you", () => {
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
   });
 
+  it("switches the incident provider and guards its current selection, not the failed launch", async () => {
+    const { calls } = await renderInbox(
+      [
+        needsItem({
+          kind: "login_refused",
+          provider: "openai",
+          account: "old",
+          selected_account: "gpt-1",
+          agents: ["reviewer"],
+          actions: [
+            { action: "pause" },
+            { action: "switch_account", account: "gpt-2" },
+          ],
+        }),
+      ],
+      "tanim",
+      "demo",
+      {
+        "PUT /api/v1/projects/demo/account": {
+          body: { account: "gpt-2", accounts: ["gpt-1", "gpt-2"] },
+        },
+      },
+    );
+    const inbox = await openInbox();
+    expect(within(inbox).getByText(/OpenAI · Selected: gpt-1/)).toBeTruthy();
+    await userEvent.click(
+      await within(inbox).findByRole("button", { name: "Switch account" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "gpt-2" }),
+    );
+    await waitFor(() => {
+      expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
+        provider: "openai",
+        account: "gpt-2",
+        expected_account: "gpt-1",
+      });
+    });
+  });
+
   it("refreshes host sign-ins on opening a limit with no previous alternatives", async () => {
     const limit = needsItem({
       kind: "usage_limit",
+      provider: "anthropic",
       screen: "worker",
       agents: ["web-lead"],
       account: "work-a",
@@ -639,6 +688,7 @@ describe("Inbox, Needs you", () => {
       [
         needsItem({
           kind: "login_refused",
+          provider: "anthropic",
           screen: "worker",
           agents: ["web-lead", "api-worker"],
           account: "work-a",

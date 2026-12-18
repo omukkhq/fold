@@ -936,6 +936,27 @@ describe("needsYouGroups", () => {
     expect(GROUP_OF.login_refused).toBe("project");
   });
 
+  it("offers a switch only for the provider of the failed launch, never a guessed one", () => {
+    const refused = (provider?: "anthropic" | "openai") =>
+      allLines(
+        needsYouGroups("demo", [
+          needsItem({
+            kind: "login_refused",
+            screen: "worker",
+            agents: ["web-lead"],
+            account: "gpt-1",
+            selected_account: "gpt-2",
+            provider,
+          }),
+        ]),
+      )[0];
+    expect(refused("openai")?.selection).toEqual({
+      provider: "openai",
+      selected: "gpt-2",
+    });
+    expect(refused()?.selection).toBeNull();
+  });
+
   it("names Claude Code's own login for default and for an item without an account", () => {
     expect(loginRefusedText("default")).toBe("Claude Code's login was refused");
     expect(loginRefusedText(null)).toBe("Claude Code's login was refused");

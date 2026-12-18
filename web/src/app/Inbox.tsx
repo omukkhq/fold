@@ -71,6 +71,7 @@ import { SharedChangeDismiss, SharedFilesDialog } from "./SharedChangeDismiss";
 import { RestartStalled } from "@/features/workers/RestartStalled";
 import { listNote, listState } from "./listNote";
 import { LimitActions } from "./LimitActions";
+import { PauseControl } from "./PauseControl";
 import { PanelNote } from "./PanelNote";
 import {
   fullTitle,
@@ -567,12 +568,26 @@ export function Inbox({ slug }: { slug: string }) {
                                 slug={slug}
                                 cleanup={line.cleanup}
                               />
-                            ) : line.actions.includes("pause") ? (
-                              <LimitActions
-                                slug={slug}
-                                accounts={line.switchTo}
-                                refreshing={needs.isFetching || needs.isStale}
-                              />
+                            ) : line.selection ? (
+                              <div className="flex flex-col items-start gap-12">
+                                <LimitActions
+                                  slug={slug}
+                                  provider={line.selection.provider}
+                                  selected={line.selection.selected}
+                                  accounts={line.switchTo}
+                                  refreshing={
+                                    needs.isFetching ||
+                                    needs.isStale ||
+                                    needs.isError
+                                  }
+                                />
+                                {line.actions.includes("pause") ? (
+                                  <PauseControl
+                                    slug={slug}
+                                    className="items-start"
+                                  />
+                                ) : null}
+                              </div>
                             ) : line.dismiss === null ? undefined : (
                               <SharedChangeDismiss
                                 slug={slug}

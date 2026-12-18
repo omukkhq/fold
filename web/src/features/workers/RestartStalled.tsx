@@ -8,7 +8,7 @@ import { restartFailure } from "./restart";
 
 /**
  * Restart worker for a stalled worker, the same as `fld worker restart <name>`: one press starts it again in a new
- * Claude Code session, and the button stays pending until the daemon answers. It asks nothing first, because it sits in
+ * session, and the button stays pending until the daemon answers. It asks nothing first, because it sits in
  * panels that close when the pointer leaves them; the stall it ends is named next to it.
  */
 export function RestartStalled({ slug, name }: { slug: string; name: string }) {

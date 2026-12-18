@@ -20,6 +20,7 @@ import {
   batchedProposals,
   contextText,
   costText,
+  workerCost,
   errorHoverText,
   groupName,
   hasNoLeads,
@@ -66,6 +67,8 @@ function input(fields: Partial<TeamInput> = {}): TeamInput {
   return {
     workers: workerList(),
     stale: false,
+    checkingSettings: false,
+    checkingBatches: false,
     agents: [],
     questions: [],
     steps: {},
@@ -81,6 +84,9 @@ describe("numbers", () => {
   it("words cost to the cent and context in thousands", () => {
     expect(costText(5_870_000)).toBe("$5.87");
     expect(costText(0)).toBe("$0.00");
+    expect(workerCost({ turns: 0, cost_micro_usd: 0 })).toBe("$0.00");
+    expect(workerCost({ turns: 3, cost_micro_usd: 0 })).toBe("Not reported");
+    expect(workerCost({ turns: 3, cost_micro_usd: 10_000 })).toBe("$0.01");
     expect(contextText(164_000)).toBe("164k");
     expect(contextText(640)).toBe("640");
     expect(contextText(0)).toBe("-");
@@ -249,8 +255,8 @@ describe("steps", () => {
 
   it("reads a role's model from the project config", () => {
     const roles = [
-      { role: "area_lead", cache_ttl: "1h", model: "opus" },
-      { role: "task_worker", cache_ttl: "5m", model: null },
+      { role: "area_lead", runtime: "claude", cache_ttl: "1h", model: "opus" },
+      { role: "task_worker", runtime: "claude", cache_ttl: "5m", model: null },
     ] as const;
     expect(roleModel(roles, "area_lead")).toBe("opus");
     expect(roleModel(roles, "task_worker")).toBeNull();
@@ -477,6 +483,55 @@ describe("steps", () => {
     expect(fine?.rows[0]?.errorInStep).toBe(false);
   });
 
+  it("offers a reviewer handoff for a single free proposal, never for a batch or a stale binding", () => {
+    const reviewer = workerProcess("review-3", {
+      role: "reviewer",
+      area: null,
+      state: "idle",
+      proposals: ["P-3"],
+      planned_runtime: "claude",
+      planned_model: "sonnet",
+      route: {
+        runtime: "claude",
+        account: "default",
+        running: true,
+        native: false,
+      },
+    });
+    const data = input({
+      human: "ana",
+      workers: workerList({
+        workers: [reviewer],
+        openai_account: { account: "gpt-1", accounts: ["gpt-1"] },
+        roles: [
+          {
+            role: "reviewer",
+            runtime: "omp",
+            model: "openai-codex/gpt-6.3-astra",
+            cache_ttl: "1h",
+          },
+        ],
+      }),
+    });
+    const handoff = (state: TeamInput) =>
+      teamGroups(state).find((group) => group.kind === "review")?.rows[0]
+        ?.handoff;
+    expect(handoff(data)?.blocked).toBeNull();
+    expect(
+      handoff({ ...data, batches: [batch({ members: [member("P-3")] })] })
+        ?.blocked,
+    ).toContain("outside a review batch");
+    expect(handoff({ ...data, stale: true })?.blocked).toContain(
+      "current worker",
+    );
+    expect(
+      handoff({
+        ...data,
+        workers: { ...data.workers, workers: [{ ...reviewer, route: null }] },
+      }),
+    ).toBeNull();
+  });
+
   it("keeps the previous account with its session and leaves older unknown accounts unknown", () => {
     expect(sessionsFact([])).toBe("first session");
     expect(
@@ -490,7 +545,7 @@ describe("steps", () => {
         },
       ]),
     ).toBe(
-      "2a8f6309 · account unknown · session lost; d94cb4d2 · work-a · account changed · new session, same assignment",
+      "2a8f6309 · account unknown · session lost; d94cb4d2 · work-a · binding changed · new session, same assignment",
     );
   });
 

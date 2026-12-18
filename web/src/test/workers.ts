@@ -21,6 +21,7 @@ export function workerProcess(
     role: "area_lead",
     area: "web",
     state: "working",
+    planned_runtime: "claude",
     model: "opus",
     tasks: [],
     proposals: [],
@@ -79,6 +80,21 @@ export function workerList(fields: Partial<WorkerList> = {}): WorkerList {
     pause: { paused_since: null, paused_by: null },
     main_supervised: false,
     account: { account: "default", accounts: ["default"] },
+    openai_account: { account: null, accounts: [] },
+    runtimes: [
+      {
+        runtime: "claude",
+        provider: "anthropic",
+        requires_model: false,
+        example_model: null,
+      },
+      {
+        runtime: "omp",
+        provider: "openai",
+        requires_model: true,
+        example_model: "openai-codex/gpt-6.3-astra",
+      },
+    ],
     ...fields,
   };
 }

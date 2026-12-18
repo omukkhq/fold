@@ -384,6 +384,9 @@ describe("eventLine", () => {
     );
     expect(line("area.updated")).toBe("changed the profile of an area");
     expect(line("workers.limits_changed")).toBe("changed the worker limits");
+    expect(line("workers.roles_changed")).toBe(
+      "changed the runtime or model for new assignments",
+    );
     expect(line("project.paused")).toBe("paused every agent of the project");
     expect(line("project.resumed")).toBe("resumed the agents of the project");
     expect(line("task.reported")).toBe(

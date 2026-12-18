@@ -2,6 +2,7 @@ import type { AgentView } from "@/api/agents";
 import type { BoardCard, BoardLabel } from "@/api/board";
 import type { ReviewBatch } from "@/api/reviews";
 import type {
+  ApplyRoleSettingsBody,
   AreaEntry,
   PreviousSession,
   RoleEntry,
@@ -11,7 +12,8 @@ import type {
   WorkerRole,
   WorkerState,
 } from "@/api/workers";
-import { projectAccount } from "@/features/settings/accountModel";
+import { runtimeAccount, runtimeNames } from "@/features/settings/accountModel";
+import { blockedRole, destination } from "@/features/settings/agentModel";
 import type { WorkerSteps } from "@/live/apply";
 import { type SessionView, sessionView } from "./session";
 import { waitWords } from "@/live/turnWaits";
@@ -241,8 +243,13 @@ export interface TeamRow {
   /** A named human may start the worker again in a new session. */
   restart: boolean;
   previousSessions: readonly PreviousSession[];
-  /** The worker's Claude Code session; null for the interactive main agent, whose session fold does not run. */
+  /** Null for the interactive main agent, whose session fold does not run. */
   session: SessionView | null;
+  handoff: {
+    body: ApplyRoleSettingsBody;
+    destination: string;
+    blocked: string | null;
+  } | null;
   /** The main agent that fold runs as a supervised worker, with no terminal. */
   supervised: boolean;
 }
@@ -281,6 +288,8 @@ export function areaProfile(area: AreaEntry | null): AreaProfileView {
 export interface TeamInput {
   workers: WorkerList;
   stale: boolean;
+  checkingSettings: boolean;
+  checkingBatches: boolean;
   agents: readonly AgentView[];
   questions: readonly WorkerQuestion[];
   steps: WorkerSteps;
@@ -296,6 +305,15 @@ const NONE = "-";
 /** `$5.87`; the daemon counts millionths of a US dollar. */
 export function costText(micro: number): string {
   return `$${(micro / 1_000_000).toFixed(2)}`;
+}
+
+/** A worker whose turns reported no cost shows that, never a measured zero. */
+export function workerCost(
+  worker: Pick<WorkerProcess, "turns" | "cost_micro_usd">,
+): string {
+  return worker.turns > 0 && worker.cost_micro_usd === 0
+    ? "Not reported"
+    : costText(worker.cost_micro_usd);
 }
 
 /** `164k`; a worker without a request yet has no context. */
@@ -365,7 +383,7 @@ export function workerStep(
 }
 
 const SESSION_END: Record<PreviousSession["reason"], string> = {
-  account_changed: "account changed · new session, same assignment",
+  account_changed: "binding changed · new session, same assignment",
   handoff: "handoff",
   lost: "session lost",
   requested: "restart requested",
@@ -376,17 +394,71 @@ export function sessionsFact(previous: readonly PreviousSession[]): string {
   return previous
     .map(
       (session) =>
-        `${session.session_id.slice(0, 8)} · ${session.account ?? "account unknown"} · ${SESSION_END[session.reason]}`,
+        `${session.session_id.slice(0, 8)} · ${session.runtime ? `${runtimeNames[session.runtime]} · ` : ""}${session.account ?? "account unknown"} · ${SESSION_END[session.reason]}`,
     )
     .join("; ");
 }
 
-const RUNTIME_NAMES: Record<
-  NonNullable<WorkerProcess["route"]>["runtime"],
-  string
-> = {
-  claude: "Claude Code",
-};
+/** Compare assignment inputs, not the most recent model reported by the provider. */
+function roleHandoff(
+  worker: WorkerProcess,
+  input: TeamInput,
+  asks: boolean,
+): TeamRow["handoff"] {
+  const list = input.workers;
+  const entry = list.roles.find((row) => row.role === worker.role);
+  if (
+    !entry ||
+    !list.limits ||
+    !isRunning(worker.state) ||
+    !worker.route?.running
+  )
+    return null;
+  const runtime = entry.runtime;
+  if (
+    worker.planned_runtime === runtime &&
+    (worker.planned_model ?? null) === entry.model
+  )
+    return null;
+  const account = runtimeAccount(list, runtime)?.account ?? "";
+  let blocked = blockedRole(list, entry, runtime);
+  if (input.stale || input.checkingSettings)
+    blocked = "Wait for current worker and account details.";
+  else if (list.pause.paused_since !== null) blocked = "The project is paused.";
+  else if (
+    worker.requested_model ||
+    list.areas.some((area) => area.name === worker.area && area.model)
+  )
+    blocked = "A model override takes precedence.";
+  else if (runtime === "omp" && input.checkingBatches)
+    blocked = "Wait for current review batch details.";
+  else if (
+    runtime === "omp" &&
+    (worker.proposals.length !== 1 ||
+      input.batches.some(
+        (batch) =>
+          batch.state === "open" &&
+          (batch.holder === worker.name ||
+            batch.members.some(
+              (member) =>
+                member.in_batch && member.proposal === worker.proposals[0],
+            )),
+      ))
+  ) {
+    blocked = "omp requires one proposal outside a review batch.";
+  } else if (asks) blocked = "Answer the permission request first.";
+  else if (worker.state !== "idle") blocked = "Wait until the worker is idle.";
+  return {
+    destination: destination(list, runtime, entry.model, account),
+    blocked,
+    body: {
+      expected_session: worker.session_id,
+      expected_runtime: runtime,
+      expected_model: entry.model,
+      expected_account: account,
+    },
+  };
+}
 
 /** Only the daemon can match the recorded launch to the attached process. Neither a worker state nor a project default establishes that match. */
 function launchFacts(
@@ -394,11 +466,17 @@ function launchFacts(
   input: TeamInput,
 ): [string, string][] {
   const { route, requested_model: override } = worker;
-  const selection = projectAccount(input.workers);
+  const selection = runtimeAccount(
+    input.workers,
+    route?.runtime ?? worker.planned_runtime,
+  );
   const facts: [string, string][] = [
     selection === null
       ? ["Selection", "Unknown"]
-      : [input.stale ? "Last selection" : "Selected", selection.account],
+      : [
+          input.stale ? "Last selection" : "Selected",
+          selection.account ?? "None",
+        ],
   ];
   if (route) {
     const label = !route.running
@@ -408,10 +486,11 @@ function launchFacts(
         : "Running on";
     facts.push(
       [label, route.account],
-      ["Runtime", RUNTIME_NAMES[route.runtime]],
+      ["Runtime", runtimeNames[route.runtime]],
     );
     if (!route.running) facts.push(["Binding", "Inactive"]);
-    if (route.native) facts.push(["Sign-in", "Separate profile"]);
+    if (route.native && route.runtime === "claude")
+      facts.push(["Sign-in", "Separate profile"]);
     if (route.model) facts.push(["Launch model", route.model]);
     if (route.advisor) facts.push(["Advisor", route.advisor]);
   } else {
@@ -604,21 +683,23 @@ function runningRow(
   child: boolean,
 ): TeamRow {
   const error = rowError(worker);
+  const asks = input.questions.some(
+    (q) => q.worker === worker.name && q.answer === null,
+  );
   return {
     name: worker.name,
     child,
     role: roleName(worker.role),
     roleLine: roleLine(worker),
     pill: workerPill(worker.state),
-    asks: input.questions.some(
-      (q) => q.worker === worker.name && q.answer === null,
-    ),
+    asks,
+    handoff: roleHandoff(worker, input, asks),
     olderFold: worker.older_fold,
     bound: boundOf(worker, input, input.workers.areas),
     launch: launchFacts(worker, input),
     model: worker.model ?? NONE,
     turns: String(worker.turns),
-    cost: costText(worker.cost_micro_usd),
+    cost: workerCost(worker),
     context: contextText(worker.context_tokens),
     step: withChecks(
       workerStep(
@@ -680,6 +761,7 @@ function mainRow(agent: AgentView, human: string | null): TeamRow {
     restart: false,
     previousSessions: [],
     session: null,
+    handoff: null,
     supervised: false,
   };
 }

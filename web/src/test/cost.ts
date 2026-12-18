@@ -14,6 +14,60 @@ export function tokens(total: number): TokenCounts {
   };
 }
 
+type Measurement = ProjectCost["measurements"][number];
+
+export function measurement(over: Partial<Measurement> = {}): Measurement {
+  const turns = over.turns ?? 1;
+  return {
+    worker: "web-worker",
+    role: "task_worker",
+    area: "web",
+    part: over.role === "reviewer" ? "review" : "build",
+    runtime: "claude",
+    model: "claude-sonnet-5",
+    task: "T-12",
+    proposal: null,
+    proposal_version: null,
+    goal: "G-2",
+    goal_version: 3,
+    milestone: "MS-5",
+    phase: "build",
+    turns,
+    interrupted: 0,
+    cost_micro_usd: 0,
+    cost_reports: over.cost_micro_usd === null ? 0 : turns,
+    tokens: tokens(0),
+    token_reports: turns,
+    advisor: null,
+    subagent: null,
+    ...over,
+  };
+}
+
+function build() {
+  return measurement({
+    turns: 14,
+    cost_micro_usd: 4_000_000,
+    tokens: tokens(800_000),
+  });
+}
+
+function review(cost: number, total: number) {
+  return measurement({
+    worker: "reviewer-1",
+    role: "reviewer",
+    runtime: "omp",
+    area: null,
+    model: null,
+    proposal: "P-3",
+    proposal_version: 2,
+    phase: "review",
+    turns: 6,
+    cost_micro_usd: cost,
+    tokens: tokens(total),
+  });
+}
+
 /** A week of turns: a lead, two task workers on T-12 and T-3, a reviewer of T-12 and the review lead. `today` is the viewer's local midnight. */
 export function projectCost(
   today: number,
@@ -28,6 +82,48 @@ export function projectCost(
       workers: 5,
     },
     first_turn_at: today - 2 * 24 * HOUR + 9 * HOUR,
+    measurements: [
+      build(),
+      review(1_500_000, 300_000),
+      measurement({
+        worker: "web-worker-2",
+        task: "T-3",
+        milestone: "MS-6",
+        phase: "rework",
+        proposal: "P-7",
+        proposal_version: 1,
+        turns: 6,
+        cost_micro_usd: 2_000_000,
+        tokens: tokens(400_000),
+      }),
+      measurement({
+        worker: "web-lead",
+        role: "area_lead",
+        task: null,
+        goal: null,
+        goal_version: null,
+        milestone: null,
+        phase: "shared",
+        turns: 10,
+        cost_micro_usd: 2_000_000,
+        tokens: tokens(400_000),
+      }),
+      measurement({
+        worker: "review-lead",
+        role: "review_lead",
+        area: null,
+        model: null,
+        runtime: null,
+        task: null,
+        goal: null,
+        goal_version: null,
+        milestone: null,
+        phase: "unknown",
+        turns: 4,
+        cost_micro_usd: 500_000,
+        tokens: tokens(100_000),
+      }),
+    ],
     by_role: [
       {
         role: "area_lead",
@@ -77,17 +173,17 @@ export function projectCost(
     by_model: [
       {
         model: "claude-sonnet-5",
-        cost_micro_usd: 7_000_000,
-        tokens: tokens(1_400_000),
+        cost_micro_usd: 8_000_000,
+        tokens: tokens(1_600_000),
         turns: 30,
-        workers: 4,
+        workers: 3,
       },
       {
         model: null,
-        cost_micro_usd: 3_000_000,
-        tokens: tokens(600_000),
+        cost_micro_usd: 2_000_000,
+        tokens: tokens(400_000),
         turns: 10,
-        workers: 1,
+        workers: 2,
       },
     ],
     workers: [
@@ -171,6 +267,7 @@ export function taskCost(over: Partial<TaskCost> = {}): TaskCost {
     build_micro_usd: 4_000_000,
     review_micro_usd: 1_000_000,
     total_micro_usd: 5_000_000,
+    measurements: [build(), review(1_000_000, 200_000)],
     tokens: tokens(1_000_000),
     turns: 20,
     workers: [

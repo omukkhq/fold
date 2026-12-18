@@ -1,23 +1,29 @@
 import type { WorkerProcess } from "@/api/workers";
 
-/** A worker's Claude Code session as its row shows it. */
+/** A supervised session as its row shows it. */
 export interface SessionView {
   id: string;
   /** The start of the id, enough to tell the sessions of one project apart. */
   short: string;
-  /** The transcript file; null when the daemon cannot tell where Claude Code keeps it. */
-  transcript: string | null;
+  /** Absent for omp, null when the daemon cannot locate a Claude Code transcript. */
+  transcript?: string | null;
 }
 
 const SHORT = 8;
 
 export function sessionView(
-  worker: Pick<WorkerProcess, "session_id" | "transcript">,
+  worker: Pick<
+    WorkerProcess,
+    "session_id" | "transcript" | "route" | "planned_runtime"
+  >,
 ): SessionView {
   return {
     id: worker.session_id,
     short: worker.session_id.slice(0, SHORT),
-    transcript: worker.transcript,
+    transcript:
+      (worker.route?.runtime ?? worker.planned_runtime) === "omp"
+        ? undefined
+        : worker.transcript,
   };
 }
 
@@ -33,7 +39,7 @@ export function sessionCopy(session: SessionView): CopyTarget {
 
 /** The transcript path to copy; null when the daemon names no path. */
 export function transcriptCopy(session: SessionView): CopyTarget | null {
-  return session.transcript === null
+  return session.transcript == null
     ? null
     : {
         text: session.transcript,

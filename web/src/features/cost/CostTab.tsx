@@ -3,7 +3,7 @@ import { Id } from "@/components/id/Id";
 import * as RadixTooltip from "@radix-ui/react-tooltip";
 import { useQuery } from "@tanstack/react-query";
 import { CircleDollarSign, Info, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { projectCostQuery, type ProjectCost } from "@/api/cost";
 import { apiErrorCode } from "@/api/errors";
 import { workersQuery } from "@/api/queries";
@@ -24,13 +24,14 @@ import { useNow } from "@/live/useNow";
 import { PersonName } from "@/people/PersonName";
 import {
   areaRows,
+  barAmounts,
   barLabel,
   type BreakdownRow,
   CHART_MEASURES,
   type ChartMeasure,
   type CostBar,
+  type CostChart,
   costChart,
-  costText,
   costTiles,
   type CostRange,
   isEmptyCost,
@@ -44,9 +45,15 @@ import {
   type TokenPart,
   type TokensCard,
   tokensCard,
-  tokensText,
+  type WorkerRow,
   workerRows,
 } from "./cost";
+import {
+  type ProjectCoverage,
+  type Usage,
+  projectCoverage,
+} from "./measurements";
+import { UsageBreakdown } from "./UsageBreakdown";
 import { mainAgentNote } from "./note";
 
 /** The tasks the table shows before the viewer asks for all of them. */
@@ -119,13 +126,18 @@ function CostContent({
   range: CostRange;
   now: number;
 }) {
+  const coverage = useMemo(
+    () => projectCoverage(view.measurements),
+    [view.measurements],
+  );
+  const usage = coverage.total;
   return (
     <>
       <ul
         aria-label="Totals"
         className="grid grid-cols-2 gap-14 lg:grid-cols-4"
       >
-        {costTiles(view).map((tile) => (
+        {costTiles(view, coverage).map((tile) => (
           <Tooltip key={tile.label} content={tileHoverText(tile)}>
             <li
               // The tile's tokens are its hover text, so a keyboard reaches them too.
@@ -135,7 +147,7 @@ function CostContent({
               <span className="font-title text-15 leading-tight font-semibold text-text">
                 {tile.label}
               </span>
-              <span className="font-title text-28 leading-tight font-semibold text-text tabular-nums">
+              <span className="font-title text-21 leading-tight font-semibold wrap-anywhere text-text tabular-nums sm:text-24">
                 {tile.amount}
               </span>
               <span className="text-13 text-text-2 tabular-nums">
@@ -145,15 +157,23 @@ function CostContent({
           </Tooltip>
         ))}
       </ul>
-      <Chart view={view} range={range} now={now} />
-      <TokensPanel view={view} />
+      <section aria-label="Usage breakdown" className={PANEL}>
+        <h2 className={PANEL_TITLE}>Usage breakdown</h2>
+        <UsageBreakdown
+          slug={slug}
+          measurements={view.measurements}
+          total={usage}
+        />
+      </section>
+      <Chart view={view} range={range} now={now} usage={usage} />
+      <TokensPanel view={view} usage={usage} />
       <div className="grid grid-cols-1 gap-12 lg:grid-cols-3">
-        <Breakdown title="By role" rows={roleRows(view)} />
-        <Breakdown title="By area" rows={areaRows(view)} />
-        <Breakdown title="By model" rows={modelRows(view)} />
+        <Breakdown title="By role" rows={roleRows(view, coverage.roles)} />
+        <Breakdown title="By area" rows={areaRows(view, coverage.areas)} />
+        <Breakdown title="By model" rows={modelRows(view, coverage.models)} />
       </div>
-      <TasksTable slug={slug} view={view} />
-      <WorkersTable view={view} />
+      <TasksTable slug={slug} view={view} coverage={coverage} />
+      <WorkersTable rows={workerRows(view, coverage.workers)} />
     </>
   );
 }
@@ -162,17 +182,22 @@ function Chart({
   view,
   range,
   now,
+  usage,
 }: {
   view: ProjectCost;
   range: CostRange;
   now: number;
+  usage: Usage;
 }) {
   const [measure, setMeasure] = useState<ChartMeasure>("cost");
-  const chart = costChart(view, range, now, measure);
+  const reports = measure === "cost" ? usage.costReports : usage.tokenReports;
+  const chart = reports > 0 ? costChart(view, range, now, measure) : null;
+  const title =
+    chart?.title ?? (measure === "cost" ? "Cost by time" : "Tokens by time");
   return (
-    <section aria-label={chart.title} className={PANEL}>
+    <section aria-label={title} className={PANEL}>
       <div className="flex flex-wrap items-center justify-between gap-12">
-        <h2 className={PANEL_TITLE}>{chart.title}</h2>
+        <h2 className={PANEL_TITLE}>{title}</h2>
         <div role="group" aria-label="Measure" className={SEGMENT_LIST}>
           {CHART_MEASURES.map((option) => (
             <button
@@ -192,6 +217,27 @@ function Chart({
           ))}
         </div>
       </div>
+      {chart ? (
+        <ChartPlot chart={chart} usage={usage} />
+      ) : (
+        <p className="text-14 text-text-2">
+          {measure === "cost" ? "Cost" : "Token"} reports unavailable.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function ChartPlot({ chart, usage }: { chart: CostChart; usage: Usage }) {
+  return (
+    <>
+      {usage.costReports < usage.turns + usage.interrupted ||
+      usage.tokenReports < usage.turns ? (
+        <p className="text-13 text-text-2">
+          The chart shows reported values only. A missing report can leave a bar
+          empty.
+        </p>
+      ) : null}
       <RadixTooltip.Provider delayDuration={0}>
         <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-10 gap-y-8">
           <div aria-hidden="true" className="relative h-chart">
@@ -221,7 +267,7 @@ function Chart({
               />
             ))}
             {chart.bars.map((bar) => (
-              <ChartBar key={bar.start} bar={bar} />
+              <ChartBar key={bar.start} bar={bar} usage={usage} />
             ))}
           </div>
           <div className="col-start-2 flex gap-2 px-4" aria-hidden="true">
@@ -241,18 +287,18 @@ function Chart({
           </div>
         </div>
       </RadixTooltip.Provider>
-    </section>
+    </>
   );
 }
 
 /** A bar's hit target is its whole column, taller than the bar, so a short bar is easy to point at. */
-function ChartBar({ bar }: { bar: CostBar }) {
+function ChartBar({ bar, usage }: { bar: CostBar; usage: Usage }) {
   return (
     <RadixTooltip.Root>
       <RadixTooltip.Trigger asChild>
         <button
           type="button"
-          aria-label={barLabel(bar)}
+          aria-label={barLabel(bar, usage)}
           className={cn(
             "relative flex h-full min-w-0 flex-1 items-end rounded-t-s hover:bg-fill/60",
             focusRing,
@@ -270,14 +316,12 @@ function ChartBar({ bar }: { bar: CostBar }) {
           className="z-tooltip flex flex-col gap-2 rounded-s bg-ink px-8 py-6 text-13 text-on-ink"
         >
           <span className="font-semibold">
-            {bar.title} · {costText(bar.cost)} · {tokensText(bar.tokens)} tokens
+            {bar.title} · {barAmounts(bar, usage)}
           </span>
           {bar.roles.map((part) => (
             <span key={part.role} className="flex justify-between gap-12">
               <span>{roleRowName(part.role)}</span>
-              <span className="tabular-nums">
-                {costText(part.cost)} · {tokensText(part.tokens)}
-              </span>
+              <span className="tabular-nums">{barAmounts(part, usage)}</span>
             </span>
           ))}
         </RadixTooltip.Content>
@@ -293,8 +337,8 @@ const TOKEN_FILL: Record<TokenPart["key"], string> = {
   input: "bg-text-2/40",
 };
 
-function TokensPanel({ view }: { view: ProjectCost }) {
-  const card = tokensCard(view);
+function TokensPanel({ view, usage }: { view: ProjectCost; usage: Usage }) {
+  const card = tokensCard(view, usage);
   return (
     <section aria-label="Tokens" className={PANEL}>
       <div className="flex flex-wrap items-baseline justify-between gap-12">
@@ -303,7 +347,7 @@ function TokensPanel({ view }: { view: ProjectCost }) {
           {card.total}
         </span>
       </div>
-      {card.cacheLine === null ? (
+      {usage.tokenReports === 0 ? (
         <p className="text-14 text-text-2">
           No turn in this range reported its tokens.
         </p>
@@ -347,7 +391,9 @@ function TokenParts({ card }: { card: TokensCard }) {
           </div>
         ))}
       </dl>
-      <p className="text-13 text-text-2">{card.cacheLine}</p>
+      {card.cacheLine ? (
+        <p className="text-13 text-text-2">{card.cacheLine}</p>
+      ) : null}
     </>
   );
 }
@@ -386,9 +432,17 @@ const TH =
 const TD = "px-12 py-9 text-14 leading-tight whitespace-nowrap text-text";
 const NUM = "text-right tabular-nums";
 
-function TasksTable({ slug, view }: { slug: string; view: ProjectCost }) {
+function TasksTable({
+  slug,
+  view,
+  coverage,
+}: {
+  slug: string;
+  view: ProjectCost;
+  coverage: ProjectCoverage;
+}) {
   const [all, setAll] = useState(false);
-  const { rows, more } = taskRows(view, all ? null : TOP_TASKS);
+  const { rows, more } = taskRows(view, all ? null : TOP_TASKS, coverage);
   return (
     <section aria-label="Tasks" className={cn(PANEL, "px-0 pb-4")}>
       <div className="flex items-center justify-between gap-12 px-16">
@@ -459,8 +513,7 @@ function TasksTable({ slug, view }: { slug: string; view: ProjectCost }) {
   );
 }
 
-function WorkersTable({ view }: { view: ProjectCost }) {
-  const rows = workerRows(view);
+function WorkersTable({ rows }: { rows: WorkerRow[] }) {
   return (
     <section aria-label="Workers" className={cn(PANEL, "px-0 pb-4")}>
       <div className="flex flex-col gap-2 px-16">
