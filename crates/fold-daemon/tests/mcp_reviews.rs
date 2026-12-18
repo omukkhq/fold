@@ -669,8 +669,54 @@ async fn private_messages_require_the_same_live_review_as_decisions() {
 }
 
 #[tokio::test]
+async fn an_omp_reviewer_never_starts_on_a_claude_code_login_a_hand_edit_selected() {
+    use fold_core::ManualClock;
+
+    use crate::accounts::{accounts_with_two, host_accounts};
+
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_accounts, dir) = accounts_with_two(&ManualClock::new());
+    let mut fake = FakeClaude::new("init");
+    host_accounts(&mut fake, &dir, true);
+    fx.handle.workers.set_launcher(fake.launcher.clone());
+    // Settings would refuse this selection; a hand edit of the file bypasses it.
+    std::fs::write(
+        fx.handle.paths.config(),
+        "account = \"work-a\"\n[roles.reviewer]\nruntime = \"omp\"\nmodel = \"anthropic/claude-opus-5-5\"\n",
+    )
+    .unwrap();
+    let lead = fx.agent("review-lead").await;
+    grant_role(&fx, "review-lead", Role::ReviewLead).await;
+    let refused = fx
+        .agents()
+        .start_worker(
+            &lead,
+            StartWorker {
+                role: Some(Role::Reviewer),
+                name: Some(AgentName::parse("review").unwrap()),
+                proposals: vec!["P-1".parse().unwrap()],
+                ..StartWorker::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.log_code(), "account_runtime_mismatch");
+    assert!(fake.runs_of("review").is_empty());
+    let mut conn = fx.handle.store.read().acquire().await.unwrap();
+    let row =
+        fold_store::agents::find_worker_process(&mut conn, &AgentName::parse("review").unwrap())
+            .await
+            .unwrap();
+    assert!(row.is_none());
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_existing_unbound_adapter_cannot_inherit_an_omp_assignment() {
-    use fold_core::config::{ASTRA, Runtime};
+    use fold_core::config::Runtime;
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
     use fold_store::agents;
 
     let fx = Fixture::new().await;

@@ -56,6 +56,17 @@ pub enum ToolEvent {
 pub enum RowChange {
     None,
     RegistrationFailed,
+    /// The omp on the host is older than the oldest supported release.
+    Unsupported,
+    /// omp lists no such model for the bound login.
+    ModelNotListed,
+    /// An omp process found its model's destination changed since the assignment's first launch.
+    RouteChanged,
+    /// An omp process registered and reported where its model's requests go.
+    Destination {
+        api: String,
+        base_url: String,
+    },
     TurnStarted {
         model: Option<String>,
     },

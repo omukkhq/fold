@@ -1,5 +1,7 @@
 use fold_core::accounts::AccountName;
-use fold_core::config::{ASTRA, Runtime};
+use fold_core::config::Runtime;
+
+const ASTRA: &str = "openai-codex/gpt-6.3-astra";
 use fold_core::cost::{LONG_SLOT_MILLIS, SHORT_SLOT_MILLIS as SLOT_MILLIS, TurnPhase};
 use fold_core::{AgentName, GoalId, MilestoneId, ProposalId, Role, TaskId, Timestamp, WorkerState};
 use fold_store::Store;

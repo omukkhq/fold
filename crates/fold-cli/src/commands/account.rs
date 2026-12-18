@@ -9,9 +9,11 @@ use fold_core::accounts::{
     TOKEN_CHECK_TIMEOUT, TokenCheck, TokenCheckRun, Unchecked, check_token, token_check,
     token_rejected,
 };
+use fold_core::config::ANTHROPIC;
 use fold_core::{Clock, FoldError};
 use fold_daemon::SystemClock;
 use fold_daemon::services::agents::accounts;
+use fold_daemon::services::agents::accounts::omp as omp_accounts;
 use hyper::Method;
 use serde_json::json;
 use thiserror::Error;
@@ -21,7 +23,7 @@ use crate::init::host_paths;
 use crate::output;
 use crate::serve::{Dirs, current_thread_runtime};
 
-mod openai;
+mod omp;
 mod preview;
 
 /// The most bytes `fld account add` reads from a pipe: far more than a token, so a file given by mistake is refused as no token.
@@ -51,29 +53,31 @@ impl AccountArgs {
 
 #[derive(Subcommand, Debug)]
 enum AccountCommand {
-    /// Sign in at a host terminal under a new name. Uses Claude Code on Linux, or an isolated omp profile with --provider openai. Does not run a model turn
-    Login(NativeArgs),
-    /// Link an existing native omp login with one OpenAI Codex OAuth identity. Does not change the terminal login
+    /// Sign in at a host terminal under a new name: with Claude Code on Linux for Anthropic, or with omp in a private profile fold-NAME (`--runtime omp`, the only choice for another provider). Does not run a model turn
+    Login(LoginArgs),
+    /// Register the login a private omp profile holds for one provider. omp's own login needs no link: it is the account default. Does not change the terminal login
     Link {
         name: String,
-        #[arg(long, value_parser = ["openai"])]
-        provider: String,
-        /// Named omp profile; without this option, link the host's default omp login
+        /// The provider id as omp names it, such as anthropic or openai-codex
         #[arg(long)]
-        profile: Option<String>,
+        provider: String,
+        /// The omp profile that holds the login
+        #[arg(long)]
+        profile: String,
     },
     /// Add a Claude subscription with a `claude setup-token` token from stdin. One small Claude Code turn checks the token first
     Add(NameArgs),
     /// List the provider's registered accounts and the projects that use each
     List {
-        #[arg(long, value_enum, default_value_t = Provider::Anthropic)]
-        provider: Provider,
+        /// The provider id as omp names it
+        #[arg(long, default_value = ANTHROPIC)]
+        provider: String,
     },
     /// Show registered projects, their accounts and role models, and optional host profile mappings without changing anything or contacting a provider
     Preview(preview::PreviewArgs),
     /// Remove an unused account. This deletes a setup token but only unlinks a native login. Revoke access at the provider
     Remove(NativeArgs),
-    /// Select the project's account for one provider. Only Claude Code supports default. Workers switch between turns. A change of native login starts a new session
+    /// Select the project's account for one provider; default is the own login of whichever harness a role runs on. Workers switch between turns. A change of native login starts a new session
     Use(UseArgs),
     /// Give an account a new token from stdin, as for an expired or revoked one; one small Claude Code turn checks the token first
     Update(NameArgs),
@@ -85,19 +89,27 @@ struct NameArgs {
     name: String,
 }
 
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-enum Provider {
-    Anthropic,
-    #[value(name = "openai")]
-    OpenAi,
-}
-
 #[derive(Args, Debug)]
 struct NativeArgs {
     /// The account's name, such as work-a
     name: String,
-    #[arg(long, value_enum, default_value_t = Provider::Anthropic)]
-    provider: Provider,
+    /// The provider id as omp names it, such as anthropic or openai-codex
+    #[arg(long, default_value = ANTHROPIC)]
+    provider: String,
+}
+
+#[derive(Args, Debug)]
+struct LoginArgs {
+    #[command(flatten)]
+    account: NativeArgs,
+    /// The harness whose login this is; Claude Code by default for Anthropic, omp for every other provider
+    #[arg(long, value_parser = ["claude", "omp"])]
+    runtime: Option<String>,
+}
+
+fn checked_provider(provider: &str) -> Result<&str, AccountError> {
+    omp_accounts::check_provider(provider)?;
+    Ok(provider)
 }
 
 #[derive(Args, Debug)]
@@ -157,13 +169,37 @@ pub fn run(
     out: &mut impl Write,
 ) -> Result<(), AccountError> {
     match &args.command {
-        AccountCommand::Link { name, profile, .. } => {
-            openai::link(dirs, &AccountName::parse(name)?, profile.clone(), out)?;
+        AccountCommand::Link {
+            name,
+            provider,
+            profile,
+        } => {
+            omp::link(
+                dirs,
+                checked_provider(provider)?,
+                &AccountName::parse(name)?,
+                profile.clone(),
+                out,
+            )?;
         }
-        AccountCommand::Login(args) if args.provider == Provider::OpenAi => {
-            openai::login(dirs, &AccountName::parse(&args.name)?, terminal, out)?;
+        AccountCommand::Login(args)
+            if args.account.provider != ANTHROPIC || args.runtime.as_deref() == Some("omp") =>
+        {
+            if args.runtime.as_deref() == Some("claude") {
+                return Err(AccountError::Login(
+                    "Claude Code signs in to Anthropic only; use --runtime omp for another provider",
+                ));
+            }
+            omp::login(
+                dirs,
+                checked_provider(&args.account.provider)?,
+                &AccountName::parse(&args.account.name)?,
+                terminal,
+                out,
+            )?;
         }
         AccountCommand::Login(args) => {
+            let args = &args.account;
             let name = AccountName::parse(&args.name)?;
             name.check_not_reserved()?;
             if !terminal {
@@ -201,12 +237,10 @@ pub fn run(
             output::line(out, &updated_line(&name))?;
             warn_unchecked(out, &name, checked)?;
         }
-        AccountCommand::List {
-            provider: Provider::OpenAi,
-        } => openai::list(dirs, out)?,
-        AccountCommand::List {
-            provider: Provider::Anthropic,
-        } => {
+        AccountCommand::List { provider } if provider != ANTHROPIC => {
+            omp::list(dirs, checked_provider(provider)?, out)?;
+        }
+        AccountCommand::List { .. } => {
             let host = host_paths(dirs)?;
             let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
             let usage = runtime.block_on(accounts::usage_on_host(&host))?;
@@ -228,10 +262,18 @@ pub fn run(
                     ),
                 )?;
             }
+            omp::list(dirs, ANTHROPIC, out)?;
         }
         AccountCommand::Preview(args) => preview::run(args, dirs, out)?,
-        AccountCommand::Remove(args) if args.provider == Provider::OpenAi => {
-            openai::remove(dirs, &AccountName::parse(&args.name)?, out)?;
+        AccountCommand::Remove(args)
+            if args.provider != ANTHROPIC
+                || omp_accounts::holds_anthropic(
+                    &host_paths(dirs)?.accounts_dir(),
+                    &AccountName::parse(&args.name)?,
+                )? =>
+        {
+            checked_provider(&args.provider)?;
+            omp::remove(dirs, &AccountName::parse(&args.name)?, out)?;
         }
         AccountCommand::Remove(args) => {
             let name = AccountName::parse(&args.name)?;
@@ -250,8 +292,13 @@ pub fn run(
                 output::line(out, &format!("removed account {name} and its token"))?;
             }
         }
-        AccountCommand::Use(args) if args.account.provider == Provider::OpenAi => {
-            openai::select(args, &AccountName::parse(&args.account.name)?, out)?;
+        AccountCommand::Use(args) if args.account.provider != ANTHROPIC => {
+            omp::select(
+                args,
+                checked_provider(&args.account.provider)?,
+                &AccountName::parse(&args.account.name)?,
+                out,
+            )?;
         }
         AccountCommand::Use(args) => {
             let name = AccountName::parse(&args.account.name)?;

@@ -2,7 +2,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use fold_core::accounts::{AccountName, DEFAULT_ACCOUNT};
-use fold_core::config::{ACCOUNT_KEY, OPENAI_ACCOUNT_KEY, ROLES_SECTION, Runtime};
+use fold_core::config::{
+    ACCOUNT_KEY, ACCOUNTS_SECTION, ANTHROPIC, ROLES_SECTION, Runtime, is_provider,
+};
 use fold_core::events::types;
 use fold_core::profiles::looks_like_credential;
 use fold_core::{Actor, FoldError, NewEvent, ProjectConfig, Role, Timestamp, codes, policy};
@@ -16,11 +18,32 @@ use super::limits::{REWRITE, joined, replace, restore};
 use crate::services::events::EventBuffer;
 use crate::support::config_io;
 
-/// The project's account and the accounts of the host it can choose, by name only: `default`, Claude Code's own login, first while that login is on the host, then the host's accounts in name order.
+/// The project's Anthropic account and the accounts of the host it can choose, by name only: `default`, Claude Code's own login, first while that login is on the host, then the host's Claude Code accounts in name order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectAccount {
     pub account: AccountName,
     pub accounts: Vec<AccountName>,
+}
+
+/// One login a project can select for a provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountChoice {
+    pub name: AccountName,
+    /// The harness whose login this is; `None` for `default`, which is each harness's own login.
+    pub runtime: Option<Runtime>,
+    /// Whether every role that uses the provider now can run on this login.
+    pub usable: bool,
+}
+
+/// The selection of one provider and the logins the host holds for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderAccounts {
+    pub provider: String,
+    /// `default` when the project selects none.
+    pub account: AccountName,
+    pub choices: Vec<AccountChoice>,
+    /// The runtimes of the roles whose model goes to this provider.
+    pub runtimes: Vec<Runtime>,
 }
 
 pub(crate) struct RoleChange {
@@ -34,7 +57,8 @@ pub(crate) struct RoleChange {
 
 pub(crate) enum SettingsChange {
     Account {
-        runtime: Runtime,
+        provider: String,
+        /// `None` selects `default`, the harness's own login.
         account: Option<AccountName>,
         expected_account: Option<String>,
     },
@@ -44,11 +68,15 @@ pub(crate) enum SettingsChange {
     },
 }
 
-/// An unavailable provider must not prevent a repair of another route or a move away from that provider.
+/// The roles that a planned config sends to each provider, which a save checks before it writes. An unavailable provider must not prevent a repair of another route or a move away from that provider.
 #[derive(Default)]
 struct Destinations {
+    /// Some role runs on Claude Code with the Anthropic account.
     claude: bool,
-    omp: bool,
+    /// The provider and model of each omp role whose login a save checks.
+    omp: Vec<(String, String)>,
+    /// A named account selected for a provider no role uses yet: it must exist on the host.
+    named: Option<(String, AccountName)>,
 }
 
 struct Planned {
@@ -62,27 +90,45 @@ fn stale() -> FoldError {
         .with_hint("refresh Settings and check the selected accounts and roles before saving again")
 }
 
-fn account_name(config: &ProjectConfig, runtime: Runtime) -> Option<&str> {
-    match runtime {
-        Runtime::Claude => Some(
-            config
-                .account
-                .as_ref()
-                .map_or(DEFAULT_ACCOUNT, AccountName::as_str),
-        ),
-        Runtime::Omp => config.openai_account.as_ref().map(AccountName::as_str),
-    }
+fn account_name<'a>(config: &'a ProjectConfig, provider: &str) -> &'a str {
+    config
+        .account_for(provider)
+        .map_or(DEFAULT_ACCOUNT, AccountName::as_str)
 }
 
 fn check_selection(
     config: &ProjectConfig,
-    runtime: Runtime,
+    provider: &str,
     expected: Option<&str>,
 ) -> Result<(), FoldError> {
-    if expected.is_some_and(|name| name != account_name(config, runtime).unwrap_or_default()) {
+    if expected.is_some_and(|name| {
+        let name = if name.is_empty() {
+            DEFAULT_ACCOUNT
+        } else {
+            name
+        };
+        name != account_name(config, provider)
+    }) {
         return Err(stale());
     }
     Ok(())
+}
+
+/// The runtimes of the roles whose model goes to `provider` under `config`.
+fn provider_runtimes(config: &ProjectConfig, provider: &str) -> Vec<Runtime> {
+    let mut runtimes = Vec::new();
+    for role in Role::ALL {
+        if role == Role::Main && !config.main.supervised {
+            continue;
+        }
+        let settings = config.role(role);
+        if settings.runtime.provider_of(settings.model.as_deref()) == Some(provider)
+            && !runtimes.contains(&settings.runtime)
+        {
+            runtimes.push(settings.runtime);
+        }
+    }
+    runtimes
 }
 
 fn set_text(table: &mut dyn TableLike, key: &str, text: Option<&str>) {
@@ -97,6 +143,17 @@ fn set_text(table: &mut dyn TableLike, key: &str, text: Option<&str>) {
     } else {
         table.insert(key, value(text));
     }
+}
+
+fn section<'a>(
+    document: &'a mut DocumentMut,
+    name: &str,
+) -> Result<&'a mut dyn TableLike, FoldError> {
+    document
+        .entry(name)
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(|| FoldError::new(codes::INVALID_CONFIG, format!("{name} must be a table")))
 }
 
 fn role_section(document: &mut DocumentMut, role: Role) -> Result<&mut dyn TableLike, FoldError> {
@@ -156,7 +213,6 @@ fn edit_roles(
         if runtime != row.expected_runtime || model != row.expected_model.as_deref() {
             return Err(stale());
         }
-        check_selection(config, row.runtime, row.expected_account.as_deref())?;
         if runtime == row.runtime && model == row.model.as_deref() {
             continue;
         }
@@ -164,17 +220,6 @@ fn edit_roles(
             return Err(FoldError::new(
                 codes::MAIN_NOT_SUPERVISED,
                 "the personal main session is not managed by fold",
-            ));
-        }
-        if runtime.provider() != row.runtime.provider()
-            && (!confirm_provider_change || row.expected_account.is_none())
-        {
-            return Err(FoldError::new(
-                codes::INVALID_REQUEST,
-                "confirm the new provider and destination account before changing a role's runtime",
-            )
-            .with_hint(
-                "review the destination account and model, then send expected_account with the provider confirmation",
             ));
         }
         row.runtime
@@ -186,9 +231,26 @@ fn edit_roles(
             )
             .with_hint("choose a Claude Code model for this role"));
         }
-        match row.runtime {
-            Runtime::Claude => check.claude = true,
-            Runtime::Omp => check.omp = true,
+        let provider = row
+            .runtime
+            .provider_of(row.model.as_deref())
+            .ok_or_else(|| FoldError::new(codes::INVALID_CONFIG, "the role names no provider"))?;
+        check_selection(config, provider, row.expected_account.as_deref())?;
+        // A new runtime is a new destination even on the same provider: another harness receives the work.
+        if (runtime != row.runtime || runtime.provider_of(model) != Some(provider))
+            && (!confirm_provider_change || row.expected_account.is_none())
+        {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "confirm the new destination and its account before changing a role's runtime or provider",
+            )
+            .with_hint(
+                "review the destination account and model, then send expected_account with the provider confirmation",
+            ));
+        }
+        match (row.runtime, row.model.as_deref()) {
+            (Runtime::Omp, Some(model)) => check.omp.push((provider.to_owned(), model.to_owned())),
+            _ => check.claude = true,
         }
         let table = role_section(document, row.role)?;
         if runtime != row.runtime {
@@ -206,6 +268,72 @@ fn edit_roles(
     Ok((!changes.is_empty()).then(|| json!({ "roles": changes })))
 }
 
+fn edit_account(
+    document: &mut DocumentMut,
+    config: &ProjectConfig,
+    provider: &str,
+    account: Option<&AccountName>,
+    expected_account: Option<&str>,
+    check: &mut Destinations,
+) -> Result<Option<Value>, FoldError> {
+    if !is_provider(provider) {
+        return Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            "a provider is an id as omp names it, such as anthropic or openai-codex",
+        ));
+    }
+    check_selection(config, provider, expected_account)?;
+    if account.is_some_and(|name| looks_like_credential(name.as_str()) || name.is_default()) {
+        return Err(FoldError::new(
+            codes::INVALID_ACCOUNT_NAME,
+            "choose a named account for this provider, or default",
+        ));
+    }
+    let old = account_name(config, provider);
+    let name = account.map(AccountName::as_str);
+    let selected = name.unwrap_or(DEFAULT_ACCOUNT);
+    // Even a re-selection must report a login that its roles cannot use.
+    for role in Role::ALL {
+        let settings = config.role(role);
+        if settings.runtime.provider_of(settings.model.as_deref()) != Some(provider)
+            || (role == Role::Main && !config.main.supervised)
+        {
+            continue;
+        }
+        match (settings.runtime, settings.model) {
+            (Runtime::Omp, Some(model)) => {
+                if !check.omp.iter().any(|(p, m)| p == provider && *m == model) {
+                    check.omp.push((provider.to_owned(), model));
+                }
+            }
+            _ => check.claude = true,
+        }
+    }
+    if let Some(name) = account
+        && !check.claude
+        && check.omp.is_empty()
+    {
+        check.named = Some((provider.to_owned(), name.clone()));
+    }
+    if old == selected {
+        return Ok(None);
+    }
+    if provider == ANTHROPIC {
+        set_text(document.as_table_mut(), ACCOUNT_KEY, name);
+    } else {
+        let table = section(document, ACCOUNTS_SECTION)?;
+        set_text(table, provider, name);
+        if table.is_empty() {
+            document.remove(ACCOUNTS_SECTION);
+        }
+    }
+    Ok(Some(json!({
+        "provider": provider,
+        "old": Some(old).filter(|name| !looks_like_credential(name)),
+        "new": selected,
+    })))
+}
+
 /// Parse the complete result before writing so hand edits and Settings obey the same role restrictions.
 fn plan(original: Option<&str>, change: &SettingsChange) -> Result<Planned, FoldError> {
     let text = original.unwrap_or_default();
@@ -217,52 +345,17 @@ fn plan(original: Option<&str>, change: &SettingsChange) -> Result<Planned, Fold
     let mut check = Destinations::default();
     let data = match change {
         SettingsChange::Account {
-            runtime,
+            provider,
             account,
             expected_account,
-        } => {
-            check_selection(&config, *runtime, expected_account.as_deref())?;
-            if account
-                .as_ref()
-                .is_some_and(|name| looks_like_credential(name.as_str()) || name.is_default())
-            {
-                return Err(FoldError::new(
-                    codes::INVALID_ACCOUNT_NAME,
-                    "choose a named account for this provider",
-                ));
-            }
-            let old = account_name(&config, *runtime);
-            let name = account.as_ref().map(AccountName::as_str);
-            let (key, selected) = match runtime {
-                Runtime::Claude => {
-                    // Even a re-selection of `default` must report a missing login.
-                    check.claude = true;
-                    (ACCOUNT_KEY, Some(name.unwrap_or(DEFAULT_ACCOUNT)))
-                }
-                Runtime::Omp => (OPENAI_ACCOUNT_KEY, name),
-            };
-            if old == selected {
-                None
-            } else {
-                if *runtime == Runtime::Omp {
-                    if selected.is_none()
-                        && config
-                            .roles
-                            .values()
-                            .any(|role| role.runtime == Some(Runtime::Omp))
-                    {
-                        return Err(openai_in_use());
-                    }
-                    check.omp = selected.is_some();
-                }
-                set_text(document.as_table_mut(), key, name);
-                Some(json!({
-                    "provider": runtime.provider(),
-                    "old": old.filter(|name| !looks_like_credential(name)),
-                    "new": selected,
-                }))
-            }
-        }
+        } => edit_account(
+            &mut document,
+            &config,
+            provider,
+            account.as_ref(),
+            expected_account.as_deref(),
+            &mut check,
+        )?,
         SettingsChange::Roles {
             roles,
             confirm_provider_change,
@@ -281,28 +374,11 @@ fn plan(original: Option<&str>, change: &SettingsChange) -> Result<Planned, Fold
     } else {
         None
     };
-    if check.omp && config.openai_account.is_none() {
-        return Err(
-            FoldError::new(codes::INVALID_CONFIG, "no OpenAI account is selected").with_hint(
-                "select a registered OpenAI account in Settings → Accounts before enabling omp",
-            ),
-        );
-    }
     Ok(Planned {
         config,
         write,
         check,
     })
-}
-
-fn openai_in_use() -> FoldError {
-    FoldError::new(
-        codes::ACCOUNT_IN_USE,
-        "this project still needs its OpenAI account",
-    )
-    .with_hint(
-        "choose another OpenAI account or move the role and finish its open assignments first",
-    )
 }
 
 fn read_original(path: &Path) -> Result<Option<String>, FoldError> {
@@ -313,12 +389,68 @@ fn read_original(path: &Path) -> Result<Option<String>, FoldError> {
     }
 }
 
+/// The models omp lists for each login on the host, cached for a short while: listing runs omp once per login.
+static CATALOGS: std::sync::LazyLock<Catalogs> = std::sync::LazyLock::new(Catalogs::default);
+
+/// One login's models and when omp listed them.
+type Listed = (std::time::Instant, Vec<accounts::omp::CatalogModel>);
+
+struct Catalogs {
+    /// By omp profile; `None` is omp's own login.
+    entries: tokio::sync::Mutex<HashMap<Option<String>, Listed>>,
+}
+
+impl Default for Catalogs {
+    fn default() -> Self {
+        Self {
+            entries: tokio::sync::Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+const CATALOG_SECONDS: u64 = 300;
+
+impl Catalogs {
+    async fn of(
+        &self,
+        profile: Option<&str>,
+    ) -> Result<Vec<accounts::omp::CatalogModel>, FoldError> {
+        let key = profile.map(str::to_owned);
+        if let Some((at, models)) = self.entries.lock().await.get(&key)
+            && at.elapsed().as_secs() < CATALOG_SECONDS
+        {
+            return Ok(models.clone());
+        }
+        let models = accounts::omp::catalog(profile).await?;
+        self.entries
+            .lock()
+            .await
+            .insert(key, (std::time::Instant::now(), models.clone()));
+        Ok(models)
+    }
+}
+
+fn not_listed(model: &str, provider: &str) -> FoldError {
+    FoldError::new(
+        codes::OMP_MODEL_NOT_LISTED,
+        format!("omp lists no model {model} for the selected {provider} login"),
+    )
+    .with_hint(format!(
+        "choose a model that `omp models {provider}` lists, or sign omp in to {provider} and select that login in Settings → Accounts"
+    ))
+}
+
+/// What a save checked for one omp role: the login it binds, and for a registered login the binding a commit compares under the host lock.
+struct CheckedOmp {
+    registered: Option<accounts::omp::Binding>,
+}
+
 impl AgentService {
     fn accounts_dir(&self) -> Option<PathBuf> {
         self.workers.as_ref()?.accounts_dir()
     }
 
-    /// The account `.fold/config.toml` names, `default` without one, which shows even when Claude Code's own login is gone, and the accounts a person can choose: `default` while that login is on the host (see [`super::Supervisor::claude_login`]), then the host's accounts. A file that cannot be read names `default`; accounts that cannot be read list none.
+    /// The account `.fold/config.toml` names for Anthropic, `default` without one, which shows even when Claude Code's own login is gone, and the Claude Code accounts a person can choose: `default` while that login is on the host (see [`super::Supervisor::claude_login`]), then the host's accounts. A file that cannot be read names `default`; accounts that cannot be read list none.
     pub async fn project_account(&self) -> ProjectAccount {
         self.project_account_for(self.worker_config().await.as_ref())
             .await
@@ -354,24 +486,118 @@ impl AgentService {
         ProjectAccount { account, accounts }
     }
 
-    /// List only the host's registration labels, never a provider or its credential store. Registration alone does not establish a live login.
-    pub(crate) async fn project_openai_account(
+    /// The selection and choices of every provider the project or the host names: Anthropic, the providers of the roles' models, the providers of `[accounts]` and those of the host's omp logins. Registration alone does not establish a live login.
+    pub(crate) async fn provider_accounts(
         &self,
         config: Option<&ProjectConfig>,
-    ) -> (Option<AccountName>, Vec<AccountName>) {
-        let selected = config.and_then(|config| config.openai_account.clone());
-        let accounts = match self.accounts_dir() {
-            Some(dir) => tokio::task::spawn_blocking(move || accounts::openai::list(&dir))
+    ) -> Vec<ProviderAccounts> {
+        self.provider_accounts_with(config, None).await
+    }
+
+    /// [`AgentService::provider_accounts`] that also lists `extra`, a provider the project has just stopped naming.
+    pub(crate) async fn provider_accounts_with(
+        &self,
+        config: Option<&ProjectConfig>,
+        extra: Option<&str>,
+    ) -> Vec<ProviderAccounts> {
+        let default_config = ProjectConfig::default();
+        let config = config.unwrap_or(&default_config);
+        let claude = self.project_account_for(Some(config)).await;
+        let omp: Vec<accounts::omp::Registration> = match self.accounts_dir() {
+            Some(dir) => tokio::task::spawn_blocking(move || accounts::omp::list(&dir))
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|entry| entry.name)
-                .collect(),
+                .unwrap_or_default(),
             None => Vec::new(),
         };
-        (selected, accounts)
+        let mut providers: BTreeSet<String> = BTreeSet::from([ANTHROPIC.to_owned()]);
+        providers.extend(config.accounts.keys().cloned());
+        providers.extend(extra.map(str::to_owned));
+        providers.extend(omp.iter().map(|login| login.provider.clone()));
+        for role in Role::ALL {
+            let settings = config.role(role);
+            if let Some(provider) = settings.runtime.provider_of(settings.model.as_deref()) {
+                providers.insert(provider.to_owned());
+            }
+        }
+        providers
+            .into_iter()
+            .map(|provider| {
+                let runtimes = provider_runtimes(config, &provider);
+                let usable = |runtime: Runtime| runtimes.iter().all(|found| *found == runtime);
+                let anthropic = provider == ANTHROPIC;
+                let offer_default = !anthropic
+                    || claude.accounts.first().is_some_and(AccountName::is_default)
+                    || runtimes.contains(&Runtime::Omp);
+                let mut choices: Vec<AccountChoice> = offer_default
+                    .then(|| AccountChoice {
+                        name: AccountName::default_account(),
+                        runtime: None,
+                        usable: true,
+                    })
+                    .into_iter()
+                    .collect();
+                if anthropic {
+                    choices.extend(
+                        claude
+                            .accounts
+                            .iter()
+                            .filter(|name| !name.is_default())
+                            .map(|name| AccountChoice {
+                                name: name.clone(),
+                                runtime: Some(Runtime::Claude),
+                                usable: usable(Runtime::Claude),
+                            }),
+                    );
+                }
+                choices.extend(omp.iter().filter(|login| login.provider == provider).map(
+                    |login| AccountChoice {
+                        name: login.name.clone(),
+                        runtime: Some(Runtime::Omp),
+                        usable: usable(Runtime::Omp),
+                    },
+                ));
+                choices.sort_by(|a, b| {
+                    (!a.name.is_default(), &a.name).cmp(&(!b.name.is_default(), &b.name))
+                });
+                ProviderAccounts {
+                    account: config
+                        .account_for(&provider)
+                        .cloned()
+                        .unwrap_or_else(AccountName::default_account),
+                    provider,
+                    choices,
+                    runtimes,
+                }
+            })
+            .collect()
+    }
+
+    /// The chat models omp lists for omp's own login and for each registered omp login, each login's models only of its own provider. A login whose models cannot be read lists none.
+    pub(crate) async fn omp_models(&self) -> Result<Vec<accounts::omp::CatalogModel>, FoldError> {
+        let catalogs = &*CATALOGS;
+        let mut models = catalogs.of(None).await?;
+        let logins: Vec<accounts::omp::Registration> = match self.accounts_dir() {
+            Some(dir) => {
+                joined(tokio::task::spawn_blocking(move || accounts::omp::list(&dir)).await)?
+            }
+            None => Vec::new(),
+        };
+        for login in logins {
+            let Ok(listed) = catalogs.of(Some(&login.profile)).await else {
+                continue;
+            };
+            for model in listed {
+                if model.provider == login.provider
+                    && !models.iter().any(|known| known.selector == model.selector)
+                {
+                    models.push(model);
+                }
+            }
+        }
+        models.sort_by(|a, b| a.selector.cmp(&b.selector));
+        Ok(models)
     }
 
     /// The accounts whose login a worker's turn found refused, unless the account got a token newer than its newest refusal: a switch to one of them is no fix. Claude Code's own login stays refused until a turn on it is answered, since fold cannot tell a new login of it from the old one here.
@@ -407,7 +633,7 @@ impl AgentService {
     }
 
     async fn check_claude_account(&self, account: Option<&AccountName>) -> Result<(), FoldError> {
-        if account.is_none() {
+        let Some(name) = account else {
             let login = match &self.workers {
                 Some(workers) => workers.claude_login().await,
                 None => false,
@@ -415,44 +641,49 @@ impl AgentService {
             if !login {
                 return Err(accounts::default_not_found());
             }
+            return Ok(());
+        };
+        let dir = self
+            .accounts_dir()
+            .ok_or_else(|| accounts::not_found(name))?;
+        let lookup = name.clone();
+        let holder = joined(
+            tokio::task::spawn_blocking(move || accounts::holder(&dir, ANTHROPIC, &lookup)).await,
+        )?;
+        match holder {
+            Some(Runtime::Claude) => Ok(()),
+            Some(Runtime::Omp) => Err(accounts::runtime_mismatch(Runtime::Claude, ANTHROPIC, name)),
+            None => Err(accounts::not_found(name)),
         }
-        if let Some(name) = account {
-            let dir = self
-                .accounts_dir()
-                .ok_or_else(|| accounts::not_found(name))?;
-            let lookup = name.clone();
-            let found =
-                joined(tokio::task::spawn_blocking(move || accounts::stamp(&dir, &lookup)).await)?;
-            if found.is_none() {
-                return Err(accounts::not_found(name));
-            }
-        }
-        Ok(())
     }
 
-    /// Check the exact native identity without holding the settings lock or the store writer. Recheck its registration under the host lock at commit.
-    async fn verify_openai(
+    /// Check the login of one omp role now: its identity and RPC credential with the role's model, and that omp lists the model for that login.
+    async fn check_omp(
         &self,
-        path: PathBuf,
-        change: SettingsChange,
-    ) -> Result<(SettingsChange, Option<accounts::openai::Binding>), FoldError> {
-        let dir = self.accounts_dir();
-        let (change, binding) = joined(
-            tokio::task::spawn_blocking(move || {
-                let candidate = plan(read_original(&path)?.as_deref(), &change)?;
-                let binding = if candidate.check.omp {
-                    Some(openai_binding(dir.as_deref(), &candidate.config)?)
-                } else {
-                    None
-                };
-                Ok((change, binding))
-            })
-            .await,
-        )?;
-        if let Some(target) = &binding {
-            accounts::openai::verify(target).await?;
+        config: &ProjectConfig,
+        provider: &str,
+        model: &str,
+    ) -> Result<CheckedOmp, FoldError> {
+        let (binding, registered) = match config.account_for(provider).cloned() {
+            None => (accounts::omp::default_binding(provider, model).await?, None),
+            Some(name) => {
+                let dir = self
+                    .accounts_dir()
+                    .ok_or_else(|| accounts::not_found(&name))?;
+                let owned = provider.to_owned();
+                let binding = joined(
+                    tokio::task::spawn_blocking(move || accounts::named_omp(&dir, &owned, &name))
+                        .await,
+                )?;
+                accounts::omp::verify(&binding, model).await?;
+                (binding.clone(), Some(binding))
+            }
+        };
+        let listed = CATALOGS.of(binding.profile.as_deref()).await?;
+        if !listed.iter().any(|found| found.selector == model) {
+            return Err(not_listed(model, provider));
         }
-        Ok((change, binding))
+        Ok(CheckedOmp { registered })
     }
 
     /// Serialize account and role edits with limit changes and `fld remote`.
@@ -474,25 +705,48 @@ impl AgentService {
                 )
             })?
             .config();
-        let (kind, may_enable_omp, clearing_omp) = match &change {
-            SettingsChange::Account {
-                runtime, account, ..
-            } => (
-                types::WORKERS_ACCOUNT_CHANGED,
-                *runtime == Runtime::Omp && account.is_some(),
-                *runtime == Runtime::Omp && account.is_none(),
-            ),
-            SettingsChange::Roles { roles, .. } => (
-                types::WORKERS_ROLES_CHANGED,
-                roles.iter().any(|row| row.runtime == Runtime::Omp),
-                false,
-            ),
+        let kind = match &change {
+            SettingsChange::Account { .. } => types::WORKERS_ACCOUNT_CHANGED,
+            SettingsChange::Roles { .. } => types::WORKERS_ROLES_CHANGED,
         };
-        let (change, verified) = if may_enable_omp {
-            self.verify_openai(path.clone(), change).await?
-        } else {
-            (change, None)
+        // Check each destination without holding the settings lock or the store writer: a check runs omp. Recheck registrations under the host lock at commit.
+        let candidate = {
+            let path = path.clone();
+            let change_ref = &change;
+            let original = joined(tokio::task::spawn_blocking(move || read_original(&path)).await)?;
+            plan(original.as_deref(), change_ref)?
         };
+        let mut verified = Vec::new();
+        for (provider, model) in &candidate.check.omp {
+            let checked = self.check_omp(&candidate.config, provider, model).await?;
+            verified.push((provider.clone(), checked.registered));
+        }
+        if let Some((provider, name)) = &candidate.check.named {
+            let dir = self
+                .accounts_dir()
+                .ok_or_else(|| accounts::not_found(name))?;
+            let (owned, lookup) = (provider.clone(), name.clone());
+            let found = joined(
+                tokio::task::spawn_blocking(move || {
+                    Ok(match accounts::holder(&dir, &owned, &lookup)? {
+                        Some(fold_core::config::Runtime::Omp) => {
+                            Some(Some(accounts::named_omp(&dir, &owned, &lookup)?))
+                        }
+                        Some(fold_core::config::Runtime::Claude) => Some(None),
+                        None => None,
+                    })
+                })
+                .await,
+            )?;
+            match found {
+                None => return Err(accounts::not_found(name).into()),
+                Some(Some(binding)) => {
+                    accounts::omp::verify_listed(&binding).await?;
+                    verified.push((provider.clone(), Some(binding)));
+                }
+                Some(None) => {}
+            }
+        }
         let _rewrite = REWRITE.lock().await;
         let (_file_lock, _account_lock, original, planned) = {
             let path = path.clone();
@@ -506,12 +760,23 @@ impl AgentService {
                     let file = EditLock::acquire(&path).map_err(|error| config_io(&error))?;
                     let original = read_original(&path)?;
                     let planned = plan(original.as_deref(), &change)?;
-                    let account = if planned.check.omp {
+                    let unchecked = planned.check.omp.iter().any(|(provider, _)| {
+                        !verified.iter().any(|(checked, _)| checked == provider)
+                    });
+                    if unchecked {
+                        return Err(stale());
+                    }
+                    let account = if verified.iter().any(|(_, registered)| registered.is_some()) {
                         let dir = dir.as_deref().ok_or_else(stale)?;
-                        let lock = accounts::openai::lock(dir)?;
-                        let current = openai_binding(Some(dir), &planned.config)?;
-                        if verified.as_ref() != Some(&current) {
-                            return Err(stale());
+                        let lock = accounts::omp::lock(dir)?;
+                        for (provider, registered) in &verified {
+                            let current = match planned.config.account_for(provider) {
+                                None => None,
+                                Some(name) => Some(accounts::named_omp(dir, provider, name)?),
+                            };
+                            if &current != registered {
+                                return Err(stale());
+                            }
                         }
                         Some(lock)
                     } else {
@@ -523,7 +788,7 @@ impl AgentService {
             )?
         };
         if planned.check.claude {
-            self.check_claude_account(planned.config.account.as_ref())
+            self.check_claude_account(planned.config.account_for(ANTHROPIC))
                 .await?;
         }
         let Some((text, data)) = planned.write else {
@@ -536,9 +801,6 @@ impl AgentService {
         let written = self
             .store
             .write(async |tx| {
-                if clearing_omp && agents::routes::omp_in_use(tx.conn()).await? {
-                    return Err(openai_in_use().into());
-                }
                 buffer.append(tx, &event, now).await?;
                 let path = path.clone();
                 joined(tokio::task::spawn_blocking(move || replace(&path, &text)).await)?;
@@ -575,21 +837,6 @@ impl AgentService {
     }
 }
 
-fn openai_binding(
-    dir: Option<&Path>,
-    config: &ProjectConfig,
-) -> Result<accounts::openai::Binding, FoldError> {
-    let dir = dir.ok_or_else(|| {
-        FoldError::new(
-            codes::ACCOUNT_NOT_FOUND,
-            "this host has no registered OpenAI accounts",
-        )
-        .with_hint("register a named OpenAI login with `fld account login NAME --provider openai`")
-    })?;
-    let name = config.openai_account.as_ref().ok_or_else(stale)?;
-    accounts::openai::binding(dir, name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,7 +852,7 @@ mod tests {
         let planned = plan(
             original,
             &SettingsChange::Account {
-                runtime: Runtime::Claude,
+                provider: ANTHROPIC.to_owned(),
                 account: account.cloned(),
                 expected_account: None,
             },
@@ -613,14 +860,16 @@ mod tests {
         Ok(planned.write.map(|(text, _)| text))
     }
 
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+
     #[test]
     fn enabling_omp_keeps_the_existing_login_selections_and_other_role_fields() {
-        let original = "account = 'studio'\nopenai_account = 'codex'\n[roles.reviewer]\nmodel = \"opus\" # review model\nmcp = ['fold']\nidle_minutes = 2\n";
+        let original = "account = 'studio'\n[accounts]\nopenai-codex = 'codex'\n[roles.reviewer]\nmodel = \"opus\" # review model\nmcp = ['fold']\nidle_minutes = 2\n";
         let change = SettingsChange::Roles {
             roles: vec![RoleChange {
                 role: Role::Reviewer,
                 runtime: Runtime::Omp,
-                model: Some(fold_core::config::ASTRA.to_owned()),
+                model: Some(ASTRA.to_owned()),
                 expected_runtime: Runtime::Claude,
                 expected_model: Some("opus".to_owned()),
                 expected_account: Some("codex".to_owned()),
@@ -628,13 +877,101 @@ mod tests {
             confirm_provider_change: true,
         };
         let planned = plan(Some(original), &change).unwrap();
-        assert!(planned.check.omp && !planned.check.claude);
+        assert_eq!(
+            planned.check.omp,
+            vec![("openai-codex".to_owned(), ASTRA.to_owned())]
+        );
+        assert!(!planned.check.claude);
         let (text, _) = planned.write.unwrap();
         assert_eq!(
             text,
-            original.replace("opus", fold_core::config::ASTRA) + "runtime = \"omp\"\n"
+            original.replace("opus", ASTRA) + "runtime = \"omp\"\n"
         );
         assert_eq!(planned.config.role(Role::Reviewer).runtime, Runtime::Omp);
+    }
+
+    #[test]
+    fn a_move_to_omp_on_the_same_provider_still_needs_confirmation() {
+        let original = "[roles.reviewer]\nmodel = \"opus\"\nmcp = ['fold']\n";
+        let change = |confirm: bool, expected: Option<&str>| SettingsChange::Roles {
+            roles: vec![RoleChange {
+                role: Role::Reviewer,
+                runtime: Runtime::Omp,
+                model: Some("anthropic/claude-opus-5-5".to_owned()),
+                expected_runtime: Runtime::Claude,
+                expected_model: Some("opus".to_owned()),
+                expected_account: expected.map(str::to_owned),
+            }],
+            confirm_provider_change: confirm,
+        };
+        for (confirm, expected) in [(false, Some("default")), (true, None)] {
+            assert_eq!(
+                plan(Some(original), &change(confirm, expected))
+                    .err()
+                    .map(|error| error.code()),
+                Some(codes::INVALID_REQUEST)
+            );
+        }
+        let planned = plan(Some(original), &change(true, Some("default"))).unwrap();
+        assert_eq!(
+            planned.check.omp,
+            vec![(ANTHROPIC.to_owned(), "anthropic/claude-opus-5-5".to_owned())]
+        );
+    }
+
+    #[test]
+    fn each_provider_keeps_its_own_account_and_default_removes_the_entry() {
+        let change = |provider: &str, account: Option<&str>| SettingsChange::Account {
+            provider: provider.to_owned(),
+            account: account.map(name),
+            expected_account: None,
+        };
+        let planned = plan(
+            Some("account = 'studio'\n"),
+            &change("openai-codex", Some("codex")),
+        )
+        .unwrap();
+        let (text, data) = planned.write.unwrap();
+        assert_eq!(
+            text,
+            "account = 'studio'\n\n[accounts]\nopenai-codex = \"codex\"\n"
+        );
+        assert_eq!(data["old"], "default");
+        assert_eq!(data["new"], "codex");
+        assert_eq!(
+            planned
+                .config
+                .account_for("openai-codex")
+                .map(AccountName::as_str),
+            Some("codex")
+        );
+        assert_eq!(
+            planned
+                .config
+                .account_for(ANTHROPIC)
+                .map(AccountName::as_str),
+            Some("studio")
+        );
+        let cleared = plan(Some(&text), &change("openai-codex", None)).unwrap();
+        assert_eq!(cleared.write.unwrap().0, "account = 'studio'\n");
+        let stale = plan(
+            Some(&text),
+            &SettingsChange::Account {
+                provider: "openai-codex".to_owned(),
+                account: None,
+                expected_account: Some("default".to_owned()),
+            },
+        );
+        assert_eq!(
+            stale.err().map(|error| error.code()),
+            Some(codes::STALE_VERSION)
+        );
+        assert_eq!(
+            plan(None, &change("Open AI", Some("codex")))
+                .err()
+                .map(|error| error.code()),
+            Some(codes::INVALID_REQUEST)
+        );
     }
 
     #[test]

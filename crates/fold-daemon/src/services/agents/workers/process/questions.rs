@@ -751,8 +751,7 @@ impl AgentService {
         ))
     }
 
-    /// A switch is scoped to the provider that failed. Claude's refusal history does not
-    /// apply to OpenAI, even when both registrations use the same local name.
+    /// A switch is scoped to the provider that failed, and offers only the logins that every role on that provider can run on. Claude's refusal history applies only to Claude Code logins.
     async fn offer_account_switches(&self, items: &mut [crate::services::agents::NeedsYouItem]) {
         use crate::services::agents::{NeedsYouAction, NeedsYouKind};
         use fold_core::config::Runtime;
@@ -763,40 +762,42 @@ impl AgentService {
             return;
         }
         let config = self.worker_config().await;
-        for runtime in [Runtime::Claude, Runtime::Omp] {
+        let providers = self.provider_accounts(config.as_ref()).await;
+        let claude_refused = self.refused_accounts().await;
+        for provider in providers {
             let applies = |item: &crate::services::agents::NeedsYouItem| {
-                item.runtime == Some(runtime) && switchable(item.kind)
+                item.provider.as_deref() == Some(provider.provider.as_str())
+                    && switchable(item.kind)
             };
             if !items.iter().any(applies) {
                 continue;
             }
-            let (selected, mut accounts, refused) = match runtime {
-                Runtime::Claude => {
-                    let view = self.project_account_for(config.as_ref()).await;
-                    (
-                        Some(view.account),
-                        view.accounts,
-                        self.refused_accounts().await,
-                    )
-                }
-                Runtime::Omp => {
-                    let (selected, accounts) = self.project_openai_account(config.as_ref()).await;
-                    let refused = items
-                        .iter()
-                        .filter(|item| applies(item) && item.kind == NeedsYouKind::LoginRefused)
-                        .filter_map(|item| item.account.clone())
-                        .collect();
-                    (selected, accounts, refused)
-                }
-            };
-            accounts.retain(|name| Some(name) != selected.as_ref() && !refused.contains(name));
+            let refused: std::collections::BTreeSet<fold_core::accounts::AccountName> = items
+                .iter()
+                .filter(|item| applies(item) && item.kind == NeedsYouKind::LoginRefused)
+                .filter_map(|item| item.account.clone())
+                .collect();
+            let selected = provider.account.clone();
+            let accounts: Vec<fold_core::accounts::AccountName> = provider
+                .choices
+                .iter()
+                .filter(|choice| {
+                    let refused = if choice.runtime == Some(Runtime::Omp) {
+                        &refused
+                    } else {
+                        &claude_refused
+                    };
+                    choice.usable && choice.name != selected && !refused.contains(&choice.name)
+                })
+                .map(|choice| choice.name.clone())
+                .collect();
             for item in items.iter_mut().filter(|item| applies(item)) {
-                item.selected_account.clone_from(&selected);
+                item.selected_account = Some(selected.clone());
                 if item.kind == NeedsYouKind::LoginRefused {
                     item.reason = Some(item.login_hint(!accounts.is_empty()));
                 } else if item.account.is_none() {
                     // Legacy waits can predate durable launch routes.
-                    item.account.clone_from(&selected);
+                    item.account = Some(selected.clone());
                 }
                 item.actions
                     .extend(accounts.iter().cloned().map(NeedsYouAction::SwitchAccount));

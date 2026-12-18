@@ -347,6 +347,8 @@ pub struct NeedsYouItem {
     pub action: Option<PersonAction>,
     /// The runtime and account of the failed turn, not a later project selection.
     pub runtime: Option<Runtime>,
+    /// The provider of the failed turn's model, whose account a switch selects.
+    pub provider: Option<String>,
     pub account: Option<AccountName>,
     /// The current selection for a same-provider switch, separate from the failure.
     pub selected_account: Option<AccountName>,
@@ -416,6 +418,7 @@ impl NeedsYouItem {
             actions: Vec::new(),
             action: None,
             runtime: None,
+            provider: None,
             account: None,
             selected_account: None,
             log: None,
@@ -711,20 +714,37 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
             item.agent = Some(row.agent.clone());
             item.title = row.last_error.clone();
             item.runtime = Some(row.planned_runtime);
+            item.provider = row
+                .planned_runtime
+                .provider_of(row.planned_model.as_deref())
+                .map(str::to_owned);
             item.reason = Some(match row.planned_runtime {
                 Runtime::Claude => MODEL_UNREACHABLE_HINT.to_owned(),
                 Runtime::Omp => {
-                    "check the OpenAI login and usage limit for this reviewer's omp account"
+                    "check omp's login and usage limit for the provider of this reviewer's model"
                         .to_owned()
                 }
             });
             items.push(item);
         }
-        let hint = row
+        let reason = row
             .failed_reason
             .as_deref()
-            .filter(|_| row.state == WorkerState::Failed)
-            .and_then(restart_hint);
+            .filter(|_| row.state == WorkerState::Failed);
+        // The account hint of Claude Code names its own commands; an omp reviewer's login is omp's.
+        let omp_login = row
+            .planned_runtime
+            .provider_of(row.planned_model.as_deref())
+            .filter(|_| {
+                row.planned_runtime == Runtime::Omp
+                    && matches!(reason, Some(codes::ACCOUNT_NOT_FOUND | codes::ACCOUNTS_IO))
+            })
+            .map(|provider| {
+                format!(
+                    "omp holds no usable login of {provider} for the selected account: sign omp in with `omp login {provider}` for its own login, or select another login for {provider} in Settings → Accounts, then message the worker to resume it"
+                )
+            });
+        let hint = omp_login.or_else(|| reason.and_then(restart_hint).map(str::to_owned));
         let (Some(since), Some(hint)) = (row.stopped_at, hint) else {
             continue;
         };
@@ -735,7 +755,7 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         };
         let mut item = NeedsYouItem::new(kind, since);
         item.agent = Some(row.agent);
-        item.reason = Some(hint.to_owned());
+        item.reason = Some(hint);
         items.push(item);
     }
     for question in agents::open_questions(&mut *conn).await? {
@@ -898,9 +918,11 @@ fn wait_items(
         };
         let route = routes.get(&row.id);
         let runtime = route.map_or(row.planned_runtime, |route| route.runtime);
+        let model = route.map_or(row.planned_model.as_deref(), |route| route.model.as_deref());
+        let provider = runtime.provider_of(model).map(str::to_owned);
         let account = route.map(|route| &route.account).or(wait.account.as_ref());
         let group = wait.group();
-        let key = (group, runtime.provider(), account);
+        let key = (group, runtime.as_str(), provider.clone(), account);
         let (item, newest) = groups.entry(key).or_insert_with(|| {
             let kind = match group.reason {
                 WaitReason::Network => NeedsYouKind::WorkerModelUnreachable,
@@ -909,6 +931,7 @@ fn wait_items(
             };
             let mut item = NeedsYouItem::new(kind, wait.since);
             item.runtime = Some(runtime);
+            item.provider.clone_from(&provider);
             item.account = account.cloned();
             item.limit = group.limit;
             if group.reason != WaitReason::Network {
@@ -932,7 +955,11 @@ fn wait_items(
                 });
             }
             if runtime == Runtime::Omp {
-                about = Some(format!("openai:{}", about.unwrap_or_default()));
+                about = Some(format!(
+                    "omp:{}:{}",
+                    provider.as_deref().unwrap_or_default(),
+                    about.unwrap_or_default()
+                ));
             }
             item.about = about;
             (item, None)
@@ -961,13 +988,14 @@ impl NeedsYouItem {
         if self.runtime != Some(Runtime::Omp) {
             return login_wait_hint(self.account.as_ref(), can_switch);
         }
+        let provider = self.provider.as_deref().unwrap_or("PROVIDER");
         let switch = if can_switch {
-            ", or switch to another OpenAI account"
+            format!(", or switch to another omp login for {provider}")
         } else {
-            ""
+            String::new()
         };
         format!(
-            "sign in with `fld account login NEW --provider openai`, then select it with `fld account use NEW --provider openai` in this project{switch}; fold retries affected turns when their workers can continue"
+            "sign omp in again with `omp login {provider}` for its own login, or add a login with `fld account login NEW --provider {provider} --runtime omp` and select it with `fld account use NEW --provider {provider}` in this project{switch}; fold retries affected turns when their workers can continue"
         )
     }
 }

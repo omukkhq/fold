@@ -12,6 +12,15 @@ function accountWrites(slug: string, provider: AccountProvider) {
   return ["account-write", slug, provider] as const;
 }
 
+/** Whether a switch of any provider's account is under way in the project. */
+export function useAnyAccountPending(slug: string): boolean {
+  return (
+    useMutationState({
+      filters: { mutationKey: ["account-write", slug], status: "pending" },
+    }).length > 0
+  );
+}
+
 /** A switch can outlive the Inbox item or Settings panel that started it. */
 export function useAccountStatus(slug: string, provider: AccountProvider) {
   const last = useMutationState({

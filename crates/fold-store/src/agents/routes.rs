@@ -45,7 +45,9 @@ pub async fn plan(
     }
     let runtime = runtime.as_str();
     let result = sqlx::query!(
-        "UPDATE worker_processes SET planned_runtime = ?, planned_model = ? WHERE id = ?",
+        "UPDATE worker_processes
+         SET planned_runtime = ?, planned_model = ?, planned_api = NULL, planned_base_url = NULL
+         WHERE id = ?",
         runtime,
         model,
         worker
@@ -56,6 +58,39 @@ pub async fn plan(
         return Err(StoreError::Invalid("worker assignment"));
     }
     Ok(())
+}
+
+/// The wire API and base URL omp reported the first time the assignment ran, `None` before that.
+pub async fn destination(
+    executor: impl SqliteExecutor<'_>,
+    worker: i64,
+) -> Result<Option<(String, String)>, StoreError> {
+    let row = sqlx::query!(
+        "SELECT planned_api, planned_base_url FROM worker_processes WHERE id = ?",
+        worker
+    )
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.and_then(|row| Some((row.planned_api?, row.planned_base_url?))))
+}
+
+/// Keep the destination of the assignment's first omp launch, and report whether `api` and `base_url` are that destination. A later launch that reports another one must not run.
+pub async fn pin_destination(
+    tx: &mut WriteTx,
+    worker: i64,
+    api: &str,
+    base_url: &str,
+) -> Result<bool, StoreError> {
+    sqlx::query!(
+        "UPDATE worker_processes SET planned_api = ?, planned_base_url = ?
+         WHERE id = ? AND planned_runtime = 'omp' AND planned_api IS NULL",
+        api,
+        base_url,
+        worker
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(destination(tx.conn(), worker).await? == Some((api.to_owned(), base_url.to_owned())))
 }
 
 /// Restrict MCP access before the first launch and until the old session has
@@ -75,28 +110,6 @@ pub async fn is_omp(
                ) = 'omp')
            ) AS "omp!: bool""#,
         name
-    )
-    .fetch_one(executor)
-    .await?)
-}
-
-/// A stopped reviewer may still need the OpenAI login to finish a held turn
-/// or review the newest version of an open proposal it still claims.
-pub async fn omp_in_use(executor: impl SqliteExecutor<'_>) -> Result<bool, StoreError> {
-    Ok(sqlx::query_scalar!(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM worker_processes w
-               WHERE w.planned_runtime = 'omp' AND (
-                   w.state NOT IN ('stopped', 'failed') OR w.wait_reason IS NOT NULL OR EXISTS (
-                       SELECT 1 FROM worker_proposals b
-                       JOIN proposals p ON p.id = b.proposal_id AND p.state = 'open'
-                       JOIN claims c ON c.proposal_id = p.id AND c.kind = 'review' AND c.released_at IS NULL
-                       JOIN workers k ON k.id = c.worker_id AND k.agent_id = w.agent_id
-                       WHERE b.worker_process_id = w.id
-                         AND (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) IS NULL
-                   )
-               )
-           ) AS "in_use!: bool""#
     )
     .fetch_one(executor)
     .await?)

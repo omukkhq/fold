@@ -1135,9 +1135,9 @@ fn doctor_escapes_control_characters_in_refused_config_keys() {
 
 #[test]
 fn an_omp_reviewer_does_not_trigger_a_claude_model_warning() {
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
     let config = ProjectConfig::from_toml(&format!(
-        "openai_account = 'review'\n[roles.reviewer]\nruntime = 'omp'\nmodel = '{}'\n[roles.task_worker]\nmodel = 'sonnet'",
-        fold_core::config::ASTRA
+        "[accounts]\nopenai-codex = 'review'\n[roles.reviewer]\nruntime = 'omp'\nmodel = '{ASTRA}'\n[roles.task_worker]\nmodel = 'sonnet'"
     )).unwrap();
     let mut facts = DatabaseFacts::default();
     assert_eq!(models_check(&config, &facts).status, Status::Ok);
@@ -1147,7 +1147,7 @@ fn an_omp_reviewer_does_not_trigger_a_claude_model_warning() {
     let check = models_check(&config, &facts);
     assert_eq!(check.status, Status::Warn);
     assert!(check.message.contains("sonet"));
-    assert!(!check.message.contains(fold_core::config::ASTRA));
+    assert!(!check.message.contains(ASTRA));
 }
 
 #[test]

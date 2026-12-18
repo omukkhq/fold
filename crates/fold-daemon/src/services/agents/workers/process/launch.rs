@@ -130,7 +130,7 @@ impl Supervisor {
         let advisor = launch_advisor
             .model()
             .filter(|_| runtime == Runtime::Claude && advisor_supported(launcher.claude_version));
-        let (openai, review) = if runtime == Runtime::Omp {
+        let (openai, review, destination) = if runtime == Runtime::Omp {
             let Ok(pin) = self.pin(row).await else {
                 if self.finish_decided_review(row).await? {
                     return Ok(None);
@@ -139,27 +139,48 @@ impl Supervisor {
                     .await?;
                 return Ok(None);
             };
-            let Ok(binding) = self.openai_binding(&config).await else {
-                self.fail(row.id, &row.agent, codes::ACCOUNT_NOT_FOUND)
-                    .await?;
-                return Ok(None);
+            let binding = match self.omp_binding(&config, model).await {
+                Ok(binding) => binding,
+                Err(error) => {
+                    let code = super::super::code_of(&error);
+                    tracing::warn!(agent = %row.agent, code, "the omp login of a reviewer is not available");
+                    self.fail(row.id, &row.agent, code).await?;
+                    return Ok(None);
+                }
             };
-            (Some(binding), Some(pin))
+            let destination = agents::routes::destination(self.inner.store.read(), row.id).await?;
+            (Some(binding), Some(pin), destination)
         } else {
-            (None, None)
+            (None, None, None)
         };
         let account = match config
-            .account
-            .as_ref()
+            .account_for(fold_core::config::ANTHROPIC)
             .filter(|_| runtime == Runtime::Claude)
         {
             None => None,
             Some(name) => match account_binding(&launcher, name).await {
                 Ok(Some(found)) => Some(found),
                 Ok(None) => {
-                    tracing::warn!(agent = %row.agent, account = %name, "the project names an account this host does not have");
-                    self.fail(row.id, &row.agent, codes::ACCOUNT_NOT_FOUND)
-                        .await?;
+                    let held_by_omp = match launcher.accounts.clone() {
+                        Some(dir) => {
+                            let name = name.clone();
+                            tokio::task::spawn_blocking(move || {
+                                accounts::omp::holds_anthropic(&dir, &name)
+                            })
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or(false)
+                        }
+                        None => false,
+                    };
+                    let code = if held_by_omp {
+                        codes::ACCOUNT_RUNTIME_MISMATCH
+                    } else {
+                        codes::ACCOUNT_NOT_FOUND
+                    };
+                    tracing::warn!(agent = %row.agent, account = %name, code, "the project names an account Claude Code cannot use on this host");
+                    self.fail(row.id, &row.agent, code).await?;
                     return Ok(None);
                 }
                 Err(error) => {
@@ -180,7 +201,7 @@ impl Supervisor {
         let stamp = account
             .as_ref()
             .map(|(stamp, _)| stamp)
-            .or_else(|| openai.as_ref().map(|login| &login.stamp));
+            .or_else(|| openai.as_ref().and_then(|login| login.stamp.as_ref()));
         let rollover = if resume {
             self.account_rollover(row, native_key).await?
         } else {
@@ -204,7 +225,8 @@ impl Supervisor {
                     session: session_id,
                     resume,
                 };
-                self.omp_command(&launcher, binding, row, launch).await
+                self.omp_command(&launcher, binding, destination, row, launch)
+                    .await
             }
             _ if runtime == Runtime::Claude => {
                 let launch = claude::Launch {
@@ -243,7 +265,7 @@ impl Supervisor {
             .process_group(0)
             .kill_on_drop(true);
         lower_priority(&mut command, launcher.nice);
-        let login = if stamp.is_none() {
+        let login = if stamp.is_none() && runtime == Runtime::Claude {
             self.login_mark().await
         } else {
             None
@@ -301,7 +323,7 @@ impl Supervisor {
             session: sessions,
             exited: exited.clone(),
         };
-        if stamp.is_none() {
+        if stamp.is_none() && runtime == Runtime::Claude {
             self.default_login_at_start(generation, login);
         }
         let mut route = agents::routes::Route {
@@ -332,6 +354,7 @@ impl Supervisor {
             reaped: Arc::clone(&reaped),
             open_turns,
             account: stamp.cloned(),
+            model: model.map(str::to_owned),
             park_ended,
         };
         lock(&self.inner.running).insert(row.agent.clone(), run.clone());

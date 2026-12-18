@@ -13,7 +13,7 @@ import { keys } from "@/api/keys";
 import type { WorkerList } from "@/api/workers";
 import { liveStatusStore } from "@/live/status";
 import { errorReply, stubFetch } from "@/test/stubFetch";
-import { workerList } from "@/test/workers";
+import { providerAccount, workerList } from "@/test/workers";
 import { AgentPanel } from "./AgentPanel";
 
 beforeEach(() => {
@@ -42,7 +42,10 @@ const reviewer = {
 } as const;
 const original = workerList({
   account: { account: "work-a", accounts: ["work-a"] },
-  openai_account: { account: "gpt-1", accounts: ["gpt-1", "gpt-2"] },
+  providers: [
+    providerAccount("anthropic", "work-a", ["work-a"]),
+    providerAccount("openai-codex", "gpt-1", ["gpt-1", "gpt-2"]),
+  ],
   roles: [
     { role: "main", runtime: "claude", model: null, cache_ttl: "1h" },
     { role: "task_worker", runtime: "claude", model: "opus", cache_ttl: "1h" },
@@ -111,18 +114,17 @@ describe("AgentPanel", () => {
     const model = screen.getByLabelText<HTMLInputElement>("Reviewer model");
     expect(model.tagName).toBe("INPUT");
     expect(model.value).toBe("");
-    expect(model.placeholder).toBe("openai-codex/gpt-6.3-astra");
     expect(screen.getByText("Enter a model for Reviewer.")).toBeTruthy();
     expect(save.disabled).toBe(true);
     await userEvent.type(model, chosen);
     expect(screen.queryByText(/Enter a model/)).toBeNull();
     expect(
-      screen.getByText(`Changed · omp · ${chosen} · OpenAI · gpt-1`),
+      screen.getByText(`Changed · omp · ${chosen} · OpenAI Codex · gpt-1`),
     ).toBeTruthy();
     expect(save.disabled).toBe(true);
     await userEvent.click(
       screen.getByRole("checkbox", {
-        name: /proposal details and diffs.*Reviewer.*OpenAI · gpt-1/,
+        name: /proposal details and diffs.*Reviewer.*OpenAI Codex · gpt-1/,
       }),
     );
     await userEvent.click(save);
@@ -162,7 +164,10 @@ describe("AgentPanel", () => {
       [WORKERS]: {
         body: {
           ...original,
-          openai_account: { account: "gpt-2", accounts: ["gpt-2"] },
+          providers: [
+            providerAccount("anthropic", "work-a", ["work-a"]),
+            providerAccount("openai-codex", "gpt-2", ["gpt-2"]),
+          ],
         },
       },
     });
@@ -180,20 +185,43 @@ describe("AgentPanel", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Review latest choices" }),
     );
-    const consent = screen.getByRole("checkbox", { name: /OpenAI · gpt-2/ });
+    const consent = screen.getByRole("checkbox", {
+      name: /OpenAI Codex · gpt-2/,
+    });
     expect(consent.getAttribute("aria-checked")).toBe("false");
     expect(save.disabled).toBe(true);
     expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1);
   });
 
   it("prevents an unavailable route, a conflicting reviewer configuration and offline or unsigned edits", async () => {
-    const { client, runtime } = await show({
+    const gone = await show({
       ...original,
-      openai_account: { account: "gone", accounts: ["gpt-2"] },
+      providers: [
+        // A Claude Code login cannot serve an omp role on Anthropic.
+        providerAccount("anthropic", "work-a", ["work-a"]),
+        providerAccount("openai-codex", "gone", ["gpt-2"]),
+      ],
     });
-    const omp = screen.getByRole<HTMLOptionElement>("option", { name: "omp" });
-    expect(omp.disabled).toBe(true);
-    expect(screen.getByText(/Choose an available OpenAI login/)).toBeTruthy();
+    // Until the model names a provider, no login blocks omp.
+    expect(
+      screen.getByRole<HTMLOptionElement>("option", { name: "omp" }).disabled,
+    ).toBe(false);
+    await userEvent.selectOptions(gone.runtime, "omp");
+    const model = screen.getByLabelText<HTMLInputElement>("Reviewer model");
+    await userEvent.type(model, "openai-codex/gpt-6.3-astra");
+    expect(
+      screen.getByText(/Choose an available OpenAI Codex login/),
+    ).toBeTruthy();
+    expect(model.disabled).toBe(false);
+    await userEvent.clear(model);
+    await userEvent.type(model, "anthropic/claude-opus-5-5");
+    expect(
+      screen.getByText(
+        /work-a is a login of Claude Code, which omp cannot use. Choose default or a login of omp for Anthropic/,
+      ),
+    ).toBeTruthy();
+    cleanup();
+    const { client, runtime } = await show(original);
     act(() => {
       client.setQueryData(keys.workers("demo"), {
         ...original,

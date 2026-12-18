@@ -21,8 +21,12 @@ export type NeedsYouItem = Schemas["NeedsYouEntry"];
 export type NeedsYouKind = Schemas["NeedsYouItemKind"];
 export type WorkerOutput = Schemas["WorkerOutput"];
 export type ProjectAccount = Schemas["ProjectAccountEntry"];
-export type ProviderAccount = Schemas["ProviderAccountEntry"];
-export type AccountProvider = Schemas["AccountProvider"];
+export type ProviderAccount = Schemas["ProviderAccountsEntry"];
+export type AccountChoice = Schemas["AccountChoiceEntry"];
+/** A provider id as omp names it, such as `anthropic` or `openai-codex`. */
+export type AccountProvider = string;
+export type OmpModel = Schemas["OmpModelEntry"];
+export type OmpModelList = Schemas["OmpModelList"];
 export type RuntimeEntry = Schemas["RuntimeEntry"];
 export type WorkerRuntime = Schemas["WorkerRuntime"];
 export type RoleSettingsChange = Schemas["RoleSettingsChange"];
@@ -42,7 +46,20 @@ export function listWorkers(
   );
 }
 
-/** Only names cross the wire. The empty expectation guards an unselected provider. */
+/** The chat models omp lists for the host's logins, which an omp role can name. */
+export function listOmpModels(
+  slug: string,
+  signal?: AbortSignal,
+): Promise<OmpModelList> {
+  return unwrap(
+    api.GET("/api/v1/projects/{slug}/omp-models", {
+      signal,
+      params: { path: { slug } },
+    }),
+  );
+}
+
+/** Only names cross the wire. The expectation guards a selection that changed meanwhile. */
 export function setProjectAccount(
   slug: string,
   body: Schemas["SetProjectAccountBody"],

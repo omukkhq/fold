@@ -58,19 +58,31 @@ impl AgentService {
         {
             return Err(moved());
         }
-        let current = supervisor
-            .current_account(settings.runtime)
-            .await
-            .map_err(|_| moved())?;
-        if current.as_ref().map_or("default", |s| s.name.as_str()) != expected_account {
+        let provider = settings
+            .runtime
+            .provider_of(settings.model.as_deref())
+            .ok_or_else(moved)?;
+        if config
+            .account_for(provider)
+            .map_or(fold_core::accounts::DEFAULT_ACCOUNT, |name| name.as_str())
+            != expected_account
+        {
             return Err(moved());
         }
-        if current.is_none() && !supervisor.claude_login().await {
+        let current = supervisor
+            .resolve_account(&config, settings.runtime, settings.model.as_deref())
+            .await?;
+        if settings.runtime == Runtime::Claude
+            && current.is_none()
+            && !supervisor.claude_login().await
+        {
             return Err(accounts::default_not_found().into());
         }
         if settings.runtime == Runtime::Omp {
             supervisor.pin(&row).await?;
-            accounts::openai::verify(&supervisor.openai_binding(&config).await?).await?;
+            supervisor
+                .omp_binding(&config, settings.model.as_deref())
+                .await?;
         }
         let _guard = REWRITE.lock().await;
         if load_config(supervisor.paths()).await? != config || supervisor.is_paused().await? {
@@ -143,29 +155,79 @@ impl AgentService {
 }
 
 impl Supervisor {
-    /// The account the project names now, `None` for Claude Code's own login. An account that cannot be read or that the host lacks gives `Err`, and then no worker changes its account: a start would fail, while the running process can go on.
+    /// The account the project names now for the provider of `model` on `runtime`, `None` for the harness's own login. An account that cannot be read, that the host lacks or that another harness holds gives `Err`, and then no worker changes its account: a start would fail, while the running process can go on.
     pub(super) async fn current_account(
         &self,
         runtime: Runtime,
+        model: Option<&str>,
     ) -> Result<Option<AccountStamp>, ()> {
         let config = load_config(&self.inner.paths).await.map_err(|_| ())?;
-        if runtime == Runtime::Omp {
-            return self
-                .openai_binding(&config)
-                .await
-                .map(|b| Some(b.stamp))
-                .map_err(|_| ());
-        }
-        let Some(name) = config.account else {
+        self.resolve_account(&config, runtime, model)
+            .await
+            .map_err(|_| ())
+    }
+
+    /// [`Supervisor::current_account`] for a provider already known.
+    pub(super) async fn current_for(
+        &self,
+        runtime: Runtime,
+        provider: &str,
+    ) -> Result<Option<AccountStamp>, ()> {
+        let config = load_config(&self.inner.paths).await.map_err(|_| ())?;
+        self.account_of(&config, runtime, provider)
+            .await
+            .map_err(|_| ())
+    }
+
+    /// [`Supervisor::current_account`] under `config`, with the refusal.
+    pub(in crate::services::agents::workers) async fn resolve_account(
+        &self,
+        config: &fold_core::ProjectConfig,
+        runtime: Runtime,
+        model: Option<&str>,
+    ) -> Result<Option<AccountStamp>, FoldError> {
+        let provider = runtime.provider_of(model).ok_or_else(|| {
+            FoldError::new(
+                codes::INVALID_CONFIG,
+                "an omp role names no provider/id model",
+            )
+            .with_hint("choose a model that omp lists in Settings → Agents")
+        })?;
+        self.account_of(config, runtime, provider).await
+    }
+
+    async fn account_of(
+        &self,
+        config: &fold_core::ProjectConfig,
+        runtime: Runtime,
+        provider: &str,
+    ) -> Result<Option<AccountStamp>, FoldError> {
+        let Some(name) = config.account_for(provider).cloned() else {
             return Ok(None);
         };
-        let Some(dir) = lock(&self.inner.launcher).accounts.clone() else {
-            return Err(());
-        };
-        match tokio::task::spawn_blocking(move || accounts::stamp(&dir, &name)).await {
-            Ok(Ok(Some(stamp))) => Ok(Some(stamp)),
-            _ => Err(()),
-        }
+        let dir = lock(&self.inner.launcher)
+            .accounts
+            .clone()
+            .ok_or_else(|| accounts::not_found(&name))?;
+        let provider = provider.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let holder = accounts::holder(&dir, &provider, &name)?;
+            match holder {
+                Some(found) if found != runtime => {
+                    Err(accounts::runtime_mismatch(runtime, &provider, &name))
+                }
+                Some(Runtime::Claude) => accounts::stamp(&dir, &name)?
+                    .ok_or_else(|| accounts::not_found(&name))
+                    .map(Some),
+                Some(Runtime::Omp) => Ok(accounts::named_omp(&dir, &provider, &name)?.stamp),
+                None if runtime == Runtime::Omp => {
+                    accounts::named_omp(&dir, &provider, &name).map(|found| found.stamp)
+                }
+                None => Err(accounts::not_found(&name)),
+            }
+        })
+        .await
+        .map_err(|_| FoldError::new(codes::INTERNAL_ERROR, "the account lookup stopped"))?
     }
 
     /// Lets each running worker whose process started with another account than the project's continue with the project's account: an idle one at once, a working one when its turn ends.
@@ -223,7 +285,10 @@ impl Supervisor {
                 run.generation == process.generation && !run.detached.load(Ordering::SeqCst)
             })
             .map(|run| run.account.clone())?;
-        match self.current_account(process.runtime).await {
+        match self
+            .current_account(process.runtime, process.model.as_deref())
+            .await
+        {
             Ok(current) if current == account => Some(text),
             _ => {
                 let first = {
@@ -290,10 +355,16 @@ impl Supervisor {
         let Some(run) = lock(&self.inner.running).get(agent).cloned() else {
             return none();
         };
-        let Ok(current) = self
-            .current_account(target.map_or(run.runtime, |next| next.runtime))
-            .await
-        else {
+        let Ok(current) = (match target {
+            Some(next) => {
+                self.current_account(next.runtime, next.model.as_deref())
+                    .await
+            }
+            None => {
+                self.current_account(run.runtime, run.model.as_deref())
+                    .await
+            }
+        }) else {
             // The new selection is unavailable. Never flush its queue on the preceding login.
             return Ok(None);
         };

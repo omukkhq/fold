@@ -56,6 +56,7 @@ impl Schedule {
 #[derive(PartialEq, Eq)]
 struct Binding<'a> {
     runtime: Runtime,
+    provider: Option<&'a str>,
     account: Option<&'a AccountStamp>,
     login: Option<&'a accounts::LoginMark>,
 }
@@ -64,6 +65,7 @@ impl<'a> Binding<'a> {
     fn of(run: &'a Running, login: Option<&'a accounts::LoginMark>) -> Self {
         Self {
             runtime: run.runtime,
+            provider: run.runtime.provider_of(run.model.as_deref()),
             account: run.account.as_ref(),
             login,
         }
@@ -75,7 +77,7 @@ impl<'a> Binding<'a> {
         groups: &[WaitGroup],
         releases: &mut Vec<WaitGroup>,
     ) {
-        if self.runtime != peer.runtime {
+        if self.runtime != peer.runtime || self.provider != peer.provider {
             return;
         }
         // A response proves reachability of this provider, never the quota or login of a different credential.
@@ -118,11 +120,13 @@ fn retry_turn(runtime: Runtime, reason: WaitReason) -> &'static str {
         Runtime::Claude => rerun_turn(reason),
         Runtime::Omp => match reason {
             WaitReason::Network => {
-                "Retry the assigned review. The previous turn could not reach OpenAI."
+                "Retry the assigned review. The previous turn could not reach the model's provider."
             }
-            WaitReason::Login => "Retry the assigned review. OpenAI refused the previous login.",
+            WaitReason::Login => {
+                "Retry the assigned review. The model's provider refused the previous login."
+            }
             WaitReason::UsageLimit => {
-                "Retry the assigned review. The previous turn reached an OpenAI usage limit."
+                "Retry the assigned review. The previous turn reached a usage limit of the model's provider."
             }
         },
     }
@@ -295,7 +299,10 @@ impl Supervisor {
             return Ok(None);
         };
         let runtime = row.planned_runtime;
-        let Ok(current) = self.current_account(runtime).await else {
+        let Ok(current) = self
+            .current_account(runtime, row.planned_model.as_deref())
+            .await
+        else {
             return Ok(None);
         };
         let changed = match agents::routes::waiting(self.inner.store.read(), row.id).await? {
@@ -335,30 +342,39 @@ impl Supervisor {
         }
         // An unavailable selection blocks only that provider. Observe its index before reading
         // the selection so a replacement racing this pass cannot be missed.
-        let mut selected = Vec::new();
-        for runtime in [Runtime::Claude, Runtime::Omp] {
-            if !rows
-                .iter()
-                .any(|row| row.wait.is_some() && row.planned_runtime == runtime)
-            {
-                continue;
-            }
-            if let Some(dir) = self.accounts_dir() {
-                let index = match runtime {
-                    Runtime::Claude => accounts::index_path(&dir),
-                    Runtime::Omp => accounts::openai::index_path(&dir),
+        let mut keys: Vec<(Runtime, String)> = Vec::new();
+        {
+            let running = lock(&self.inner.running);
+            for row in rows.iter().filter(|row| row.wait.is_some()) {
+                let Some(run) = running.get(&row.agent) else {
+                    continue;
                 };
-                let seen = index_mark(&index).await;
-                schedule.indexes.push((index, seen));
+                if let Some(provider) = run.runtime.provider_of(run.model.as_deref()) {
+                    let key = (run.runtime, provider.to_owned());
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
             }
-            let Ok(current) = self.current_account(runtime).await else {
+        }
+        let mut selected = Vec::new();
+        for (runtime, provider) in keys {
+            if let Some(dir) = self.accounts_dir() {
+                for index in [accounts::index_path(&dir), accounts::omp::index_path(&dir)] {
+                    if !schedule.indexes.iter().any(|(seen, _)| *seen == index) {
+                        let seen = index_mark(&index).await;
+                        schedule.indexes.push((index, seen));
+                    }
+                }
+            }
+            let Ok(current) = self.current_for(runtime, &provider).await else {
                 schedule.recheck_binding = true;
                 continue;
             };
             if runtime == Runtime::Claude && current.is_none() {
                 schedule.login = self.login_mark().await;
             }
-            selected.push((runtime, current));
+            selected.push(((runtime, provider), current));
         }
         let now = self.inner.clock.now();
         let mut due = Vec::new();
@@ -388,9 +404,10 @@ impl Supervisor {
                 {
                     continue;
                 }
-                let Some((_, current)) =
-                    selected.iter().find(|(runtime, _)| *runtime == run.runtime)
-                else {
+                let provider = run.runtime.provider_of(run.model.as_deref());
+                let Some((_, current)) = selected.iter().find(|((runtime, key), _)| {
+                    *runtime == run.runtime && Some(key.as_str()) == provider
+                }) else {
                     continue;
                 };
                 let state = owed.processes.get(&run.generation).unwrap_or(&unseen);
@@ -604,6 +621,7 @@ mod tests {
         };
         let source = Binding {
             runtime: Runtime::Omp,
+            provider: None,
             account: Some(&current),
             login: None,
         };
@@ -614,6 +632,7 @@ mod tests {
                 source.share_recovery(
                     Binding {
                         runtime,
+                        provider: None,
                         account: Some(account),
                         login: None,
                     },
@@ -629,6 +648,7 @@ mod tests {
             source.share_recovery(
                 Binding {
                     runtime: Runtime::Omp,
+                    provider: None,
                     account: Some(&current),
                     login: None,
                 },
@@ -669,6 +689,7 @@ mod tests {
                 probes.add(
                     Binding {
                         runtime,
+                        provider: None,
                         account: Some(account),
                         login: None,
                     },

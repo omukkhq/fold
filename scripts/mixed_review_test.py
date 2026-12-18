@@ -13,8 +13,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mixed_review as trial  # noqa: E402
 
 
-ARGS = SimpleNamespace(claude_account='author', openai_account='review',
+ARGS = SimpleNamespace(claude_account='author', reviewer_account='review',
                        reviewer_model='openai-codex/gpt-review-test')
+
+
+def providers(anthropic='author', reviewer=('openai-codex', 'review')):
+    return [{'provider': 'anthropic', 'account': anthropic, 'accounts': [anthropic]},
+            {'provider': reviewer[0], 'account': reviewer[1], 'accounts': [reviewer[1]]}]
 
 
 def check(stage, name, run):
@@ -109,8 +114,7 @@ class Decisions(unittest.TestCase):
         view = {'pause': {'paused_since': None}, 'main_supervised': False, 'queue': [],
                 'roles': [{'role': role, 'runtime': runtime, 'model': model}
                           for role, (_, runtime, model) in trial.routes(args).items()],
-                'account': {'account': 'author', 'accounts': ['author']},
-                'openai_account': {'account': 'review', 'accounts': ['review']}}
+                'providers': providers()}
         worker = {'role': 'task_worker', 'name': trial.AUTHOR, 'tasks': ['T-3'],
                   'started_by': 'build-dispatch', 'model': 'claude-opus-5-5', 'state': 'working',
                   'failed_turns': 0, 'waits_for': None, 'model_unreachable': False,
@@ -148,15 +152,14 @@ class Decisions(unittest.TestCase):
         view = {'pause': {'paused_since': None}, 'main_supervised': False, 'queue': [],
                 'roles': [{'role': role, 'runtime': runtime, 'model': model}
                           for role, (_, runtime, model) in trial.routes(ARGS).items()],
-                'account': {'account': 'author', 'accounts': ['author']},
-                'openai_account': {'account': 'review', 'accounts': ['review']},
+                'providers': providers(),
                 'workers': [reviewer]}
         self.assertIn('reviewer', trial.workers(view, ARGS, 'T-3', 'P-8'))
         self.assertIn('model = "openai-codex/gpt-review-test"', trial.config(ARGS))
         other = SimpleNamespace(**vars(ARGS) | {'reviewer_model': 'openai-codex/gpt-other'})
         with self.assertRaises(trial.Stop):
             trial.workers(view, other, 'T-3', 'P-8')
-        for model in ['', 'gpt-review-test', 'openai-codex/', 'openai-codex/a b']:
+        for model in ['', 'gpt-review-test', 'openai-codex/', 'openai-codex/a b', 'Anthropic/claude']:
             with self.subTest(model=model), self.assertRaises(trial.Stop):
                 trial.routes(SimpleNamespace(reviewer_model=model))
         row = {'worker': trial.REVIEWER, 'phase': 'review', 'turns': 1, 'interrupted': 0,
@@ -166,6 +169,30 @@ class Decisions(unittest.TestCase):
         self.assertEqual(measured['recorded_model'], 'gpt-review-test')
         measured, = trial.usage({'measurements': [row]}, other)[trial.REVIEWER]
         self.assertEqual(measured['recorded_model'], 'other')
+
+
+    def test_a_reviewer_on_anthropic_shares_the_authors_default_login(self):
+        args = SimpleNamespace(claude_account='default', reviewer_account='default',
+                               reviewer_model='anthropic/claude-opus-5-5')
+        text = trial.config(args)
+        self.assertNotIn('account =', text)
+        self.assertNotIn('[accounts]', text)
+        self.assertIn('model = "anthropic/claude-opus-5-5"', text)
+        self.assertIn('[accounts]\n"openai-codex" = "review"\n', trial.config(ARGS))
+        for changed in [{'claude_account': 'author'}, {'reviewer_account': 'review'},
+                        {'claude_account': 'system-default'}]:
+            with self.subTest(changed=changed), self.assertRaises(trial.Stop):
+                trial.config(SimpleNamespace(**vars(args) | changed))
+        reviewer = {'role': 'reviewer', 'name': trial.REVIEWER, 'proposals': ['P-8'],
+                    'started_by': 'review-dispatch', 'model': 'claude-opus-5-5', 'state': 'working',
+                    'failed_turns': 0, 'waits_for': None, 'model_unreachable': False,
+                    'route': {'model': 'anthropic/claude-opus-5-5', 'runtime': 'omp', 'account': 'default'}}
+        view = {'pause': {'paused_since': None}, 'main_supervised': False, 'queue': [],
+                'roles': [{'role': role, 'runtime': runtime, 'model': model}
+                          for role, (_, runtime, model) in trial.routes(args).items()],
+                'providers': [{'provider': 'anthropic', 'account': 'default', 'accounts': ['default']}],
+                'workers': [reviewer]}
+        self.assertIn('reviewer', trial.workers(view, args, 'T-3', 'P-8'))
 
 
 if __name__ == '__main__':

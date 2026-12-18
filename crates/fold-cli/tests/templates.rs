@@ -225,7 +225,7 @@ const FOLD_TOOLS: [&str; 127] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 239] = [
+const FOLD_ERROR_CODES: [&str; 242] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -441,6 +441,9 @@ const FOLD_ERROR_CODES: [&str; 239] = [
     "account_exists",
     "account_not_found",
     "account_token_rejected",
+    "account_runtime_mismatch",
+    "omp_model_not_listed",
+    "omp_route_changed",
     "daemon_restarting",
     "main_session_taken_over",
     "invalid_permission_rule",
@@ -2262,10 +2265,11 @@ const REFERENCE_NAMES: [&str; 45] = [
 #[cfg(test)]
 fn config_keys() -> BTreeSet<(String, String)> {
     use fold_core::config::{ProjectConfig, RoleConfig};
-    let mut config = ProjectConfig {
-        openai_account: Some(fold_core::accounts::AccountName::parse("review").unwrap()),
-        ..ProjectConfig::default()
-    };
+    let mut config = ProjectConfig::default();
+    config.accounts.insert(
+        "openai-codex".to_owned(),
+        fold_core::accounts::AccountName::parse("review").unwrap(),
+    );
     config.workers.max_per_area = Some(1);
     config.remotes.insert(
         "origin".to_owned(),

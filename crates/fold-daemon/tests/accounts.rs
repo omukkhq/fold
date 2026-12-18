@@ -127,10 +127,9 @@ async fn a_change_of_the_account_resumes_each_idle_worker_in_its_own_session_wit
 
     let (status, body) = choose(&harness, Some("work-a")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body,
-        json!({"account": "work-a", "accounts": ["default", "work-a", "work-b"]})
-    );
+    assert_eq!(body["provider"], "anthropic");
+    assert_eq!(body["account"], "work-a");
+    assert_eq!(body["accounts"], json!(["default", "work-a", "work-b"]));
     let runs = until_started(&fake, LEAD, 2).await;
     assert_eq!(runs[1].flag("--resume"), Some(session.as_str()));
     assert!(

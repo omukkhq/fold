@@ -4,32 +4,35 @@ use std::path::Path;
 
 use fold_core::Clock;
 use fold_core::accounts::AccountName;
+use fold_core::config::ANTHROPIC;
 use fold_core::profiles::looks_like_credential;
 use fold_daemon::SystemClock;
-use fold_daemon::services::agents::accounts::openai;
+use fold_daemon::services::agents::accounts::omp;
 use hyper::Method;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{AccountError, RemoteError, UseArgs, refusal, request_project_with, used_by};
 use crate::init::host_paths;
 use crate::output;
 use crate::serve::{Dirs, current_thread_runtime};
 
+/// Sign omp in to `provider` in a new private profile at the host terminal, then register that login under `name`.
 pub(super) fn login(
     dirs: &Dirs,
+    provider: &str,
     name: &AccountName,
     terminal: bool,
     out: &mut impl Write,
 ) -> Result<(), AccountError> {
     if !terminal {
         return Err(AccountError::Login(
-            "run `fld account login NAME --provider openai` in a terminal on the host, without piping input",
+            "run `fld account login NAME --provider PROVIDER --runtime omp` in a terminal on the host, without piping input",
         ));
     }
     // Native login prints private URLs, the user's identity and a local path. Keep all
     // interaction on the operator's terminal, not the command's redirected outputs.
     let tty = io::stdin().as_fd().try_clone_to_owned()?;
-    let (profile, command) = openai::login_command(&host_paths(dirs)?.accounts_dir(), name)?;
+    let (profile, command) = omp::login_command(&host_paths(dirs)?.accounts_dir(), provider, name)?;
     let result = command
         .into_std()
         .stdout(tty.try_clone()?)
@@ -38,16 +41,16 @@ pub(super) fn login(
     let Ok(result) = result else {
         release(&profile);
         return Err(AccountError::Login(
-            "cannot run `omp login openai-codex`; check that omp is on the host PATH",
+            "cannot run `omp login`; check that omp is on the host PATH",
         ));
     };
     if !result.success() {
         release(&profile);
         return Err(AccountError::Login(
-            "omp did not complete OpenAI sign-in. fold did not add the account.",
+            "omp did not complete the sign-in. fold did not add the account.",
         ));
     }
-    link(dirs, name, Some(profile), out)
+    link(dirs, provider, name, profile, out)
 }
 
 /// The login reserved `~/.omp/profiles/<profile>`; left empty, it would refuse a retry under the same name. A profile that holds any file stays, because it can hold a login.
@@ -59,39 +62,59 @@ fn release(profile: &str) {
 
 pub(super) fn link(
     dirs: &Dirs,
+    provider: &str,
     name: &AccountName,
-    profile: Option<String>,
+    profile: String,
     out: &mut impl Write,
 ) -> Result<(), AccountError> {
     let dir = host_paths(dirs)?.accounts_dir();
     let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
-    runtime.block_on(openai::link(dir, name.clone(), profile, SystemClock.now()))?;
+    runtime.block_on(omp::link(
+        dir,
+        provider.to_owned(),
+        name.clone(),
+        profile,
+        SystemClock.now(),
+    ))?;
     output::line(
         out,
         &format!(
-            "linked OpenAI account {name}. To select it for a project, run `fld account use {name} --provider openai` there."
+            "linked the omp login {name} for {provider}. To select it for a project, run `fld account use {name} --provider {provider}` there."
         ),
     )?;
     Ok(())
 }
 
-pub(super) fn list(dirs: &Dirs, out: &mut impl Write) -> Result<(), AccountError> {
+/// The omp logins of `provider`. For Anthropic they follow the Claude Code accounts.
+pub(super) fn list(dirs: &Dirs, provider: &str, out: &mut impl Write) -> Result<(), AccountError> {
     let host = host_paths(dirs)?;
-    let listed = openai::list(&host.accounts_dir())?;
+    let listed = omp::list(&host.accounts_dir())?;
     let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
-    let mut usage = runtime.block_on(openai::usage_on_host(&host))?;
+    let mut usage = runtime.block_on(omp::usage_on_host(&host))?;
     for project in usage.values_mut().flatten() {
         if looks_like_credential(project) {
             *project = "<redacted>".to_owned();
         }
     }
-    for account in listed {
+    if provider != ANTHROPIC {
+        output::line(
+            out,
+            &format!(
+                "default omp's own login for {provider}, used by every project that selects no other"
+            ),
+        )?;
+    }
+    for account in listed
+        .into_iter()
+        .filter(|login| login.provider == provider)
+    {
         let projects = usage.get(&account.name).map(Vec::as_slice).unwrap_or(&[]);
         output::line(
             out,
             &format!(
-                "{} (OpenAI Codex) linked {} used by {}",
+                "{} (omp login for {}) linked {} used by {}",
                 account.name,
+                account.provider,
                 output::local_time(account.added_at),
                 used_by(projects),
             ),
@@ -107,24 +130,26 @@ pub(super) fn remove(
 ) -> Result<(), AccountError> {
     let host = host_paths(dirs)?;
     let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
-    runtime.block_on(openai::remove_on_host(&host, name))?;
+    runtime.block_on(omp::remove_on_host(&host, name))?;
     output::line(
         out,
         &format!(
-            "unlinked OpenAI account {name} from fold. omp kept its login and files. Revoke access in your OpenAI account settings."
+            "unlinked the omp login {name} from fold. omp kept its login and files. Revoke access in the provider's account settings."
         ),
     )?;
     Ok(())
 }
 
+/// Select `name`, or `default` for omp's own login, as the project's account of a provider other than Anthropic.
 pub(super) fn select(
     args: &UseArgs,
+    provider: &str,
     name: &AccountName,
     out: &mut impl Write,
 ) -> Result<(), AccountError> {
-    if name.is_default() || looks_like_credential(name.as_str()) {
+    if looks_like_credential(name.as_str()) {
         return Err(AccountError::Login(
-            "choose a named OpenAI login from `fld account list --provider openai`",
+            "choose a login from `fld account list --provider PROVIDER`, or default",
         ));
     }
     let request = |method, action, body| {
@@ -138,18 +163,19 @@ pub(super) fn select(
     };
     let current = request(Method::GET, "workers", None)?;
     refusal(&current)?;
-    // Refuse an older daemon rather than letting it interpret an OpenAI choice as Claude.
-    let expected = match current.body.pointer("/openai_account/account") {
-        Some(Value::String(name)) => name.as_str(),
-        Some(Value::Null) => "",
-        _ => {
-            return Err(AccountError::Login(
-                "the daemon did not report OpenAI settings; update the daemon before selecting an OpenAI login",
-            ));
-        }
+    // Refuse an older daemon rather than letting it read the choice as Anthropic's.
+    let Some(providers) = current.body["providers"].as_array() else {
+        return Err(AccountError::Login(
+            "the daemon did not report the providers' accounts; update the daemon before selecting a login for another provider",
+        ));
     };
+    let expected = providers
+        .iter()
+        .find(|entry| entry["provider"] == provider)
+        .and_then(|entry| entry["account"].as_str())
+        .unwrap_or(fold_core::accounts::DEFAULT_ACCOUNT);
     let body =
-        json!({ "provider": "openai", "account": name.as_str(), "expected_account": expected });
+        json!({ "provider": provider, "account": name.as_str(), "expected_account": expected });
     let selected = request(Method::PUT, "account", Some(&body))?;
     refusal(&selected)?;
     if selected.body["account"] != name.as_str() {
@@ -158,7 +184,7 @@ pub(super) fn select(
     output::line(
         out,
         &format!(
-            "selected OpenAI account {name} for this project. A change of login starts a new session for the same assignment between turns. Claude accounts are unchanged."
+            "selected the account {name} for {provider} in this project. A change of login starts a new session for the same assignment between turns. The accounts of other providers are unchanged."
         ),
     )?;
     Ok(())

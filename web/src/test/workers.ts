@@ -7,9 +7,11 @@ import type { ProposalSummary } from "@/api/proposals";
 import type {
   AreaEntry,
   NeedsYouItem,
+  ProviderAccount,
   WorkerList,
   WorkerProcess,
   WorkerQuestion,
+  WorkerRuntime,
 } from "@/api/workers";
 
 export function workerProcess(
@@ -70,7 +72,32 @@ export function areaEntry(
   };
 }
 
+/** One provider's selection as the daemon lists it: `default` is each harness's own login, and every other name a login of `runtime`. */
+export function providerAccount(
+  provider: string,
+  account: string,
+  accounts: string[],
+  runtime: WorkerRuntime = provider === "anthropic" ? "claude" : "omp",
+): ProviderAccount {
+  return {
+    provider,
+    account,
+    accounts,
+    choices: accounts.map((name) => ({
+      name,
+      runtime: name === "default" ? null : runtime,
+      usable: true,
+    })),
+    runtimes: [runtime],
+  };
+}
+
+/** The Anthropic selection follows `account` unless the test names the providers. */
 export function workerList(fields: Partial<WorkerList> = {}): WorkerList {
+  const account = fields.account ?? {
+    account: "default",
+    accounts: ["default"],
+  };
   return {
     areas: [],
     main_label: "main",
@@ -79,21 +106,13 @@ export function workerList(fields: Partial<WorkerList> = {}): WorkerList {
     limits: { reviewer: 3, task_worker: 4, max_per_area: null },
     pause: { paused_since: null, paused_by: null },
     main_supervised: false,
-    account: { account: "default", accounts: ["default"] },
-    openai_account: { account: null, accounts: [] },
+    account,
+    providers: [
+      providerAccount("anthropic", account.account, account.accounts),
+    ],
     runtimes: [
-      {
-        runtime: "claude",
-        provider: "anthropic",
-        requires_model: false,
-        example_model: null,
-      },
-      {
-        runtime: "omp",
-        provider: "openai",
-        requires_model: true,
-        example_model: "openai-codex/gpt-6.3-astra",
-      },
+      { runtime: "claude", provider: "anthropic", requires_model: false },
+      { runtime: "omp", provider: null, requires_model: true },
     ],
     ...fields,
   };

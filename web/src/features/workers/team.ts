@@ -12,7 +12,11 @@ import type {
   WorkerRole,
   WorkerState,
 } from "@/api/workers";
-import { runtimeAccount, runtimeNames } from "@/features/settings/accountModel";
+import {
+  loginUsed,
+  roleAccount,
+  runtimeNames,
+} from "@/features/settings/accountModel";
 import { blockedRole, destination } from "@/features/settings/agentModel";
 import type { WorkerSteps } from "@/live/apply";
 import { type SessionView, sessionView } from "./session";
@@ -420,8 +424,8 @@ function roleHandoff(
     (worker.planned_model ?? null) === entry.model
   )
     return null;
-  const account = runtimeAccount(list, runtime)?.account ?? "";
-  let blocked = blockedRole(list, entry, runtime);
+  const account = roleAccount(list, runtime, entry.model)?.account ?? "default";
+  let blocked = blockedRole(list, entry, runtime, entry.model);
   if (input.stale || input.checkingSettings)
     blocked = "Wait for current worker and account details.";
   else if (list.pause.paused_since !== null) blocked = "The project is paused.";
@@ -466,17 +470,13 @@ function launchFacts(
   input: TeamInput,
 ): [string, string][] {
   const { route, requested_model: override } = worker;
-  const selection = runtimeAccount(
-    input.workers,
-    route?.runtime ?? worker.planned_runtime,
-  );
+  const selection = route
+    ? roleAccount(input.workers, route.runtime, route.model)
+    : roleAccount(input.workers, worker.planned_runtime, worker.planned_model);
   const facts: [string, string][] = [
     selection === null
       ? ["Selection", "Unknown"]
-      : [
-          input.stale ? "Last selection" : "Selected",
-          selection.account ?? "None",
-        ],
+      : [input.stale ? "Last selection" : "Selected", selection.account],
   ];
   if (route) {
     const label = !route.running
@@ -485,7 +485,7 @@ function launchFacts(
         ? "Last seen on"
         : "Running on";
     facts.push(
-      [label, route.account],
+      [label, loginUsed(route.runtime, route.account)],
       ["Runtime", runtimeNames[route.runtime]],
     );
     if (!route.running) facts.push(["Binding", "Inactive"]);

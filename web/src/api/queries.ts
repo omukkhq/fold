@@ -39,7 +39,12 @@ import {
 } from "./reviews";
 import { getSession } from "./session";
 import { listStash } from "./stash";
-import { listNeedsYou, listWorkerQuestions, listWorkers } from "./workers";
+import {
+  listNeedsYou,
+  listOmpModels,
+  listWorkerQuestions,
+  listWorkers,
+} from "./workers";
 import { getWorkspace } from "./workspaces";
 
 /** The list of the viewer's day at `now`: the next day reads it again, with the costs of that day. */
@@ -283,6 +288,14 @@ export const workersQuery = (slug: string) =>
     queryKey: keys.workers(slug),
     queryFn: ({ signal }) => listWorkers(slug, signal),
     staleTime: Infinity,
+  });
+
+/** omp's own catalog changes only with a sign-in or an omp update on the host, which no event reports; the daemon keeps it for a few minutes. */
+export const ompModelsQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.ompModels(slug),
+    queryFn: ({ signal }) => listOmpModels(slug, signal),
+    staleTime: 60_000,
   });
 
 export const workerQuestionsQuery = (slug: string) =>

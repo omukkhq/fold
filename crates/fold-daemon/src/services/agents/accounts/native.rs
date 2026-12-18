@@ -220,7 +220,7 @@ pub fn prepare_native(dir: &Path, name: &AccountName) -> Result<PathBuf, FoldErr
     name.check_not_reserved()?;
     supported(dir)?;
     let _lock = lock(dir)?;
-    check_index(&read_index(dir)?, name, false)?;
+    check_index(dir, &read_index(dir)?, name, false)?;
     let file = random_file(NATIVE_PREFIX)?;
     let home = dir.join(&file);
     fs::DirBuilder::new()
@@ -249,7 +249,7 @@ pub fn register_native(
     }
     let _lock = lock(dir)?;
     let mut index = read_index(dir)?;
-    check_index(&index, name, false)?;
+    check_index(dir, &index, name, false)?;
     if index.accounts.iter().any(|entry| entry.file == file) {
         return Err(accounts_io(io::ErrorKind::AlreadyExists));
     }

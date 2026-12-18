@@ -1256,6 +1256,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/omp-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The chat models omp lists for its own login and for each omp login registered on the host, which an omp role can name. Read offline from omp's own catalog and kept for a few minutes. */
+        get: operations["list_omp_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/pause": {
         parameters: {
             query?: never;
@@ -2776,8 +2793,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @enum {string} */
-        AccountProvider: "anthropic" | "openai";
+        /** @description One login a person can select for a provider. The host offers account names, never credentials. */
+        AccountChoiceEntry: {
+            /** @example work-a */
+            name: string;
+            runtime: components["schemas"]["WorkerRuntime"] | null;
+            /** @description Whether every role whose model goes to this provider can run on this login. A Claude Code login cannot serve an omp role, nor an omp login a Claude Code role. */
+            usable: boolean;
+        };
         /**
          * @description What the worker does: `working` while a call has been open for a minute or more, `silent` after `stall_minutes` with no call open and no output, `long_call` once a command has been open for twice Claude Code's ten-minute limit (or a subagent or another tool wrote nothing for that time), `stopped` once its process ended because a person, an agent or fold asked for the stop, `failed` once its process ended without anyone asking, by a crash or a failure, and without a report, `waits_for_slot` while fold owes it a resume that the worker limits hold, which fold starts once a place is free, `waits_for_network` while its last turn could not reach the model, which fold runs again once the model answers, `waits_for_usage_limit` while its last turn reached a usage limit, which fold runs again after the reset, `waits_for_login` while the API refused the login of its last turn, which fold runs again once the project's login changes or works, and `parked` while it waits for the go of the agent that stopped it with `stop_worker`'s `wait_for`. `working`, `stopped`, `waits_for_slot`, `parked` and the waits are never stalls.
          * @enum {string}
@@ -5687,7 +5710,11 @@ export interface components {
             paths: string[];
             /** @example P-3 */
             proposal: string | null;
-            provider?: components["schemas"]["AccountProvider"] | null;
+            /**
+             * @description The provider of a worker's model failure or wait, as omp names it, such as `anthropic` or `openai-codex`. A switch never crosses providers.
+             * @example anthropic
+             */
+            provider?: string | null;
             /**
              * @description The permission question of a `permission`.
              * @example pq-3
@@ -5941,6 +5968,30 @@ export interface components {
          * @enum {string}
          */
         NotifyTargetState: "on" | "off" | "gone" | "failing";
+        /** @description One chat model omp lists for a login on the host. */
+        OmpModelEntry: {
+            /**
+             * @description omp's display name of the model.
+             * @example Claude Sonnet 5.5
+             */
+            name: string;
+            /** @description Whether omp knows the model's price; without one, fold keeps the cost of its turns unknown. */
+            priced: boolean;
+            /** @example anthropic */
+            provider: string;
+            /**
+             * @description The model as an omp role names it, `provider/id`.
+             * @example anthropic/claude-sonnet-5-5
+             */
+            selector: string;
+        };
+        /** @description The models an omp role can name now. */
+        OmpModelList: {
+            /** @description In selector order; empty when omp lists none or cannot be run. */
+            models: components["schemas"]["OmpModelEntry"][];
+            /** @description Why the list is empty or partial, such as omp missing from the host PATH; null when omp answered. */
+            problem: string | null;
+        };
         OpenProject: {
             /** @description The slug of a project already in the registry. */
             slug: string;
@@ -6478,14 +6529,24 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
-        /**
-         * @description The selected name and host registrations for one provider. Selection does
-         *     not establish that workers have switched or that the provider will accept a turn.
-         */
-        ProviderAccountEntry: {
-            /** @description Null when no OpenAI account is selected. Claude Code's own login is `default`. */
-            account: string | null;
+        /** @description The selection of one provider for future launches, not evidence that each worker has switched or that the provider will accept a turn. */
+        ProviderAccountsEntry: {
+            /**
+             * @description The selected account; `default` when the project selects none, which is each harness's own login.
+             * @example default
+             */
+            account: string;
+            /** @description The names of the usable `choices`, in the same order. */
             accounts: string[];
+            /** @description The logins a person can choose, `default` first. */
+            choices: components["schemas"]["AccountChoiceEntry"][];
+            /**
+             * @description The provider id as omp names it, such as `anthropic` or `openai-codex`.
+             * @example anthropic
+             */
+            provider: string;
+            /** @description The runtimes of the roles whose model goes to this provider now. */
+            runtimes: components["schemas"]["WorkerRuntime"][];
         };
         PublishedPlanTask: {
             /** @example T-12 */
@@ -7507,14 +7568,13 @@ export interface components {
             position: number;
             setup: boolean;
         };
-        /** @description A runtime and the provider whose selected account its launches use. */
+        /** @description A runtime and, for Claude Code, the one provider its launches use. An omp role's provider is the part of its model before the first `/`. */
         RuntimeEntry: {
             /**
-             * @description A model the runtime accepts, shown as an example only; null when fold names none.
-             * @example openai-codex/gpt-6.3-astra
+             * @description `anthropic` for Claude Code; null for omp, whose model names the provider.
+             * @example anthropic
              */
-            example_model: string | null;
-            provider: components["schemas"]["AccountProvider"];
+            provider: string | null;
             /** @description A role on this runtime must name its model, because the runtime has no role default. */
             requires_model: boolean;
             runtime: components["schemas"]["WorkerRuntime"];
@@ -7567,15 +7627,17 @@ export interface components {
         /** @description The account a person chooses for the project. */
         SetProjectAccountBody: {
             /**
-             * @description A named login. For Claude, null, `default` and `system-default` select
-             *     Claude Code's own login. Null clears an unused OpenAI selection.
+             * @description A named login. Null, `default` and `system-default` select the own login of whichever harness a role runs on.
              * @example work-a
              */
             account: string | null;
             /** @description Reject changes since this selection was seen. Empty string means none. */
             expected_account?: string | null;
-            /** @description Defaults to `anthropic` for existing clients. */
-            provider?: components["schemas"]["AccountProvider"];
+            /**
+             * @description The provider id as omp names it; defaults to `anthropic` for existing clients.
+             * @example openai-codex
+             */
+            provider?: string;
         };
         SetProjectNotifyBody: {
             /** @description Whether the host's targets get the project's notices too. */
@@ -8679,14 +8741,14 @@ export interface components {
             main_label: string;
             /** @description Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on. */
             main_supervised: boolean;
-            /** @description The OpenAI selection and available registrations. */
-            openai_account: components["schemas"]["ProviderAccountEntry"];
             pause: components["schemas"]["PauseEntry"];
+            /** @description The selection of each provider the project or the host names, Anthropic first, with the logins a person can choose. */
+            providers: components["schemas"]["ProviderAccountsEntry"][];
             /** @description The task worker and reviewer starts that wait for a place, in the order fold runs them. */
             queue?: components["schemas"]["QueuedStartEntry"][] | null;
             /** @description Settings for new assignments; empty when fold cannot read `.fold/config.toml`. */
             roles: components["schemas"]["RoleEntry"][];
-            /** @description Each runtime a role can use, with the provider whose account selection its launches take. */
+            /** @description Each runtime a role can use, and the provider its launches always use when the model does not decide it. */
             runtimes: components["schemas"]["RuntimeEntry"][];
             /** @description Every worker that is not stopped and the 5 that stopped last, in start order. */
             workers: components["schemas"]["WorkerProcessEntry"][];
@@ -10379,7 +10441,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProviderAccountEntry"];
+                    "application/json": components["schemas"]["ProviderAccountsEntry"];
                 };
             };
             /** @description `invalid_account_name` or `invalid_request` */
@@ -10418,7 +10480,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `stale_version`, `account_in_use` or `invalid_config` */
+            /** @description `stale_version`, `account_runtime_mismatch`, `omp_model_not_listed` or `invalid_config` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -15849,6 +15911,65 @@ export interface operations {
             };
             /** @description `notify_send_failed`: the message says how the receiver answered */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_omp_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The models omp lists */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OmpModelList"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -36,6 +36,7 @@ import { errorReply, stubFetch, type StubReply } from "@/test/stubFetch";
 import {
   areaEntry,
   permissionQuestion,
+  providerAccount,
   workerList,
   workerProcess,
 } from "@/test/workers";
@@ -313,10 +314,10 @@ describe("AgentsScreen", () => {
     const list = workerList({
       workers: [run],
       account: selection,
-      openai_account: {
-        account: "gpt-2",
-        accounts: ["gpt-1", "gpt-2", "gpt-3"],
-      },
+      providers: [
+        providerAccount("anthropic", selection.account, selection.accounts),
+        providerAccount("openai-codex", "gpt-2", ["gpt-1", "gpt-2", "gpt-3"]),
+      ],
     });
     const calls = stubFetch(
       routes({
@@ -343,7 +344,7 @@ describe("AgentsScreen", () => {
     );
     await screen.findByText(/The selection changed/);
     expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
-      provider: "openai",
+      provider: "openai-codex",
       expected_account: "gpt-2",
       account: "gpt-3",
     });
@@ -366,11 +367,17 @@ describe("AgentsScreen", () => {
         { role: "reviewer", runtime: "omp", model: astra, cache_ttl: "1h" },
       ],
       account: selection,
-      openai_account: { account: "gpt-1", accounts: ["gpt-1", "gpt-2"] },
+      providers: [
+        providerAccount("anthropic", selection.account, selection.accounts),
+        providerAccount("openai-codex", "gpt-1", ["gpt-1", "gpt-2"]),
+      ],
     });
     const updated = {
       ...list,
-      openai_account: { account: "gpt-2", accounts: ["gpt-2"] },
+      providers: [
+        providerAccount("anthropic", selection.account, selection.accounts),
+        providerAccount("openai-codex", "gpt-2", ["gpt-2"]),
+      ],
     };
     const calls = stubFetch(
       routes({
@@ -383,7 +390,7 @@ describe("AgentsScreen", () => {
     const handoff = { name: "Continue with current role settings" };
     await userEvent.click(await screen.findByRole("button", handoff));
     expect((await screen.findByRole("dialog")).textContent).toContain(
-      "OpenAI · gpt-1",
+      "OpenAI Codex · gpt-1",
     );
     act(() => {
       client.setQueryData(keys.workers("demo"), updated);
@@ -395,7 +402,7 @@ describe("AgentsScreen", () => {
     await userEvent.click(await screen.findByRole("button", handoff));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("P-1");
-    expect(dialog.textContent).toContain("OpenAI · gpt-2");
+    expect(dialog.textContent).toContain("OpenAI Codex · gpt-2");
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Confirm handoff" }),
     );

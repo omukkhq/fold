@@ -19,7 +19,9 @@ use super::super::actor::Human;
 use super::super::error::{ApiError, ApiJson, ErrorEnvelope, fold};
 use super::super::{Project, Transport};
 use crate::daemon::AppState;
-use crate::services::agents::workers::account::{RoleChange, SettingsChange};
+use crate::services::agents::workers::account::{
+    AccountChoice, ProviderAccounts, RoleChange, SettingsChange,
+};
 use crate::services::agents::{
     PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor, WorkerFacts, peers,
 };
@@ -38,6 +40,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(set_project_account))
         .routes(routes!(set_agent_settings))
         .routes(routes!(apply_role_settings))
+        .routes(routes!(list_omp_models))
 }
 
 /// The areas and the workers the screens show.
@@ -59,9 +62,9 @@ pub struct WorkerList {
     /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on.
     pub main_supervised: bool,
     pub account: ProjectAccountEntry,
-    /// The OpenAI selection and available registrations.
-    pub openai_account: ProviderAccountEntry,
-    /// Each runtime a role can use, with the provider whose account selection its launches take.
+    /// The selection of each provider the project or the host names, Anthropic first, with the logins a person can choose.
+    pub providers: Vec<ProviderAccountsEntry>,
+    /// Each runtime a role can use, and the provider its launches always use when the model does not decide it.
     pub runtimes: Vec<RuntimeEntry>,
     /// The task worker and reviewer starts that wait for a place, in the order fold runs them.
     pub queue: Option<Vec<QueuedStartEntry>>,
@@ -192,52 +195,77 @@ impl From<ProjectAccount> for ProjectAccountEntry {
     }
 }
 
-/// The selected name and host registrations for one provider. Selection does
-/// not establish that workers have switched or that the provider will accept a turn.
+/// One login a person can select for a provider. The host offers account names, never credentials.
 #[derive(Debug, Serialize, ToSchema)]
-pub struct ProviderAccountEntry {
-    /// Null when no OpenAI account is selected. Claude Code's own login is `default`.
+pub struct AccountChoiceEntry {
+    #[schema(example = "work-a")]
+    pub name: String,
+    /// The harness whose login this is; null for `default`, which is the own login of whichever harness a role runs on.
     #[schema(required = true)]
-    pub account: Option<String>,
-    pub accounts: Vec<String>,
+    pub runtime: Option<WorkerRuntime>,
+    /// Whether every role whose model goes to this provider can run on this login. A Claude Code login cannot serve an omp role, nor an omp login a Claude Code role.
+    pub usable: bool,
 }
 
-impl From<(Option<AccountName>, Vec<AccountName>)> for ProviderAccountEntry {
-    fn from((account, accounts): (Option<AccountName>, Vec<AccountName>)) -> Self {
+impl From<AccountChoice> for AccountChoiceEntry {
+    fn from(choice: AccountChoice) -> Self {
         Self {
-            account: account.as_ref().map(account_label),
-            accounts: account_choices(accounts),
+            name: account_label(&choice.name),
+            runtime: choice.runtime.map(Into::into),
+            usable: choice.usable,
         }
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum AccountProvider {
-    #[default]
-    Anthropic,
-    OpenAi,
+/// The selection of one provider for future launches, not evidence that each worker has switched or that the provider will accept a turn.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProviderAccountsEntry {
+    /// The provider id as omp names it, such as `anthropic` or `openai-codex`.
+    #[schema(example = "anthropic")]
+    pub provider: String,
+    /// The selected account; `default` when the project selects none, which is each harness's own login.
+    #[schema(example = "default")]
+    pub account: String,
+    /// The logins a person can choose, `default` first.
+    pub choices: Vec<AccountChoiceEntry>,
+    /// The names of the usable `choices`, in the same order.
+    pub accounts: Vec<String>,
+    /// The runtimes of the roles whose model goes to this provider now.
+    pub runtimes: Vec<WorkerRuntime>,
 }
 
-impl From<Runtime> for AccountProvider {
-    fn from(runtime: Runtime) -> Self {
-        match runtime {
-            Runtime::Claude => Self::Anthropic,
-            Runtime::Omp => Self::OpenAi,
+impl From<ProviderAccounts> for ProviderAccountsEntry {
+    fn from(view: ProviderAccounts) -> Self {
+        Self {
+            provider: view.provider,
+            account: account_label(&view.account),
+            accounts: account_choices(
+                view.choices
+                    .iter()
+                    .filter(|choice| choice.usable)
+                    .map(|choice| choice.name.clone())
+                    .collect(),
+            ),
+            choices: view
+                .choices
+                .into_iter()
+                .filter(|choice| !looks_like_credential(choice.name.as_str()))
+                .map(Into::into)
+                .collect(),
+            runtimes: view.runtimes.into_iter().map(Into::into).collect(),
         }
     }
 }
 
-/// A runtime and the provider whose selected account its launches use.
+/// A runtime and, for Claude Code, the one provider its launches use. An omp role's provider is the part of its model before the first `/`.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RuntimeEntry {
     pub runtime: WorkerRuntime,
-    pub provider: AccountProvider,
+    /// `anthropic` for Claude Code; null for omp, whose model names the provider.
+    #[schema(required = true, example = "anthropic")]
+    pub provider: Option<String>,
     /// A role on this runtime must name its model, because the runtime has no role default.
     pub requires_model: bool,
-    /// A model the runtime accepts, shown as an example only; null when fold names none.
-    #[schema(required = true, example = "openai-codex/gpt-6.3-astra")]
-    pub example_model: Option<String>,
 }
 
 fn runtime_entries() -> Vec<RuntimeEntry> {
@@ -245,25 +273,52 @@ fn runtime_entries() -> Vec<RuntimeEntry> {
         .into_iter()
         .map(|runtime| RuntimeEntry {
             runtime: runtime.into(),
-            provider: runtime.into(),
+            provider: (runtime == Runtime::Claude).then(|| fold_core::config::ANTHROPIC.to_owned()),
             requires_model: runtime
                 .check_models(Role::Reviewer, None, std::iter::empty())
                 .is_err(),
-            example_model: (runtime == Runtime::Omp).then(|| fold_core::config::ASTRA.to_owned()),
         })
         .collect()
+}
+
+/// One chat model omp lists for a login on the host.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OmpModelEntry {
+    /// The model as an omp role names it, `provider/id`.
+    #[schema(example = "anthropic/claude-sonnet-5-5")]
+    pub selector: String,
+    #[schema(example = "anthropic")]
+    pub provider: String,
+    /// omp's display name of the model.
+    #[schema(example = "Claude Sonnet 5.5")]
+    pub name: String,
+    /// Whether omp knows the model's price; without one, fold keeps the cost of its turns unknown.
+    pub priced: bool,
+}
+
+/// The models an omp role can name now.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OmpModelList {
+    /// In selector order; empty when omp lists none or cannot be run.
+    pub models: Vec<OmpModelEntry>,
+    /// Why the list is empty or partial, such as omp missing from the host PATH; null when omp answered.
+    #[schema(required = true)]
+    pub problem: Option<String>,
+}
+
+fn default_provider() -> String {
+    fold_core::config::ANTHROPIC.to_owned()
 }
 
 /// The account a person chooses for the project.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetProjectAccountBody {
-    /// Defaults to `anthropic` for existing clients.
-    #[serde(default)]
-    #[schema(required = false)]
-    pub provider: AccountProvider,
-    /// A named login. For Claude, null, `default` and `system-default` select
-    /// Claude Code's own login. Null clears an unused OpenAI selection.
+    /// The provider id as omp names it; defaults to `anthropic` for existing clients.
+    #[serde(default = "default_provider")]
+    #[schema(required = false, example = "openai-codex")]
+    pub provider: String,
+    /// A named login. Null, `default` and `system-default` select the own login of whichever harness a role runs on.
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true, example = "work-a")]
     pub account: Option<String>,
@@ -926,9 +981,9 @@ pub async fn list_workers(
     let mut facts = agents.worker_facts(&workers).await?;
     let config = agents.worker_config().await;
     let roles = config.as_ref().map_or_else(Vec::new, role_entries);
-    let (account, openai_account) = tokio::join!(
+    let (account, providers) = tokio::join!(
         agents.project_account_for(config.as_ref()),
-        agents.project_openai_account(config.as_ref()),
+        agents.provider_accounts(config.as_ref()),
     );
     let native_paths = if parts.extensions.get::<Transport>() == Some(&Transport::Socket)
         && let Some(pid) = parts
@@ -960,7 +1015,7 @@ pub async fn list_workers(
         pause: agents.pause_state().await?.into(),
         main_supervised: config.as_ref().is_some_and(|config| config.main.supervised),
         account: account.into(),
-        openai_account: openai_account.into(),
+        providers: providers.into_iter().map(Into::into).collect(),
         runtimes: runtime_entries(),
         queue: Some(
             agents
@@ -1279,11 +1334,11 @@ pub async fn resume_project(human: Human, project: Project) -> Result<Json<Pause
     params(("slug" = String, Path, description = "The project slug")),
     request_body = SetProjectAccountBody,
     responses(
-        (status = 200, description = "The project's account for this provider after the change", body = ProviderAccountEntry),
+        (status = 200, description = "The project's account for this provider after the change", body = ProviderAccountsEntry),
         (status = 400, description = "`invalid_account_name` or `invalid_request`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`stale_version`, `account_in_use` or `invalid_config`", body = ErrorEnvelope),
+        (status = 409, description = "`stale_version`, `account_runtime_mismatch`, `omp_model_not_listed` or `invalid_config`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )
@@ -1292,31 +1347,66 @@ pub async fn set_project_account(
     human: Human,
     project: Project,
     ApiJson(body): ApiJson<SetProjectAccountBody>,
-) -> Result<Json<ProviderAccountEntry>, ApiError> {
-    let account = fold(body.account.as_deref().map(AccountName::parse).transpose())?;
-    let (runtime, account) = match body.provider {
-        AccountProvider::Anthropic => (Runtime::Claude, account.and_then(AccountName::stored)),
-        AccountProvider::OpenAi => (Runtime::Omp, account),
-    };
+) -> Result<Json<ProviderAccountsEntry>, ApiError> {
+    let account = fold(body.account.as_deref().map(AccountName::parse).transpose())?
+        .and_then(AccountName::stored);
     let agents = project.0.agents();
     let config = agents
         .save_settings(
             &human.actor(),
             SettingsChange::Account {
-                runtime,
+                provider: body.provider.clone(),
                 account,
                 expected_account: body.expected_account,
             },
         )
         .await?;
-    let selected = match runtime {
-        Runtime::Claude => {
-            let view = agents.project_account_for(Some(&config)).await;
-            (Some(view.account), view.accounts)
-        }
-        Runtime::Omp => agents.project_openai_account(Some(&config)).await,
-    };
+    let selected = agents
+        .provider_accounts_with(Some(&config), Some(&body.provider))
+        .await
+        .into_iter()
+        .find(|view| view.provider == body.provider)
+        .ok_or_else(|| {
+            FoldError::new(
+                fold_core::codes::INTERNAL_ERROR,
+                "the provider's selection is gone",
+            )
+        })?;
     Ok(Json(selected.into()))
+}
+
+/// The chat models omp lists for its own login and for each omp login registered on the host, which an omp role can name. Read offline from omp's own catalog and kept for a few minutes.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/omp-models",
+    operation_id = "list_omp_models",
+    params(("slug" = String, Path, description = "The project slug")),
+    responses(
+        (status = 200, description = "The models omp lists", body = OmpModelList),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+    )
+)]
+pub async fn list_omp_models(_human: Human, project: Project) -> Json<OmpModelList> {
+    match project.0.agents().omp_models().await {
+        Ok(models) => Json(OmpModelList {
+            models: models
+                .into_iter()
+                .map(|model| OmpModelEntry {
+                    priced: model.priced(),
+                    selector: model.selector,
+                    provider: model.provider,
+                    name: model.name,
+                })
+                .collect(),
+            problem: None,
+        }),
+        Err(error) => Json(OmpModelList {
+            models: Vec::new(),
+            problem: Some(error.message().to_owned()),
+        }),
+    }
 }
 
 /// Save role defaults for new assignments together. Existing work keeps its current settings.
@@ -1428,16 +1518,14 @@ mod tests {
     fn each_runtime_names_the_provider_and_the_model_need_of_fold_core() {
         for runtime in Runtime::ALL {
             assert_eq!(
-                serde_json::to_value(AccountProvider::from(runtime)).unwrap(),
-                runtime.provider()
-            );
-            assert_eq!(
                 serde_json::to_value(WorkerRuntime::from(runtime)).unwrap(),
                 runtime.as_str()
             );
         }
         let entries = serde_json::to_value(runtime_entries()).unwrap();
         assert_eq!(entries[0]["requires_model"], false, "{entries}");
+        assert_eq!(entries[0]["provider"], "anthropic", "{entries}");
         assert_eq!(entries[1]["requires_model"], true, "{entries}");
+        assert!(entries[1]["provider"].is_null(), "{entries}");
     }
 }

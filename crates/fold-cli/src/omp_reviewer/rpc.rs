@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
-use fold_core::config::Runtime;
-use fold_daemon::services::agents::accounts::openai;
+use fold_core::config::omp_provider;
+use fold_daemon::services::agents::accounts::omp;
 use fold_daemon::services::agents::omp::frames::Frames;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,37 +13,22 @@ use super::{Event, FRAME, Failure, Result, emit};
 
 const MAX_CALLS: usize = 1024;
 
-/// A provider has a route only when fold registers its login and can check that login on the RPC connection itself. omp's endpoint and wire API for each are pinned, so a models file or gateway can never redirect the review.
-const ROUTES: &[(&str, &str, &str)] = &[(
-    "openai-codex",
-    "openai-codex-responses",
-    "https://chatgpt.com/backend-api",
-)];
-
-/// The planned `provider/id` model of the review. A model without a route is refused, never run on another provider or login.
+/// The planned `provider/id` model of the review and where omp sends its requests: the wire API and base URL that omp reported the first time the assignment ran, or, before that, the first `get_state` of this process. A model of another provider, or a later change of destination, is refused, never run on another provider, login or endpoint.
 #[derive(Clone, Debug)]
 pub(super) struct Route {
-    provider: &'static str,
-    api: &'static str,
-    base_url: &'static str,
+    provider: String,
     id: String,
+    destination: Option<(String, String)>,
 }
 
 impl Route {
-    pub(super) fn parse(model: &str) -> Result<Self> {
-        if !Runtime::Omp.accepts_model(model) {
-            return Err(Failure::Protocol);
-        }
-        let (provider, id) = model.split_once('/').ok_or(Failure::Protocol)?;
-        let &(provider, api, base_url) = ROUTES
-            .iter()
-            .find(|(known, ..)| *known == provider)
-            .ok_or(Failure::Protocol)?;
+    pub(super) fn parse(model: &str, destination: Option<(String, String)>) -> Result<Self> {
+        let provider = omp_provider(model).ok_or(Failure::Protocol)?;
+        let id = &model[provider.len() + 1..];
         Ok(Self {
-            provider,
-            api,
-            base_url,
+            provider: provider.to_owned(),
             id: id.to_owned(),
+            destination,
         })
     }
 
@@ -51,9 +36,41 @@ impl Route {
         format!("{}/{}", self.provider, self.id)
     }
 
-    fn matches(&self, provider: &Value, id: &Value) -> bool {
-        provider == self.provider && id.as_str() == Some(self.id.as_str())
+    pub(super) fn provider(&self) -> &str {
+        &self.provider
     }
+
+    /// The wire API and base URL, once known.
+    pub(super) fn destination(&self) -> Option<&(String, String)> {
+        self.destination.as_ref()
+    }
+
+    fn matches(&self, provider: &Value, id: &Value) -> bool {
+        *provider == self.provider && id.as_str() == Some(self.id.as_str())
+    }
+
+    /// Keep the first destination omp reports and refuse any other one after it.
+    fn check_destination(&mut self, api: &Value, base_url: &Value) -> Result<()> {
+        let (Some(api), Some(base_url)) = (plain(api), plain(base_url)) else {
+            return Err(Failure::Protocol);
+        };
+        match &self.destination {
+            Some((known_api, known_url)) if known_api == api && known_url == base_url => Ok(()),
+            Some(_) => Err(Failure::Route),
+            None => {
+                self.destination = Some((api.to_owned(), base_url.to_owned()));
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A short single-line value of omp's session state.
+fn plain(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|text| !text.is_empty() && text.len() <= 512)
+        .filter(|text| !text.chars().any(|c| c.is_control() || c.is_whitespace()))
 }
 
 /// The receiver is cancellation-safe. Dropping a Frames::next future halfway through a chunked message is not.
@@ -103,6 +120,11 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
             calls: HashSet::new(),
             requests: HashSet::new(),
         }
+    }
+
+    /// The model's destination that this process checked against omp's session state.
+    pub(super) fn route(&self) -> &Route {
+        &self.route
     }
 
     pub(super) async fn next(&mut self) -> Result<Value> {
@@ -234,11 +256,13 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
         let reply = self
             .command(
                 "get_logout_accounts",
-                json!({"providerId":self.route.provider}),
+                json!({"providerId":self.route.provider()}),
                 turn,
             )
             .await?;
-        if openai::rpc_identity(&reply).map_err(|_| Failure::Login)? != self.identity {
+        if omp::rpc_identity(&reply, self.route.provider()).map_err(|_| Failure::Login)?
+            != self.identity
+        {
             return Err(Failure::Login);
         }
         Ok(())
@@ -248,10 +272,12 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
         let data = self.call("get_state", json!({})).await?;
         let model = &data["model"];
         let tools = data["dumpTools"].as_array().ok_or(Failure::Protocol)?;
-        if !self.route.matches(&model["provider"], &model["id"])
-            || model["api"] != self.route.api
-            || model["baseUrl"] != self.route.base_url
-            || data["sessionId"] != session
+        if !self.route.matches(&model["provider"], &model["id"]) {
+            return Err(Failure::Protocol);
+        }
+        self.route
+            .check_destination(&model["api"], &model["baseUrl"])?;
+        if data["sessionId"] != session
             || data["isSettled"] != true
             || data["hasPendingAsyncWork"] != false
             || data["queuedMessageCount"] != 0

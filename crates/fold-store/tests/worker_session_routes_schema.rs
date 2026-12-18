@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use fold_core::accounts::AccountName;
-use fold_core::config::{ASTRA, Runtime};
+use fold_core::config::Runtime;
+
+const ASTRA: &str = "openai-codex/gpt-6.3-astra";
 use fold_core::turn_waits::{LimitKind, TurnWait};
 use fold_core::{AgentName, ProjectPaths, TaskId, Timestamp, WorkerState};
 use fold_store::agents::routes::{self, Route};
@@ -509,10 +511,10 @@ async fn only_an_explicit_native_astra_reviewer_can_launch_omp() {
 }
 
 #[tokio::test]
-async fn an_omp_reviewer_takes_any_approved_provider_model_but_the_schema_still_needs_one() {
+async fn an_omp_reviewer_takes_a_model_of_any_provider_but_the_schema_still_needs_one() {
     let (_dir, store) = seeded().await;
-    const OTHER: &str = "openai-codex/gpt-6.4";
-    for model in ["anthropic/claude-sonnet-5-5", "openai/gpt-6.4"] {
+    const OTHER: &str = "anthropic/claude-sonnet-5-5";
+    for model in ["claude-sonnet-5-5", "sonnet", "Anthropic/claude-sonnet-5-5"] {
         assert!(
             store
                 .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(model)).await)
@@ -617,45 +619,55 @@ async fn grouped_waits_use_the_refused_route_but_only_the_current_launch_for_net
 }
 
 #[tokio::test]
-async fn a_stopped_reviewer_needs_its_account_until_the_claimed_review_is_decided() {
+async fn an_assignment_keeps_its_first_omp_destination_until_it_moves() {
     let (_dir, store) = seeded().await;
-    assert!(!routes::omp_in_use(store.read()).await.unwrap());
+    let destination = || async { routes::destination(store.read(), 3).await.unwrap() };
+    assert_eq!(destination().await, None);
+    let pin = |api: &'static str, url: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .write(async |tx| routes::pin_destination(tx, 3, api, url).await)
+                .await
+                .unwrap()
+        }
+    };
+    // Only an omp assignment has a destination to keep.
+    assert!(!pin("anthropic-messages", "https://api.anthropic.com").await);
+    assert_eq!(destination().await, None);
     store
         .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(ASTRA)).await)
         .await
         .unwrap();
-    assert!(routes::omp_in_use(store.read()).await.unwrap());
+    assert!(pin("openai-codex-responses", "https://chatgpt.com/backend-api").await);
+    assert!(pin("openai-codex-responses", "https://chatgpt.com/backend-api").await);
+    assert!(!pin("openai-codex-responses", "https://gateway.invalid").await);
+    assert!(!pin("openai-responses", "https://chatgpt.com/backend-api").await);
+    let kept = Some((
+        "openai-codex-responses".to_owned(),
+        "https://chatgpt.com/backend-api".to_owned(),
+    ));
+    assert_eq!(destination().await, kept);
+    let unpaired = exec(
+        &store,
+        "UPDATE worker_processes SET planned_base_url = NULL WHERE id = 3",
+    )
+    .await;
+    assert!(unpaired.is_err());
+    // An explicit move to new settings starts over.
     store
         .write(async |tx| {
-            agents::set_worker_state(tx, 3, WorkerState::Stopped, at(11)).await?;
-            sqlx::raw_sql(
-                "INSERT INTO workers (id, agent_id, name, created_at) VALUES (1, 1, 'builder', 0), (3, 3, 'reviewer-1', 0);
-                 INSERT INTO revisions (id, number, hash, tree_hash, created_at) VALUES (1, 1, 'h1', 't1', 0);
-                 INSERT INTO workspaces (id, number, task_id, worker_id, kind, path, base_revision_id, state, created_at)
-                 VALUES (1, 1, 7, 1, 'task', 'ws/t-7', 1, 'active', 0);
-                 INSERT INTO changesets (id, number, workspace_id, task_id, base_revision_id, tree_hash, message, created_by, created_at)
-                 VALUES (1, 1, 1, 7, 1, 't2', 'm', 'builder', 0);
-                 INSERT INTO proposals (id, number, task_id, author_worker_id, title, created_at, updated_at) VALUES (1, 1, 7, 1, 'p', 0, 0);
-                 INSERT INTO proposal_versions (id, proposal_id, version, base_revision_id, tree_hash, head_changeset_id, created_by, created_at)
-                 VALUES (1, 1, 1, 1, 't2', 1, 'builder', 12);
-                 INSERT INTO worker_proposals (worker_process_id, proposal_id) VALUES (3, 1);
-                 INSERT INTO claims (kind, proposal_id, worker_id, acquired_at, renewed_at) VALUES ('review', 1, 3, 0, 0);",
-            )
-            .execute(tx.conn())
-            .await?;
-            Ok::<_, StoreError>(())
+            routes::plan(tx, 3, Runtime::Omp, Some("anthropic/claude-opus-5-5")).await
         })
         .await
         .unwrap();
-    assert!(routes::omp_in_use(store.read()).await.unwrap());
-    exec(
-        &store,
-        "INSERT INTO reviews (version_id, reviewer_worker_id, verdict, body, created_at)
-         VALUES (1, 3, 'approve', 'ok', 13)",
-    )
-    .await
-    .unwrap();
-    assert!(!routes::omp_in_use(store.read()).await.unwrap());
+    assert_eq!(destination().await, None);
+    assert!(pin("anthropic-messages", "https://api.anthropic.com").await);
+    store
+        .write(async |tx| routes::plan(tx, 3, Runtime::Claude, None).await)
+        .await
+        .unwrap();
+    assert_eq!(destination().await, None);
 }
 
 #[tokio::test]

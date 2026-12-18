@@ -27,11 +27,17 @@ import { ReconnectingBanner } from "@/components/states/ReconnectingBanner";
 import { Skeleton } from "@/components/states/Skeleton";
 import { CostTab } from "@/features/cost/CostTab";
 import { COST_RANGES } from "@/features/cost/cost";
+import type { ProviderAccount } from "@/api/workers";
 import {
+  ANTHROPIC,
   projectAccount,
+  providerName,
   waitingProviders,
 } from "@/features/settings/accountModel";
-import { useAccountStatus } from "@/features/settings/useAccountSelection";
+import {
+  useAccountStatus,
+  useAnyAccountPending,
+} from "@/features/settings/useAccountSelection";
 import { ErrorNote } from "@/features/workers/parts";
 import { PermissionPanel } from "@/features/workers/PermissionPanel";
 import { StartLeadDialog } from "@/features/workers/StartLeadDialog";
@@ -55,6 +61,61 @@ import { useNow } from "@/live/useNow";
 
 const NO_STEPS: WorkerSteps = {};
 
+/** The selection of one provider other than Anthropic, with its own switch under way. */
+function ProviderLine({
+  slug,
+  view,
+  stale,
+}: {
+  slug: string;
+  view: ProviderAccount;
+  stale: boolean;
+}) {
+  const status = useAccountStatus(slug, view.provider);
+  return (
+    <p>
+      {providerName(view.provider)} · {stale ? "Last selection" : "Selected"}{" "}
+      <span className="font-semibold text-text">{view.account}</span>
+      {view.accounts.includes(view.account)
+        ? null
+        : " · Not available on this host"}
+      <span role="status">
+        {status.pending !== undefined
+          ? ` · ${switchPendingLabel(status.pending)}`
+          : null}
+      </span>
+    </p>
+  );
+}
+
+/** The switch that a wait of one provider's workers offers, or the refusal of the last one. */
+function ProviderSwitch({
+  slug,
+  view,
+  waiting,
+  refreshing,
+}: {
+  slug: string;
+  view: ProviderAccount;
+  waiting: boolean;
+  refreshing: boolean;
+}) {
+  const status = useAccountStatus(slug, view.provider);
+  if (waiting) {
+    return (
+      <LimitActions
+        key={`${slug}:${view.provider}:${view.account}`}
+        slug={slug}
+        provider={view.provider}
+        selected={view.account}
+        accounts={view.accounts.filter((name) => name !== view.account)}
+        refreshing={refreshing}
+      />
+    );
+  }
+  return status.failure ? <ErrorNote failure={status.failure} /> : null;
+}
+
 export function AgentsScreen({
   slug,
   search,
@@ -66,12 +127,15 @@ export function AgentsScreen({
 }) {
   const list = useSuspenseQuery(workersQuery(slug));
   const workers = list.data;
-  const selection = projectAccount(workers, "anthropic");
-  const openai = projectAccount(workers, "openai");
+  const selection = projectAccount(workers, ANTHROPIC);
+  const others =
+    workers.limits === null
+      ? []
+      : workers.providers.filter((entry) => entry.provider !== ANTHROPIC);
   const live = useLiveStatus();
   const retry = useLiveRetry();
-  const account = useAccountStatus(slug, "anthropic");
-  const omp = useAccountStatus(slug, "openai");
+  const account = useAccountStatus(slug, ANTHROPIC);
+  const anyPending = useAnyAccountPending(slug);
   const stale =
     live.state === "reconnecting" || list.isRefetchError || list.isStale;
   const { data: agents } = useSuspenseQuery(agentsQuery(slug));
@@ -97,8 +161,7 @@ export function AgentsScreen({
       !questions.isSuccess ||
       questions.isFetching ||
       questions.isStale ||
-      account.pending !== undefined ||
-      omp.pending !== undefined,
+      anyPending,
     checkingBatches:
       !batches.isSuccess || batches.isFetching || batches.isStale,
     agents,
@@ -252,22 +315,14 @@ export function AgentsScreen({
                   ? " · Refreshing worker status…"
                   : null}
               </p>
-              {openai && (openai.account || openai.accounts.length > 0) ? (
-                <p>
-                  OpenAI · {stale ? "Last selection" : "Selected"}{" "}
-                  <span className="font-semibold text-text">
-                    {openai.account ?? "None"}
-                  </span>
-                  {openai.account && !openai.accounts.includes(openai.account)
-                    ? " · Not available on this host"
-                    : null}
-                  <span role="status">
-                    {omp.pending !== undefined
-                      ? ` · ${switchPendingLabel(omp.pending)}`
-                      : null}
-                  </span>
-                </p>
-              ) : null}
+              {others.map((view) => (
+                <ProviderLine
+                  key={view.provider}
+                  slug={slug}
+                  view={view}
+                  stale={stale}
+                />
+              ))}
               <p>
                 Worker accounts and launch models show how fold started the
                 process. They do not confirm the provider login or the model
@@ -297,20 +352,15 @@ export function AgentsScreen({
             ) : account.failure ? (
               <ErrorNote failure={account.failure} />
             ) : null}
-            {waiting.has("openai") && openai?.account ? (
-              <LimitActions
-                key={`${slug}:openai:${openai.account}`}
+            {others.map((view) => (
+              <ProviderSwitch
+                key={view.provider}
                 slug={slug}
-                provider="openai"
-                selected={openai.account}
-                accounts={openai.accounts.filter(
-                  (name) => name !== openai.account,
-                )}
+                view={view}
+                waiting={waiting.has(view.provider)}
                 refreshing={stale || list.isFetching}
               />
-            ) : omp.failure ? (
-              <ErrorNote failure={omp.failure} />
-            ) : null}
+            ))}
             {isEmptyTeam(groups) ? (
               <EmptyTeam onStartLead={startLead} />
             ) : (

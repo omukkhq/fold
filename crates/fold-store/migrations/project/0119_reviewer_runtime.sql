@@ -9,6 +9,13 @@ ALTER TABLE worker_processes ADD COLUMN planned_model TEXT
         planned_runtime <> 'omp' OR planned_model IS NOT NULL
     );
 
+-- The destination omp reported the first time the assignment ran its model: the wire API and base URL. A later launch of the same assignment must report the same; an explicit move to new settings clears it.
+ALTER TABLE worker_processes ADD COLUMN planned_api TEXT
+    CONSTRAINT worker_processes_planned_api CHECK (planned_api IS NULL OR planned_runtime = 'omp');
+
+ALTER TABLE worker_processes ADD COLUMN planned_base_url TEXT
+    CONSTRAINT worker_processes_planned_base_url CHECK ((planned_api IS NULL) = (planned_base_url IS NULL));
+
 UPDATE worker_processes
 SET planned_model = coalesce((
     SELECT model FROM worker_session_routes

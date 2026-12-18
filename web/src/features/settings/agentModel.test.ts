@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/errors";
 import type { RoleEntry, WorkerList } from "@/api/workers";
-import { workerList } from "@/test/workers";
+import { providerAccount, workerList } from "@/test/workers";
 import {
   blockedRole,
   changeRole,
@@ -11,6 +11,7 @@ import {
   missingModel,
   modelEntry,
   modelOnRuntime,
+  ompModelOptions,
   settingsFailure,
 } from "./agentModel";
 
@@ -24,7 +25,10 @@ const reviewer: RoleEntry = {
 function list(fields: Partial<WorkerList> = {}): WorkerList {
   return workerList({
     account: { account: "work-a", accounts: ["work-a"] },
-    openai_account: { account: "gpt-1", accounts: ["gpt-1"] },
+    providers: [
+      providerAccount("anthropic", "work-a", ["work-a"]),
+      providerAccount("openai-codex", "gpt-1", ["gpt-1"]),
+    ],
     roles: [reviewer],
     ...fields,
   });
@@ -33,40 +37,58 @@ function list(fields: Partial<WorkerList> = {}): WorkerList {
 const names = (role: string) => (role === "reviewer" ? "Reviewer" : role);
 
 describe("agentModel", () => {
-  it("shows the model as stored and the provider the daemon pairs with the runtime", () => {
+  it("shows the model as stored, the provider it names and the login the role uses", () => {
     expect(destination(list(), "omp", "openai-codex/gpt-7", "gpt-1")).toBe(
-      "omp · openai-codex/gpt-7 · OpenAI · gpt-1",
+      "omp · openai-codex/gpt-7 · OpenAI Codex · gpt-1",
     );
     expect(destination(list(), "claude", null, "")).toBe(
-      "Claude Code · Role default · Anthropic · Not selected",
+      "Claude Code · Role default · Anthropic · Claude Code's own login",
     );
     expect(
-      destination(list({ runtimes: [] }), "omp", "anthropic/claude", "a"),
-    ).toBe("omp · anthropic/claude · Unknown provider · a");
+      destination(list(), "omp", "anthropic/claude-opus-5-5", "default"),
+    ).toBe("omp · anthropic/claude-opus-5-5 · Anthropic · omp's own login");
+    expect(destination(list(), "omp", null, "default")).toBe(
+      "omp · Role default · Provider follows the model · omp's own login",
+    );
+  });
+
+  it("offers the models omp lists and keeps a saved one it no longer lists", () => {
+    const models = [
+      {
+        selector: "anthropic/claude-opus-5-5",
+        provider: "anthropic",
+        name: "Claude Opus 5.5",
+        priced: true,
+      },
+      {
+        selector: "zai/glm-5",
+        provider: "zai",
+        name: "GLM 5",
+        priced: false,
+      },
+    ];
+    expect(ompModelOptions(models, null)).toEqual([
+      {
+        value: "anthropic/claude-opus-5-5",
+        label: "Anthropic · Claude Opus 5.5 (anthropic/claude-opus-5-5)",
+      },
+      { value: "zai/glm-5", label: "zai · GLM 5 (zai/glm-5) · cost unknown" },
+    ]);
+    expect(ompModelOptions(models, "openai-codex/gone").at(-1)).toEqual({
+      value: "openai-codex/gone",
+      label: "openai-codex/gone (not listed by omp)",
+    });
+    expect(ompModelOptions(models, "zai/glm-5")).toHaveLength(2);
   });
 
   it("asks for a model only on a runtime without a role default, and never picks one", () => {
-    expect(modelEntry(list(), "omp")).toEqual({
-      required: true,
-      example: "openai-codex/gpt-6.3-astra",
-    });
-    expect(modelEntry(list(), "claude")).toEqual({
-      required: false,
-      example: null,
-    });
+    expect(modelEntry(list(), "omp")).toEqual({ required: true });
+    expect(modelEntry(list(), "claude")).toEqual({ required: false });
     expect(modelEntry(list({ runtimes: [] }), "omp")).toEqual({
       required: false,
-      example: null,
     });
     const typed = list({
-      runtimes: [
-        {
-          runtime: "omp",
-          provider: "openai",
-          requires_model: true,
-          example_model: null,
-        },
-      ],
+      runtimes: [{ runtime: "omp", provider: null, requires_model: true }],
     });
     expect(missingModel(typed, changeRole(typed, reviewer, "omp", null))).toBe(
       true,
@@ -85,26 +107,55 @@ describe("agentModel", () => {
   });
 
   it("snapshots the destination's selection for the change", () => {
-    expect(changeRole(list(), reviewer, "omp", "m")).toEqual({
+    expect(changeRole(list(), reviewer, "omp", "openai-codex/m")).toEqual({
       role: "reviewer",
       runtime: "omp",
-      model: "m",
+      model: "openai-codex/m",
       expected_runtime: "claude",
       expected_model: "sonnet",
       expected_account: "gpt-1",
     });
     expect(
-      changeRole(list({ limits: null }), reviewer, "omp", "m").expected_account,
-    ).toBe("");
+      changeRole(list(), reviewer, "omp", "anthropic/m").expected_account,
+    ).toBe("work-a");
+    // A provider the project names nowhere runs on omp's own login.
+    expect(changeRole(list(), reviewer, "omp", "zai/m").expected_account).toBe(
+      "default",
+    );
+    expect(
+      changeRole(list({ limits: null }), reviewer, "omp", "openai-codex/m")
+        .expected_account,
+    ).toBe("default");
   });
 
-  it("asks consent only for a change of runtime, naming every destination", () => {
+  it("asks consent only for a change of runtime or provider, naming every destination", () => {
     const models = changeRole(list(), reviewer, "claude", "opus");
     expect(consentText(list(), [models], names)).toBeNull();
     const moved = changeRole(list(), reviewer, "omp", "openai-codex/x");
     expect(consentText(list(), [models, moved], names)).toBe(
-      "Send the work details, proposal details and diffs of new Reviewer assignments to omp · openai-codex/x · OpenAI · gpt-1.",
+      "Send the work details, proposal details and diffs of new Reviewer assignments to omp · openai-codex/x · OpenAI Codex · gpt-1.",
     );
+    const onOmp = {
+      ...reviewer,
+      runtime: "omp" as const,
+      model: "openai-codex/x",
+    };
+    const otherProvider = changeRole(
+      list({ roles: [onOmp] }),
+      onOmp,
+      "omp",
+      "anthropic/claude-opus-5-5",
+    );
+    expect(consentText(list(), [otherProvider], names)).toContain(
+      "omp · anthropic/claude-opus-5-5 · Anthropic · work-a",
+    );
+    const sameProvider = changeRole(
+      list({ roles: [onOmp] }),
+      onOmp,
+      "omp",
+      "openai-codex/y",
+    );
+    expect(consentText(list(), [sameProvider], names)).toBeNull();
     expect(
       consentText(
         list(),
@@ -119,7 +170,12 @@ describe("agentModel", () => {
     expect(conflictingRole(list(), change)).toBe(false);
     expect(
       conflictingRole(
-        list({ openai_account: { account: "gpt-2", accounts: ["gpt-2"] } }),
+        list({
+          providers: [
+            providerAccount("anthropic", "work-a", ["work-a"]),
+            providerAccount("openai-codex", "gpt-2", ["gpt-2"]),
+          ],
+        }),
         change,
       ),
     ).toBe(true);
@@ -153,16 +209,23 @@ describe("agentModel", () => {
     expect(blockedRole(list(), { ...reviewer, role: "main" }, "claude")).toBe(
       "Main uses your personal session.",
     );
-    expect(
-      blockedRole(
-        list({ openai_account: { account: "gone", accounts: [] } }),
-        reviewer,
-        "omp",
-      ),
-    ).toBe("Choose an available OpenAI login in Accounts.");
-    expect(blockedRole(list({ runtimes: [] }), reviewer, "omp")).toBe(
-      "Choose an available omp login in Accounts.",
+    const gone = list({
+      providers: [
+        providerAccount("anthropic", "work-a", ["work-a"]),
+        providerAccount("openai-codex", "gone", []),
+      ],
+    });
+    expect(blockedRole(gone, reviewer, "omp")).toBeNull();
+    expect(blockedRole(gone, reviewer, "omp", "openai-codex/x")).toBe(
+      "Choose an available OpenAI Codex login in Accounts.",
     );
+    expect(blockedRole(list(), reviewer, "omp", "anthropic/x")).toBe(
+      "The Anthropic account work-a is a login of Claude Code, which omp cannot use. Choose default or a login of omp for Anthropic in Accounts.",
+    );
+    expect(blockedRole(list(), reviewer, "omp", "zai/x")).toBeNull();
+    expect(
+      blockedRole(list({ runtimes: [] }), reviewer, "claude", null),
+    ).toBeNull();
   });
 
   it("words a refusal by its code", () => {
@@ -171,6 +234,8 @@ describe("agentModel", () => {
       "stale_version",
       "main_not_supervised",
       "account_not_found",
+      "account_runtime_mismatch",
+      "omp_model_not_listed",
       "invalid_config",
       "worker_busy",
       "review_claim_required",

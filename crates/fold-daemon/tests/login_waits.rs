@@ -131,7 +131,8 @@ async fn identical_account_names_keep_provider_waits_and_switches_separate() {
     use std::os::unix::fs::PermissionsExt;
 
     use fold_core::Role;
-    use fold_core::config::{ASTRA, Runtime};
+    use fold_core::config::Runtime;
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
     use fold_core::turn_waits::{LimitKind, TurnWait};
     use fold_store::agents::{self, routes};
 
@@ -145,21 +146,21 @@ async fn identical_account_names_keep_provider_waits_and_switches_separate() {
     let now = harness.project.now();
     let store = &harness.handle.store;
     // Only local registration metadata is used. No native login or provider process runs.
-    let index = accounts::openai::index_path(&dir);
+    let index = accounts::omp::index_path(&dir);
     let key = "a".repeat(32);
     let identity = "c".repeat(64);
     let rpc_identity = "e".repeat(64);
     std::fs::write(&index, json!({"accounts":[
-        {"name":"work-a", "added_at":now, "key":key, "profile":null, "identity":identity, "rpc_identity":rpc_identity},
-        {"name":"backup", "added_at":now, "key":"b".repeat(32), "profile":"backup", "identity":"d".repeat(64), "rpc_identity":"f".repeat(64)}
+        {"name":"work-a", "provider":"openai-codex", "added_at":now, "key":key, "profile":"fold-work-a", "identity":identity, "rpc_identity":rpc_identity},
+        {"name":"backup", "provider":"openai-codex", "added_at":now, "key":"b".repeat(32), "profile":"backup", "identity":"d".repeat(64), "rpc_identity":"f".repeat(64)}
     ]}).to_string()).unwrap();
     std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::write(
         harness.handle.paths.config(),
-        "account = 'work-a'\nopenai_account = 'work-a'\n",
+        "account = 'work-a'\n[accounts]\nopenai-codex = 'work-a'\n",
     )
     .unwrap();
-    // A previous refusal on Claude must not hide an OpenAI switch with the same label.
+    // A previous refusal on Claude must not hide an omp switch with the same label.
     let old = AccountName::parse("backup").unwrap();
     store
         .write(async |tx| agents::record_refused_login(tx, &old, now).await)
@@ -221,9 +222,9 @@ async fn identical_account_names_keep_provider_waits_and_switches_separate() {
         let items = needs_you(&harness).await;
         let waits: Vec<_> = items.iter().filter(|item| item["kind"] == kind).collect();
         assert_eq!(waits.len(), 2, "{items:?}");
-        for (provider, agent, alternate) in [
-            ("anthropic", "reviewer-1", "work-b"),
-            ("openai", "reviewer-2", "backup"),
+        for (provider, agent, alternates) in [
+            ("anthropic", "reviewer-1", vec!["work-b"]),
+            ("openai-codex", "reviewer-2", vec!["default", "backup"]),
         ] {
             let item = waits
                 .iter()
@@ -233,25 +234,26 @@ async fn identical_account_names_keep_provider_waits_and_switches_separate() {
             assert_eq!(item["agents"], json!([agent]));
             if wait != TurnWait::Network {
                 assert_eq!(item["selected_account"], "work-a");
-                assert_eq!(
-                    item["actions"],
-                    json!([
-                        {"action":"pause"}, {"action":"switch_account", "account":alternate}
-                    ])
+                let mut actions = vec![json!({"action":"pause"})];
+                actions.extend(
+                    alternates
+                        .iter()
+                        .map(|name| json!({"action":"switch_account", "account":name})),
                 );
+                assert_eq!(item["actions"], json!(actions));
             }
             if wait == TurnWait::Login {
                 assert_eq!(
                     item["reason"]
                         .as_str()
                         .unwrap()
-                        .contains("--provider openai"),
-                    provider == "openai"
+                        .contains("--provider openai-codex"),
+                    provider == "openai-codex"
                 );
             }
         }
         let listed = harness.call(MAIN, "get_needs_you", json!({})).await;
-        for provider in ["anthropic", "openai"] {
+        for provider in ["anthropic", "openai-codex"] {
             assert!(
                 listed["items"]
                     .as_array()

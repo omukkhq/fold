@@ -4,6 +4,7 @@ import type {
   NeedsYouKind,
 } from "@/api/workers";
 import { taskPath } from "@/features/board/card";
+import { providerName } from "@/features/settings/accountModel";
 import { messagesHref } from "@/features/messages/search";
 import { changesChecksFile } from "@/features/proposals/checksFile";
 import { asksText } from "@/features/workers/permission";
@@ -311,7 +312,10 @@ export function limitText(
   now: number,
 ): string {
   const who =
-    item.account ?? (item.provider === "openai" ? "OpenAI" : "Claude Code");
+    item.account ??
+    (item.provider && item.provider !== "anthropic"
+      ? providerName(item.provider)
+      : "Claude Code");
   const reached = `${who} reached its ${limitWords(item.limit)}`;
   const reset = markedText(item.reset);
   if (reset !== null) {
@@ -595,8 +599,8 @@ function lineOf(
         task: null,
         title: waitersText(item.agents, markedText(item.reason)),
         text:
-          provider === "openai" && !item.account
-            ? "The OpenAI login was refused"
+          provider && provider !== "anthropic" && !item.account
+            ? `The ${providerName(provider)} login was refused`
             : loginRefusedText(item.account),
         href: projectPath(slug, "agents"),
         wholeTitle: true,

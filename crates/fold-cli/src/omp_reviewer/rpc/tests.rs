@@ -5,7 +5,7 @@ use super::*;
 const PROVIDER: &str = "openai-codex";
 
 fn route() -> Route {
-    Route::parse("openai-codex/gpt-test").unwrap()
+    Route::parse("openai-codex/gpt-test", None).unwrap()
 }
 
 fn response(id: u32, command: &str, data: Value) -> Value {
@@ -50,6 +50,10 @@ fn start() -> Vec<Value> {
 }
 
 fn wire(events: &[Value]) -> Rpc<Vec<u8>> {
+    wire_on(events, route())
+}
+
+fn wire_on(events: &[Value], route: Route) -> Rpc<Vec<u8>> {
     let mut bytes = Vec::new();
     for frame in events {
         serde_json::to_writer(&mut bytes, frame).unwrap();
@@ -58,8 +62,8 @@ fn wire(events: &[Value]) -> Rpc<Vec<u8>> {
     Rpc::new(
         Cursor::new(bytes),
         Vec::new(),
-        openai::rpc_identity(&credentials()).unwrap(),
-        route(),
+        omp::rpc_identity(&credentials(), PROVIDER).unwrap(),
+        route,
     )
 }
 
@@ -96,8 +100,6 @@ async fn recovery_never_adopts_another_session_or_an_unverified_tool_surface() {
         ),
         (6, "/data/model/provider", json!("openai")),
         (6, "/data/model/id", json!("gpt-other")),
-        (6, "/data/model/api", json!("openai-responses")),
-        (6, "/data/model/baseUrl", json!("https://proxy.invalid")),
         (6, "/data/isSettled", json!(false)),
         (6, "/data/hasPendingAsyncWork", json!(true)),
         (7, "/data/sessionId", json!("old")),
@@ -517,20 +519,92 @@ async fn malformed_frame_or_local_ack_never_starts_review() {
 }
 
 #[test]
-fn only_a_model_with_a_bound_login_and_pinned_endpoint_has_a_route() {
-    let route = Route::parse("openai-codex/gpt-test").unwrap();
-    assert_eq!(route.model(), "openai-codex/gpt-test");
+fn a_model_of_any_provider_in_selector_form_has_a_route() {
+    for (model, provider) in [
+        ("openai-codex/gpt-test", "openai-codex"),
+        ("anthropic/claude-opus-4-8", "anthropic"),
+        ("openai/gpt-test", "openai"),
+        ("together/meta-llama/Llama-4", "together"),
+    ] {
+        let route = Route::parse(model, None).unwrap();
+        assert_eq!(route.model(), model);
+        assert_eq!(route.provider(), provider);
+        assert!(route.destination().is_none());
+    }
     for model in [
-        "anthropic/claude-opus-4-8",
-        "openai/gpt-test",
         "gpt-test",
         "openai-codex/",
         "openai-codex/gpt test",
-        "openai-codex/a/b",
         "openai-codex/-x",
+        "Anthropic/claude",
     ] {
-        assert!(Route::parse(model).is_err(), "{model}");
+        assert!(Route::parse(model, None).is_err(), "{model}");
     }
+}
+
+#[tokio::test]
+async fn the_first_destination_is_kept_and_any_other_one_refused() {
+    let events = start();
+    let mut rpc = wire(&events);
+    rpc.register(
+        Path::new("/private"),
+        "review",
+        true,
+        vec![json!({"name":"get_proposal"})],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rpc.route().destination(),
+        Some(&(
+            "openai-codex-responses".to_owned(),
+            "https://chatgpt.com/backend-api".to_owned()
+        ))
+    );
+    let pinned = |api: &str, url: &str| {
+        Route::parse(
+            "openai-codex/gpt-test",
+            Some((api.to_owned(), url.to_owned())),
+        )
+        .unwrap()
+    };
+    let register = async |route| {
+        wire_on(&events, route)
+            .register(
+                Path::new("/private"),
+                "review",
+                true,
+                vec![json!({"name":"get_proposal"})],
+            )
+            .await
+    };
+    assert!(
+        register(pinned(
+            "openai-codex-responses",
+            "https://chatgpt.com/backend-api"
+        ))
+        .await
+        .is_ok()
+    );
+    for route in [
+        pinned("openai-codex-responses", "https://gateway.invalid"),
+        pinned("openai-responses", "https://chatgpt.com/backend-api"),
+    ] {
+        assert!(matches!(register(route).await, Err(Failure::Route)));
+    }
+    let mut blank = events.clone();
+    blank[6]["data"]["model"]["baseUrl"] = json!("");
+    assert!(matches!(
+        wire(&blank)
+            .register(
+                Path::new("/private"),
+                "review",
+                true,
+                vec![json!({"name":"get_proposal"})],
+            )
+            .await,
+        Err(Failure::Protocol)
+    ));
 }
 
 #[test]

@@ -12,7 +12,7 @@ use tokio::process::Command;
 use super::claude::FilesError;
 use super::{Control, Launcher, Process, Supervisor, lock, own_binary};
 use crate::services::agents::AgentError;
-use crate::services::agents::accounts::openai;
+use crate::services::agents::accounts::{self, omp as login};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ReviewPin {
@@ -94,24 +94,32 @@ impl Supervisor {
         Ok(finished)
     }
 
-    pub(in crate::services::agents::workers) async fn openai_binding(
+    /// The omp login a launch of `model` uses: the project's account of the model's provider, omp's own login for `default`, checked now. An account that only Claude Code holds is refused, never replaced by another login.
+    pub(in crate::services::agents::workers) async fn omp_binding(
         &self,
         config: &ProjectConfig,
-    ) -> Result<openai::Binding, AgentError> {
-        let missing = || {
-            FoldError::new(
-                codes::ACCOUNT_NOT_FOUND,
-                "no OpenAI account is available for this review",
-            )
-            .with_hint("select an OpenAI login in Settings → Accounts")
+        model: Option<&str>,
+    ) -> Result<login::Binding, AgentError> {
+        let model = model.ok_or_else(|| {
+            FoldError::new(codes::INVALID_CONFIG, "an omp role names no model")
+                .with_hint("choose a model for the role in Settings → Agents")
+        })?;
+        let provider = fold_core::config::omp_provider(model).ok_or_else(|| {
+            FoldError::new(codes::INVALID_CONFIG, "an omp model is provider/id")
+                .with_hint("choose a model that omp lists in Settings → Agents")
+        })?;
+        let Some(name) = config.account_for(provider).cloned() else {
+            return Ok(login::default_binding(provider, model).await?);
         };
-        let dir = self.accounts_dir().ok_or_else(missing)?;
-        let name = config.openai_account.clone().ok_or_else(missing)?;
+        let dir = self
+            .accounts_dir()
+            .ok_or_else(|| accounts::not_found(&name))?;
+        let provider = provider.to_owned();
         Ok(
-            tokio::task::spawn_blocking(move || openai::binding(&dir, &name))
+            tokio::task::spawn_blocking(move || accounts::named_omp(&dir, &provider, &name))
                 .await
                 .map_err(|_| {
-                    FoldError::new(codes::INTERNAL_ERROR, "the OpenAI account lookup stopped")
+                    FoldError::new(codes::INTERNAL_ERROR, "the omp account lookup stopped")
                 })??,
         )
     }
@@ -153,7 +161,8 @@ impl Supervisor {
     pub(super) async fn omp_command(
         &self,
         launcher: &Launcher,
-        account: &openai::Binding,
+        account: &login::Binding,
+        destination: Option<(String, String)>,
         row: &WorkerProcessRow,
         launch: OmpLaunch<'_>,
     ) -> Result<Command, FilesError> {
@@ -210,13 +219,23 @@ impl Supervisor {
             .arg("--session-id")
             .arg(session)
             .arg("--account")
-            .arg(account.stamp.name.as_str())
+            .arg(account.name().as_str())
             .arg("--key")
             .arg(&account.key)
-            .arg("--identity")
-            .arg(&account.identity);
+            .arg("--rpc-identity")
+            .arg(&account.rpc_identity);
+        if let Some(identity) = &account.identity {
+            command.arg("--identity").arg(identity);
+        }
         if let Some(profile) = &account.profile {
             command.arg("--profile").arg(profile);
+        }
+        if let Some((api, base_url)) = destination {
+            command
+                .arg("--api")
+                .arg(api)
+                .arg("--base-url")
+                .arg(base_url);
         }
         if resume {
             command.arg("--resume");

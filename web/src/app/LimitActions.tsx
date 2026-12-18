@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Repeat } from "lucide-react";
 import { sessionQuery } from "@/api/queries";
 import type { AccountProvider } from "@/api/workers";
-import { providerNames } from "../features/settings/accountModel";
+import { providerName } from "../features/settings/accountModel";
 import { Button } from "@/components/button/Button";
 import { Menu } from "@/components/overlay/Menu";
 import { cn } from "@/lib/cn";
@@ -76,7 +76,7 @@ export function LimitActions({
         )}
       </div>
       <p className="text-13 wrap-anywhere text-text-2">
-        {providerNames[provider]} · Selected: {selected || "None"}.{" "}
+        {providerName(provider)} · Selected: {selected || "None"}.{" "}
         {reconnecting
           ? "Live updates paused. Check the choices after reconnecting."
           : !named

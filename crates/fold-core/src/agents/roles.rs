@@ -216,6 +216,9 @@ pub const FLD_MISSING: &str = "fld_missing";
 /// The `worker.failed` reason of a worker whose `claude` the daemon did not find on the `PATH` it gives workers. The daemon reads that `PATH` from the user's login shell once at its start, so a restart is what makes a newly installed Claude Code or a changed shell file count.
 pub const CLAUDE_NOT_FOUND: &str = "claude_not_found";
 
+/// The `worker.failed` reason of an omp reviewer whose `omp --version` is not a release at or above the oldest omp fold supports.
+pub const OMP_UNSUPPORTED: &str = "omp_unsupported";
+
 /// A worker that failed for `reason` cannot reach fold or cannot run Claude Code, and starting it again fails the same way until the daemon starts again. Such a worker keeps its claims, as in a pause, and a daemon start resumes it in its own session: its cause lies outside the agent, and a start of the installed fld, which reads the shell's `PATH` again, removes it.
 pub fn needs_restart(reason: &str) -> bool {
     reason == MCP_UNAVAILABLE || reason == FLD_MISSING || reason == CLAUDE_NOT_FOUND
@@ -226,6 +229,18 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
     match reason {
         codes::ACCOUNT_NOT_FOUND | codes::ACCOUNTS_IO => Some(
             "the project's account is missing or its token cannot be read: run `fld account add <name>` (or `fld account update <name>`) with the token on stdin, or choose another account with `fld account use <name>` or in the project's Settings, or sign in with `claude login` and run `fld account use default`, then message the worker to resume it in its session",
+        ),
+        codes::ACCOUNT_RUNTIME_MISMATCH => Some(
+            "the project's account for the role's provider belongs to another harness than the role's runtime: in Settings → Accounts select default (the harness's own login) or a login of the role's harness for that provider, then message the worker to resume it",
+        ),
+        codes::OMP_ROUTE_CHANGED => Some(
+            "omp now sends this assignment's model to another API or address than at its first launch: check omp's login and model for the provider; when the new destination is expected, stop this reviewer so that the review lead assigns a new one, which records the new destination",
+        ),
+        codes::OMP_MODEL_NOT_LISTED => Some(
+            "omp lists no such model for the selected login: choose a model that `omp models` lists in Settings → Agents, then message the worker to resume it",
+        ),
+        OMP_UNSUPPORTED => Some(
+            "install omp 19.7.0 or later on the host PATH, then message the worker to resume it",
         ),
         MCP_UNAVAILABLE => Some("run `fld restart`; the daemon then resumes the worker"),
         FLD_MISSING => Some(

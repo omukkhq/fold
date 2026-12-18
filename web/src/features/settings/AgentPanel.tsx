@@ -3,8 +3,9 @@ import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { apiErrorCode } from "@/api/errors";
 import { keys } from "@/api/keys";
-import { workersQuery } from "@/api/queries";
+import { ompModelsQuery, workersQuery } from "@/api/queries";
 import {
+  type OmpModelList,
   type RoleEntry,
   type RoleSettingsChange,
   type WorkerList,
@@ -20,7 +21,7 @@ import { projectPath } from "@/routes/paths";
 import { ErrorNote } from "../workers/parts";
 import { MODELS } from "../workers/startLead";
 import { roleName } from "../workers/team";
-import { runtimeAccount, runtimeNames } from "./accountModel";
+import { roleAccount, runtimeNames } from "./accountModel";
 import {
   blockedRole,
   changeRole,
@@ -30,21 +31,25 @@ import {
   missingModel,
   modelEntry,
   modelOnRuntime,
+  ompModelOptions,
   settingsFailure,
 } from "./agentModel";
-import { useAccountStatus } from "./useAccountSelection";
+import { useAnyAccountPending } from "./useAccountSelection";
 
 function RoleRow({
   list,
   entry,
   draft,
   disabled,
+  omp,
   onChange,
 }: {
   list: WorkerList;
   entry: RoleEntry;
   draft?: RoleSettingsChange;
   disabled: boolean;
+  /** The models omp lists, `undefined` while they load. */
+  omp: OmpModelList | undefined;
   onChange: (change: RoleSettingsChange) => void;
 }) {
   const name = roleName(entry.role);
@@ -59,7 +64,10 @@ function RoleRow({
   const model = draft ? draft.model : entry.model;
   const entryOf = modelEntry(list, runtime);
   const reviewer = entry.role === "reviewer";
-  const blocked = blockedRole(list, entry, runtime);
+  const blocked = blockedRole(list, entry, runtime, model);
+  // An omp model names the provider, so a login of that provider must never lock the model that chose it.
+  const structural =
+    runtime === "omp" ? blockedRole(list, entry, runtime, null) : blocked;
   const other = runtime === "omp" ? "claude" : "omp";
   const alternative = reviewer ? blockedRole(list, entry, other) : null;
   const conflict = draft && conflictingRole(list, draft);
@@ -95,17 +103,38 @@ function RoleRow({
             </option>
           ) : null}
         </Select>
-        {entryOf.required && !entry.model_unavailable ? (
+        {entryOf.required &&
+        !entry.model_unavailable &&
+        runtime === "omp" &&
+        omp?.models.length ? (
+          <Select
+            label={`${name} model`}
+            hint="The models omp lists for the host's logins. The provider follows the model."
+            disabled={disabled || !!structural}
+            value={model ?? ""}
+            onChange={(event) => {
+              onChange(
+                changeRole(list, entry, runtime, event.target.value || null),
+              );
+            }}
+          >
+            <option value="">Choose a model</option>
+            {ompModelOptions(omp.models, model).map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+        ) : entryOf.required && !entry.model_unavailable ? (
           <TextField
             label={`${name} model`}
             hint={
-              entryOf.example
-                ? `Required for ${runtimeNames[runtime]}, such as ${entryOf.example}.`
+              runtime === "omp"
+                ? `Required for omp as provider/id. ${omp === undefined ? "Loading the models omp lists…" : (omp.problem ?? "omp lists no models for the host's logins.")}`
                 : `Required for ${runtimeNames[runtime]}.`
             }
-            disabled={disabled || !!blocked}
+            disabled={disabled || !!structural}
             value={model ?? ""}
-            placeholder={entryOf.example ?? undefined}
             spellCheck={false}
             autoComplete="off"
             onChange={(event) => {
@@ -169,7 +198,7 @@ function RoleRow({
             list,
             entry.runtime,
             entry.model,
-            runtimeAccount(list, entry.runtime)?.account ?? "",
+            roleAccount(list, entry.runtime, entry.model)?.account ?? "",
           )}
         </p>
       ) : null}
@@ -189,8 +218,11 @@ export function AgentPanel({
   const workers = useQuery(workersQuery(slug));
   const client = useQueryClient();
   const reconnecting = useLiveStatus().state === "reconnecting";
-  const claude = useAccountStatus(slug, "anthropic");
-  const openai = useAccountStatus(slug, "openai");
+  const accountPending = useAnyAccountPending(slug);
+  const ompModels = useQuery({
+    ...ompModelsQuery(slug),
+    enabled: workers.data?.roles.some((entry) => entry.role === "reviewer"),
+  });
   const [changes, setChanges] = useState<RoleSettingsChange[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const save = useMutation({
@@ -246,9 +278,14 @@ export function AgentPanel({
     workers.isError ||
     reconnecting ||
     save.isPending ||
-    claude.pending !== undefined ||
-    openai.pending !== undefined;
+    accountPending;
   const conflict = changes.some((change) => conflictingRole(list, change));
+  const blockedChange = changes.some((change) => {
+    const entry = list.roles.find((row) => row.role === change.role);
+    return (
+      !entry || blockedRole(list, entry, change.runtime, change.model) !== null
+    );
+  });
   const consent = consentText(list, changes, roleName);
   const unnamed = changes.filter((change) => missingModel(list, change));
   const update = (next: RoleSettingsChange[]) => {
@@ -271,6 +308,11 @@ export function AgentPanel({
           list={list}
           draft={changes.find((change) => change.role === entry.role)}
           disabled={locked || conflict}
+          omp={
+            ompModels.isError
+              ? { models: [], problem: "fold could not list omp's models." }
+              : ompModels.data
+          }
           onChange={(change) => {
             update([
               ...changes.filter((row) => row.role !== entry.role),
@@ -319,6 +361,7 @@ export function AgentPanel({
             locked ||
             !changes.length ||
             conflict ||
+            blockedChange ||
             unnamed.length > 0 ||
             (consent !== null && !confirmed)
           }

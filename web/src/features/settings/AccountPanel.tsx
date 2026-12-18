@@ -14,11 +14,12 @@ import {
   accountFailure,
   accountHint,
   accountOptions,
+  loginUsed,
   projectAccount,
-  providerNames,
+  providerName,
+  providerOf,
   providers,
   runtimeNames,
-  runtimesOf,
   shownValue,
 } from "./accountModel";
 import { useAccountSelection } from "./useAccountSelection";
@@ -35,7 +36,6 @@ function AccountChoice({
   disabled: boolean;
 }) {
   const view = projectAccount(list, provider);
-  const runtimes = runtimesOf(list, provider);
   const { pending, failure, reconnecting, select } = useAccountSelection(
     slug,
     provider,
@@ -43,24 +43,27 @@ function AccountChoice({
   );
   if (!view) return null;
   const value = shownValue(view, pending);
-  const roles = list.roles
-    .filter(
-      (entry) =>
-        runtimes.includes(entry.runtime) &&
-        (entry.role !== "main" || list.main_supervised),
-    )
-    .map((entry) => roleName(entry.role));
+  const roles = list.roles.filter(
+    (entry) =>
+      providerOf(list, entry.runtime, entry.model) === provider &&
+      (entry.role !== "main" || list.main_supervised),
+  );
   const active = list.workers.filter(
-    ({ route }) => route?.running && runtimes.includes(route.runtime),
+    ({ route }) =>
+      route?.running &&
+      providerOf(list, route.runtime, route.model) === provider,
   ).length;
+  const name = providerName(provider);
   return (
     <div className="flex min-w-0 flex-col gap-6 wrap-anywhere">
       <h3 className="text-15 font-semibold text-text">
-        {providerNames[provider]} ·{" "}
-        {runtimes.map((runtime) => runtimeNames[runtime]).join(", ")}
+        {name}
+        {view.runtimes.length
+          ? ` · ${view.runtimes.map((runtime) => runtimeNames[runtime]).join(", ")}`
+          : ""}
       </h3>
       <Select
-        label={`${providerNames[provider]} account`}
+        label={`${name} account`}
         hint={
           reconnecting && pending === undefined
             ? "Live updates paused. Check the selection after reconnecting."
@@ -88,13 +91,18 @@ function AccountChoice({
         ))}
       </Select>
       <p className="text-13 text-text-2">
-        {roles.length ? roles.join(", ") : "No roles selected"} · {active}{" "}
-        running
+        {roles.length
+          ? roles
+              .map(
+                (entry) =>
+                  `${roleName(entry.role)}: ${loginUsed(entry.runtime, view.account)}`,
+              )
+              .join(", ")
+          : "No roles selected"}{" "}
+        · {active} running
       </p>
       <span className="sr-only" role="status">
-        {pending
-          ? `Selecting ${providerNames[provider]} login ${pending}…`
-          : null}
+        {pending ? `Selecting ${name} login ${pending}…` : null}
       </span>
       {failure ? <ErrorNote failure={failure} /> : null}
     </div>
@@ -147,30 +155,15 @@ export function AccountPanel({
   return (
     <div className={className}>
       <FieldHintClass value={SENTENCE_HINT}>
-        {providers(workers.data).map((provider) => {
-          const view = projectAccount(workers.data, provider);
-          return provider === "openai" &&
-            !view?.account &&
-            !view?.accounts.length ? (
-            <p key={provider} className="text-14 wrap-anywhere text-text-2">
-              To connect OpenAI for{" "}
-              {runtimesOf(workers.data, provider)
-                .map((runtime) => runtimeNames[runtime])
-                .join(", ")}
-              , run{" "}
-              <code>fld account login &lt;name&gt; --provider openai</code> on
-              the host, then refresh accounts.
-            </p>
-          ) : (
-            <AccountChoice
-              key={`${slug}:${provider}:${view?.account ?? ""}`}
-              slug={slug}
-              provider={provider}
-              list={workers.data}
-              disabled={disabled}
-            />
-          );
-        })}
+        {providers(workers.data).map((provider) => (
+          <AccountChoice
+            key={`${slug}:${provider}:${projectAccount(workers.data, provider)?.account ?? ""}`}
+            slug={slug}
+            provider={provider}
+            list={workers.data}
+            disabled={disabled}
+          />
+        ))}
       </FieldHintClass>
       <Button
         size="sm"

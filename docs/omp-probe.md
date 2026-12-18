@@ -29,7 +29,7 @@ The seeded reviewer uses its own private `fld mcp` connection. The daemon checks
 
 ## Run an authorized correction exercise
 
-A live review uses the [project's selected accounts](accounts.md#openai-reviewers). It can consume both subscriptions. Use a disposable host registry, a fresh project directory, an explicitly authorized usage limit and a separate watchdog. Never run this exercise in a production project.
+A live review uses the [project's selected accounts](accounts.md#omp-reviewers-on-any-provider). It can consume both subscriptions. Use a disposable host registry, a fresh project directory, an explicitly authorized usage limit and a separate watchdog. Never run this exercise in a production project.
 
 Build `fold-cli` with the `dev-seed` feature. Run a private daemon with the same executable and an empty registry. Connect the approved accounts on that host. `python3 -I scripts/mixed_review.py --help` lists the required arguments. Name the reviewer model with `--reviewer-model`. The harness has no default model, and fold refuses a model that the selected login cannot run. The watchdog supplies `OK` plus a newline on a pipe before launch and at intervals shorter than 25 seconds. Closing the pipe stops the exercise. The harness limits execution to 30 minutes and requests a project pause on exit.
 

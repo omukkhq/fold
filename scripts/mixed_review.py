@@ -107,7 +107,8 @@ def event(kind, **fields):
 def routes(args):
     """The reviewer model is the operator's explicit choice. fold refuses a model omp cannot run."""
     model = args.reviewer_model
-    require(re.fullmatch(r'[a-z0-9-]+/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', model), 'invalid_reviewer_model')
+    require(re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}/[A-Za-z0-9~][A-Za-z0-9._:/@~+()-]{0,127}', model)
+            is not None and ' ' not in model, 'invalid_reviewer_model')
     return {
         'area_lead': (NAMES['area_lead'], 'claude', 'fold-dev-stub'),
         'review_lead': (NAMES['review_lead'], 'claude', 'fold-dev-stub'),
@@ -173,12 +174,34 @@ class Daemon:
             conn.close()
 
 
-def config(args):
-    for name in (args.claude_account, args.openai_account):
+def provider(args):
+    """The reviewer's provider is the part of its omp model before the first /."""
+    return routes(args)['reviewer'][2].split('/', 1)[0]
+
+
+def accounts(args):
+    """The account of each provider the run uses. One provider has one account, and `default` is each harness's own login."""
+    for name in (args.claude_account, args.reviewer_account):
         require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,31}', name)
-                and name not in ('default', 'system-default'), 'named_accounts_required')
-    text = (f'account = "{args.claude_account}"\nopenai_account = "{args.openai_account}"\n'
-            '[workers]\ntask_worker = 1\nreviewer = 1\n')
+                and name != 'system-default', 'invalid_account_name')
+    selected = {'anthropic': args.claude_account}
+    require(selected.setdefault(provider(args), args.reviewer_account) == args.reviewer_account,
+            'one_account_per_provider')
+    # The author runs Claude Code and the reviewer omp. On one provider only `default` serves both harnesses.
+    require(provider(args) != 'anthropic' or args.claude_account == 'default',
+            'shared_provider_needs_default')
+    return selected
+
+
+def config(args):
+    selected = accounts(args)
+    text = ''
+    if selected['anthropic'] != 'default':
+        text += f'account = "{selected["anthropic"]}"\n'
+    text += '[workers]\ntask_worker = 1\nreviewer = 1\n'
+    others = {key: name for key, name in selected.items() if key != 'anthropic' and name != 'default'}
+    if others:
+        text += '\n[accounts]\n' + ''.join(f'"{key}" = "{name}"\n' for key, name in others.items())
     for role, (_, runtime, model) in routes(args).items():
         text += (f'\n[roles.{role}]\nruntime = "{runtime}"\nmodel = "{model}"\n'
                  'advisor_enabled = false\n')
@@ -258,8 +281,10 @@ def workers(view, args, task, proposal, recovering=False):
             and not view['queue'], 'paused_or_unexpected_work')
     roles = {row['role']: row for row in view['roles']}
     planned = routes(args)
-    for key, name in [('account', args.claude_account), ('openai_account', args.openai_account)]:
-        require(view[key]['account'] == name and name in view[key]['accounts'], 'account_unavailable')
+    listed = {entry['provider']: entry for entry in view['providers']}
+    for key, name in accounts(args).items():
+        require(key in listed and listed[key]['account'] == name
+                and name in listed[key]['accounts'], 'account_unavailable')
     for role, (_, runtime, model) in planned.items():
         require((roles[role]['runtime'], roles[role]['model']) == (runtime, model), 'wrong_settings')
     observed = {}
@@ -281,7 +306,7 @@ def workers(view, args, task, proposal, recovering=False):
             require(row['model'] in (model, model.split('/', 1)[1]), 'wrong_reviewer_model')
         route = row.get('route')
         if route:
-            account = args.openai_account if runtime == 'omp' else args.claude_account
+            account = args.reviewer_account if runtime == 'omp' else args.claude_account
             require(route['runtime'] == runtime and route.get('model') == model
                     and route['account'] == account and not route.get('advisor'), 'wrong_launch')
             observed[role] = row
@@ -492,10 +517,12 @@ def main():
     parser.add_argument('directory', type=Path)
     parser.add_argument('--fld', type=Path, required=True)
     parser.add_argument('--socket', type=Path, required=True)
-    parser.add_argument('--claude-account', required=True)
-    parser.add_argument('--openai-account', required=True)
+    parser.add_argument('--claude-account', required=True,
+                        help="The project's Anthropic account; default is Claude Code's own login for the author")
+    parser.add_argument('--reviewer-account', required=True,
+                        help="The account of the reviewer model's provider; default is omp's own login for it")
     parser.add_argument('--reviewer-model', required=True,
-                        help='The omp reviewer model as provider/id; fold refuses one that the selected login cannot run')
+                        help='The omp reviewer model as provider/id, such as anthropic/claude-opus-5-5; fold refuses one that omp does not list')
     parser.add_argument('--watchdog-fd', type=int, required=True)
     parser.add_argument('--legacy-port', action='store_true',
                         help='Give only the author an initial legacy pagination algorithm for a disposable regression exercise')

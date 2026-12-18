@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use crate::common::Session;
 
 const WAIT: Duration = Duration::from_secs(30);
-// Not the model `fld account` checks a login with, so a pinned or substituted model fails the review.
+// The only model the fake omp lists, so a substituted model fails the review.
 const MODEL: &str = "openai-codex/gpt-review-test";
 
 // The only Claude invocation besides --version is `account add` checking
@@ -50,7 +50,13 @@ if args == ['usage', 'accounts', '--json', '--provider', provider, '--no-extensi
     print(json.dumps({'accounts': [{'provider': provider, 'identityKey': 'account:review'}]}))
     sys.exit()
 if args == ['--version']:
-    print('omp/19.7.1')
+    version = home / 'omp-version'
+    print(version.read_text().strip() if version.exists() else 'omp/19.8.2')
+    sys.exit()
+if args == ['models', '--json', '--no-extensions', '--config', 'offline.yml']:
+    assert Path('offline.yml').exists() and not Path.cwd().is_relative_to(home / 'app')
+    print(json.dumps({'models': [dict(provider=provider, kind='chat', id=model,
+        selector=provider + '/' + model, name='Review test', pricingStatus='fixed')]}))
     sys.exit()
 
 def option(name):
@@ -194,7 +200,8 @@ while True:
 
 const CONFIG: &str = r#"
 account = "writer"
-openai_account = "checker"
+[accounts]
+openai-codex = "checker"
 [roles.area_lead]
 model = "fold-dev-stub"
 [roles.review_lead]
@@ -296,8 +303,18 @@ fn worker<'a>(view: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing {name}: {view}"))
 }
 
-#[tokio::test]
-async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_version_integrates() {
+/// A host and project whose review lead has just assigned the reviewer `inspector`, on an omp that reports `version`.
+struct Assigned {
+    _daemon: Daemon,
+    _dir: TempDir,
+    home: std::path::PathBuf,
+    api: DaemonClient,
+    main: Session,
+    task: String,
+    proposal: String,
+}
+
+async fn assigned(version: &str) -> Assigned {
     let dir = TempDir::new().unwrap();
     let home = dir.path().canonicalize().unwrap();
     for path in ["bin", "app", "run", "config/fold"] {
@@ -308,6 +325,7 @@ async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_versio
         "listen = '127.0.0.1:0'\n",
     )
     .unwrap();
+    fs::write(home.join("omp-version"), version).unwrap();
     for (name, body) in [("omp", OMP), ("claude", CLAUDE)] {
         let path = home.join("bin").join(name);
         fs::write(&path, body).unwrap();
@@ -330,7 +348,7 @@ async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_versio
             "link",
             "checker",
             "--provider",
-            "openai",
+            "openai-codex",
             "--profile",
             "review",
         ])
@@ -339,7 +357,7 @@ async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_versio
     assert!(linked.status.success(), "{linked:?}");
 
     let socket = home.join("run/fold/fold.sock");
-    let _daemon = Daemon(
+    let daemon = Daemon(
         fld(&home)
             .arg("serve")
             .stdout(Stdio::null())
@@ -363,13 +381,13 @@ async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_versio
     main.ok("define_area", json!({"name": "web", "label": "web"}))
         .await;
     let task = main.ok("create_task", json!({"title": "Greet fold", "description": "Write Hello, fold! to greeting.txt.", "labels": ["web"]})).await;
-    let task = task["id"].as_str().unwrap();
-    author(&root, task);
+    let task = task["id"].as_str().unwrap().to_owned();
+    author(&root, &task);
     script(
         &root,
         "build-lead",
         &json!([{"steps": [{"call": {"tool": "start_worker", "arguments": {
-            "role": "task_worker", "name": "builder", "tasks": [task]
+            "role": "task_worker", "name": "builder", "tasks": [&task]
         }}}]}]),
     );
     main.ok(
@@ -401,7 +419,54 @@ async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_versio
         json!({"role": "review_lead", "name": "review-lead"}),
     )
     .await;
+    Assigned {
+        _daemon: daemon,
+        _dir: dir,
+        home,
+        api,
+        main,
+        task,
+        proposal,
+    }
+}
 
+#[tokio::test]
+async fn an_omp_older_than_the_minimum_never_reviews() {
+    let run = assigned("omp/19.6.9").await;
+    let path = format!("/proposals/{}", run.proposal);
+    eventually(WAIT, async || {
+        let view = get(&run.api, "/workers").await;
+        let failed = view["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["name"] == "inspector" && w["state"] == "failed");
+        if failed { Ok(()) } else { Err(view) }
+    })
+    .await;
+    let view = get(&run.api, "/workers").await;
+    assert_eq!(
+        worker(&view, "inspector")["failed_reason"],
+        fold_core::roles::OMP_UNSUPPORTED
+    );
+    assert_eq!(get(&run.api, &path).await["reviews"], json!([]));
+    assert!(!run.home.join("ready-interrupt").exists());
+}
+
+#[tokio::test]
+async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_version_integrates() {
+    // Any release after the minimum runs, here a later minor version.
+    let Assigned {
+        _daemon,
+        _dir,
+        home,
+        api,
+        main,
+        task,
+        proposal,
+    } = assigned("omp/19.9.0").await;
+    let task = task.as_str();
+    let path = format!("/proposals/{proposal}");
     let mut first_assignment = None;
     for (version, step) in [(1, "interrupt"), (1, "1"), (2, "2")] {
         // No second dispatch: fold must return the updated proposal to the

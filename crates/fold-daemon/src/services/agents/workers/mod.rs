@@ -634,7 +634,9 @@ impl AgentService {
                 .with_hint("start one reviewer per proposal or ask a human to select Claude Code")
                 .into());
             }
-            supervisor.openai_binding(&config).await?;
+            supervisor
+                .resolve_account(&config, role_config.runtime, role_config.model.as_deref())
+                .await?;
         }
         let session = new_session()?;
         let by = actor.event_actor();

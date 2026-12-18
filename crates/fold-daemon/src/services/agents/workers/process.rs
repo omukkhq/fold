@@ -224,6 +224,8 @@ struct Running {
     open_turns: Arc<AtomicU64>,
     /// The account the process started with, `None` for Claude Code's own login. A process that needs another account switches when it is idle.
     account: Option<AccountStamp>,
+    /// The launch's resolved model, whose provider the account belongs to.
+    model: Option<String>,
     /// Set by a plain stop that ended the park of the stopping row, so the `worker.stopped` of the exit says so.
     park_ended: Arc<AtomicBool>,
 }

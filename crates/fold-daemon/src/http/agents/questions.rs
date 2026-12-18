@@ -352,9 +352,10 @@ pub struct NeedsYouEntry {
     /// What the human does about the worker of a `worker_stalled` or a `stale_claim`; null for every other kind.
     #[schema(required = true)]
     pub action: Option<crate::http::tasks::PersonAction>,
-    /// The provider of a worker's model failure or wait: `anthropic` or `openai`. A switch never crosses providers.
+    /// The provider of a worker's model failure or wait, as omp names it, such as `anthropic` or `openai-codex`. A switch never crosses providers.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<super::workers::AccountProvider>,
+    #[schema(example = "anthropic")]
+    pub provider: Option<String>,
     /// The current project selection for this provider, empty if none. Sent for `usage_limit` and `login_refused`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "work-b")]
@@ -460,7 +461,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             resets_at: item.resets_at,
             actions: item.actions.into_iter().map(Into::into).collect(),
             action: item.action.map(crate::http::tasks::PersonAction::from),
-            provider: item.runtime.map(super::workers::AccountProvider::from),
+            provider: item.provider,
             selected_account: matches!(
                 item.kind,
                 NeedsYouKind::LoginRefused | NeedsYouKind::UsageLimit

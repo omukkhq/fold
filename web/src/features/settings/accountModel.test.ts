@@ -1,28 +1,49 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/errors";
-import type { ProjectAccount } from "@/api/workers";
+import type { ProviderAccount } from "@/api/workers";
 import { workerList, workerProcess } from "@/test/workers";
 import {
   DEFAULT_ACCOUNT,
   accountFailure,
   accountHint,
   accountOptions,
+  loginUsed,
   projectAccount,
+  providerName,
   providerOf,
   providers,
-  runtimeAccount,
+  roleAccount,
   runtimesOf,
   shownValue,
   waitingProviders,
 } from "./accountModel";
 
-function view(fields: Partial<ProjectAccount> = {}): ProjectAccount {
+function view(fields: Partial<ProviderAccount> = {}): ProviderAccount {
+  const accounts = fields.accounts ?? [DEFAULT_ACCOUNT, "work-a", "work-b"];
   return {
+    provider: "anthropic",
     account: DEFAULT_ACCOUNT,
-    accounts: [DEFAULT_ACCOUNT, "work-a", "work-b"],
+    accounts,
+    choices: accounts.map((name) => ({
+      name,
+      runtime: name === DEFAULT_ACCOUNT ? null : ("claude" as const),
+      usable: true,
+    })),
+    runtimes: ["claude"],
     ...fields,
   };
 }
+
+const CODEX: ProviderAccount = {
+  provider: "openai-codex",
+  account: "gpt-1",
+  accounts: [DEFAULT_ACCOUNT, "gpt-1"],
+  choices: [
+    { name: DEFAULT_ACCOUNT, runtime: null, usable: true },
+    { name: "gpt-1", runtime: "omp", usable: true },
+  ],
+  runtimes: ["omp"],
+};
 
 function refused(code: string): ApiError {
   return new ApiError(code, "");
@@ -37,6 +58,23 @@ describe("accountModel", () => {
       },
       { value: "work-a", label: "work-a" },
       { value: "work-b", label: "work-b" },
+    ]);
+    expect(accountOptions(CODEX).at(-1)).toEqual({
+      value: "gpt-1",
+      label: "gpt-1",
+    });
+    const mixed = view({
+      accounts: [DEFAULT_ACCOUNT, "work-a", "omp-a"],
+      choices: [
+        { name: DEFAULT_ACCOUNT, runtime: null, usable: true },
+        { name: "work-a", runtime: "claude", usable: true },
+        { name: "omp-a", runtime: "omp", usable: true },
+      ],
+    });
+    expect(accountOptions(mixed).map((option) => option.label)).toEqual([
+      "default",
+      "work-a (Claude Code login)",
+      "omp-a (omp login)",
     ]);
     expect(accountOptions(view({ account: "gone" })).at(-1)).toEqual({
       value: "gone",
@@ -78,11 +116,28 @@ describe("accountModel", () => {
     expect(accountHint(view({ accounts: [] }), false)).toContain(
       "claude auth login",
     );
+    expect(accountHint(CODEX, false, "openai-codex")).toContain(
+      "default is omp's own login for OpenAI Codex",
+    );
+    expect(
+      accountHint({ ...CODEX, account: "gone" }, false, "openai-codex"),
+    ).toContain(
+      "fld account login <name> --provider openai-codex --runtime omp",
+    );
+    const other = view({
+      account: "omp-a",
+      choices: [{ name: "omp-a", runtime: "omp", usable: false }],
+    });
+    expect(accountHint(other, false)).toContain(
+      "omp-a is a login of omp, which not every role on Anthropic can use",
+    );
   });
 
   it("words each refusal by its code", () => {
     for (const [code, words] of [
       ["account_not_found", "unavailable"],
+      ["account_runtime_mismatch", "another harness"],
+      ["omp_model_not_listed", "omp lists no such model"],
       ["invalid_account_name", "account's name"],
       ["invalid_config", ".fold/config.toml"],
       ["accounts_io", "accounts folder"],
@@ -95,27 +150,46 @@ describe("accountModel", () => {
     expect(accountFailure(refused("human_name_required")).text).toBe(
       "Tell fold your name first, then try once more.",
     );
+    expect(
+      accountFailure(refused("account_not_found"), "openai-codex").text,
+    ).toContain("fld account list --provider openai-codex");
     const lost = accountFailure(new Error("offline"));
     expect(lost.code).toBeNull();
     expect(lost.text).toContain("Check the selected account");
   });
 
-  it("pairs runtimes with providers only as the daemon lists them", () => {
+  it("takes the provider from the model and never from the runtime alone", () => {
     const list = workerList({
-      openai_account: { account: "gpt-1", accounts: ["gpt-1"] },
+      providers: [...workerList().providers, CODEX],
     });
-    expect(providerOf(list, "omp")).toBe("openai");
-    expect(providerOf(list, "claude")).toBe("anthropic");
-    expect(providers(list)).toEqual(["anthropic", "openai"]);
-    expect(runtimesOf(list, "openai")).toEqual(["omp"]);
-    expect(runtimeAccount(list, "omp")?.account).toBe("gpt-1");
-    expect(runtimeAccount(list, "claude")?.account).toBe(DEFAULT_ACCOUNT);
-    const unpaired = workerList({ runtimes: [] });
-    expect(providerOf(unpaired, "omp")).toBeNull();
-    expect(runtimeAccount(unpaired, "omp")).toBeNull();
+    expect(providerOf(list, "claude", null)).toBe("anthropic");
+    expect(providerOf(list, "omp", "openai-codex/gpt-6")).toBe("openai-codex");
+    expect(providerOf(list, "omp", "anthropic/claude-opus-5-5")).toBe(
+      "anthropic",
+    );
+    expect(providerOf(list, "omp", null)).toBeNull();
+    expect(providerOf(list, "omp", "sonnet")).toBeNull();
+    expect(providers(list)).toEqual(["anthropic", "openai-codex"]);
+    expect(runtimesOf(list, "openai-codex")).toEqual(["omp"]);
+    expect(runtimesOf(list, "zai")).toEqual([]);
+    expect(roleAccount(list, "omp", "openai-codex/gpt-6")?.account).toBe(
+      "gpt-1",
+    );
+    expect(roleAccount(list, "claude", "opus")?.account).toBe(DEFAULT_ACCOUNT);
+    expect(roleAccount(list, "omp", "zai/glm-5")).toBeNull();
     expect(projectAccount(workerList({ limits: null }), "anthropic")).toBe(
       null,
     );
+    expect(providerName("openai-codex")).toBe("OpenAI Codex");
+    expect(providerName("zai")).toBe("zai");
+  });
+
+  it("names the login a role actually runs on", () => {
+    expect(loginUsed("claude", DEFAULT_ACCOUNT)).toBe(
+      "Claude Code's own login",
+    );
+    expect(loginUsed("omp", DEFAULT_ACCOUNT)).toBe("omp's own login");
+    expect(loginUsed("omp", "gpt-1")).toBe("gpt-1");
   });
 
   it("finds the providers whose workers wait for a login or a usage limit", () => {
@@ -125,11 +199,16 @@ describe("accountModel", () => {
         workerProcess("b", {
           waits_for: "usage_limit",
           planned_runtime: "omp",
+          planned_model: "openai-codex/gpt-6",
         }),
-        workerProcess("c", { waits_for: "network", planned_runtime: "omp" }),
+        workerProcess("c", {
+          waits_for: "network",
+          planned_runtime: "omp",
+          planned_model: "zai/glm-5",
+        }),
       ],
     });
-    expect([...waitingProviders(list)]).toEqual(["anthropic", "openai"]);
+    expect([...waitingProviders(list)]).toEqual(["anthropic", "openai-codex"]);
     expect(
       waitingProviders(workerList({ workers: list.workers.slice(2) })).size,
     ).toBe(0);

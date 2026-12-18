@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use fold_core::accounts::AccountName;
-use fold_daemon::services::agents::accounts::openai::{self, Binding};
+use fold_daemon::services::agents::accounts::omp::{self, Binding};
 use fold_daemon::services::agents::omp::{WorkerEvent as Event, frames::FRAME};
 use serde::Deserialize;
 use serde_json::json;
@@ -42,14 +42,24 @@ pub(crate) struct Args {
     model: String,
     #[arg(long)]
     session_id: String,
+    /// The project's account of the model's provider, `default` for omp's own login
     #[arg(long)]
     account: String,
+    /// The login's OAuth identity digest; absent for a credential without an account, such as an API key
     #[arg(long)]
-    identity: String,
+    identity: Option<String>,
+    /// The fingerprint of the credential the RPC process must report
+    #[arg(long)]
+    rpc_identity: String,
     #[arg(long)]
     key: String,
     #[arg(long)]
     profile: Option<String>,
+    /// The wire API that the assignment's first launch reported, with `--base-url`
+    #[arg(long, requires = "base_url")]
+    api: Option<String>,
+    #[arg(long, requires = "api")]
+    base_url: Option<String>,
     #[arg(long)]
     resume: bool,
 }
@@ -58,6 +68,12 @@ pub(crate) struct Args {
 enum Failure {
     Login,
     Lost,
+    /// omp reported another destination for the model than the assignment's first launch.
+    Route,
+    /// `omp --version` printed no release at or above [`MIN_OMP`].
+    Version,
+    /// omp lists no such model for the bound login.
+    Unlisted,
     Protocol,
     Rejected(&'static str),
 }
@@ -110,23 +126,48 @@ fn read_input(mut reader: impl BufRead, tx: &mpsc::Sender<Input>) -> io::Result<
 }
 
 impl Args {
-    async fn verified(&self) -> Result<Binding> {
-        let account = self.account.clone();
-        let found = tokio::task::spawn_blocking(move || {
-            let dir = host_paths(&Dirs::from_env())?.accounts_dir();
-            openai::binding(&dir, &AccountName::parse(&account)?)
-        })
-        .await
-        .map_err(|_| Failure::Protocol)?
-        .map_err(|_| Failure::Login)?;
-        if found.key != self.key || found.profile != self.profile || found.identity != self.identity
-        {
-            return Err(Failure::Login);
-        }
-        openai::verify_status(&found)
+    /// The login the daemon bound, checked against the host's registration and omp's own status. omp's own login has no registration: its identity is the one the daemon checked at launch.
+    async fn verified(&self, provider: &str) -> Result<Binding> {
+        let expected = Binding {
+            provider: provider.to_owned(),
+            stamp: None,
+            key: self.key.clone(),
+            profile: self.profile.clone(),
+            identity: self.identity.clone(),
+            rpc_identity: self.rpc_identity.clone(),
+        };
+        let account = AccountName::parse(&self.account).map_err(|_| Failure::Login)?;
+        let found = if account.is_default() {
+            if self.profile.is_some() {
+                return Err(Failure::Login);
+            }
+            expected
+        } else {
+            let owned = provider.to_owned();
+            let found = tokio::task::spawn_blocking(move || {
+                let dir = host_paths(&Dirs::from_env())?.accounts_dir();
+                omp::binding(&dir, &owned, &account)
+            })
+            .await
+            .map_err(|_| Failure::Protocol)?
+            .map_err(|_| Failure::Login)?;
+            if found.key != expected.key
+                || found.profile != expected.profile
+                || found.identity != expected.identity
+                || found.rpc_identity != expected.rpc_identity
+            {
+                return Err(Failure::Login);
+            }
+            found
+        };
+        omp::verify_status(&found)
             .await
             .map_err(|_| Failure::Login)?;
         Ok(found)
+    }
+
+    fn destination(&self) -> Option<(String, String)> {
+        Some((self.api.clone()?, self.base_url.clone()?))
     }
 }
 
@@ -179,7 +220,7 @@ fn prepare(
 }
 
 async fn version(binding: &Binding, cwd: &Path) -> Result<()> {
-    let mut child = openai::command(binding)
+    let mut child = omp::command(binding)
         .map_err(|_| Failure::Protocol)?
         .current_dir(cwd)
         .arg("--version")
@@ -196,10 +237,11 @@ async fn version(binding: &Binding, cwd: &Path) -> Result<()> {
         .take(32)
         .read_to_end(&mut bytes)
         .await?;
-    if !parse_version(&bytes).is_some_and(|found| found >= MIN_OMP)
-        || !child.wait().await?.success()
-    {
+    if !child.wait().await?.success() {
         return Err(Failure::Protocol);
+    }
+    if !parse_version(&bytes).is_some_and(|found| found >= MIN_OMP) {
+        return Err(Failure::Version);
     }
     Ok(())
 }
@@ -226,11 +268,25 @@ struct Native {
     rpc: Rpc<ChildStdin>,
     child: Child,
     usage: Usage,
+    /// Whether omp knows the model's price. Without one omp reports a cost of zero, which fold keeps as unknown.
+    priced: bool,
+}
+
+/// Whether the login's own catalog lists the model, and whether omp knows its price. A model omp does not list never starts.
+async fn listed(binding: &Binding, model: &str) -> Result<bool> {
+    let models = omp::catalog(binding.profile.as_deref())
+        .await
+        .map_err(|_| Failure::Protocol)?;
+    models
+        .iter()
+        .find(|found| found.selector == model)
+        .map(omp::CatalogModel::priced)
+        .ok_or(Failure::Unlisted)
 }
 
 impl Native {
     async fn start(args: &Args, route: &Route, tools: &Tools, resume: bool) -> Result<Self> {
-        let binding = args.verified().await?;
+        let binding = args.verified(route.provider()).await?;
         let model = route.model();
         let definitions = tools.definitions();
         let key = binding.key.clone();
@@ -241,7 +297,8 @@ impl Native {
         .await
         .map_err(|_| Failure::Protocol)??;
         version(&binding, &cwd).await?;
-        let mut child = openai::command(&binding)
+        let priced = listed(&binding, &model).await?;
+        let mut child = omp::command(&binding)
             .map_err(|_| Failure::Protocol)?
             .current_dir(&cwd)
             .args([
@@ -286,7 +343,37 @@ impl Native {
         let usage = rpc
             .register(&sessions, &args.session_id, resume, definitions)
             .await?;
-        Ok(Self { rpc, child, usage })
+        Ok(Self {
+            rpc,
+            child,
+            usage,
+            priced,
+        })
+    }
+
+    /// `event` without a cost when omp knows no price for the model.
+    fn priced(&self, event: Event) -> Event {
+        match event {
+            Event::Finished {
+                input,
+                output,
+                cache_read,
+                cache_write,
+                tokens_reported,
+                error,
+                ..
+            } if !self.priced => Event::Finished {
+                input,
+                output,
+                cache_read,
+                cache_write,
+                total_usd: None,
+                baseline_usd: None,
+                tokens_reported,
+                error,
+            },
+            other => other,
+        }
     }
 
     async fn dispatch(&mut self, args: &Args, tools: &mut Tools, turn: &mut Turn) -> Result<()> {
@@ -305,15 +392,16 @@ impl Native {
             if writing {
                 self.rpc.check_account(Some(turn)).await?;
             }
+            let provider = self.rpc.route().provider().to_owned();
             let call = async {
                 if writing {
-                    args.verified().await?;
+                    args.verified(&provider).await?;
                 }
                 let result = tools
                     .call(&request.name, request.arguments)
                     .await
                     .map_err(|_| Failure::Protocol)?;
-                args.verified().await?;
+                args.verified(&provider).await?;
                 Ok::<_, Failure>(result)
             };
             tokio::pin!(call);
@@ -345,7 +433,7 @@ impl Native {
             .recheck(version)
             .await
             .map_err(|_| Failure::Protocol)?;
-        args.verified().await?;
+        args.verified(self.rpc.route().provider()).await?;
         self.rpc.check_account(None).await?;
         // A message that starts with a slash must never execute a native command.
         let message = format!("fold review: {} version {version}.\n{text}", args.proposal);
@@ -357,7 +445,7 @@ impl Native {
         let after = self.rpc.stats(&args.session_id).await?;
         let event = turn.reconcile(&self.usage, &after)?;
         self.usage = after;
-        Ok(event)
+        Ok(self.priced(event))
     }
 
     async fn interrupt(&mut self, session: &str, turn: &Turn, reason: &'static str) -> Event {
@@ -367,7 +455,7 @@ impl Native {
         )
         .await
         {
-            Ok(Ok(confirmed)) => confirmed,
+            Ok(Ok(confirmed)) => self.priced(confirmed),
             _ => turn.partial(reason),
         }
     }
@@ -394,7 +482,7 @@ async fn serve(
     native: &mut Option<Native>,
     active: &mut Option<Turn>,
 ) -> Result<()> {
-    let route = Route::parse(&args.model)?;
+    let mut route = Route::parse(&args.model, args.destination())?;
     if !matches!(rx.recv().await, Some(Input::Init)) {
         return Err(Failure::Protocol);
     }
@@ -419,11 +507,16 @@ async fn serve(
             .map_err(|_| Failure::Protocol)?
             {
                 Ok(child) => {
+                    // A reopened process must report the destination this one registered with.
+                    route = child.rpc.route().clone();
+                    let (api, base_url) = route.destination().cloned().ok_or(Failure::Protocol)?;
                     native.replace(child);
                     if !registered {
                         emit(Event::Ready {
                             resumed: args.resume,
                             model: route.model(),
+                            api,
+                            base_url,
                         })?;
                         registered = true;
                     }
@@ -504,6 +597,7 @@ pub(crate) async fn run(args: Args) -> io::Result<()> {
         let error = match result {
             Ok(()) => "interrupted",
             Err(Failure::Login) => "login",
+            Err(Failure::Route) => "route",
             Err(Failure::Rejected(why)) => why,
             _ => "failed",
         };
@@ -525,8 +619,17 @@ pub(crate) async fn run(args: Args) -> io::Result<()> {
         if result.is_ok() {
             return closed;
         }
+        if matches!(result, Err(Failure::Route)) {
+            emit(Event::RouteChanged)?;
+        }
     } else if matches!(result, Err(Failure::Lost)) {
         emit(Event::Lost)?;
+    } else if matches!(result, Err(Failure::Route)) {
+        emit(Event::RouteChanged)?;
+    } else if matches!(result, Err(Failure::Version)) {
+        emit(Event::Unsupported)?;
+    } else if matches!(result, Err(Failure::Unlisted)) {
+        emit(Event::ModelNotListed)?;
     } else if result.is_err() {
         emit(Event::RegistrationFailed)?;
     }

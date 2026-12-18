@@ -191,6 +191,43 @@ impl Supervisor {
                 self.fail_unreachable(process).await;
                 return;
             }
+            RowChange::Unsupported => {
+                tracing::warn!(agent = %process.agent, "the omp on the host is older than the oldest supported release");
+                self.fail_registration(process, fold_core::roles::OMP_UNSUPPORTED)
+                    .await;
+                return;
+            }
+            RowChange::ModelNotListed => {
+                tracing::warn!(agent = %process.agent, "omp lists no such model for the reviewer's login");
+                self.fail_registration(process, codes::OMP_MODEL_NOT_LISTED)
+                    .await;
+                return;
+            }
+            RowChange::RouteChanged => {
+                tracing::warn!(agent = %process.agent, "an omp reviewer found its model's destination changed");
+                self.fail_registration(process, codes::OMP_ROUTE_CHANGED)
+                    .await;
+                return;
+            }
+            RowChange::Destination { api, base_url } => {
+                let kept = self
+                    .inner
+                    .store
+                    .write(async |tx| {
+                        agents::routes::pin_destination(tx, id, &api, &base_url).await
+                    })
+                    .await;
+                match kept {
+                    Ok(true) => Ok(()),
+                    Ok(false) => {
+                        tracing::warn!(agent = %process.agent, "an omp reviewer reported another destination than its assignment's first launch");
+                        self.fail_registration(process, codes::OMP_ROUTE_CHANGED)
+                            .await;
+                        return;
+                    }
+                    Err(error) => Err(AgentError::from(error)),
+                }
+            }
             RowChange::TurnStarted { model } => self
                 .inner
                 .store
@@ -435,6 +472,12 @@ impl Supervisor {
 
     /// Ends a worker whose fold MCP server did not connect, which without the fold tools can only end its turns: the row ends `failed` with [`MCP_UNAVAILABLE`] at once, and the process is let go of and stopped, so the rest of its turn changes no row. A worker that a stop is ending is left to the stop. A failure that cannot be recorded still stops the process, whose exit then records the failure. The stop runs in a task of its own, because it waits for the exit that this process's reader records.
     async fn fail_unreachable(&self, process: &Process) {
+        tracing::warn!(agent = %process.agent, "the fold MCP server of a worker did not connect");
+        self.fail_registration(process, MCP_UNAVAILABLE).await;
+    }
+
+    /// [`Supervisor::fail_unreachable`] with another failure `reason`, for a process that registered where it must not run.
+    async fn fail_registration(&self, process: &Process, reason: &str) {
         let run = lock(&self.inner.running)
             .get(&process.agent)
             .filter(|run| run.generation == process.generation)
@@ -442,13 +485,12 @@ impl Supervisor {
         let Some(run) = run else {
             return;
         };
-        tracing::warn!(agent = %process.agent, "the fold MCP server of a worker did not connect");
         // Let go of before the row ends, so a resume that sees the failed row also waits for this process. A process that a pause or the daemon's stop let go of already is theirs.
         if run.detached.swap(true, Ordering::SeqCst) {
             return;
         }
         let failed = self
-            .fail_when(process.id, &process.agent, MCP_UNAVAILABLE, |row| {
+            .fail_when(process.id, &process.agent, reason, |row| {
                 row.state != WorkerState::Stopping
             })
             .await;

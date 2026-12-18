@@ -44,9 +44,9 @@ pub struct ProjectConfig {
         deserialize_with = "stored_account"
     )]
     pub account: Option<AccountName>,
-    /// A named OpenAI login on this host. Unlike Claude Code, omp must not choose a login when none is selected.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub openai_account: Option<AccountName>,
+    /// The login of each other provider an omp role reaches, by omp's provider id, as the `[accounts]` section. A provider without an entry, or with `default`, uses omp's own login for that provider. Anthropic is always `account`, which both Claude Code and omp use.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, AccountName>,
     /// The rules every Claude Code worker gets as `permissions.deny`, before the lists of its areas; each passes [`crate::roles::check_deny_rules`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deny_commands: Vec<String>,
@@ -82,11 +82,24 @@ impl WorkersConfig {
     }
 }
 
-/// The model that `fld account` checks a registered OpenAI login with, and a role's example omp model. It is not the only model an omp role accepts.
-pub const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+/// The provider of every Claude Code model and of the project's `account`. omp names it the same way.
+pub const ANTHROPIC: &str = "anthropic";
 
-/// The providers whose models omp may reach. Only these have a registered login that fold binds and verifies before each omp launch; an API-key provider such as `openai` is not interchangeable with a subscription login.
-pub const OMP_PROVIDERS: &[&str] = &["openai-codex"];
+/// Whether `text` can be a provider id as omp names one, such as `anthropic` or `openai-codex`. fold keeps no list of providers: which ones a role can reach is what omp lists for a login on the host.
+pub fn is_provider(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && text.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_')
+        })
+}
+
+/// The provider of an omp model `provider/id`, the part before the first `/`; `None` when the model has another form.
+pub fn omp_provider(model: &str) -> Option<&str> {
+    omp_model(model)
+        .then(|| model.split_once('/').map(|(provider, _)| provider))
+        .flatten()
+}
 
 crate::tasks::define_names!(
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,10 +120,11 @@ impl std::str::FromStr for Runtime {
 }
 
 impl Runtime {
-    pub fn provider(self) -> &'static str {
+    /// The provider whose account a launch of `model` on this runtime uses: Anthropic for every Claude Code model, the selector's provider for omp. `None` for an omp role without a model of the `provider/id` form.
+    pub fn provider_of(self, model: Option<&str>) -> Option<&str> {
         match self {
-            Self::Claude => "anthropic",
-            Self::Omp => "openai",
+            Self::Claude => Some(ANTHROPIC),
+            Self::Omp => model.and_then(omp_provider),
         }
     }
 
@@ -172,7 +186,7 @@ impl Runtime {
         let problem = match self {
             Self::Claude => "must be a Claude Code model name or alias such as sonnet",
             Self::Omp => {
-                "must be an openai-codex model such as \"openai-codex/gpt-6.3-astra\" for omp"
+                "must be a model that omp lists, as provider/id such as \"anthropic/claude-sonnet-5-5\""
             }
         };
         if !model.map_or(self == Self::Claude, |name| allowed(self, name)) {
@@ -193,15 +207,19 @@ impl Runtime {
     }
 }
 
-/// A `provider/id` model whose provider has an approved login for omp. A model of another provider would send the review to a destination no selected account covers.
+/// A `provider/id` model as omp selects one. The id may hold further `/`, as in `together/meta-llama/Llama-4`, and the characters omp's catalog uses in ids. Whether omp lists the model is checked against omp itself, not here.
 fn omp_model(model: &str) -> bool {
     plain_word(model)
         && model.split_once('/').is_some_and(|(provider, id)| {
-            OMP_PROVIDERS.contains(&provider)
-                && id.starts_with(|c: char| c.is_ascii_alphanumeric())
-                && id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b':'))
+            is_provider(provider)
+                && id.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '~')
+                && id.bytes().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(
+                            c,
+                            b'.' | b'-' | b'_' | b':' | b'/' | b'@' | b'~' | b'+' | b'(' | b')'
+                        )
+                })
         })
 }
 
@@ -246,7 +264,7 @@ pub(crate) fn cloud_claude_id(name: &str) -> Option<&str> {
 pub struct RoleConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
-    /// The Claude Code model name or alias, or for omp a provider-qualified model of a provider in [`OMP_PROVIDERS`].
+    /// The Claude Code model name or alias, or for omp a model `provider/id` that omp lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The advisor model, a model name like `model`.
@@ -419,9 +437,10 @@ fn stored_account<'de, D: serde::Deserializer<'de>>(
     Ok(Option::<AccountName>::deserialize(deserializer)?.and_then(AccountName::stored))
 }
 
-/// The top-level key that names the project's account.
+/// The top-level key that names the project's Anthropic account.
 pub const ACCOUNT_KEY: &str = "account";
-pub const OPENAI_ACCOUNT_KEY: &str = "openai_account";
+/// The section that names the account of each other provider.
+pub const ACCOUNTS_SECTION: &str = "accounts";
 
 /// The top-level key of the project's denied commands.
 pub const DENY_COMMANDS_KEY: &str = "deny_commands";
@@ -477,13 +496,23 @@ impl Default for ProjectConfig {
             main: MainConfig::default(),
             roles: BTreeMap::new(),
             account: None,
-            openai_account: None,
+            accounts: BTreeMap::new(),
             deny_commands: Vec::new(),
         }
     }
 }
 
 impl ProjectConfig {
+    /// The account the project selects for `provider`, `None` for the harness's own login: Claude Code's own login for a Claude Code role, omp's own login of that provider for an omp role.
+    pub fn account_for(&self, provider: &str) -> Option<&AccountName> {
+        if provider == ANTHROPIC {
+            self.account.as_ref()
+        } else {
+            self.accounts.get(provider)
+        }
+        .filter(|name| !name.is_default())
+    }
+
     pub fn role(&self, role: Role) -> RoleSettings {
         let section = self.roles.get(role.as_str()).cloned().unwrap_or_default();
         let runtime = section.runtime.unwrap_or_default();
@@ -543,23 +572,29 @@ impl ProjectConfig {
                 check_main_section(value)?;
                 continue;
             }
-            if key == ACCOUNT_KEY || key == OPENAI_ACCOUNT_KEY {
-                let name = value
-                    .as_str()
-                    .ok_or_else(|| refused(key, "must be the name of an account in quotes"))?;
-                let account = AccountName::parse(name).map_err(|_| {
-                    refused(
-                        key,
-                        "must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or digit",
-                    )
-                })?;
-                if key == OPENAI_ACCOUNT_KEY
-                    && (account.is_default() || crate::profiles::looks_like_credential(name))
-                {
-                    return Err(refused(
-                        key,
-                        "must name a registered OpenAI login, not a default or a credential",
-                    ));
+            if key == ACCOUNT_KEY {
+                check_account_value(key, value)?;
+                continue;
+            }
+            if key == ACCOUNTS_SECTION {
+                let table = value
+                    .as_table()
+                    .ok_or_else(|| refused(key, "must be a table of provider = account"))?;
+                for (provider, value) in table {
+                    let name = format!("{ACCOUNTS_SECTION}.{provider}");
+                    if provider == ANTHROPIC {
+                        return Err(refused(
+                            &name,
+                            "is the top-level key account, which Claude Code and omp share",
+                        ));
+                    }
+                    if !is_provider(provider) {
+                        return Err(refused(
+                            &name,
+                            "must be a provider id as omp names it, such as openai-codex",
+                        ));
+                    }
+                    check_account_value(&name, value)?;
                 }
                 continue;
             }
@@ -592,6 +627,22 @@ impl ProjectConfig {
         }
         Ok(config)
     }
+}
+
+fn check_account_value(key: &str, value: &toml::Value) -> Result<(), FoldError> {
+    let name = value
+        .as_str()
+        .ok_or_else(|| refused(key, "must be the name of an account in quotes"))?;
+    AccountName::parse(name).map_err(|_| {
+        refused(
+            key,
+            "must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or digit",
+        )
+    })?;
+    if key != ACCOUNT_KEY && crate::profiles::looks_like_credential(name) {
+        return Err(refused(key, "must name an account, never a credential"));
+    }
+    Ok(())
 }
 
 /// The top-level keys outside a section come from the serialised defaults, so they cannot drift from the struct.
@@ -1022,6 +1073,9 @@ fn invalid(message: &str, reason: &str) -> FoldError {
 mod tests {
     use super::*;
 
+    /// An omp model of a provider other than Anthropic, as an example only.
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+
     fn uncommented_template() -> String {
         CONFIG_TEMPLATE
             .lines()
@@ -1124,34 +1178,66 @@ mod tests {
     }
 
     #[test]
-    fn the_openai_login_is_independent_and_has_no_implicit_default() {
-        let config =
-            ProjectConfig::from_toml("openai_account = 'team-a'\naccount = 'work-b'").unwrap();
+    fn each_other_provider_has_its_own_account_and_defaults_to_omps_own_login() {
+        let config = ProjectConfig::from_toml(
+            "account = 'work-b'\n[accounts]\nopenai-codex = 'team-a'\nzai = 'default'\n",
+        )
+        .unwrap();
         assert_eq!(
-            config.openai_account.as_ref().map(AccountName::as_str),
+            config.account_for("openai-codex").map(AccountName::as_str),
             Some("team-a")
         );
         assert_eq!(
-            config.account.as_ref().map(AccountName::as_str),
+            config.account_for(ANTHROPIC).map(AccountName::as_str),
             Some("work-b")
         );
+        assert_eq!(
+            config.account_for("zai"),
+            None,
+            "default is omp's own login"
+        );
+        assert_eq!(config.account_for("groq"), None);
         assert_eq!(config.role(Role::Reviewer).runtime, Runtime::Claude);
         assert_eq!(
             ProjectConfig::from_toml(&toml::to_string(&config).unwrap()).unwrap(),
             config
         );
-        for value in [
-            "'default'",
-            "'system-default'",
-            "''",
-            "'Work A'",
-            "'sk-token'",
-            "5",
+        for (text, key) in [
+            ("[accounts]\nopenai-codex = ''", "accounts.openai-codex"),
+            (
+                "[accounts]\nopenai-codex = 'Work A'",
+                "accounts.openai-codex",
+            ),
+            (
+                "[accounts]\nopenai-codex = 'sk-token'",
+                "accounts.openai-codex",
+            ),
+            ("[accounts]\nopenai-codex = 5", "accounts.openai-codex"),
+            ("[accounts]\nanthropic = 'work-a'", "accounts.anthropic"),
+            ("[accounts]\n'Open AI' = 'work-a'", "accounts.Open AI"),
+            ("accounts = 'work-a'", "accounts"),
         ] {
-            let error = ProjectConfig::from_toml(&format!("openai_account = {value}")).unwrap_err();
-            assert_eq!(error.details().unwrap()["key"], OPENAI_ACCOUNT_KEY);
+            let error = ProjectConfig::from_toml(text).unwrap_err();
+            assert_eq!(error.details().unwrap()["key"], key, "{text}");
             assert!(!error.message().contains("sk-token"));
         }
+    }
+
+    #[test]
+    fn the_provider_follows_the_model_and_never_the_runtime() {
+        assert_eq!(Runtime::Claude.provider_of(Some("sonnet")), Some(ANTHROPIC));
+        assert_eq!(Runtime::Claude.provider_of(None), Some(ANTHROPIC));
+        assert_eq!(
+            Runtime::Omp.provider_of(Some("anthropic/claude-sonnet-5-5")),
+            Some(ANTHROPIC)
+        );
+        assert_eq!(Runtime::Omp.provider_of(Some(ASTRA)), Some("openai-codex"));
+        assert_eq!(
+            Runtime::Omp.provider_of(Some("together/meta-llama/Llama-4")),
+            Some("together")
+        );
+        assert_eq!(Runtime::Omp.provider_of(Some("sonnet")), None);
+        assert_eq!(Runtime::Omp.provider_of(None), None);
     }
 
     #[test]
@@ -1166,7 +1252,7 @@ mod tests {
             crate::roles::resolve_advisor(Role::Reviewer, None, &reviewer),
             None
         );
-        assert_eq!(config.openai_account, None);
+        assert!(config.accounts.is_empty());
         let author = config.role(Role::TaskWorker);
         assert_eq!(author.runtime, Runtime::Claude);
         assert_eq!(author.model.as_deref(), Some("sonnet"));
@@ -1203,7 +1289,10 @@ mod tests {
             ("runtime = 1", "runtime"),
             ("runtime = 'omp'", "model"),
             ("runtime = 'omp'\nmodel = 'sonnet'", "model"),
-            ("runtime = 'omp'\nmodel = 'openai/gpt-6.3-astra'", "model"),
+            (
+                "runtime = 'omp'\nmodel = 'Anthropic/claude-sonnet-5-5'",
+                "model",
+            ),
             ("runtime = 'omp'\nmodel = 'gpt-6.3-astra'", "model"),
             (&format!("runtime = 'claude'\nmodel = '{ASTRA}'"), "model"),
             (&format!("model = '{ASTRA}'"), "model"),
@@ -1283,7 +1372,7 @@ mod tests {
         assert!(Runtime::Claude.admits_model(
             "arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-sonnet-5-5"
         ));
-        for model in ["corp-gateway-sonnet", "anthropic/claude-sonnet-5-5"] {
+        for model in ["corp-gateway-sonnet", "claude-sonnet-5-5"] {
             assert!(!Runtime::Omp.admits_model(model));
             assert!(
                 Runtime::Omp
@@ -1299,11 +1388,15 @@ mod tests {
     }
 
     #[test]
-    fn omp_accepts_any_model_of_an_approved_provider_and_no_other_destination() {
+    fn omp_accepts_a_model_of_any_provider_in_omps_selector_form() {
         for model in [
             ASTRA,
-            "openai-codex/gpt-6.4",
-            "openai-codex/gpt-6.3-codex-mini",
+            "anthropic/claude-sonnet-5-5",
+            "openai/gpt-6.3-astra",
+            "together/meta-llama/Llama-4-Maverick",
+            "cloudflare-ai-gateway/workers-ai/@cf/daily-co/phonellm-mini-alpha-2",
+            "kilo/~anthropic/claude-fable-latest",
+            "nanogpt/Llama-3.3+(3.1v3.3)-70B",
         ] {
             assert!(Runtime::Omp.accepts_model(model), "{model}");
             ProjectConfig::from_toml(&format!(
@@ -1312,16 +1405,16 @@ mod tests {
             .unwrap();
         }
         for model in [
-            "anthropic/claude-sonnet-5-5",
             "claude-sonnet-5-5",
             "sonnet",
-            "openai/gpt-6.3-astra",
             "gpt-6.3-astra",
             "openai-codex/",
             "openai-codex/-x",
             "openai-codex/gpt 6",
-            "openai-codex/gpt/6",
+            "openai-codex/gpt$6",
+            "Anthropic/claude-sonnet-5-5",
             "/gpt-6",
+            "-anthropic/claude",
         ] {
             assert!(!Runtime::Omp.accepts_model(model), "{model}");
         }

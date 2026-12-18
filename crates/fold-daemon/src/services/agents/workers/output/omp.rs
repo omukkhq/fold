@@ -14,16 +14,34 @@ pub(in crate::services::agents::workers) fn decode(
     let plain = |name| LineEffect::new(Step::kind(name));
     let mut registered = None;
     let output = match event {
-        WorkerEvent::Ready { resumed, model }
-            if resumed == resume && planned == Some(model.as_str()) =>
-        {
+        WorkerEvent::Ready {
+            resumed,
+            model,
+            api,
+            base_url,
+        } if resumed == resume && planned == Some(model.as_str()) => {
             registered = Some(true);
-            plain("init")
+            LineEffect {
+                change: RowChange::Destination { api, base_url },
+                ..plain("init")
+            }
         }
         WorkerEvent::Lost => {
             registered = Some(false);
             plain("system")
         }
+        WorkerEvent::Unsupported => LineEffect {
+            change: RowChange::Unsupported,
+            ..plain("system")
+        },
+        WorkerEvent::ModelNotListed => LineEffect {
+            change: RowChange::ModelNotListed,
+            ..plain("system")
+        },
+        WorkerEvent::RouteChanged => LineEffect {
+            change: RowChange::RouteChanged,
+            ..plain("system")
+        },
         WorkerEvent::Ready { .. } | WorkerEvent::RegistrationFailed => LineEffect {
             change: RowChange::RegistrationFailed,
             ..plain("system")
@@ -66,9 +84,9 @@ pub(in crate::services::agents::workers) fn decode(
             let reached = input != 0 || output != 0 || cache_read != 0 || cache_write != 0;
             let error=error.as_deref().map(|cause| {
                 let (text,wait)=match cause {
-                    "login"=>("OpenAI sign-in is unavailable. Check the selected native login.",Some(TurnWait::Login)),
-                    "limit"=>("The selected OpenAI login reached a usage limit.",Some(TurnWait::UsageLimit{kind:LimitKind::Usage,reset:None,resets_at:None})),
-                    "network"=>("The OpenAI service is unreachable.",Some(TurnWait::Network)),
+                    "login"=>("The omp login of the model's provider is unavailable. Check the selected login in Settings → Accounts.",Some(TurnWait::Login)),
+                    "limit"=>("The omp login of the model's provider reached a usage limit.",Some(TurnWait::UsageLimit{kind:LimitKind::Usage,reset:None,resets_at:None})),
+                    "network"=>("The model's provider is unreachable.",Some(TurnWait::Network)),
                     "interrupted"=>("The review was interrupted. Check the current proposal before continuing.",None),
                     "incomplete"=>("The reviewer returned without a decision or question. Check the proposal and ask the reviewer to finish.",None),
                     _=>("The omp review could not finish. Check the proposal and assigned version.",None),
@@ -119,12 +137,14 @@ mod tests {
             serde_json::to_string(&WorkerEvent::Ready {
                 resumed,
                 model: model.to_owned(),
+                api: "openai-codex-responses".to_owned(),
+                base_url: "https://chatgpt.com/backend-api".to_owned(),
             })
             .unwrap()
         };
         for (resumed, model, planned) in [
             (true, "other", Some(PLANNED)),
-            (true, fold_core::config::ASTRA, Some(PLANNED)),
+            (true, "anthropic/claude-sonnet-5-5", Some(PLANNED)),
             (false, PLANNED, Some(PLANNED)),
             (true, PLANNED, None),
         ] {
@@ -132,11 +152,14 @@ mod tests {
             assert_eq!(signal, None);
             assert_eq!(effect.change, RowChange::RegistrationFailed);
         }
+        let (signal, effect) = decode(&ready(true, PLANNED), true, Some(PLANNED)).unwrap();
+        assert_eq!(signal, Some(true));
         assert_eq!(
-            decode(&ready(true, PLANNED), true, Some(PLANNED))
-                .unwrap()
-                .0,
-            Some(true)
+            effect.change,
+            RowChange::Destination {
+                api: "openai-codex-responses".to_owned(),
+                base_url: "https://chatgpt.com/backend-api".to_owned(),
+            }
         );
         let (_, started) = decode(r#"{"type":"started"}"#, true, Some(PLANNED)).unwrap();
         assert_eq!(

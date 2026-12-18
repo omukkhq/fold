@@ -227,6 +227,9 @@ fn status_of(code: &str) -> Option<StatusCode> {
         codes::INVALID_ACCOUNT_NAME | codes::INVALID_ACCOUNT_TOKEN => Some(StatusCode::BAD_REQUEST),
         codes::ACCOUNT_NOT_FOUND => Some(StatusCode::NOT_FOUND),
         codes::ACCOUNT_IN_USE => Some(StatusCode::CONFLICT),
+        codes::ACCOUNT_RUNTIME_MISMATCH
+        | codes::OMP_MODEL_NOT_LISTED
+        | codes::OMP_ROUTE_CHANGED => Some(StatusCode::CONFLICT),
         codes::ACCOUNTS_IO => Some(StatusCode::INTERNAL_SERVER_ERROR),
         codes::ACCOUNT_EXISTS => Some(StatusCode::CONFLICT),
         codes::ACCOUNT_RESERVED => Some(StatusCode::BAD_REQUEST),

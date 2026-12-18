@@ -7,7 +7,7 @@ import type { ProjectAccount } from "@/api/workers";
 import { LimitActions } from "@/app/LimitActions";
 import { liveStatusStore } from "@/live/status";
 import { errorReply, stubFetch } from "@/test/stubFetch";
-import { workerList } from "@/test/workers";
+import { providerAccount, workerList } from "@/test/workers";
 import { AccountPanel } from "./AccountPanel";
 
 afterEach(() => {
@@ -86,37 +86,57 @@ describe("AccountPanel", () => {
     });
   });
 
-  it("requires a deliberate first OpenAI choice and keeps the Claude selection independent", async () => {
-    let account: string | null = null;
-    const accounts = ["gpt-1", "gpt-2"];
+  it("selects another provider's login apart from Anthropic and names the login each role uses", async () => {
+    let account = "default";
+    const accounts = ["default", "gpt-1", "gpt-2"];
+    const list = () =>
+      workerList({
+        roles: [
+          {
+            role: "reviewer",
+            runtime: "omp",
+            model: "openai-codex/gpt-6",
+            cache_ttl: "1h",
+          },
+        ],
+        providers: [
+          providerAccount("anthropic", "default", ["default"]),
+          providerAccount("openai-codex", account, accounts),
+        ],
+      });
     const calls = stubFetch({
-      [WORKERS]: () => ({
-        body: workerList({ openai_account: { account, accounts } }),
-      }),
+      [WORKERS]: () => ({ body: list() }),
       [CHOOSE]: () => {
         account = "gpt-2";
-        return { body: { account, accounts } };
+        return { body: providerAccount("openai-codex", account, accounts) };
       },
     });
     show();
-    const openai =
-      await screen.findByLabelText<HTMLSelectElement>("OpenAI account");
-    expect(openai.value).toBe("");
-    expect([...openai.options].map((option) => option.value)).toEqual([
-      "",
-      ...accounts,
-    ]);
-    await userEvent.selectOptions(openai, "gpt-2");
+    const codex = await screen.findByLabelText<HTMLSelectElement>(
+      "OpenAI Codex account",
+    );
+    expect(codex.value).toBe("default");
+    expect([...codex.options].map((option) => option.value)).toEqual(accounts);
+    expect(screen.getByText(/Reviewer: omp's own login/)).toBeTruthy();
+    await userEvent.selectOptions(codex, "gpt-2");
     await waitFor(() => {
-      const current =
-        screen.getByLabelText<HTMLSelectElement>("OpenAI account");
+      const current = screen.getByLabelText<HTMLSelectElement>(
+        "OpenAI Codex account",
+      );
       expect(current.disabled).toBe(false);
       expect(current.value).toBe("gpt-2");
     });
+    expect(screen.getByText(/Reviewer: gpt-2/)).toBeTruthy();
     expect(select().value).toBe("default");
     expect(
       calls.filter((call) => call.method === "PUT").map((call) => call.body),
-    ).toEqual([{ provider: "openai", expected_account: "", account: "gpt-2" }]);
+    ).toEqual([
+      {
+        provider: "openai-codex",
+        expected_account: "default",
+        account: "gpt-2",
+      },
+    ]);
   });
 
   it("blocks a stale choice and shares a pending selection with Needs you", async () => {
@@ -251,9 +271,6 @@ describe("AccountPanel", () => {
     expect(select().disabled).toBe(true);
     expect(
       screen.getByText(/fld account login <name> on the host/),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(/fld account login <name> --provider openai/),
     ).toBeTruthy();
     cleanup();
     stubFetch({ [WORKERS]: errorReply(503, "project_unavailable") });

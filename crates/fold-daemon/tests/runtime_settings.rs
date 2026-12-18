@@ -5,9 +5,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use axum::http::{Method, StatusCode};
-use fold_core::config::{ASTRA, Runtime};
+use fold_core::config::Runtime;
 use fold_core::{Clock, ManualClock, ProjectConfig, Role, WorkerState, codes};
-use fold_daemon::services::agents::accounts::openai;
+use fold_daemon::services::agents::accounts::omp;
 use serde_json::{Value, json};
 
 use crate::accounts::{accounts_with_two, host_accounts};
@@ -19,6 +19,35 @@ use crate::workers_support::FakeClaude;
 const ACCOUNT: &str = "/api/v1/projects/demo/account";
 const SETTINGS: &str = "/api/v1/projects/demo/agent-settings";
 const WORKERS: &str = "/api/v1/projects/demo/workers";
+const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+
+/// Registers omp logins in the host index without any omp process: `(name, provider, profile)`.
+fn omp_logins(dir: &Path, now: fold_core::Timestamp, logins: &[(&str, &str, &str)]) {
+    let index = omp::index_path(dir);
+    let accounts: Vec<Value> = logins
+        .iter()
+        .enumerate()
+        .map(|(at, (name, provider, profile))| {
+            let digit = char::from(b'a' + u8::try_from(at).unwrap());
+            json!({
+                "name": name, "provider": provider, "profile": profile, "added_at": now,
+                "identity": "b".repeat(64), "rpc_identity": digit.to_string().repeat(64),
+                "key": digit.to_string().repeat(32)
+            })
+        })
+        .collect();
+    fs::write(&index, json!({ "accounts": accounts }).to_string()).unwrap();
+    fs::set_permissions(index, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn provider<'a>(view: &'a Value, name: &str) -> &'a Value {
+    view["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["provider"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {view}"))
+}
 
 fn path(harness: &Harness) -> PathBuf {
     Path::new(harness.root()).join(".fold/config.toml")
@@ -54,29 +83,30 @@ async fn competing_account_choices_save_once_and_never_switch_the_other_provider
     host_accounts(&mut fake, &dir, true);
     let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
     let config = path(&harness);
-    fs::write(&config, "openai_account = \"codex\" # keep\n").unwrap();
-    let index = openai::index_path(&dir);
-    fs::write(
-        &index,
-        json!({"accounts": [{
-            "name": "codex", "profile": "private-profile", "added_at": clock.now(),
-            "identity": "b".repeat(64), "rpc_identity": "c".repeat(64), "key": "a".repeat(32)
-        }]})
-        .to_string(),
-    )
-    .unwrap();
-    fs::set_permissions(index, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&config, "[accounts]\nopenai-codex = \"codex\" # keep\n").unwrap();
+    omp_logins(
+        &dir,
+        clock.now(),
+        &[("codex", "openai-codex", "private-profile")],
+    );
 
     let before = listed(&harness).await;
     assert_eq!(
-        before["openai_account"],
-        json!({"account":"codex", "accounts":["codex"]})
+        *provider(&before, "openai-codex"),
+        json!({"provider":"openai-codex", "account":"codex", "runtimes":[], "choices":[
+            {"name":"default", "runtime":null, "usable":true},
+            {"name":"codex", "runtime":"omp", "usable":true},
+        ], "accounts":["default", "codex"]})
+    );
+    assert_eq!(
+        provider(&before, "anthropic")["runtimes"],
+        json!(["claude"])
     );
     assert_eq!(
         before["runtimes"],
         json!([
-            {"runtime":"claude", "provider":"anthropic", "requires_model":false, "example_model":null},
-            {"runtime":"omp", "provider":"openai", "requires_model":true, "example_model":ASTRA},
+            {"runtime":"claude", "provider":"anthropic", "requires_model":false},
+            {"runtime":"omp", "provider":null, "requires_model":true},
         ])
     );
     let select =
@@ -96,12 +126,16 @@ async fn competing_account_choices_save_once_and_never_switch_the_other_provider
     assert_eq!(stale.0, StatusCode::CONFLICT, "{stale:?}");
     assert_eq!(stale.1["error"]["code"], codes::STALE_VERSION);
     let after = listed(&harness).await;
-    assert_eq!(after["account"], saved.1);
-    assert_eq!(before["openai_account"], after["openai_account"]);
+    assert_eq!(provider(&after, "anthropic"), &saved.1);
+    assert_eq!(after["account"]["account"], saved.1["account"]);
+    assert_eq!(
+        provider(&before, "openai-codex"),
+        provider(&after, "openai-codex")
+    );
     assert!(
         fs::read_to_string(config)
             .unwrap()
-            .contains("openai_account = \"codex\" # keep")
+            .contains("openai-codex = \"codex\" # keep")
     );
     let events: Vec<_> = harness
         .events()
@@ -218,15 +252,15 @@ async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_lo
     host_accounts(&mut fake, &dir, true);
     let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
     let config = path(&harness);
-    let original =
-        "openai_account = \"unregistered\"\n[roles.reviewer]\nmcp = [\"fold\", \"draw\"]\n";
+    let original = "[accounts]\nopenai-codex = \"unregistered\"\n[roles.reviewer]\nmcp = [\"fold\", \"draw\"]\n";
     fs::write(&config, original).unwrap();
     let view = listed(&harness).await;
     assert!(role(&view["roles"], "reviewer")["omp_blocked"].is_string());
     assert_eq!(
-        view["openai_account"],
-        json!({"account":"unregistered", "accounts":[]})
+        provider(&view, "openai-codex")["choices"],
+        json!([{"name":"default", "runtime":null, "usable":true}])
     );
+    assert_eq!(provider(&view, "openai-codex")["account"], "unregistered");
     let openai = json!({
         "role":"reviewer", "runtime":"omp", "model":ASTRA,
         "expected_runtime":"claude", "expected_model":null, "expected_account":"unregistered"
@@ -257,7 +291,7 @@ async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_lo
     request["roles"][0]["expected_account"] = json!("elsewhere");
     refused(&request, codes::STALE_VERSION).await;
     assert_eq!(fs::read_to_string(&config).unwrap(), original);
-    fs::write(&config, "openai_account = \"unregistered\"\n").unwrap();
+    fs::write(&config, "[accounts]\nopenai-codex = \"unregistered\"\n").unwrap();
     request["roles"][0]
         .as_object_mut()
         .unwrap()
@@ -266,17 +300,26 @@ async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_lo
     request["roles"][0]["expected_account"] = json!("unregistered");
     refused(&request, codes::ACCOUNT_NOT_FOUND).await;
     fs::write(&config, "").unwrap();
-    request["roles"][0]["expected_account"] = json!("");
-    refused(&request, codes::INVALID_CONFIG).await;
-    for name in ["default", "system-default", "sk-test"] {
-        let select = json!({"provider":"openai", "account":name});
-        let (status, body) = harness
+    for (select, status, code) in [
+        (
+            json!({"provider":"openai-codex", "account":"sk-test"}),
+            StatusCode::BAD_REQUEST,
+            codes::INVALID_ACCOUNT_NAME,
+        ),
+        (
+            json!({"provider":"Open AI", "account":"work-a"}),
+            StatusCode::BAD_REQUEST,
+            codes::INVALID_REQUEST,
+        ),
+    ] {
+        let (got, body) = harness
             .http(Method::PUT, ACCOUNT, Some(&select), HUMAN)
             .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(body["error"]["code"], codes::INVALID_ACCOUNT_NAME);
+        assert_eq!(got, status, "{body}");
+        assert_eq!(body["error"]["code"], code);
     }
-    let select = json!({"provider":"openai", "account":"work-a"});
+    // A Claude Code login is no login of another provider.
+    let select = json!({"provider":"openai-codex", "account":"work-a"});
     let (status, body) = harness
         .http(Method::PUT, ACCOUNT, Some(&select), HUMAN)
         .await;
@@ -290,19 +333,13 @@ async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_lo
 }
 
 #[tokio::test]
-async fn a_missing_openai_login_does_not_prevent_a_confirmed_return_to_claude() {
+async fn a_missing_omp_login_does_not_prevent_a_confirmed_return_to_claude() {
     let (_accounts, dir) = accounts_with_two(&ManualClock::new());
     let mut fake = FakeClaude::new("result");
     host_accounts(&mut fake, &dir, true);
     let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
     let config = path(&harness);
-    fs::write(&config, format!("account = \"work-a\"\nopenai_account = \"gone\"\nroles = {{ reviewer = {{ runtime = \"omp\", model = \"{ASTRA}\", idle_minutes = 3 }} }} # keep\n")).unwrap();
-    let clear = json!({"provider":"openai", "account":null, "expected_account":"gone"});
-    let (status, body) = harness
-        .http(Method::PUT, ACCOUNT, Some(&clear), HUMAN)
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["error"]["code"], codes::ACCOUNT_IN_USE);
+    fs::write(&config, format!("account = \"work-a\"\nroles = {{ reviewer = {{ runtime = \"omp\", model = \"{ASTRA}\", idle_minutes = 3 }} }} # keep\n[accounts]\nopenai-codex = \"gone\"\n")).unwrap();
     let mut change = json!({"roles":[{
         "role":"reviewer", "runtime":"claude", "model":null,
         "expected_runtime":"omp", "expected_model":ASTRA, "expected_account":null
@@ -318,16 +355,24 @@ async fn a_missing_openai_login_does_not_prevent_a_confirmed_return_to_claude() 
         .await;
     assert_eq!(status, StatusCode::OK, "{roles}");
     assert_eq!(role(&roles, "reviewer")["runtime"], "claude");
+    // No role uses the provider any more, so its own login needs no check.
+    let clear = json!({"provider":"openai-codex", "account":null, "expected_account":"gone"});
     let (status, body) = harness
         .http(Method::PUT, ACCOUNT, Some(&clear), HUMAN)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!({"account":null, "accounts":[]}));
+    assert_eq!(
+        body,
+        json!({"provider":"openai-codex", "account":"default", "runtimes":[],
+               "choices":[{"name":"default", "runtime":null, "usable":true}],
+               "accounts":["default"]})
+    );
     let text = fs::read_to_string(config).unwrap();
     assert!(text.contains("# keep"));
+    assert!(!text.contains("[accounts]"), "{text}");
     let config = ProjectConfig::from_toml(&text).unwrap();
     assert_eq!(config.account.unwrap().as_str(), "work-a");
-    assert!(config.openai_account.is_none());
+    assert!(config.accounts.is_empty());
     let reviewer = &config.roles[Role::Reviewer.as_str()];
     assert_eq!(reviewer.runtime, Some(Runtime::Claude));
     assert_eq!(reviewer.idle_minutes, Some(3));
@@ -339,6 +384,72 @@ async fn a_missing_openai_login_does_not_prevent_a_confirmed_return_to_claude() 
         .unwrap();
     assert_eq!(
         cleared.data,
-        json!({"provider":"openai", "old":"gone", "new":null})
+        json!({"provider":"openai-codex", "old":"gone", "new":"default"})
+    );
+}
+
+#[tokio::test]
+async fn a_login_of_the_other_harness_is_refused_and_never_borrowed() {
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    let config = path(&harness);
+    omp_logins(&dir, clock.now(), &[("omp-a", "anthropic", "fold-omp-a")]);
+    let view = listed(&harness).await;
+    let anthropic = provider(&view, "anthropic");
+    assert!(
+        anthropic["choices"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name":"omp-a", "runtime":"omp", "usable":false})),
+        "{anthropic}"
+    );
+    assert!(
+        anthropic["choices"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name":"work-a", "runtime":"claude", "usable":true})),
+        "{anthropic}"
+    );
+    // Every Claude Code role uses Anthropic, and Claude Code cannot run on an omp login.
+    let select = json!({"provider":"anthropic", "account":"omp-a", "expected_account":"default"});
+    let (status, body) = harness
+        .http(Method::PUT, ACCOUNT, Some(&select), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], codes::ACCOUNT_RUNTIME_MISMATCH);
+    assert!(
+        body["error"]["details"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Settings → Accounts"),
+        "{body}"
+    );
+    // An omp reviewer on Anthropic cannot run on a Claude Code login either.
+    fs::write(
+        &config,
+        "[roles.reviewer]\nruntime = \"omp\"\nmodel = \"anthropic/claude-opus-5-5\"\n",
+    )
+    .unwrap();
+    let select = json!({"provider":"anthropic", "account":"work-a", "expected_account":"default"});
+    let (status, body) = harness
+        .http(Method::PUT, ACCOUNT, Some(&select), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], codes::ACCOUNT_RUNTIME_MISMATCH);
+    assert_eq!(body["error"]["details"]["runtime"], "omp");
+    let view = listed(&harness).await;
+    assert_eq!(
+        provider(&view, "anthropic")["runtimes"],
+        json!(["claude", "omp"])
+    );
+    assert!(
+        !harness
+            .events()
+            .await
+            .iter()
+            .any(|e| e.kind == "workers.account_changed")
     );
 }

@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use fold_core::accounts::{AccountName, AccountStamp, AccountToken, check_token};
+use fold_core::config::{ANTHROPIC, Runtime};
 use fold_core::{FoldError, HostPaths, ProjectConfig, ProjectPaths, Timestamp, codes};
 use fold_store::{Store, projects};
 use fold_vcs::atomic::EditLock;
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::push::{private_folder, read_private, remove_temporary, write_private_here};
 
 mod native;
-pub mod openai;
+pub mod omp;
 
 pub use native::{Binding, NATIVE_ACCOUNT_ENV, native_key, prepare_native, register_native};
 
@@ -148,6 +149,61 @@ pub fn default_not_found() -> FoldError {
     )
     .with_hint("sign in with `claude auth login`, then run `fld account use default`, or choose another account (`fld account list`)")
     .with_details([("account", serde_json::json!(fold_core::accounts::DEFAULT_ACCOUNT))])
+}
+
+/// The refusal of an account that another harness than the role's runtime holds. fold never runs the role on a different login instead.
+pub fn runtime_mismatch(runtime: Runtime, provider: &str, name: &AccountName) -> FoldError {
+    let (holder, hint) = match runtime {
+        Runtime::Claude => (
+            "an omp login, which Claude Code cannot use",
+            format!(
+                "select default (Claude Code's own login) or a Claude Code login for {provider} in Settings → Accounts, or run the role on omp"
+            ),
+        ),
+        Runtime::Omp => (
+            "a Claude Code login, which omp cannot use",
+            format!(
+                "select default (omp's own login) or an omp login for {provider} in Settings → Accounts; `fld account login NAME --provider {provider} --runtime omp` adds one"
+            ),
+        ),
+    };
+    FoldError::new(
+        codes::ACCOUNT_RUNTIME_MISMATCH,
+        format!("the {provider} account {name} is {holder}"),
+    )
+    .with_hint(hint)
+    .with_details([
+        ("account", serde_json::json!(name.as_str())),
+        ("provider", serde_json::json!(provider)),
+        ("runtime", serde_json::json!(runtime.as_str())),
+    ])
+}
+
+/// The harness whose login holds the account `name` of `provider` on this host, `None` when neither holds it. Blocking.
+pub fn holder(
+    dir: &Path,
+    provider: &str,
+    name: &AccountName,
+) -> Result<Option<Runtime>, FoldError> {
+    if provider == ANTHROPIC && lookup(dir, name)?.is_some() {
+        return Ok(Some(Runtime::Claude));
+    }
+    Ok(omp::find(dir, provider, name)?.map(|_| Runtime::Omp))
+}
+
+/// The registered omp login `name` of `provider` for an omp role, refused with [`runtime_mismatch`] when Claude Code holds that name. Blocking.
+pub fn named_omp(
+    dir: &Path,
+    provider: &str,
+    name: &AccountName,
+) -> Result<omp::Binding, FoldError> {
+    if let Some(found) = omp::find(dir, provider, name)? {
+        return Ok(found);
+    }
+    if holder(dir, provider, name)? == Some(Runtime::Claude) {
+        return Err(runtime_mismatch(Runtime::Omp, provider, name));
+    }
+    omp::binding(dir, provider, name)
 }
 
 /// The refusal for a name that the host has no account of.
@@ -416,10 +472,18 @@ pub fn update(
 /// Refuses a change of `name` that [`add`] (`replace` false) or [`update`] (`replace` true) would refuse for the accounts in `dir` now, without a write, so a check of the new token runs only for a change that can happen. Blocking.
 pub fn check_change(dir: &Path, name: &AccountName, replace: bool) -> Result<(), FoldError> {
     name.check_not_reserved()?;
-    check_index(&read_index(dir)?, name, replace)
+    check_index(dir, &read_index(dir)?, name, replace)
 }
 
-fn check_index(index: &Index, name: &AccountName, replace: bool) -> Result<(), FoldError> {
+fn check_index(
+    dir: &Path,
+    index: &Index,
+    name: &AccountName,
+    replace: bool,
+) -> Result<(), FoldError> {
+    if omp::holds_anthropic(dir, name)? {
+        return Err(exists(name));
+    }
     match index.accounts.iter().find(|found| &found.name == name) {
         Some(found) if found.native() => Err(FoldError::new(
             codes::ACCOUNT_EXISTS,
@@ -443,7 +507,7 @@ fn put(
 ) -> Result<(), FoldError> {
     let _lock = lock(dir)?;
     let mut index = read_index(dir)?;
-    check_index(&index, name, replace)?;
+    check_index(dir, &index, name, replace)?;
     remove_leftovers_locked(dir, &index)?;
     let previous = index.accounts.iter_mut().find(|found| &found.name == name);
     // Workers compare stamps to detect a replacement, including while the daemon was offline.
@@ -526,7 +590,7 @@ pub async fn usage_on_host(
 
 async fn usage_by(
     host: &HostPaths,
-    selected: fn(ProjectConfig) -> Option<AccountName>,
+    selected: impl Fn(ProjectConfig) -> Option<AccountName> + Send + 'static,
     require_readable: bool,
 ) -> Result<BTreeMap<AccountName, Vec<String>>, FoldError> {
     if !tokio::fs::try_exists(host.registry_db())
@@ -571,7 +635,7 @@ async fn usage_by(
                     "repair the registered project's configuration before removing a login",
                 ));
             }
-            if let Some(name) = config.and_then(selected) {
+            if let Some(name) = config.and_then(&selected) {
                 usage.entry(name).or_default().push(row.slug);
             }
         }

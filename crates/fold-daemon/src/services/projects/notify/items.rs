@@ -76,7 +76,9 @@ fn title(item: &NeedsYouItem) -> String {
     let on_task = item
         .task
         .map_or_else(String::new, |task| format!(" on {task}"));
-    let openai = item.runtime == Some(fold_core::config::Runtime::Omp);
+    // omp roles name the provider of their model; Claude Code keeps its own wording.
+    let omp = (item.runtime == Some(fold_core::config::Runtime::Omp))
+        .then(|| item.provider.as_deref().unwrap_or("the provider"));
     match item.kind {
         NeedsYouKind::Question => match &item.header {
             Some(header) if !short_title(header).is_empty() => short_title(header),
@@ -105,7 +107,7 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::WorkerUnreachable => format!("{agent} cannot reach fold"),
         NeedsYouKind::WorkerModelUnreachable => match &item.agent {
             Some(_) => format!("{agent} cannot reach the model"),
-            None if openai => "fold cannot reach OpenAI".to_owned(),
+            None if omp.is_some() => format!("fold cannot reach {}", omp.unwrap_or_default()),
             None => "fold cannot reach the model".to_owned(),
         },
         NeedsYouKind::ClaudeNotFound => {
@@ -124,11 +126,19 @@ fn title(item: &NeedsYouItem) -> String {
         }
         NeedsYouKind::UsageLimit => format!(
             "{} reached its {}",
-            if openai { "OpenAI" } else { "Claude Code" },
+            omp.map_or_else(
+                || "Claude Code".to_owned(),
+                |provider| format!("omp on {provider}")
+            ),
             item.limit.map_or("usage limit", |limit| limit.words())
         ),
         NeedsYouKind::StaleClaim => format!("The claim of {agent}{on_task} went stale"),
-        NeedsYouKind::LoginRefused if openai => "OpenAI refused the reviewer's login".to_owned(),
+        NeedsYouKind::LoginRefused if omp.is_some() => {
+            format!(
+                "{} refused the reviewer's omp login",
+                omp.unwrap_or_default()
+            )
+        }
         NeedsYouKind::LoginRefused => {
             fold_core::turn_waits::login_refused_title(item.account.as_ref())
         }

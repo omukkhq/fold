@@ -11,9 +11,12 @@ pub use isolated::isolated;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerEvent {
+    /// The process registered its session. `api` and `base_url` are where omp sends the model's requests, as its session state reported them.
     Ready {
         resumed: bool,
         model: String,
+        api: String,
+        base_url: String,
     },
     Started,
     ToolStart {
@@ -35,6 +38,12 @@ pub enum WorkerEvent {
     },
     Lost,
     RegistrationFailed,
+    /// The `omp` on the host PATH is older than the oldest omp fold supports, or printed no plain release version.
+    Unsupported,
+    /// omp lists no such model for the bound login.
+    ModelNotListed,
+    /// omp reported another wire API or base URL for the model than the assignment's first launch did. The process sends nothing to the model after it.
+    RouteChanged,
 }
 #[cfg(test)]
 mod tests;

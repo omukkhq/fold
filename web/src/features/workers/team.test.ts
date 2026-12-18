@@ -7,6 +7,7 @@ import {
   batch,
   member,
   permissionQuestion,
+  providerAccount,
   workerList,
   workerProcess,
 } from "@/test/workers";
@@ -502,7 +503,10 @@ describe("steps", () => {
       human: "ana",
       workers: workerList({
         workers: [reviewer],
-        openai_account: { account: "gpt-1", accounts: ["gpt-1"] },
+        providers: [
+          providerAccount("anthropic", "default", ["default"]),
+          providerAccount("openai-codex", "gpt-1", ["gpt-1"]),
+        ],
         roles: [
           {
             role: "reviewer",

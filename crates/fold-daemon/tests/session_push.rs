@@ -309,7 +309,8 @@ async fn a_committed_message_posts_the_auth_line_then_the_notice() {
 #[tokio::test]
 async fn a_private_review_wakes_only_for_its_inbox_and_no_pointer_acknowledges_a_message() {
     use crate::common::roles::give_review_claim;
-    use fold_core::config::{ASTRA, Runtime};
+    use fold_core::config::Runtime;
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
     use fold_store::{agents, messages};
 
     let mut fx = crate::proposal_tools_support::Fixture::new().await;
