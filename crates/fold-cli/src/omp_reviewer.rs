@@ -200,35 +200,22 @@ fn prepare(key: &str, session: &str) -> Result<(PathBuf, PathBuf)> {
     Ok((cwd, sessions))
 }
 
-/// The oldest omp whose settings were checked to hold the keys that only [`review_config`] adds for it.
-const CHECKED_SETTINGS: (u32, u32, u32) = (19, 8, 2);
-
-/// The settings overlay of a review on the omp that printed `version`. A key is written only for an omp known to hold it, so an older omp never reads a setting it does not know.
-fn review_config(
-    definitions: &[serde_json::Value],
-    version: (u32, u32, u32),
-) -> Result<serde_json::Value> {
+/// The settings overlay of a review. A call quoted from a diff must never run, and neither a promotion on a long context nor Anthropic's server-side fallback may move the review to another model.
+fn review_config(definitions: &[serde_json::Value]) -> Result<serde_json::Value> {
     let mut approval = json!({});
     for tool in definitions {
         approval[tool["name"].as_str().ok_or(Failure::Protocol)?] = json!("allow");
     }
-    let mut config = json!({
+    Ok(json!({
         "autoResume":false, "advisor":{"enabled":false}, "autolearn":{"enabled":false},
         "memory":{"backend":"off"}, "dev":{"autoqa":false}, "models":{"offline":true},
         "magicKeywords":{"enabled":false}, "collab":{"autoStart":"off"},
         "retry":{"enabled":false,"modelFallback":false,"usageAwareFallback":false,"rateLimitWalksChain":false},
         "compaction":{"enabled":false,"idleEnabled":false,"midTurnEnabled":false},
-        "providers":{"cacheWarming":"off","openaiExternalWebAccess":false},
-        "telemetry":{"otlpExportEnabled":false},
-        "tools":{"approval":approval,"commands":false,"intentTracing":false}
-    });
-    if version >= CHECKED_SETTINGS {
-        // A call quoted from a diff must never run, and neither a promotion on a long context nor Anthropic's server-side fallback may move the review to another model.
-        config["tools"]["textToolCalls"] = json!(false);
-        config["contextPromotion"] = json!({"enabled":false});
-        config["providers"]["anthropic"] = json!({"serverSideFallback":false});
-    }
-    Ok(config)
+        "providers":{"cacheWarming":"off","openaiExternalWebAccess":false,"anthropic":{"serverSideFallback":false}},
+        "telemetry":{"otlpExportEnabled":false}, "contextPromotion":{"enabled":false},
+        "tools":{"approval":approval,"commands":false,"intentTracing":false,"textToolCalls":false}
+    }))
 }
 
 fn configure(cwd: &Path, config: &serde_json::Value) -> Result<()> {
@@ -236,7 +223,7 @@ fn configure(cwd: &Path, config: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-async fn version(binding: &Binding, cwd: &Path) -> Result<(u32, u32, u32)> {
+async fn check_version(binding: &Binding, cwd: &Path) -> Result<()> {
     let mut child = omp::command(binding)
         .map_err(|_| Failure::Protocol)?
         .current_dir(cwd)
@@ -259,11 +246,12 @@ async fn version(binding: &Binding, cwd: &Path) -> Result<(u32, u32, u32)> {
     }
     parse_version(&bytes)
         .filter(|found| *found >= MIN_OMP)
+        .map(|_| ())
         .ok_or(Failure::Version)
 }
 
-/// The oldest omp whose RPC contract the reviewer was checked against. A later release is accepted, because the reviewer checks every frame it relies on.
-const MIN_OMP: (u32, u32, u32) = (19, 7, 0);
+/// The oldest omp whose RPC contract and settings the reviewer was checked against. An older omp cannot turn off its recovery of tool calls written as text, so a call quoted in a diff could run. A later release is accepted, because the reviewer checks every frame it relies on.
+const MIN_OMP: (u32, u32, u32) = (19, 8, 2);
 
 /// The version that `omp --version` prints, `omp/MAJOR.MINOR.PATCH` and a newline, and nothing else: a pre-release suffix or any other byte is refused.
 fn parse_version(bytes: &[u8]) -> Option<(u32, u32, u32)> {
@@ -310,7 +298,8 @@ impl Native {
         let (cwd, sessions) = tokio::task::spawn_blocking(move || prepare(&key, &session))
             .await
             .map_err(|_| Failure::Protocol)??;
-        let config = review_config(&definitions, version(&binding, &cwd).await?)?;
+        check_version(&binding, &cwd).await?;
+        let config = review_config(&definitions)?;
         let at = cwd.clone();
         tokio::task::spawn_blocking(move || configure(&at, &config))
             .await
@@ -676,59 +665,52 @@ mod tests {
     }
 
     #[test]
-    fn only_an_omp_known_to_hold_a_setting_gets_it() {
+    fn the_review_turns_off_text_tool_calls_and_every_model_switch() {
         let tools = [json!({"name": "get_proposal"})];
-        for (version, checked) in [
-            ((19, 7, 0), false),
-            ((19, 8, 1), false),
-            ((19, 8, 2), true),
-            ((20, 0, 0), true),
+        let config = review_config(&tools).unwrap();
+        assert_eq!(
+            config["tools"]["approval"],
+            json!({"get_proposal": "allow"})
+        );
+        assert_eq!(config["retry"]["modelFallback"], json!(false));
+        for value in [
+            &config["tools"]["textToolCalls"],
+            &config["contextPromotion"]["enabled"],
+            &config["providers"]["anthropic"]["serverSideFallback"],
         ] {
-            let config = review_config(&tools, version).unwrap();
-            assert_eq!(
-                config["tools"]["approval"],
-                json!({"get_proposal": "allow"})
-            );
-            assert_eq!(config["retry"]["modelFallback"], json!(false));
-            let pinned = [
-                &config["tools"]["textToolCalls"],
-                &config["contextPromotion"]["enabled"],
-                &config["providers"]["anthropic"]["serverSideFallback"],
-            ];
-            for value in pinned {
-                let expected = if checked { json!(false) } else { json!(null) };
-                assert_eq!(*value, expected, "{version:?}");
-            }
-            assert_eq!(config["providers"]["cacheWarming"], json!("off"));
+            assert_eq!(*value, json!(false));
         }
+        assert_eq!(config["providers"]["cacheWarming"], json!("off"));
     }
 
     #[test]
     fn accepts_the_minimum_omp_and_every_later_release_only() {
         let accepted = |text: &[u8]| parse_version(text).is_some_and(|found| found >= MIN_OMP);
         for later in [
-            &b"omp/19.7.0\n"[..],
-            b"omp/19.7.1\n",
-            b"omp/19.8.2\n",
+            &b"omp/19.8.2\n"[..],
+            b"omp/19.8.3\n",
+            b"omp/19.9.0\n",
             b"omp/19.10.0\n",
             b"omp/20.0.0\n",
         ] {
             assert!(accepted(later), "{}", String::from_utf8_lossy(later));
         }
         for refused in [
-            &b"omp/19.6.9\n"[..],
+            &b"omp/19.8.1\n"[..],
+            b"omp/19.7.0\n",
+            b"omp/19.7.99\n",
             b"omp/18.99.99\n",
-            b"omp/19.7.0",
-            b"omp/19.7.0\n\n",
-            b"omp/19.7.0-beta.1\n",
-            b"omp/19.7\n",
-            b"omp/19.7.0.1\n",
-            b"omp/19..0\n",
-            b"omp/+19.7.0\n",
-            b"omp/ 19.7.0\n",
-            b"omp 19.7.0\n",
-            b"19.7.0\n",
-            b"omp/19.7.99999999999\n",
+            b"omp/19.8.2",
+            b"omp/19.8.2\n\n",
+            b"omp/19.8.2-beta.1\n",
+            b"omp/19.8\n",
+            b"omp/19.8.2.1\n",
+            b"omp/19..2\n",
+            b"omp/+19.8.2\n",
+            b"omp/ 19.8.2\n",
+            b"omp 19.8.2\n",
+            b"19.8.2\n",
+            b"omp/19.8.99999999999\n",
             b"",
         ] {
             assert!(!accepted(refused), "{}", String::from_utf8_lossy(refused));

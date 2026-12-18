@@ -63,8 +63,9 @@ if [ "${FOLD_REVIEW_STDIO:-}" = 1 ]; then
         esac
         [ ${#part} -le 9 ] || exit 1
     done
-    # The oldest supported omp is 19.7.0.
-    if [ "$major" -lt 19 ] || { [ "$major" -eq 19 ] && [ "$minor" -lt 7 ]; }; then
+    # The oldest supported omp is 19.8.2.
+    if [ "$major" -lt 19 ] || { [ "$major" -eq 19 ] && { [ "$minor" -lt 8 ] ||
+        { [ "$minor" -eq 8 ] && [ "$patch" -lt 2 ]; }; }; }; then
         exit 1
     fi
 fi
@@ -386,7 +387,7 @@ def check_history(live, saved):
     require(saved == expected, "resumed transcript differs from observed persistence limits")
 
 
-MIN_OMP = (19, 7, 0)
+MIN_OMP = (19, 8, 2)
 
 
 def supported(version):
@@ -399,7 +400,7 @@ def probe(home):
     with child(home, "--version") as proc:
         version = proc.stdout.readline(128).strip()
         require(supported(version),
-                "requires standalone omp 19.7.0 or later and Linux namespaces")
+                "requires standalone omp 19.8.2 or later and Linux namespaces")
     print(f"{version.decode()}: isolated, no network")
     (home / "probe.yml").write_text(
         "tools:\n  restrictedFolders: [/home/restricted]\n  approval:\n    probe_echo: allow\n    write: prompt\n"

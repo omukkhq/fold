@@ -1,6 +1,6 @@
 # Check an omp installation offline
 
-This diagnostic tests a standalone **omp 19.7.0 or later** binary, not a fold worker. It neither enables omp in fold nor changes the default runtime. From the checkout on Linux x86-64, run:
+This diagnostic tests a standalone **omp 19.8.2 or later** binary, not a fold worker. It neither enables omp in fold nor changes the default runtime. From the checkout on Linux x86-64, run:
 
 ```sh
 scripts/build-gate.sh python3 -I scripts/omp_probe.py
@@ -44,6 +44,7 @@ A review session has a stable private directory. omp checks the working director
 - `abort` cancelled an outstanding host call before and after a private marker write. Both host cancellation and tool termination preceded settlement. A late reply did not replace the error, and cancellation did not undo the write.
 - `open_session` resumed the requested conversation across processes. User messages and tool results, including both cancellations, survived. Two empty assistant interruption records and transient error IDs did not. An unknown ID succeeded with `resumed: false` and empty history.
 - An extension could deny an ordinary write and could not answer again. Cancelling an RPC approval denied the write. Restricted-folder requests were not answerable by the extension even with UI enabled. With `--no-ui`, the write was refused without a dialog. In every case the decision was `approved: false` and a writable control file stayed unchanged. Closing stdin still required draining stdout before clean exit.
+- On 19.8.2 an omp reviewer turns off the settings `tools.textToolCalls`, `contextPromotion` and `providers.anthropic.serverSideFallback`. 19.7.x cannot turn off its recovery of tool calls written as text, so a tool call quoted in a diff could run there; fold therefore requires 19.8.2.
 - 19.8.2 adds fields that fold ignores: `supportsBashExcludeFromContext` in `ready`, `messageUpdates` in the `set_event_filter` reply, and `reasoning` and `total` in the session token totals. An empty built-in tool selection still injects `report_issue`.
 
 A pass does **not** establish fold identity, permissions or claim renewal through host tools or private MCP. Human approval routing, background work after a prompt yields, detached job and service cleanup outside isolation, provider authentication and billing, and supervised recovery still need separate evidence. Do not use this probe to authorize production work.

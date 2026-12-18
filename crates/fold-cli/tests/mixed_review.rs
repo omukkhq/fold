@@ -531,7 +531,7 @@ async fn a_reviewer_waiting_for_omps_own_login_starts_again_on_a_new_omp_login()
 
 #[tokio::test]
 async fn an_omp_older_than_the_minimum_never_reviews() {
-    let run = assigned("omp/19.6.9").await;
+    let run = assigned("omp/19.8.1").await;
     let path = format!("/proposals/{}", run.proposal);
     eventually(WAIT, async || {
         let view = get(&run.api, "/workers").await;

@@ -240,7 +240,7 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
             "omp lists no such model for the selected login: choose a model that `omp models` lists in Settings → Agents, then message the worker to resume it",
         ),
         OMP_UNSUPPORTED => Some(
-            "install omp 19.7.0 or later on the host PATH, then message the worker to resume it",
+            "install omp 19.8.2 or later on the host PATH, then message the worker to resume it",
         ),
         MCP_UNAVAILABLE => Some("run `fld restart`; the daemon then resumes the worker"),
         FLD_MISSING => Some(
