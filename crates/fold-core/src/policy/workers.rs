@@ -109,6 +109,14 @@ pub fn can_set_account(starter: &Starter) -> Result<(), PolicyDenied> {
     }
 }
 
+/// The step that fixes a refusal of the project's logins, `step` itself, such as "select default in Settings → Accounts": only a named human chooses them (see [`can_set_account`]), so anyone else asks a human to take it.
+pub fn account_step(starter: &Starter, step: &str) -> String {
+    match can_set_account(starter) {
+        Ok(()) => step.to_owned(),
+        Err(_) => format!("ask a human to {step}"),
+    }
+}
+
 /// The main agent or a named human starts the leads; an area lead starts the task workers of its own area; the review lead starts the reviewers. A short-lived worker and a lead of another kind start nothing, and nobody starts the supervised main: fold runs it when the project's setting says so.
 pub fn can_start_worker(starter: &Starter, role: Role) -> Result<(), PolicyDenied> {
     match (role, starter) {
@@ -638,6 +646,25 @@ mod tests {
 
     fn area(name: &str) -> AreaName {
         AreaName::parse(name).unwrap()
+    }
+
+    #[test]
+    fn only_a_human_takes_a_login_step_and_everyone_else_asks_one() {
+        let step = "select default in Settings → Accounts";
+        assert_eq!(account_step(&Starter::Human, step), step);
+        for starter in [
+            Starter::MainAgent,
+            Starter::Unsupervised,
+            Starter::AreaLead(area("web")),
+            Starter::ReviewLead,
+            Starter::ShortLived,
+            Starter::System,
+        ] {
+            assert_eq!(
+                account_step(&starter, step),
+                format!("ask a human to {step}")
+            );
+        }
     }
 
     #[test]

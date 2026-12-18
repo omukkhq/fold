@@ -265,8 +265,8 @@ impl Supervisor {
             .process_group(0)
             .kill_on_drop(true);
         lower_priority(&mut command, launcher.nice);
-        let login = if stamp.is_none() && runtime == Runtime::Claude {
-            self.login_mark().await
+        let login = if stamp.is_none() {
+            self.login_mark_of(runtime).await
         } else {
             None
         };
@@ -323,7 +323,7 @@ impl Supervisor {
             session: sessions,
             exited: exited.clone(),
         };
-        if stamp.is_none() && runtime == Runtime::Claude {
+        if stamp.is_none() {
             self.default_login_at_start(generation, login);
         }
         let mut route = agents::routes::Route {

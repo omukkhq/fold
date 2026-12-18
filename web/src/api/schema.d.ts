@@ -8690,6 +8690,16 @@ export interface components {
             /** Format: int64 */
             turns: number;
         };
+        /** @description The destination omp reported for an assignment's model. */
+        WorkerDestinationEntry: {
+            /**
+             * @description The wire API omp speaks to the provider.
+             * @example openai-codex-responses
+             */
+            api: string;
+            /** @description The base URL of the provider's endpoint, as omp reported it. */
+            base_url: string;
+        };
         WorkerEntry: {
             /** @description The last tool the worker called, followed by its task id when the call named one, such as `claim_task T-12`. */
             activity: string | null;
@@ -8866,6 +8876,7 @@ export interface components {
             /** @description The worker is idle or working in a session that last read other skill text than the fld that runs the daemon writes for its role. Its next turn starts with a note to load its role skill again, and once fold writes that turn this is false; false for a worker that is starting or stopping or does not run. */
             older_fold: boolean;
             parked: components["schemas"]["WorkerParkEntry"] | null;
+            planned_destination?: components["schemas"]["WorkerDestinationEntry"] | null;
             /** @description Role model pinned to this assignment, absent for the role default. */
             planned_model?: string | null;
             /** @description Runtime pinned to this assignment, independent of later project settings. */
@@ -10822,7 +10833,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `stale_version`, `invalid_config` or `main_not_supervised` */
+            /** @description `stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected login belongs to the other harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -23429,7 +23440,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, or `invalid_config` */
+            /** @description `worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected login of the new settings belongs to the other harness, or `invalid_config` */
             409: {
                 headers: {
                     [name: string]: unknown;

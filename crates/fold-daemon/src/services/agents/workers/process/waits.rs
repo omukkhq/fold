@@ -35,9 +35,18 @@ struct Schedule {
     recheck_binding: bool,
     indexes: Vec<(PathBuf, Option<IndexMark>)>,
     login: Option<accounts::LoginMark>,
+    /// The mark of omp's own login, read when a worker on it waits.
+    omp_login: Option<accounts::LoginMark>,
 }
 
 impl Schedule {
+    fn login_of(&self, runtime: Runtime) -> Option<&accounts::LoginMark> {
+        match runtime {
+            Runtime::Claude => self.login.as_ref(),
+            Runtime::Omp => self.omp_login.as_ref(),
+        }
+    }
+
     fn wake_at(&mut self, at: Timestamp) {
         self.due = Some(self.due.map_or(at, |old| old.min(at)));
     }
@@ -193,6 +202,15 @@ impl Supervisor {
                 .or_default()
                 .login = Some(login);
         }
+    }
+
+    /// The `generation`th process did not start again for the login that `login` marks, which binds no login: only a later change of it is a new login.
+    pub(super) fn relogin_seen(&self, generation: u64, login: Option<accounts::LoginMark>) {
+        lock(&self.inner.owed)
+            .processes
+            .entry(generation)
+            .or_default()
+            .login = login;
     }
 
     pub(super) fn forget_wait_generation(&self, generation: u64) {
@@ -371,8 +389,19 @@ impl Supervisor {
                 schedule.recheck_binding = true;
                 continue;
             };
-            if runtime == Runtime::Claude && current.is_none() {
-                schedule.login = self.login_mark().await;
+            if current.is_none() {
+                match runtime {
+                    Runtime::Claude => schedule.login = self.login_mark().await,
+                    Runtime::Omp if schedule.omp_login.is_none() => {
+                        // `omp login` bypasses the project bus as well; its store wakes the loop like an index.
+                        if let Some(store) = accounts::omp::login_store() {
+                            let seen = index_mark(&store).await;
+                            schedule.indexes.push((store, seen));
+                        }
+                        schedule.omp_login = self.login_mark_of(Runtime::Omp).await;
+                    }
+                    Runtime::Omp => {}
+                }
             }
             selected.push(((runtime, provider), current));
         }
@@ -422,10 +451,9 @@ impl Supervisor {
                     continue;
                 }
                 if ready
-                    && run.runtime == Runtime::Claude
                     && current.is_none()
                     && wait.reason == WaitReason::Login
-                    && state.login != schedule.login
+                    && state.login.as_ref() != schedule.login_of(run.runtime)
                 {
                     if relogin_due(state.relogin, wait.tries, now) {
                         self.restart_soon(&row.agent, run.generation);

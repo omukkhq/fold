@@ -41,13 +41,25 @@ from pathlib import Path
 
 home = Path.home()
 sys.stderr = (home / 'rpc.errors').open('a')
-assert sys.argv[1:3] == ['--profile', 'review']
+# omp's own login is its folder's store, whose text here is the credential number a new `omp login` writes.
+store = home / '.omp/agent/agent.db'
+own = sys.argv[1:3] != ['--profile', 'review']
+assert not own or store.exists(), sys.argv
 assert not any(k.startswith(('FOLD_', 'CLAUDE_', 'ANTHROPIC_', 'OPENAI_')) for k in os.environ)
-args = sys.argv[3:]
+args = sys.argv[1:] if own else sys.argv[3:]
 provider = 'openai-codex'
 model = 'gpt-review-test'
+login = store.read_text().strip() if own else '1'
+# `omp logout` leaves a store without a login, written here as x.
+signed_out = login == 'x'
 if args == ['usage', 'accounts', '--json', '--provider', provider, '--no-extensions']:
-    print(json.dumps({'accounts': [{'provider': provider, 'identityKey': 'account:review'}]}))
+    if signed_out:
+        with (home / 'signed-out-checks').open('a') as checks:
+            checks.write('usage\n')
+        print(json.dumps({'accounts': []}))
+        sys.exit()
+    identity = 'account:own' if own else 'account:review'
+    print(json.dumps({'accounts': [{'provider': provider, 'identityKey': identity}]}))
     sys.exit()
 if args == ['--version']:
     version = home / 'omp-version'
@@ -82,8 +94,15 @@ def receive():
         if req['type'] != 'get_logout_accounts':
             return req
         assert req['providerId'] == provider
-        respond(req, accounts=[dict(provider=provider, type='oauth', credentialId=1,
-                                    label='review', detail='oauth #1')])
+        # The provider refuses the first own login once a session uses it, as an expired one.
+        if own and login == '1' and '--no-session' not in args:
+            send('response', id=req['id'], command=req['type'], success=False, error='expired')
+            continue
+        if signed_out:
+            respond(req, accounts=[])
+            continue
+        respond(req, accounts=[dict(provider=provider, type='oauth', credentialId=int(login),
+                                    label='review', detail='oauth #' + login)])
     sys.exit()
 
 def usage(n):
@@ -315,10 +334,18 @@ struct Assigned {
 }
 
 async fn assigned(version: &str) -> Assigned {
+    assigned_on(version, false).await
+}
+
+/// [`assigned`] with the reviewer on omp's own login when `own` is set, which the provider refuses until a new `omp login`.
+async fn assigned_on(version: &str, own: bool) -> Assigned {
     let dir = TempDir::new().unwrap();
     let home = dir.path().canonicalize().unwrap();
     for path in ["bin", "app", "run", "config/fold"] {
         fs::create_dir_all(home.join(path)).unwrap();
+    }
+    if own {
+        omp_login(&home, "1");
     }
     fs::write(
         home.join("config/fold/daemon.toml"),
@@ -372,7 +399,12 @@ async fn assigned(version: &str) -> Assigned {
     fs::write(root.join("fold-checks.toml"), CHECKS).unwrap();
     let init = fld(&home).current_dir(&root).arg("init").output().unwrap();
     assert!(init.status.success(), "{init:?}");
-    fs::write(root.join(".fold/config.toml"), CONFIG).unwrap();
+    let config = if own {
+        CONFIG.replace("[accounts]\nopenai-codex = \"checker\"\n", "")
+    } else {
+        CONFIG.to_owned()
+    };
+    fs::write(root.join(".fold/config.toml"), config).unwrap();
     fs::create_dir(root.join(".fold/dev-stub")).unwrap();
     let main = Session::connect_main(&socket, &root, "main").await;
     let api = DaemonClient::new(ClientConfig::running(socket), Some("dev".to_owned()));
@@ -428,6 +460,73 @@ async fn assigned(version: &str) -> Assigned {
         task,
         proposal,
     }
+}
+
+/// What `omp login` leaves in omp's own folder: a new store renamed into place, private to the user.
+fn omp_login(home: &Path, credential: &str) {
+    let agent = home.join(".omp/agent");
+    for folder in [home.join(".omp"), agent.clone()] {
+        fs::create_dir_all(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let fresh = agent.join("agent.db.new");
+    fs::write(&fresh, credential).unwrap();
+    fs::set_permissions(&fresh, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&fresh, agent.join("agent.db")).unwrap();
+}
+
+#[tokio::test]
+async fn a_reviewer_waiting_for_omps_own_login_starts_again_on_a_new_omp_login() {
+    let run = assigned_on("omp/19.8.2", true).await;
+    let view = eventually(WAIT, async || {
+        let view = get(&run.api, "/workers").await;
+        let waits = view["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["name"] == "inspector" && w["waits_for"] == "login");
+        if waits { Ok(view) } else { Err(view) }
+    })
+    .await;
+    let waiting = worker(&view, "inspector");
+    assert_eq!(waiting["route"]["account"], "default");
+    assert_eq!(waiting["route"]["runtime"], "omp");
+    assert!(!run.home.join("ready-interrupt").exists());
+
+    // A store that holds no login keeps the wait: a start would fail the reviewer.
+    omp_login(&run.home, "x");
+    eventually(WAIT, async || {
+        fs::read_to_string(run.home.join("signed-out-checks"))
+            .map(drop)
+            .map_err(|error| error.kind())
+    })
+    .await;
+    let view = get(&run.api, "/workers").await;
+    let still = worker(&view, "inspector");
+    assert_eq!(still["waits_for"], "login", "{view}");
+    assert_eq!(still["route"]["running"], true, "{view}");
+
+    omp_login(&run.home, "2");
+    eventually(WAIT, async || {
+        let errors = fs::read_to_string(run.home.join("rpc.errors")).unwrap();
+        assert!(errors.is_empty(), "{errors}");
+        let view = get(&run.api, "/workers").await;
+        assert_ne!(worker(&view, "inspector")["state"], "failed", "{view}");
+        if run.home.join("ready-interrupt").exists() {
+            Ok(())
+        } else {
+            Err(view)
+        }
+    })
+    .await;
+    let view = get(&run.api, "/workers").await;
+    let reviewing = worker(&view, "inspector");
+    assert_eq!(reviewing["route"]["account"], "default");
+    assert_eq!(reviewing["route"]["running"], true);
+    assert_eq!(
+        reviewing["planned_destination"],
+        json!({"api": "openai-codex-responses", "base_url": "https://chatgpt.com/backend-api"})
+    );
 }
 
 #[tokio::test]

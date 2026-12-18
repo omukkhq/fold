@@ -231,10 +231,7 @@ impl HostFile {
             }
             check_label(&connection.auth_source)?;
             check_label(&connection.billing_scope)?;
-            if !matches!(
-                connection.provider.as_str(),
-                "anthropic" | "openai" | "openai-codex"
-            ) {
+            if !crate::config::is_provider(&connection.provider) {
                 return Err(ProfileError::Model);
             }
             if !sources.insert((&connection.provider, &connection.auth_source)) {
@@ -293,17 +290,18 @@ impl Profile {
         let common = matches!(effort, "low" | "medium" | "high" | "xhigh");
         let compatible = match self.runtime.as_str() {
             "claude" => {
-                provider == "anthropic" && !self.model.contains('/') && (common || effort == "max")
+                provider == crate::config::ANTHROPIC
+                    && !self.model.contains('/')
+                    && explicit_model(&self.model)
+                    && (common || effort == "max")
             }
             "omp" => {
-                self.model
-                    .split_once('/')
-                    .is_some_and(|(id, _)| id == provider)
+                crate::config::omp_provider(&self.model) == Some(provider)
                     && (common || effort == "minimal")
             }
             _ => false,
         };
-        if compatible && explicit_model(&self.model) {
+        if compatible {
             Ok(())
         } else {
             Err(ProfileError::Model)
@@ -346,22 +344,24 @@ pub fn looks_like_credential(label: &str) -> bool {
     .any(|token| prefix.eq_ignore_ascii_case(token))
 }
 
-/// An old role setting can be any command word. Only show known aliases and model identifiers, never arbitrary strings from the project.
+/// An old role setting can be any command word. Only show known aliases, Claude model identifiers and omp `provider/id` models, never arbitrary strings from the project; an omp model with a part that looks like a credential is not shown either.
 pub fn safe_model_label(model: &str) -> bool {
     matches!(
         model,
         "default" | "opus" | "sonnet" | "haiku" | "opusplan" | "best"
     ) || explicit_model(model)
+        || (crate::config::omp_provider(model).is_some()
+            && !model
+                .char_indices()
+                .filter(|(at, _)| *at == 0 || !model.as_bytes()[at - 1].is_ascii_alphanumeric())
+                .any(|(at, _)| looks_like_credential(&model[at..])))
 }
 
+/// A Claude model, by its family. This does not claim that a particular version is available.
 fn explicit_model(model: &str) -> bool {
-    // Validate the provider and model family together. This does not claim that a particular version is available.
     static MODEL: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
         Regex::new(
-            r"(?x)\A(?:
-            (?:anthropic/)?claude-(?:(?:opus|sonnet|haiku|fable)-[1-9][0-9]?(?:-[0-9]{1,2})?|[1-9][0-9]?(?:-[0-9]{1,2})?-(?:opus|sonnet|haiku))(?:-[0-9]{8})?
-          | openai(?:-codex)?/(?:gpt-[1-9][0-9]?(?:\.[0-9]{1,2}|o)?|o[1-9][0-9]?)(?:-(?:astra|codex|pro|mini|nano|max)){0,2}(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?
-        )\z",
+            r"(?x)\A(?:anthropic/)?claude-(?:(?:opus|sonnet|haiku|fable)-[1-9][0-9]?(?:-[0-9]{1,2})?|[1-9][0-9]?(?:-[0-9]{1,2})?-(?:opus|sonnet|haiku))(?:-[0-9]{8})?\z",
         )
     });
     MODEL.as_ref().is_ok_and(|pattern| pattern.is_match(model))
@@ -603,7 +603,7 @@ main = ["main"]
         let text = host();
         for (from, to) in [
             ("openai/gpt-6.3-astra", "openai-codex/gpt-6.3-astra"),
-            ("openai/gpt-6.3-astra", "openai/claude-opus-5-5"),
+            ("openai/gpt-6.3-astra", "anthropic/claude-opus-5-5"),
             ("openai/gpt-6.3-astra", "gpt-6.3-astra"),
             ("openai/gpt-6.3-astra", "@slow"),
             (
@@ -612,14 +612,39 @@ main = ["main"]
             ),
             ("claude-opus-5-5", "opus"),
             ("claude-opus-5-5", "openai/gpt-6.3-astra"),
+            ("claude-opus-5-5", "anthropic/claude-opus-5-5"),
             ("runtime = \"omp\"", "runtime = \"shell\""),
             ("effort = \"high\"", "effort = \"auto\""),
             ("effort = \"high\"", ""),
-            ("provider = \"openai\"", "provider = \"unknown\""),
+            ("provider = \"openai\"", "provider = \"Open AI\""),
+            ("provider = \"openai\"", "provider = \"\""),
         ] {
             assert!(
                 Inventory::parse(&text.replacen(from, to, 1)).is_err(),
                 "{to}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_omp_profile_follows_any_provider_omp_names() {
+        let text = host();
+        for (provider, model) in [
+            ("google", "google/gemini-3-pro"),
+            ("together", "together/meta-llama/Llama-4"),
+            ("anthropic", "anthropic/claude-opus-5-5"),
+        ] {
+            let changed = text
+                .replacen(
+                    "provider = \"openai\"",
+                    &format!("provider = \"{provider}\""),
+                    1,
+                )
+                .replacen("openai/gpt-6.3-astra", model, 1);
+            let inventory = Inventory::parse(&changed).unwrap();
+            assert!(
+                inventory.profile_names().any(|name| name == "astra"),
+                "{model}"
             );
         }
     }
@@ -687,6 +712,9 @@ main = ["main"]
             "claude-fable-5-2",
             "anthropic/claude-sonnet-5-5",
             "openai/gpt-4o-mini",
+            "google/gemini-3-pro",
+            "together/meta-llama/Llama-4",
+            "openai/sketch-model",
         ] {
             assert!(safe_model_label(safe), "{safe}");
         }
@@ -696,6 +724,9 @@ main = ["main"]
             "claude-opus-5-5\n",
             "claude-sk-ant-hidden",
             "openai/gpt-5-sk-hidden",
+            "google/github_pat_hidden",
+            "sk-proj/gpt-5",
+            "openai/model:xoxb-hidden",
             "https://example.test",
             "--help",
         ] {

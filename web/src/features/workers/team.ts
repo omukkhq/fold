@@ -496,6 +496,9 @@ function launchFacts(
   } else {
     facts.push(["Launch", "No binding recorded"]);
   }
+  const destination = worker.planned_destination;
+  if (destination)
+    facts.push(["Destination", `${destination.api} · ${destination.base_url}`]);
   if (override) facts.push(["Model override", override]);
   return facts;
 }

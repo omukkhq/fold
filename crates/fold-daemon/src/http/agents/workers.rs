@@ -650,6 +650,9 @@ pub struct WorkerEntry {
     /// Role model pinned to this assignment, absent for the role default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_model: Option<String>,
+    /// Where omp sends this assignment's model requests, as omp reported it at the assignment's first launch; a later launch that reports another one fails with `omp_route_changed`. Absent before that launch and for Claude Code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_destination: Option<WorkerDestinationEntry>,
     /// The model reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none.
     #[schema(required = true)]
     pub model: Option<String>,
@@ -720,6 +723,16 @@ pub struct WorkerEntry {
     /// The agent that stopped the worker to wait for its go, with what it waits for; null for a worker nobody parked. The agent's message resumes it in its session, and every start ends the park.
     #[schema(required = true)]
     pub parked: Option<WorkerParkEntry>,
+}
+
+/// The destination omp reported for an assignment's model.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WorkerDestinationEntry {
+    /// The wire API omp speaks to the provider.
+    #[schema(example = "openai-codex-responses")]
+    pub api: String,
+    /// The base URL of the provider's endpoint, as omp reported it.
+    pub base_url: String,
 }
 
 /// A park of a worker: an agent stopped it with `stop_worker`'s `wait_for`.
@@ -828,6 +841,10 @@ impl WorkerEntry {
             planned_model: row
                 .planned_model
                 .filter(|name| row.planned_runtime.admits_model(name)),
+            planned_destination: row
+                .planned_destination
+                .filter(|_| omp)
+                .map(|(api, base_url)| WorkerDestinationEntry { api, base_url }),
             model: row.model,
             requested_model: row.requested_model,
             tasks: row.tasks.iter().map(ToString::to_string).collect(),
@@ -1421,7 +1438,7 @@ pub async fn list_omp_models(_human: Human, project: Project) -> Json<OmpModelLi
         (status = 400, description = "`invalid_request`, including unconfirmed provider changes", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`stale_version`, `invalid_config` or `main_not_supervised`", body = ErrorEnvelope),
+        (status = 409, description = "`stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected login belongs to the other harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )
@@ -1470,7 +1487,7 @@ pub async fn set_agent_settings(
         (status = 400, description = "`invalid_request` or `invalid_name`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found`, `worker_process_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, or `invalid_config`", body = ErrorEnvelope),
+        (status = 409, description = "`worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected login of the new settings belongs to the other harness, or `invalid_config`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )

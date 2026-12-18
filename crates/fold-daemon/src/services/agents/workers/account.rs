@@ -395,39 +395,78 @@ static CATALOGS: std::sync::LazyLock<Catalogs> = std::sync::LazyLock::new(Catalo
 /// One login's models and when omp listed them.
 type Listed = (std::time::Instant, Vec<accounts::omp::CatalogModel>);
 
-struct Catalogs {
+/// The inode and time of change of the host's index of omp logins. Each change of it renames a new file into place.
+type IndexMark = (u64, std::time::SystemTime);
+
+#[derive(Default)]
+struct CatalogState {
+    /// The index of omp logins the entries were listed under.
+    index: Option<IndexMark>,
+    /// Counts each clearing, so a listing that started before one is not kept.
+    generation: u64,
     /// By omp profile; `None` is omp's own login.
-    entries: tokio::sync::Mutex<HashMap<Option<String>, Listed>>,
+    entries: HashMap<Option<String>, Listed>,
 }
 
-impl Default for Catalogs {
-    fn default() -> Self {
-        Self {
-            entries: tokio::sync::Mutex::new(HashMap::new()),
-        }
-    }
+#[derive(Default)]
+struct Catalogs {
+    state: tokio::sync::Mutex<CatalogState>,
 }
 
 const CATALOG_SECONDS: u64 = 300;
 
 impl Catalogs {
+    /// The models of the login in `profile`. A change of the index of omp logins, as `fld account login`, `link` or `remove` make, clears every entry; `fresh` lists the login again whatever is kept.
     async fn of(
         &self,
         profile: Option<&str>,
+        index: Option<IndexMark>,
+        fresh: bool,
+    ) -> Result<Vec<accounts::omp::CatalogModel>, FoldError> {
+        self.of_with(profile, index, fresh, || accounts::omp::catalog(profile))
+            .await
+    }
+
+    async fn of_with<F: Future<Output = Result<Vec<accounts::omp::CatalogModel>, FoldError>>>(
+        &self,
+        profile: Option<&str>,
+        index: Option<IndexMark>,
+        fresh: bool,
+        list: impl FnOnce() -> F,
     ) -> Result<Vec<accounts::omp::CatalogModel>, FoldError> {
         let key = profile.map(str::to_owned);
-        if let Some((at, models)) = self.entries.lock().await.get(&key)
-            && at.elapsed().as_secs() < CATALOG_SECONDS
-        {
-            return Ok(models.clone());
+        let generation = {
+            let mut state = self.state.lock().await;
+            if state.index != index {
+                state.entries.clear();
+                state.index = index;
+                state.generation += 1;
+            }
+            if !fresh
+                && let Some((at, models)) = state.entries.get(&key)
+                && at.elapsed().as_secs() < CATALOG_SECONDS
+            {
+                return Ok(models.clone());
+            }
+            state.generation
+        };
+        let models = list().await?;
+        let mut state = self.state.lock().await;
+        if state.generation == generation {
+            state
+                .entries
+                .insert(key, (std::time::Instant::now(), models.clone()));
         }
-        let models = accounts::omp::catalog(profile).await?;
-        self.entries
-            .lock()
-            .await
-            .insert(key, (std::time::Instant::now(), models.clone()));
         Ok(models)
     }
+}
+
+async fn index_mark(dir: Option<&Path>) -> Option<IndexMark> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = tokio::fs::metadata(accounts::omp::index_path(dir?))
+        .await
+        .ok()?;
+    Some((meta.ino(), meta.modified().ok()?))
 }
 
 fn not_listed(model: &str, provider: &str) -> FoldError {
@@ -436,7 +475,7 @@ fn not_listed(model: &str, provider: &str) -> FoldError {
         format!("omp lists no model {model} for the selected {provider} login"),
     )
     .with_hint(format!(
-        "choose a model that `omp models {provider}` lists, or sign omp in to {provider} and select that login in Settings → Accounts"
+        "choose a model that `omp models {provider}` lists, or sign omp in to {provider} and select that login in Settings → Accounts; fold read omp's list again for this save"
     ))
 }
 
@@ -577,15 +616,17 @@ impl AgentService {
     /// The chat models omp lists for omp's own login and for each registered omp login, each login's models only of its own provider. A login whose models cannot be read lists none.
     pub(crate) async fn omp_models(&self) -> Result<Vec<accounts::omp::CatalogModel>, FoldError> {
         let catalogs = &*CATALOGS;
-        let mut models = catalogs.of(None).await?;
-        let logins: Vec<accounts::omp::Registration> = match self.accounts_dir() {
+        let dir = self.accounts_dir();
+        let index = index_mark(dir.as_deref()).await;
+        let mut models = catalogs.of(None, index, false).await?;
+        let logins: Vec<accounts::omp::Registration> = match dir {
             Some(dir) => {
                 joined(tokio::task::spawn_blocking(move || accounts::omp::list(&dir)).await)?
             }
             None => Vec::new(),
         };
         for login in logins {
-            let Ok(listed) = catalogs.of(Some(&login.profile)).await else {
+            let Ok(listed) = catalogs.of(Some(&login.profile), index, false).await else {
                 continue;
             };
             for model in listed {
@@ -679,8 +720,15 @@ impl AgentService {
                 (binding.clone(), Some(binding))
             }
         };
-        let listed = CATALOGS.of(binding.profile.as_deref()).await?;
-        if !listed.iter().any(|found| found.selector == model) {
+        let index = index_mark(self.accounts_dir().as_deref()).await;
+        let profile = binding.profile.as_deref();
+        let has = |listed: &[accounts::omp::CatalogModel]| {
+            listed.iter().any(|found| found.selector == model)
+        };
+        // A login omp got after the last listing can list the model now, so a miss lists the login again before the refusal.
+        if !has(&CATALOGS.of(profile, index, false).await?)
+            && !has(&CATALOGS.of(profile, index, true).await?)
+        {
             return Err(not_listed(model, provider));
         }
         Ok(CheckedOmp { registered })
@@ -1019,5 +1067,63 @@ mod tests {
     fn a_broken_file_is_refused_before_any_write() {
         let error = edit(Some("lease_minutes = \"x\"\n"), Some(&name("work-a"))).unwrap_err();
         assert_eq!(error.code(), codes::INVALID_CONFIG);
+    }
+
+    fn model(selector: &str) -> accounts::omp::CatalogModel {
+        let (provider, id) = selector.split_once('/').unwrap();
+        accounts::omp::CatalogModel {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+            selector: selector.to_owned(),
+            name: id.to_owned(),
+            pricing: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_catalog_is_listed_again_after_a_change_of_logins_or_on_request() {
+        let catalogs = Catalogs::default();
+        let listings = std::cell::Cell::new(0);
+        let list = |selector: &'static str| {
+            listings.set(listings.get() + 1);
+            std::future::ready(Ok(vec![model(selector)]))
+        };
+        let first = (1, std::time::SystemTime::UNIX_EPOCH);
+        let selectors = |models: Vec<accounts::omp::CatalogModel>| -> Vec<String> {
+            models.into_iter().map(|model| model.selector).collect()
+        };
+        let read = async |index, fresh, selector| {
+            selectors(
+                catalogs
+                    .of_with(None, Some(index), fresh, || list(selector))
+                    .await
+                    .unwrap(),
+            )
+        };
+        assert_eq!(read(first, false, "a/one").await, ["a/one"]);
+        assert_eq!(read(first, false, "a/two").await, ["a/one"], "kept");
+        assert_eq!(listings.get(), 1);
+        assert_eq!(
+            read(first, true, "a/two").await,
+            ["a/two"],
+            "listed again on request"
+        );
+        let linked = (2, std::time::SystemTime::UNIX_EPOCH);
+        assert_eq!(
+            read(linked, false, "a/three").await,
+            ["a/three"],
+            "a new index clears every login"
+        );
+        assert_eq!(listings.get(), 3);
+        // A listing that started before the index changed is returned but not kept.
+        let stale = catalogs.of_with(None, Some(linked), true, || async {
+            catalogs
+                .of_with(Some("other"), Some(first), false, || list("b/four"))
+                .await
+                .unwrap();
+            Ok(vec![model("a/old")])
+        });
+        assert_eq!(selectors(stale.await.unwrap()), ["a/old"]);
+        assert_eq!(read(first, false, "a/five").await, ["a/five"]);
     }
 }

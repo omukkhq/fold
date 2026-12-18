@@ -172,11 +172,7 @@ impl Args {
 }
 
 /// No project directory or project environment reaches omp. Keep durable native files under the host's private data directory, separated by registration rather than display name.
-fn prepare(
-    key: &str,
-    session: &str,
-    definitions: &[serde_json::Value],
-) -> Result<(PathBuf, PathBuf)> {
+fn prepare(key: &str, session: &str) -> Result<(PathBuf, PathBuf)> {
     let dir = host_paths(&Dirs::from_env())
         .map_err(|_| Failure::Protocol)?
         .accounts_dir();
@@ -201,11 +197,22 @@ fn prepare(
             return Err(Failure::Protocol);
         }
     }
+    Ok((cwd, sessions))
+}
+
+/// The oldest omp whose settings were checked to hold the keys that only [`review_config`] adds for it.
+const CHECKED_SETTINGS: (u32, u32, u32) = (19, 8, 2);
+
+/// The settings overlay of a review on the omp that printed `version`. A key is written only for an omp known to hold it, so an older omp never reads a setting it does not know.
+fn review_config(
+    definitions: &[serde_json::Value],
+    version: (u32, u32, u32),
+) -> Result<serde_json::Value> {
     let mut approval = json!({});
     for tool in definitions {
         approval[tool["name"].as_str().ok_or(Failure::Protocol)?] = json!("allow");
     }
-    let config = json!({
+    let mut config = json!({
         "autoResume":false, "advisor":{"enabled":false}, "autolearn":{"enabled":false},
         "memory":{"backend":"off"}, "dev":{"autoqa":false}, "models":{"offline":true},
         "magicKeywords":{"enabled":false}, "collab":{"autoStart":"off"},
@@ -213,13 +220,23 @@ fn prepare(
         "compaction":{"enabled":false,"idleEnabled":false,"midTurnEnabled":false},
         "providers":{"cacheWarming":"off","openaiExternalWebAccess":false},
         "telemetry":{"otlpExportEnabled":false},
-        "tools":{"approval":approval,"commands":false,"intentTracing":false,"textToolCalls":false}
+        "tools":{"approval":approval,"commands":false,"intentTracing":false}
     });
-    fold_vcs::atomic::write_atomic_private(&cwd.join("review.yml"), config.to_string().as_bytes())?;
-    Ok((cwd, sessions))
+    if version >= CHECKED_SETTINGS {
+        // A call quoted from a diff must never run, and neither a promotion on a long context nor Anthropic's server-side fallback may move the review to another model.
+        config["tools"]["textToolCalls"] = json!(false);
+        config["contextPromotion"] = json!({"enabled":false});
+        config["providers"]["anthropic"] = json!({"serverSideFallback":false});
+    }
+    Ok(config)
 }
 
-async fn version(binding: &Binding, cwd: &Path) -> Result<()> {
+fn configure(cwd: &Path, config: &serde_json::Value) -> Result<()> {
+    fold_vcs::atomic::write_atomic_private(&cwd.join("review.yml"), config.to_string().as_bytes())?;
+    Ok(())
+}
+
+async fn version(binding: &Binding, cwd: &Path) -> Result<(u32, u32, u32)> {
     let mut child = omp::command(binding)
         .map_err(|_| Failure::Protocol)?
         .current_dir(cwd)
@@ -240,10 +257,9 @@ async fn version(binding: &Binding, cwd: &Path) -> Result<()> {
     if !child.wait().await?.success() {
         return Err(Failure::Protocol);
     }
-    if !parse_version(&bytes).is_some_and(|found| found >= MIN_OMP) {
-        return Err(Failure::Version);
-    }
-    Ok(())
+    parse_version(&bytes)
+        .filter(|found| *found >= MIN_OMP)
+        .ok_or(Failure::Version)
 }
 
 /// The oldest omp whose RPC contract the reviewer was checked against. A later release is accepted, because the reviewer checks every frame it relies on.
@@ -291,12 +307,14 @@ impl Native {
         let definitions = tools.definitions();
         let key = binding.key.clone();
         let session = args.session_id.clone();
-        let ((cwd, sessions), definitions) = tokio::task::spawn_blocking(move || {
-            prepare(&key, &session, &definitions).map(|paths| (paths, definitions))
-        })
-        .await
-        .map_err(|_| Failure::Protocol)??;
-        version(&binding, &cwd).await?;
+        let (cwd, sessions) = tokio::task::spawn_blocking(move || prepare(&key, &session))
+            .await
+            .map_err(|_| Failure::Protocol)??;
+        let config = review_config(&definitions, version(&binding, &cwd).await?)?;
+        let at = cwd.clone();
+        tokio::task::spawn_blocking(move || configure(&at, &config))
+            .await
+            .map_err(|_| Failure::Protocol)??;
         let priced = listed(&binding, &model).await?;
         let mut child = omp::command(&binding)
             .map_err(|_| Failure::Protocol)?
@@ -655,6 +673,34 @@ mod tests {
         read_input(&stream[..], &tx).unwrap();
         assert!(matches!(rx.try_recv(), Ok(Input::Init)));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_an_omp_known_to_hold_a_setting_gets_it() {
+        let tools = [json!({"name": "get_proposal"})];
+        for (version, checked) in [
+            ((19, 7, 0), false),
+            ((19, 8, 1), false),
+            ((19, 8, 2), true),
+            ((20, 0, 0), true),
+        ] {
+            let config = review_config(&tools, version).unwrap();
+            assert_eq!(
+                config["tools"]["approval"],
+                json!({"get_proposal": "allow"})
+            );
+            assert_eq!(config["retry"]["modelFallback"], json!(false));
+            let pinned = [
+                &config["tools"]["textToolCalls"],
+                &config["contextPromotion"]["enabled"],
+                &config["providers"]["anthropic"]["serverSideFallback"],
+            ];
+            for value in pinned {
+                let expected = if checked { json!(false) } else { json!(null) };
+                assert_eq!(*value, expected, "{version:?}");
+            }
+            assert_eq!(config["providers"]["cacheWarming"], json!("off"));
+        }
     }
 
     #[test]

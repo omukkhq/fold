@@ -592,19 +592,41 @@ async fn the_first_destination_is_kept_and_any_other_one_refused() {
     ] {
         assert!(matches!(register(route).await, Err(Failure::Route)));
     }
-    let mut blank = events.clone();
-    blank[6]["data"]["model"]["baseUrl"] = json!("");
-    assert!(matches!(
-        wire(&blank)
+    for refused in [
+        "",
+        "https://user:secret@gateway.invalid/v1",
+        "https://key@gateway.invalid",
+    ] {
+        let mut changed = events.clone();
+        changed[6]["data"]["model"]["baseUrl"] = json!(refused);
+        assert!(
+            matches!(
+                wire(&changed)
+                    .register(
+                        Path::new("/private"),
+                        "review",
+                        true,
+                        vec![json!({"name":"get_proposal"})],
+                    )
+                    .await,
+                Err(Failure::Protocol)
+            ),
+            "{refused}"
+        );
+    }
+    let mut path = events.clone();
+    path[6]["data"]["model"]["baseUrl"] = json!("https://gateway.invalid/v1/@scope?api-version=1");
+    assert!(
+        wire(&path)
             .register(
                 Path::new("/private"),
                 "review",
                 true,
                 vec![json!({"name":"get_proposal"})],
             )
-            .await,
-        Err(Failure::Protocol)
-    ));
+            .await
+            .is_ok()
+    );
 }
 
 #[test]

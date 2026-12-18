@@ -536,6 +536,39 @@ describe("steps", () => {
     ).toBeNull();
   });
 
+  it("shows where omp sends an assignment's requests once omp reported it", () => {
+    const reviewer = (planned_destination?: {
+      api: string;
+      base_url: string;
+    }) =>
+      workerProcess("reviewer", {
+        role: "reviewer",
+        area: null,
+        proposals: ["P-3"],
+        planned_runtime: "omp",
+        planned_model: "anthropic/claude-opus-5-5",
+        ...(planned_destination ? { planned_destination } : {}),
+      });
+    const launch = (row: ReturnType<typeof reviewer>) =>
+      teamGroups(input({ workers: workerList({ workers: [row] }) })).find(
+        (group) => group.kind === "review",
+      )?.rows[0]?.launch;
+    expect(
+      launch(
+        reviewer({
+          api: "anthropic-messages",
+          base_url: "https://api.anthropic.com",
+        }),
+      ),
+    ).toContainEqual([
+      "Destination",
+      "anthropic-messages · https://api.anthropic.com",
+    ]);
+    expect(launch(reviewer())?.some(([label]) => label === "Destination")).toBe(
+      false,
+    );
+  });
+
   it("keeps the previous account with its session and leaves older unknown accounts unknown", () => {
     expect(sessionsFact([])).toBe("first session");
     expect(

@@ -703,6 +703,15 @@ async fn an_omp_reviewer_never_starts_on_a_claude_code_login_a_hand_edit_selecte
         .await
         .unwrap_err();
     assert_eq!(refused.log_code(), "account_runtime_mismatch");
+    // Only a person chooses the login, so the review lead asks one.
+    let fold_daemon::services::agents::AgentError::Fold(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    let hint = refused.hint().unwrap();
+    assert!(
+        hint.starts_with("ask a human to select default (omp's own login)"),
+        "{hint}"
+    );
     assert!(fake.runs_of("review").is_empty());
     let mut conn = fx.handle.store.read().acquire().await.unwrap();
     let row =

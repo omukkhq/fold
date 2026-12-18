@@ -634,9 +634,21 @@ impl AgentService {
                 .with_hint("start one reviewer per proposal or ask a human to select Claude Code")
                 .into());
             }
-            supervisor
+            if let Err(refusal) = supervisor
                 .resolve_account(&config, role_config.runtime, role_config.model.as_deref())
-                .await?;
+                .await
+            {
+                // The fix is a choice in Settings, which only a person makes.
+                let starter = self.starter(actor).await?;
+                let step = refusal
+                    .hint()
+                    .map(|step| policy::account_step(&starter, step));
+                return Err(match step {
+                    Some(step) => refusal.with_hint(step),
+                    None => refusal,
+                }
+                .into());
+            }
         }
         let session = new_session()?;
         let by = actor.event_actor();

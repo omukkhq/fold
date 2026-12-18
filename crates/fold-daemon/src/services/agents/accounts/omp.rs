@@ -379,6 +379,22 @@ fn check_sources(profile: Option<&str>) -> Result<PathBuf, FoldError> {
     Ok(agent)
 }
 
+/// The file in which omp keeps the logins of its own folder, which `omp login` writes; `None` without a usable home directory.
+pub fn login_store() -> Option<PathBuf> {
+    Some(home().ok()?.join(".omp").join("agent").join("agent.db"))
+}
+
+/// The [`super::LoginMark`] of omp's own login, the account `default` of an omp role: the inode and time of change of [`login_store`]. A new `omp login` changes it, and so can omp's own renewal of a login; omp's offline commands leave it. Only the file's metadata is read, never a credential. Blocking.
+pub fn login_mark() -> super::LoginMark {
+    let file = login_store()
+        .and_then(|path| fs::metadata(path).ok())
+        .and_then(|meta| Some((meta.ino(), meta.modified().ok()?)));
+    super::LoginMark {
+        file,
+        keychain: None,
+    }
+}
+
 /// The private omp profile that `fld account login NAME --runtime omp` signs in to.
 pub fn login_profile(name: &AccountName) -> String {
     format!("fold-{name}")

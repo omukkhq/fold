@@ -250,7 +250,7 @@ impl Supervisor {
         self.switch_task(agent, None);
     }
 
-    /// [`Supervisor::switch_soon`] for an idle process that runs with the project's account already and whose turn waits for a working login: Claude Code's own login changed, the `login`th change the loop of the owed turns saw, and the process starts again in its session so it reads the new one.
+    /// [`Supervisor::switch_soon`] for an idle process that runs with the project's account already and whose turn waits for a working login: the own login of its harness, Claude Code's or omp's, changed since the `login`th process started, and the process starts again in its session so it reads the new one.
     pub(super) fn restart_soon(&self, agent: &AgentName, login: u64) {
         self.switch_task(agent, Some(login));
     }
@@ -343,6 +343,16 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Whether omp's own login binds the model of `run` now, as its next launch checks it.
+    async fn omp_login_binds(&self, run: &super::Running) -> bool {
+        let Ok(config) = load_config(&self.inner.paths).await else {
+            return false;
+        };
+        self.omp_binding(&config, run.model.as_deref())
+            .await
+            .is_ok()
+    }
+
     /// [`Supervisor::switch_account`] up to the turn: whether a new process runs, and the notices held while the process changed; `None` when another restart of the worker is under way, which the turns that wait for a switch go to. `relogin` restarts a process that runs with the project's account already, while its turn waits for a working login.
     async fn switch_process(
         &self,
@@ -372,6 +382,15 @@ impl Supervisor {
             generation != run.generation || run.account.is_some() || current.is_some()
         }) {
             return Ok(None);
+        }
+        if relogin.is_some() && run.runtime == Runtime::Omp {
+            // Read before the check, so a login that lands during it still counts as a change.
+            let seen = self.login_mark_of(Runtime::Omp).await;
+            if !self.omp_login_binds(&run).await {
+                // A change of omp's store that leaves no login, such as `omp logout`, keeps the wait: a start now would fail the worker. The next change of the store tries again.
+                self.relogin_seen(run.generation, seen);
+                return Ok(None);
+            }
         }
         if run.open_turns.load(Ordering::SeqCst) > 0 {
             return Ok(None);

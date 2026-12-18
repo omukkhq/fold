@@ -455,6 +455,21 @@ impl Supervisor {
         .ok()
     }
 
+    /// The mark of the own login of `runtime`'s harness: Claude Code's as [`Supervisor::login_mark`] gives it, omp's as [`crate::services::agents::accounts::omp::login_mark`] gives it.
+    pub(super) async fn login_mark_of(
+        &self,
+        runtime: fold_core::config::Runtime,
+    ) -> Option<crate::services::agents::accounts::LoginMark> {
+        match runtime {
+            fold_core::config::Runtime::Claude => self.login_mark().await,
+            fold_core::config::Runtime::Omp => {
+                tokio::task::spawn_blocking(crate::services::agents::accounts::omp::login_mark)
+                    .await
+                    .ok()
+            }
+        }
+    }
+
     /// The folder of the host's accounts that the launcher names.
     pub fn accounts_dir(&self) -> Option<PathBuf> {
         lock(&self.inner.launcher).accounts.clone()

@@ -54,6 +54,17 @@ impl Route {
         let (Some(api), Some(base_url)) = (plain(api), plain(base_url)) else {
             return Err(Failure::Protocol);
         };
+        // fold stores and shows the base URL, so one that carries a user name or password is refused rather than recorded.
+        let authority = base_url
+            .split_once("://")
+            .map_or(base_url, |(_, rest)| rest);
+        if authority
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|host| host.contains('@'))
+        {
+            return Err(Failure::Protocol);
+        }
         match &self.destination {
             Some((known_api, known_url)) if known_api == api && known_url == base_url => Ok(()),
             Some(_) => Err(Failure::Route),
