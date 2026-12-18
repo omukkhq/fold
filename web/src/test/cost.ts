@@ -15,6 +15,24 @@ export function tokens(total: number): TokenCounts {
 }
 
 type Measurement = ProjectCost["measurements"][number];
+type HelperReport = Measurement["advisor"];
+
+/** A helper report with no calls: measured zero, unavailable or not applicable. */
+export function helper(
+  status: HelperReport["status"],
+  over: Partial<HelperReport> = {},
+): HelperReport {
+  const measured = status === "measured";
+  return {
+    status,
+    reports: 0,
+    calls: 0,
+    tokens: measured ? tokens(0) : null,
+    models: measured ? [] : null,
+    cost_micro_usd: measured ? 0 : null,
+    ...over,
+  };
+}
 
 export function measurement(over: Partial<Measurement> = {}): Measurement {
   const turns = over.turns ?? 1;
@@ -38,8 +56,10 @@ export function measurement(over: Partial<Measurement> = {}): Measurement {
     cost_reports: over.cost_micro_usd === null ? 0 : turns,
     tokens: tokens(0),
     token_reports: turns,
-    advisor: null,
-    subagent: null,
+    advisor: helper("unavailable"),
+    subagent: helper("unavailable"),
+    rework_cause: null,
+    review_kind: null,
     ...over,
   };
 }
@@ -62,10 +82,42 @@ function review(cost: number, total: number) {
     proposal: "P-3",
     proposal_version: 2,
     phase: "review",
+    review_kind: "revision",
+    advisor: helper("not_applicable"),
+    subagent: helper("not_applicable"),
     turns: 6,
     cost_micro_usd: cost,
     tokens: tokens(total),
   });
+}
+
+export function amount(
+  cost: number,
+  total: number,
+  turns: number,
+  workers = 1,
+) {
+  return { cost_micro_usd: cost, tokens: tokens(total), turns, workers };
+}
+
+/** The rework view of task work: nothing in every part unless `over` says so. */
+export function reworkView(
+  over: Partial<ProjectCost["rework"]> = {},
+): ProjectCost["rework"] {
+  const none = amount(0, 0, 0, 0);
+  return {
+    build: none,
+    rework: { changes: none, checks: none, both: none, unknown: none },
+    review: {
+      initial: none,
+      revision: none,
+      conflict_only: none,
+      unknown: none,
+    },
+    reviewer_fix_versions: 0,
+    tasks: [],
+    ...over,
+  };
 }
 
 /** A week of turns: a lead, two task workers on T-12 and T-3, a reviewer of T-12 and the review lead. `today` is the viewer's local midnight. */
@@ -82,6 +134,36 @@ export function projectCost(
       workers: 5,
     },
     first_turn_at: today - 2 * 24 * HOUR + 9 * HOUR,
+    attribution: {
+      owned: [
+        {
+          goal: "G-2",
+          goal_version: 3,
+          milestone: "MS-5",
+          amount: amount(5_500_000, 1_100_000, 20, 2),
+        },
+        {
+          goal: "G-2",
+          goal_version: 3,
+          milestone: "MS-6",
+          amount: amount(2_000_000, 400_000, 6),
+        },
+      ],
+      shared: amount(2_000_000, 400_000, 10),
+      unattributed: amount(500_000, 100_000, 4),
+    },
+    rework: reworkView({
+      build: amount(4_000_000, 800_000, 14),
+      rework: {
+        ...reworkView().rework,
+        changes: amount(2_000_000, 400_000, 6),
+      },
+      review: {
+        ...reworkView().review,
+        revision: amount(1_500_000, 300_000, 6),
+      },
+      reviewer_fix_versions: 1,
+    }),
     measurements: [
       build(),
       review(1_500_000, 300_000),
@@ -90,6 +172,7 @@ export function projectCost(
         task: "T-3",
         milestone: "MS-6",
         phase: "rework",
+        rework_cause: "changes",
         proposal: "P-7",
         proposal_version: 1,
         turns: 6,

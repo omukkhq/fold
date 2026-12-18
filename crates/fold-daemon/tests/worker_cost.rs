@@ -147,7 +147,10 @@ async fn a_stopped_and_resumed_task_worker_keeps_every_turn_in_the_project_and_t
     // Only one of these two captured turns has a complete iteration report.
     assert_eq!(build["advisor"]["reports"], 1);
     assert_eq!(build["turns"], 2);
-    assert!(build["subagent"].is_null());
+    // Both recorded results count no subagent: each turn is a measured zero.
+    assert_eq!(build["subagent"]["status"], "measured");
+    assert_eq!(build["subagent"]["reports"], 2);
+    assert_eq!(build["subagent"]["calls"], 0);
     assert_eq!(amount(&all["by_role"], "role", "area_lead"), lead);
     assert_eq!(
         amount(&all["by_role"], "role", "task_worker"),
@@ -415,4 +418,111 @@ async fn a_resumed_session_counts_only_what_its_running_total_grew_by() {
         .find(|entry| entry["name"] == "web-worker")
         .unwrap();
     assert_eq!(worker["tokens"], tokens);
+}
+
+/// Goal `G-7`, approved, with milestone `MS-8` whose published plan holds `T-1`.
+async fn goal_of_t1(harness: &Harness) {
+    harness
+        .handle
+        .store
+        .write(async |tx| {
+            sqlx::raw_sql(
+                r#"INSERT INTO goals(id,number,owner,created_at) VALUES(5,7,'human:ana',0);
+                   INSERT INTO milestones(number,goal_id,key,created_at) VALUES(8,5,'first',0);
+                   INSERT INTO goal_criteria(goal_id,version,key,position,required,proof,expect,target)
+                     VALUES(5,1,'C1',1,1,'human','works','');
+                   INSERT INTO milestone_versions VALUES(5,1,'first',1,'works');
+                   INSERT INTO goal_versions(goal_id,version,outcome,rationale,created_by,created_at,request_key)
+                     VALUES(5,1,'works','','human:ana',0,'v1');
+                   INSERT INTO goal_submissions VALUES(5,1,'main',0);
+                   INSERT INTO goal_decisions VALUES(5,1,'approve','human:ana',0,NULL);
+                   INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key,
+                                               goal_id,goal_version,milestone_key,expected_plan_revision)
+                     VALUES('one',1,'s','main',0,'[{"key":"draw"}]',0,'publish',5,1,'first',0);
+                   INSERT INTO plan_candidate_tasks VALUES('one',1,1,'draw',1);
+                   INSERT INTO plan_decisions(name,version,action,actor,created_at,milestone_number,expected_plan_revision)
+                     VALUES('one',1,'approve_and_publish','human:ana',0,8,0);"#,
+            )
+            .execute(tx.conn())
+            .await?;
+            Ok::<_, fold_store::StoreError>(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_goals_cost_holds_its_tasks_turns_and_the_project_attributes_them() {
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    web_area(&mut harness).await;
+    goal_of_t1(&harness).await;
+    until_idle_after(&harness, "web-lead", 1).await;
+    harness
+        .call(
+            "web-lead",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"]}),
+        )
+        .await;
+    let built = until_idle_after(&harness, "web-worker", 1)
+        .await
+        .cost_micro_usd;
+    assert!(built > 0);
+
+    let goal = get(&harness, &format!("/api/v1/projects/{SLUG}/goals/G-7/cost")).await;
+    assert_eq!(goal["goal"], "G-7");
+    assert_eq!(goal["total"]["cost_micro_usd"], built);
+    assert_eq!(goal["owned_total"]["cost_micro_usd"], built);
+    assert_eq!(goal["unattributed_total"]["cost_micro_usd"], 0);
+    let owned = &goal["owned"][0];
+    assert_eq!(
+        (&owned["goal_version"], &owned["milestone"], &owned["phase"]),
+        (&json!(1), &json!("MS-8"), &json!("build"))
+    );
+    assert_eq!(goal["rework"]["build"]["cost_micro_usd"], built);
+    let row = &goal["measurements"][0];
+    assert_eq!(row["worker"], "web-worker");
+    // The recorded result counts no subagent: a measured zero, not a missing report.
+    assert_eq!(row["subagent"]["status"], "measured");
+    assert_eq!(row["subagent"]["calls"], 0);
+    assert!(row["subagent"]["tokens"].is_object());
+    assert_eq!(row["advisor"]["status"], "unavailable");
+    assert!(
+        row["advisor"]["cost_micro_usd"].is_null(),
+        "unknown is never $0"
+    );
+
+    let project = get(&harness, &format!("/api/v1/projects/{SLUG}/cost")).await;
+    let attribution = &project["attribution"];
+    assert_eq!(attribution["owned"][0]["goal"], "G-7");
+    assert_eq!(attribution["owned"][0]["amount"]["cost_micro_usd"], built);
+    let parts = built
+        + attribution["shared"]["cost_micro_usd"].as_u64().unwrap()
+        + attribution["unattributed"]["cost_micro_usd"]
+            .as_u64()
+            .unwrap();
+    assert_eq!(project["total"]["cost_micro_usd"], parts);
+    assert_eq!(project["rework"]["build"]["cost_micro_usd"], built);
+
+    let (status, missing) = harness
+        .http(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/goals/G-99/cost"),
+            None,
+            "ana",
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["error"]["code"], "not_found");
+    let (status, invalid) = harness
+        .http(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/goals/T-1/cost"),
+            None,
+            "ana",
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid["error"]["code"], "invalid_id");
 }

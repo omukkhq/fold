@@ -4,10 +4,57 @@ import { goalPath } from "@/routes/paths";
 
 type Measurement = ProjectCost["measurements"][number];
 
-interface Helper {
+export interface Helper {
   calls: number;
-  tokens: number;
+  /** `null` once a measured row saw calls without their tokens, such as a subagent's. */
+  tokens: number | null;
   reports: number;
+  /** Turns whose runtime or launch rules the helper out. */
+  notApplicable: number;
+  /** The helper's own dollars; `null` once a measured row's dollars are not separable from its other models. */
+  cost: number | null;
+  /** Calls by model, an unnamed model under `""`; `null` once a measured row did not name its calls. */
+  models: Map<string, number> | null;
+}
+
+function emptyHelper(): Helper {
+  return {
+    calls: 0,
+    tokens: 0,
+    reports: 0,
+    notApplicable: 0,
+    cost: 0,
+    models: new Map(),
+  };
+}
+
+function sumOrNull(sum: number | null, part: number | null): number | null {
+  return sum === null || part === null ? null : sum + part;
+}
+
+/** Adds one measurement's helper report: not applicable and unavailable rows add no report, so the helper's coverage counts only measured turns. */
+function addHelper(sum: Helper, helper: Measurement["advisor"], turns: number) {
+  switch (helper.status) {
+    case "not_applicable":
+      sum.notApplicable += turns;
+      return;
+    case "unavailable":
+      return;
+    case "measured":
+      break;
+  }
+  sum.reports += helper.reports;
+  sum.calls += helper.calls;
+  sum.tokens = sumOrNull(sum.tokens, helper.tokens?.total ?? null);
+  sum.cost = sumOrNull(sum.cost, helper.cost_micro_usd);
+  if (helper.models === null) {
+    sum.models = null;
+  } else if (sum.models) {
+    for (const row of helper.models) {
+      const key = row.model ?? "";
+      sum.models.set(key, (sum.models.get(key) ?? 0) + row.calls);
+    }
+  }
 }
 
 export interface Coverage {
@@ -32,8 +79,8 @@ function emptyUsage(): Usage {
     costReports: 0,
     tokens: 0,
     tokenReports: 0,
-    advisor: { calls: 0, tokens: 0, reports: 0 },
-    subagent: { calls: 0, tokens: 0, reports: 0 },
+    advisor: emptyHelper(),
+    subagent: emptyHelper(),
   };
 }
 
@@ -95,14 +142,7 @@ function add(usage: Usage, row: Measurement) {
   addCoverage(usage, row);
   usage.cost += row.cost_micro_usd ?? 0;
   usage.tokens += row.tokens.total;
-  for (const key of HELPERS) {
-    const helper = row[key];
-    if (helper !== null) {
-      usage[key].reports += helper.reports;
-      usage[key].calls += helper.calls;
-      usage[key].tokens += helper.tokens.total;
-    }
-  }
+  for (const key of HELPERS) addHelper(usage[key], row[key], row.turns);
 }
 
 export function usageOf(rows: readonly Measurement[]): Usage {

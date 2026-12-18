@@ -1,8 +1,8 @@
 use fold_core::accounts::AccountName;
 use fold_core::config::Runtime;
 use fold_core::cost::{
-    HelperModel, HelperStatus, HelperUsage, LONG_SLOT_MILLIS, SHORT_SLOT_MILLIS as SLOT_MILLIS,
-    Tokens, TurnModel, TurnPhase,
+    HelperModel, HelperReports, HelperStatus, HelperUsage, LONG_SLOT_MILLIS,
+    SHORT_SLOT_MILLIS as SLOT_MILLIS, Tokens, TurnModel, TurnPhase,
 };
 use fold_core::{AgentName, GoalId, MilestoneId, ProposalId, Role, TaskId, Timestamp, WorkerState};
 use fold_store::Store;
@@ -120,7 +120,9 @@ async fn historical_zeroes_and_launches_are_not_guessed_during_upgrade() {
     .unwrap();
     drop(conn);
     let store = Store::open_project(&paths).await.unwrap();
-    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    let groups = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
     let group = &groups[0];
     assert_eq!((group.turns, group.cost_micro_usd), (2, 20));
     assert_eq!(group.coverage.cost_reports, 1);
@@ -278,10 +280,12 @@ async fn deleting_a_batch_member_only_changes_ownership_of_future_turns() {
         subjects(&store, worker).await,
         [(None, None), (Some(2), None)]
     );
-    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    let groups = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
     assert_eq!(groups[0].coverage.phase, TurnPhase::Shared);
     assert_eq!(groups[0].coverage.owner, None);
-    let task = agents::cost_groups(store.read(), None, Some(remaining))
+    let task = agents::cost_groups(store.read(), None, Some(remaining), None)
         .await
         .unwrap();
     assert_eq!(fold_core::cost::task_report(&task).build_micro_usd, 20);
@@ -317,7 +321,9 @@ async fn a_review_batch_does_not_charge_the_last_claimed_proposal() {
         subjects(&store, reviewer).await,
         [(None, Some(4)), (None, None)]
     );
-    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    let groups = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
     assert_eq!(groups[1].coverage.phase, TurnPhase::Shared);
     assert_eq!(groups[1].cost_micro_usd, 15);
     assert!(groups[1].subject.is_none());
@@ -394,7 +400,7 @@ async fn the_approved_owner_and_revision_at_turn_start_survive_corrections_and_n
     .await
     .unwrap();
 
-    let groups = agents::cost_groups(store.read(), None, Some(task))
+    let groups = agents::cost_groups(store.read(), None, Some(task), None)
         .await
         .unwrap();
     let owner = Some((
@@ -491,6 +497,152 @@ async fn the_approved_owner_and_revision_at_turn_start_survive_corrections_and_n
     assert!(
         format!("{refused:?}").contains("worker_turns_rework_cause"),
         "only a rework turn has a cause: {refused:?}"
+    );
+
+    // A turn recorded before owners were, on the goal's task and on a task of no goal.
+    for (task, cost, at) in [(2, 7, 61), (1, 11, 62)] {
+        exec(
+            &store,
+            &format!(
+                "INSERT INTO worker_turns(worker_process_id,role,area_id,task_id,cost_micro_usd,input_tokens,output_tokens,
+                     cache_read_tokens,cache_write_tokens,failed,interrupted,created_at,phase)
+                 VALUES({author},'task_worker',21,{task},{cost},0,0,0,0,0,0,{at},'unknown')"
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    let goal = GoalId::from_number(7).unwrap();
+    let groups = agents::cost_groups(store.read(), None, None, Some(goal))
+        .await
+        .unwrap();
+    assert_eq!(
+        groups.iter().map(|g| g.cost_micro_usd).sum::<u64>(),
+        177,
+        "the goal's own turns and its task's turn without an owner, never T-1's"
+    );
+    let report = fold_core::cost::goal_report(goal, &groups);
+    assert_eq!(report.owned_total.cost_micro_usd, 170);
+    assert_eq!(report.unattributed_total.cost_micro_usd, 7);
+    assert_eq!(report.unattributed[0].0, task);
+    let rework = report.rework;
+    assert_eq!(
+        [
+            rework.rework.changes.cost_micro_usd,
+            rework.rework.checks.cost_micro_usd,
+            rework.rework.both.cost_micro_usd,
+            rework.rework.unknown.cost_micro_usd,
+        ],
+        [30, 10, 10, 0]
+    );
+    assert_eq!(
+        (
+            rework.review.initial.cost_micro_usd,
+            rework.review.revision.cost_micro_usd
+        ),
+        (20, 10)
+    );
+    assert!(
+        agents::cost_groups(store.read(), None, None, GoalId::from_number(8))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn helper_dollars_come_from_reconciled_model_rows_and_a_known_subagent_count() {
+    let (_dir, store) = seeded().await;
+    let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
+    let priced = |model: &str, cost: u64| TurnModel {
+        model: model.to_owned(),
+        cost_micro_usd: cost,
+        tokens: Tokens::default(),
+        thinking_tokens: None,
+    };
+    let opus = HelperModel {
+        model: Some("claude-opus-5-5".to_owned()),
+        calls: 1,
+        tokens: Some(Tokens {
+            input: 10,
+            ..Tokens::default()
+        }),
+    };
+    let haiku = HelperModel {
+        model: Some("claude-haiku-5-5".to_owned()),
+        calls: 2,
+        tokens: None,
+    };
+    let turns = [
+        // A subagent still running at the result leaves this turn's subagent unknown.
+        TurnTotals {
+            reported_micro_usd: 4,
+            cost_reported: true,
+            advisor: Some(HelperUsage::default()),
+            ..TurnTotals::default()
+        },
+        TurnTotals {
+            reported_micro_usd: 108,
+            cost_reported: true,
+            advisor: Some(HelperUsage {
+                calls: 1,
+                tokens: opus.tokens.unwrap(),
+            }),
+            advisor_models: vec![opus.clone()],
+            subagent: Some(HelperUsage::default()),
+            models: vec![priced("sonnet", 4), priced("claude-opus-5-5", 100)],
+            ..TurnTotals::default()
+        },
+        TurnTotals {
+            reported_micro_usd: 120,
+            cost_reported: true,
+            advisor: Some(HelperUsage::default()),
+            subagent_models: vec![haiku.clone()],
+            models: vec![priced("sonnet", 5), priced("claude-haiku-5-5", 7)],
+            ..TurnTotals::default()
+        },
+    ];
+    for (index, totals) in turns.into_iter().enumerate() {
+        let millis = 20 + i64::try_from(index).unwrap();
+        store
+            .write(async |tx| {
+                agents::mark_worker_working(tx, lead).await?;
+                agents::record_turn(tx, lead, totals, at(millis)).await
+            })
+            .await
+            .unwrap();
+    }
+    let measured = HelperStatus::Measured(HelperReports {
+        reports: 2,
+        calls: 2,
+        tokens: None,
+    });
+    let known = agents::cost_groups(store.read(), Some(at(21)), None, None)
+        .await
+        .unwrap();
+    let group = &known[0];
+    assert_eq!(
+        group.coverage.subagent, measured,
+        "a turn with no subagent counts as a report; requests seen without tokens leave the tokens unknown"
+    );
+    assert_eq!(group.helpers.advisor.models, Some(vec![opus.clone()]));
+    assert_eq!(group.helpers.advisor.cost_micro_usd, Some(100));
+    assert_eq!(group.helpers.subagent.models, Some(vec![haiku.clone()]));
+    assert_eq!(group.helpers.subagent.cost_micro_usd, Some(7));
+    let all = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
+    let group = &all[0];
+    assert_eq!(group.coverage.subagent, measured);
+    assert_eq!(group.helpers.advisor.models, Some(vec![opus]));
+    assert_eq!(
+        group.helpers.advisor.cost_micro_usd,
+        Some(100),
+        "a turn that consulted no advisor owes it nothing, whatever its subagents did"
+    );
+    assert_eq!(
+        group.helpers.subagent.cost_micro_usd, None,
+        "the first turn's subagent is unknown"
     );
 }
 
@@ -747,7 +899,9 @@ async fn a_launch_that_turned_the_advisor_off_has_no_advisor_to_measure() {
         .await
         .unwrap();
     turn(&store, lead, 10, 20).await;
-    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    let groups = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
     assert_eq!(groups[0].coverage.advisor, HelperStatus::NotApplicable);
     assert_eq!(groups[0].coverage.subagent, HelperStatus::Unavailable);
     let latest = routes::latest(store.read(), lead, "s-1")
@@ -813,7 +967,9 @@ async fn a_new_runtime_and_an_unreported_turn_do_not_relabel_the_previous_launch
         .write(async |tx| agents::record_turn(tx, worker, resumed, at(14)).await)
         .await
         .unwrap();
-    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    let groups = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].coverage.runtime, Some(Runtime::Claude));
     assert_eq!(groups[0].cost_micro_usd, 10);
@@ -864,7 +1020,9 @@ async fn the_cost_groups_slots_and_totals_count_every_worker_in_its_range() {
         .await
         .unwrap();
 
-    let all = agents::cost_groups(store.read(), None, None).await.unwrap();
+    let all = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
     let summary: Vec<(&str, u64, u64, Option<String>)> = all
         .iter()
         .map(|group| {
@@ -905,16 +1063,16 @@ async fn the_cost_groups_slots_and_totals_count_every_worker_in_its_range() {
         (at(SLOT_MILLIS + 5), at(SLOT_MILLIS + 9))
     );
 
-    let recent = agents::cost_groups(store.read(), Some(at(SLOT_MILLIS)), None)
+    let recent = agents::cost_groups(store.read(), Some(at(SLOT_MILLIS)), None, None)
         .await
         .unwrap();
     assert_eq!(recent.len(), 2);
-    let of_task = agents::cost_groups(store.read(), None, TaskId::from_number(2))
+    let of_task = agents::cost_groups(store.read(), None, TaskId::from_number(2), None)
         .await
         .unwrap();
     assert_eq!(of_task.len(), 2, "the build and the review of T-2");
     assert!(
-        agents::cost_groups(store.read(), None, TaskId::from_number(1))
+        agents::cost_groups(store.read(), None, TaskId::from_number(1), None)
             .await
             .unwrap()
             .is_empty()
@@ -1049,7 +1207,9 @@ async fn a_detached_settlement_only_advances_cost_and_is_not_charged_on_resume()
             .unwrap(),
         Some(expected)
     );
-    let groups = agents::cost_groups(&mut *conn, None, None).await.unwrap();
+    let groups = agents::cost_groups(&mut *conn, None, None, None)
+        .await
+        .unwrap();
     assert_eq!((groups[0].turns, groups[0].coverage.interrupted), (0, 1));
     assert_eq!(groups[0].coverage.cost_reports, 1);
     assert_eq!(groups[0].tokens.total(), 0);
@@ -1103,7 +1263,9 @@ async fn a_stops_interrupt_keeps_its_cost_but_is_not_a_turn() {
     .await
     .unwrap();
     assert_eq!(flags, [(100, 0, 0), (30, 1, 0), (20, 1, 1)]);
-    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    let groups = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
     assert_eq!(
         (groups[0].turns, groups[0].cost_micro_usd),
         (2, 150),

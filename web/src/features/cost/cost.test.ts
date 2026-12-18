@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectSummary } from "@/api/projects";
-import { measurement, projectCost, taskCost, tokens } from "@/test/cost";
+import {
+  helper,
+  measurement,
+  projectCost,
+  taskCost,
+  tokens,
+} from "@/test/cost";
 import { coverageText, usageOf, usageRows } from "./measurements";
 import {
   chartAxis,
@@ -554,8 +560,14 @@ describe("reported usage", () => {
         cost_reports: 2,
         tokens: tokens(100),
         token_reports: 1,
-        advisor: { reports: 1, calls: 1, tokens: tokens(200) },
-        subagent: { reports: 2, calls: 0, tokens: tokens(0) },
+        advisor: helper("measured", {
+          reports: 1,
+          calls: 1,
+          tokens: tokens(200),
+          models: [{ model: "claude-opus-5-5", calls: 1, tokens: null }],
+          cost_micro_usd: 130_000,
+        }),
+        subagent: helper("measured", { reports: 2 }),
       }),
     ]);
     expect(coverageText(usage)).toBe(
@@ -564,11 +576,59 @@ describe("reported usage", () => {
     expect(measuredCost(usage.cost, usage)).toBe("$0.40 (partial)");
     expect(measuredTokens(usage.tokens, usage)).toBe("100 (partial)");
     expect(helperText(usage.advisor, usage.turns)).toBe(
-      "1 call · 200 tokens · 1 of 2 reports",
+      "1 call · 200 tokens · claude-opus-5-5 ×1 · $0.13 own cost · 1 of 2 reports",
     );
-    expect(helperText(usage.subagent, usage.turns)).toBe(
-      "0 calls · 0 tokens · 2 of 2 reports",
+    expect(helperText(usage.subagent, usage.turns, "request")).toBe(
+      "0 requests · 0 tokens · 2 of 2 reports",
     );
+  });
+
+  it("tells a ruled-out helper from a missing report and keeps unknown parts unknown", () => {
+    const omp = usageOf([
+      measurement({
+        runtime: "omp",
+        turns: 3,
+        advisor: helper("not_applicable"),
+        subagent: helper("not_applicable"),
+      }),
+    ]);
+    expect(helperText(omp.advisor, omp.turns)).toBe("Not applicable");
+    expect(helperText(omp.subagent, omp.turns, "request")).toBe(
+      "Not applicable",
+    );
+    const mixed = usageOf([
+      measurement({ turns: 2, advisor: helper("not_applicable") }),
+      measurement({
+        turns: 3,
+        advisor: helper("measured", {
+          reports: 1,
+          calls: 2,
+          tokens: tokens(100),
+          models: null,
+          cost_micro_usd: null,
+        }),
+        subagent: helper("measured", {
+          reports: 3,
+          calls: 3,
+          tokens: null,
+          models: [
+            { model: "claude-haiku-5-5", calls: 1, tokens: null },
+            { model: null, calls: 2, tokens: null },
+          ],
+          cost_micro_usd: null,
+        }),
+      }),
+      measurement({ turns: 1 }),
+    ]);
+    expect(helperText(mixed.advisor, mixed.turns)).toBe(
+      "2 calls · 100 tokens · models unknown · cost not separable · 1 of 4 reports",
+    );
+    expect(helperText(mixed.subagent, mixed.turns, "request")).toBe(
+      "3 requests · tokens unknown · unnamed model ×2, claude-haiku-5-5 ×1 · cost not separable · 3 of 6 reports",
+    );
+    const none = usageOf([measurement({ turns: 2 })]);
+    expect(helperText(none.advisor, none.turns)).toBe("Breakdown unavailable");
+    expect(helperText(none.advisor, 0)).toBe("Breakdown unavailable");
   });
 
   it("keeps a charged interruption visible even without a completed turn", () => {

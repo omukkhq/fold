@@ -879,6 +879,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/goals/{goal}/cost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the work on one goal cost, by goal version, milestone and phase, with the goal's task work that has no recorded owner. */
+        get: operations["goal_cost"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/goals/{goal}/criteria/{key}/evidence": {
         parameters: {
             query?: never;
@@ -3037,6 +3054,15 @@ export interface components {
          * @enum {string}
          */
         AttentionKind: "question" | "human_review" | "stalled" | "stale_claim";
+        /** @description The total split by owner: `owned`, `shared` and `unattributed` add up to the total's cost, tokens and turns. Their worker counts overlap. */
+        AttributionView: {
+            /** @description By goal, goal version and milestone, the owner recorded when each turn started. */
+            owned: components["schemas"]["OwnedCost"][];
+            /** @description Leads, the supervised main and batches: work for no single task, never split across the tasks it touched. */
+            shared: components["schemas"]["CostAmount"];
+            /** @description Task work without a recorded owner, such as turns recorded before owners were or tasks outside a goal. */
+            unattributed: components["schemas"]["CostAmount"];
+        };
         AuthoredProposal: {
             conflicted: boolean;
             /** @example P-3 */
@@ -4766,6 +4792,23 @@ export interface components {
             push_on_integrate: boolean;
             pushed: components["schemas"]["GitPushed"] | null;
         };
+        /** @description Reported equivalents for the work on one goal in all time: the turns whose recorded owner is the goal, and the turns of its tasks that have no recorded owner. Shared work is in no goal. */
+        GoalCostView: {
+            /** @example G-7 */
+            goal: string;
+            /** @description The same turns by worker and assignment, with report coverage. */
+            measurements: components["schemas"]["TurnMeasurement"][];
+            /** @description By goal version, milestone and phase. */
+            owned: components["schemas"]["GoalPhaseCost"][];
+            owned_total: components["schemas"]["CostAmount"];
+            /** @description The goal's task work by phase, with rework by cause; its rework cost against `total` is the rework share. */
+            rework: components["schemas"]["ReworkView"];
+            /** @description `owned` and `unattributed` added up. */
+            total: components["schemas"]["CostAmount"];
+            /** @description The most expensive first. */
+            unattributed: components["schemas"]["UnattributedTaskCost"][];
+            unattributed_total: components["schemas"]["CostAmount"];
+        };
         /** @enum {string} */
         GoalDecisionAction: "approve" | "return";
         /** @description The complete draft, not a patch. A draft grants no authority to start work. */
@@ -4804,6 +4847,15 @@ export interface components {
             goals: components["schemas"]["GoalSummaryView"][];
             /** @description Pass as after to fetch the next page. Null on the last page. */
             next: string | null;
+        };
+        /** @description One goal version's milestone in one phase. */
+        GoalPhaseCost: {
+            amount: components["schemas"]["CostAmount"];
+            /** Format: int32 */
+            goal_version: number;
+            /** @example MS-2 */
+            milestone: string;
+            phase: components["schemas"]["CostPhase"];
         };
         GoalProgress: {
             /** Format: int64 */
@@ -4893,20 +4945,44 @@ export interface components {
         };
         /** @enum {string} */
         HeldClaimKind: "implementation" | "review";
-        /** @description A subset of the turn usage, not extra tokens or a separate charge. */
-        HelperUsage: {
+        /** @description One model's share of a helper's calls. */
+        HelperModelUsage: {
+            /** Format: int64 */
+            calls: number;
+            /**
+             * @description Null when the runtime did not name the model.
+             * @example claude-opus-5-5
+             */
+            model: string | null;
+            tokens: components["schemas"]["TokenCounts"] | null;
+        };
+        /** @description A helper's part of the turns: a subset of the turn usage, not extra tokens or a separate charge. */
+        HelperReport: {
             /**
              * Format: int64
-             * @description Advisor iterations or distinct nested model requests.
+             * @description Advisor consultations or subagent requests in the reported turns.
              */
             calls: number;
+            /**
+             * Format: int64
+             * @description The helper's own API-price equivalent, part of the turns' cost; null when it is not separable from the turns' other models.
+             */
+            cost_micro_usd: number | null;
+            /** @description The calls by model; null when a reported turn did not name its calls by model. */
+            models: components["schemas"]["HelperModelUsage"][] | null;
             /**
              * Format: int64
              * @description Turns with an attributable report, including measured zero.
              */
             reports: number;
-            tokens: components["schemas"]["TokenCounts"];
+            status: components["schemas"]["HelperState"];
+            tokens: components["schemas"]["TokenCounts"] | null;
         };
+        /**
+         * @description Whether a helper's usage is known for the turns: `not_applicable` when the runtime or the launch rules the helper out, `unavailable` when no turn reported it.
+         * @enum {string}
+         */
+        HelperState: "measured" | "unavailable" | "not_applicable";
         /** @description Why the task waits for a person. */
         HoldBody: {
             /** @description Plain text, not empty, at most 500 characters. */
@@ -6000,6 +6076,16 @@ export interface components {
             name: string;
             slug: string;
         };
+        /** @description One goal version's milestone and its cost. */
+        OwnedCost: {
+            amount: components["schemas"]["CostAmount"];
+            /** @example G-7 */
+            goal: string;
+            /** Format: int32 */
+            goal_version: number;
+            /** @example MS-2 */
+            milestone: string;
+        };
         /** @description Whether the project's agents are paused. While paused, fold runs no worker process; a worker that was working, idle or starting keeps that state and runs again in its own session at the resume. */
         PauseEntry: {
             /** @description Who paused the agents, such as `human:ana` or the main agent's name; null while they are not paused. */
@@ -6157,6 +6243,7 @@ export interface components {
          *     or interactive sessions outside the supervisor are included.
          */
         ProjectCostView: {
+            attribution: components["schemas"]["AttributionView"];
             /** @description The most expensive first. */
             by_area: components["schemas"]["AreaCost"][];
             /** @description The most expensive first. */
@@ -6170,6 +6257,7 @@ export interface components {
             first_turn_at: number | null;
             /** @description The same total split by launch runtime, assignment and phase, with report coverage. */
             measurements: components["schemas"]["TurnMeasurement"][];
+            rework: components["schemas"]["ReworkView"];
             /**
              * Format: int64
              * @description The `since` of the request; null for all time.
@@ -7416,6 +7504,18 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /**
+         * @description Which version a review reviewed: the first, a later one, or one that only resolved an integration conflict.
+         * @enum {string}
+         */
+        ReviewKindView: "initial" | "revision" | "conflict_only";
+        /** @description Reviews by the version they reviewed: the first, a later one, or one that only resolved an integration conflict. `unknown` is a review without a recorded version. */
+        ReviewKinds: {
+            conflict_only: components["schemas"]["CostAmount"];
+            initial: components["schemas"]["CostAmount"];
+            revision: components["schemas"]["CostAmount"];
+            unknown: components["schemas"]["CostAmount"];
+        };
         /** @description The review plan an open proposal without a review waits in: the review lead gives it to one reviewer together with the plan's other proposals once the awaited tasks open theirs or the wait ends. */
         ReviewPlanWait: {
             /** @description The tasks whose proposals the plan still waits for, by task number. */
@@ -7507,6 +7607,30 @@ export interface components {
             title: string | null;
             /** @description The hash of the revision's root tree. */
             tree: string;
+        };
+        /**
+         * @description Why a task worker reworked, read when its turn started.
+         * @enum {string}
+         */
+        ReworkCauseKind: "changes" | "checks" | "both";
+        /** @description Rework by its cause at turn start. `unknown` is rework recorded before causes were. */
+        ReworkCauses: {
+            both: components["schemas"]["CostAmount"];
+            /** @description The review asked for changes. */
+            changes: components["schemas"]["CostAmount"];
+            /** @description The checks failed. */
+            checks: components["schemas"]["CostAmount"];
+            unknown: components["schemas"]["CostAmount"];
+        };
+        /** @description Task work by phase. `build` equals the build phase, `rework` the rework phase and `review` the review phase. */
+        ReworkView: {
+            build: components["schemas"]["CostAmount"];
+            review: components["schemas"]["ReviewKinds"];
+            /** Format: int64 */
+            reviewer_fix_versions: number;
+            rework: components["schemas"]["ReworkCauses"];
+            /** @description The most rework first. */
+            tasks: components["schemas"]["TaskRework"][];
         };
         RoleCost: {
             /** Format: int64 */
@@ -8193,6 +8317,22 @@ export interface components {
              */
             version: number;
         };
+        /** @description One task's build, rework and review. Build turns come before the task has a version, so they belong to the task. */
+        TaskRework: {
+            build: components["schemas"]["CostAmount"];
+            /** @description The task's proposals that the turns reworked or reviewed, in number order. */
+            proposals: string[];
+            review: components["schemas"]["ReviewKinds"];
+            /**
+             * Format: int64
+             * @description Versions of those proposals that a reviewer made with a fix: a count of versions, not a cost.
+             */
+            reviewer_fix_versions: number;
+            rework: components["schemas"]["ReworkCauses"];
+            /** @example T-12 */
+            task: string;
+            title: string;
+        };
         /**
          * @description A calculated board status; it is also the board's column key.
          * @enum {string}
@@ -8484,7 +8624,7 @@ export interface components {
          *     at the time, not the current goal draft or the proposal's latest revision.
          */
         TurnMeasurement: {
-            advisor: components["schemas"]["HelperUsage"] | null;
+            advisor: components["schemas"]["HelperReport"];
             /** @description The area the cost view counts the turns for: null for the review lead, the reviewers and the main agent, which serve every area. */
             area: string | null;
             /**
@@ -8514,9 +8654,12 @@ export interface components {
             proposal: string | null;
             /** Format: int32 */
             proposal_version: number | null;
+            review_kind: components["schemas"]["ReviewKindView"] | null;
+            rework_cause: components["schemas"]["ReworkCauseKind"] | null;
             role: components["schemas"]["WorkerRole"];
             runtime: components["schemas"]["WorkerRuntime"] | null;
-            subagent: components["schemas"]["HelperUsage"] | null;
+            /** @description Native subagents: their requests by model, never their tokens. */
+            subagent: components["schemas"]["HelperReport"];
             /** @description The task built or reviewed. Null for shared work. */
             task: string | null;
             /**
@@ -8534,6 +8677,13 @@ export interface components {
          * @enum {string}
          */
         TurnWaitReason: "network" | "usage_limit" | "login";
+        /** @description A task of the goal whose turns have no recorded owner. */
+        UnattributedTaskCost: {
+            amount: components["schemas"]["CostAmount"];
+            /** @example T-12 */
+            task: string;
+            title: string;
+        };
         /** @description A prerequisite task that is not Done. */
         UnfinishedPrerequisite: {
             status: components["schemas"]["TaskStatus"];
@@ -13828,6 +13978,85 @@ export interface operations {
                 };
             };
             /** @description `not_found`: no such goal or version; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    goal_cost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-7 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The goal's cost */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalCostView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such goal; `project_not_found` */
             404: {
                 headers: {
                     [name: string]: unknown;

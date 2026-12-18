@@ -57,10 +57,11 @@ pub struct TurnGroup {
     pub first_at: Timestamp,
     pub last_at: Timestamp,
     pub coverage: TurnCoverage,
+    pub helpers: GroupHelpers,
 }
 
 /// The assignment at the start of a turn, not the current state of the proposal.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TurnPhase {
     Build,
     Rework,
@@ -77,10 +78,12 @@ pub struct HelperUsage {
     pub tokens: Tokens,
 }
 
+/// A helper's measured turns in a group. `tokens` is `None` when a measured turn saw the helper's calls but not their tokens, such as a subagent's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HelperReports {
     pub reports: u64,
-    pub usage: HelperUsage,
+    pub calls: u64,
+    pub tokens: Option<Tokens>,
 }
 
 /// What a group's turns tell about one kind of helper. A helper the runtime or the launch rules out is not applicable, which is not the same as a measurement that is missing.
@@ -157,6 +160,169 @@ pub fn models_reconcile(models: &[TurnModel], turn_micro_usd: u64) -> bool {
     !models.is_empty() && sum.abs_diff(turn_micro_usd) <= slack
 }
 
+/// What one helper did in one stored turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperRecord {
+    /// The turn's calls are not known.
+    Unknown,
+    /// The turn's calls are counted but not by model.
+    Counted,
+    /// The turn's calls by model; nothing for a turn that provably made none.
+    ByModel(Vec<HelperModel>),
+}
+
+/// The stored helper and per-model records of one turn of a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnHelpers {
+    pub interrupted: bool,
+    /// The turn's per-model counts and dollars; empty when the split is unknown.
+    pub models: Vec<TurnModel>,
+    pub advisor: HelperRecord,
+    pub subagent: HelperRecord,
+}
+
+/// One helper's calls by model over a group's turns, and the dollars that are its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HelperBreakdown {
+    /// `None` when a measured turn did not name its calls by model.
+    pub models: Option<Vec<HelperModel>>,
+    /// `None` when the helper's dollars are not separable from the turns' other models in every turn of the group.
+    pub cost_micro_usd: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupHelpers {
+    pub advisor: HelperBreakdown,
+    pub subagent: HelperBreakdown,
+}
+
+/// The dollars of a helper's own models in one turn. Claude Code reports dollars by model, so a helper's dollars are separable only when each of its models is named, has its own reconciled row, and is neither the caller's model nor a model of the other helper, whose calls must therefore be known by name too. A turn without the helper's calls owes it nothing.
+pub fn helper_cost(
+    models: &[TurnModel],
+    executor: Option<&str>,
+    own: &[HelperModel],
+    other: &HelperRecord,
+) -> Option<u64> {
+    if own.iter().all(|row| row.calls == 0) {
+        return Some(0);
+    }
+    let executor = executor?;
+    let HelperRecord::ByModel(other) = other else {
+        return None;
+    };
+    let mut names: Vec<&str> = Vec::new();
+    for row in own.iter().filter(|row| row.calls > 0) {
+        let name = row.model.as_deref()?;
+        let shared = name == executor
+            || other
+                .iter()
+                .filter(|row| row.calls > 0)
+                .any(|row| row.model.as_deref().is_none_or(|other| other == name));
+        if shared {
+            return None;
+        }
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.iter().try_fold(0_u64, |sum, name| {
+        let row = models.iter().find(|row| row.model == *name)?;
+        sum.checked_add(row.cost_micro_usd)
+    })
+}
+
+/// The advisor's own dollars in one turn: `None` is "not separable", never zero.
+pub fn advisor_cost(
+    models: &[TurnModel],
+    executor: Option<&str>,
+    advisor: &[HelperModel],
+    subagent: &HelperRecord,
+) -> Option<u64> {
+    helper_cost(models, executor, advisor, subagent)
+}
+
+fn merge_models(sum: &mut Vec<HelperModel>, rows: &[HelperModel]) {
+    for row in rows.iter().filter(|row| row.calls > 0) {
+        match sum.iter_mut().find(|seen| seen.model == row.model) {
+            Some(seen) => {
+                seen.calls = seen.calls.saturating_add(row.calls);
+                seen.tokens = seen.tokens.zip(row.tokens).map(|(a, b)| a.plus(b));
+            }
+            None => sum.push(row.clone()),
+        }
+    }
+}
+
+fn breakdown(
+    executor: Option<&str>,
+    turns: &[&TurnHelpers],
+    own: fn(&TurnHelpers) -> &HelperRecord,
+    other: fn(&TurnHelpers) -> &HelperRecord,
+) -> HelperBreakdown {
+    let mut models = Some(Vec::new());
+    let mut cost = (!turns.is_empty()).then_some(0_u64);
+    for turn in turns {
+        match own(turn) {
+            HelperRecord::Unknown => cost = None,
+            HelperRecord::Counted => {
+                models = None;
+                cost = None;
+            }
+            HelperRecord::ByModel(rows) => {
+                if let Some(sum) = &mut models {
+                    merge_models(sum, rows);
+                }
+                cost = cost
+                    .zip(helper_cost(&turn.models, executor, rows, other(turn)))
+                    .and_then(|(sum, turn)| sum.checked_add(turn));
+            }
+        }
+    }
+    if let Some(models) = &mut models {
+        models.sort_by(|a, b| a.model.cmp(&b.model));
+    }
+    HelperBreakdown {
+        models,
+        cost_micro_usd: cost,
+    }
+}
+
+/// The helpers of a group whose turns ran on `executor`. An interruption is not a turn, so its helpers count for nothing; a dollar amount needs every turn of the group to have separable helper dollars.
+pub fn group_helpers(executor: Option<&str>, turns: &[TurnHelpers]) -> GroupHelpers {
+    let turns: Vec<&TurnHelpers> = turns.iter().filter(|turn| !turn.interrupted).collect();
+    GroupHelpers {
+        advisor: breakdown(executor, &turns, |t| &t.advisor, |t| &t.subagent),
+        subagent: breakdown(executor, &turns, |t| &t.subagent, |t| &t.advisor),
+    }
+}
+
+/// Why a task worker reworked, read at the start of its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReworkCause {
+    /// The review asked for changes.
+    Changes,
+    /// The checks failed.
+    Checks,
+    Both,
+}
+
+/// What kind of review a review turn did, from the version it reviewed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewKind {
+    Initial,
+    Revision,
+    /// A version that only resolved an integration conflict onto a newer main.
+    ConflictOnly,
+}
+
+/// Facts of the proposal version a group's turns worked on, which never change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VersionFacts {
+    pub conflict_only: bool,
+    /// How many versions of the proposal a reviewer made with a fix.
+    pub reviewer_fix_versions: u64,
+}
+
 /// Coverage of a group. A reported equivalent may include an interrupted turn;
 /// token and helper counts, like the group's `turns`, exclude interruptions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -165,6 +331,10 @@ pub struct TurnCoverage {
     pub phase: TurnPhase,
     pub owner: Option<(GoalId, u32, MilestoneId)>,
     pub revision: Option<(ProposalId, u32)>,
+    /// The facts of the version of `revision`.
+    pub version: VersionFacts,
+    /// Set only for rework; `None` for rework recorded before causes were.
+    pub rework_cause: Option<ReworkCause>,
     pub interrupted: u64,
     pub cost_reports: u64,
     pub token_reports: u64,
@@ -281,21 +451,14 @@ impl TurnGroup {
 }
 
 /// Adds the group to the amount of `key`, counting each worker once per key.
-fn add<K: Ord>(sums: &mut BTreeMap<K, (Amount, Vec<AgentName>)>, key: K, group: &TurnGroup) {
-    let (amount, agents) = sums.entry(key).or_default();
-    amount.cost_micro_usd = amount.cost_micro_usd.saturating_add(group.cost_micro_usd);
-    amount.tokens = amount.tokens.plus(group.tokens);
-    amount.turns = amount.turns.saturating_add(group.turns);
-    if !agents.contains(&group.agent) {
-        agents.push(group.agent.clone());
-        amount.workers += 1;
-    }
+fn add<K: Ord>(sums: &mut BTreeMap<K, Sum>, key: K, group: &TurnGroup) {
+    sums.entry(key).or_default().add(group);
 }
 
-fn amounts<K: Ord>(sums: BTreeMap<K, (Amount, Vec<AgentName>)>) -> Vec<(K, Amount)> {
+fn amounts<K: Ord>(sums: BTreeMap<K, Sum>) -> Vec<(K, Amount)> {
     let mut list: Vec<(K, Amount)> = sums
         .into_iter()
-        .map(|(key, (amount, _))| (key, amount))
+        .map(|(key, sum)| (key, sum.amount))
         .collect();
     list.sort_by_key(|(_, amount)| std::cmp::Reverse(amount.cost_micro_usd));
     list
@@ -377,10 +540,7 @@ pub fn report(groups: &[TurnGroup]) -> CostReport {
     });
     let roles = amounts(roles);
     CostReport {
-        total: total
-            .remove(&())
-            .map(|(amount, _)| amount)
-            .unwrap_or_default(),
+        total: total.remove(&()).map(|sum| sum.amount).unwrap_or_default(),
         first_turn_at: groups.iter().map(|group| group.first_at).min(),
         by_role: Role::ALL
             .into_iter()
@@ -397,6 +557,345 @@ pub fn report(groups: &[TurnGroup]) -> CostReport {
         by_model: amounts(models),
         workers,
         tasks,
+    }
+}
+
+/// A sum of groups that counts each worker once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Sum {
+    amount: Amount,
+    agents: Vec<AgentName>,
+}
+
+impl Sum {
+    fn add(&mut self, group: &TurnGroup) {
+        self.amount.cost_micro_usd = self
+            .amount
+            .cost_micro_usd
+            .saturating_add(group.cost_micro_usd);
+        self.amount.tokens = self.amount.tokens.plus(group.tokens);
+        self.amount.turns = self.amount.turns.saturating_add(group.turns);
+        if !self.agents.contains(&group.agent) {
+            self.agents.push(group.agent.clone());
+            self.amount.workers += 1;
+        }
+    }
+}
+
+/// Where a group's cost belongs: the goal version and milestone of the task it worked on, the shared work of leads, the main agent and batches, or neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    Milestone(GoalId, u32, MilestoneId),
+    Shared,
+    Unattributed,
+}
+
+impl TurnGroup {
+    /// Shared work is shared even when a record names an owner, so a batch is never multiplied by the tasks it touched; any other turn belongs to the owner recorded at its start, or to none.
+    pub fn owner(&self) -> Owner {
+        match (self.coverage.phase, self.coverage.owner) {
+            (TurnPhase::Shared, _) => Owner::Shared,
+            (_, Some((goal, version, milestone))) => Owner::Milestone(goal, version, milestone),
+            (_, None) => Owner::Unattributed,
+        }
+    }
+}
+
+/// A range's cost by owner. `owned`, `shared` and `unattributed` add up to the report's total cost, tokens and turns; their worker counts overlap.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Attribution {
+    /// By goal, goal version and milestone, in that order.
+    pub owned: Vec<((GoalId, u32, MilestoneId), Amount)>,
+    pub shared: Amount,
+    pub unattributed: Amount,
+}
+
+pub fn attribution(groups: &[TurnGroup]) -> Attribution {
+    let mut owned: BTreeMap<(GoalId, u32, MilestoneId), Sum> = BTreeMap::new();
+    let mut shared = Sum::default();
+    let mut unattributed = Sum::default();
+    for group in groups {
+        match group.owner() {
+            Owner::Milestone(goal, version, milestone) => {
+                owned
+                    .entry((goal, version, milestone))
+                    .or_default()
+                    .add(group);
+            }
+            Owner::Shared => shared.add(group),
+            Owner::Unattributed => unattributed.add(group),
+        }
+    }
+    Attribution {
+        owned: owned
+            .into_iter()
+            .map(|(key, sum)| (key, sum.amount))
+            .collect(),
+        shared: shared.amount,
+        unattributed: unattributed.amount,
+    }
+}
+
+/// The rework of a set of turns by its cause; `unknown` holds rework recorded before causes were.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReworkSplit {
+    pub changes: Amount,
+    pub checks: Amount,
+    pub both: Amount,
+    pub unknown: Amount,
+}
+
+/// The reviews of a set of turns by the kind of version they reviewed; `unknown` holds reviews without a recorded version.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReviewSplit {
+    pub initial: Amount,
+    pub revision: Amount,
+    pub conflict_only: Amount,
+    pub unknown: Amount,
+}
+
+/// What one task's work cost by phase. Build turns come before the task has a version, so they belong to the task and not to one of its proposals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRework {
+    pub task: TaskId,
+    pub title: String,
+    /// The work before the first version.
+    pub build: Amount,
+    pub rework: ReworkSplit,
+    pub review: ReviewSplit,
+    /// The task's proposals that the turns reworked or reviewed, in number order.
+    pub proposals: Vec<ProposalId>,
+    /// The versions of those proposals that a reviewer made with a fix: a count of versions, not of dollars.
+    pub reviewer_fix_versions: u64,
+}
+
+/// The build, rework and review of a range's task work. Each split adds up to the report's amount of its phase.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReworkReport {
+    /// The most expensive rework first, then by task number.
+    pub tasks: Vec<TaskRework>,
+    pub build: Amount,
+    pub rework: ReworkSplit,
+    pub review: ReviewSplit,
+    pub reviewer_fix_versions: u64,
+}
+
+impl ReworkSplit {
+    pub fn total(&self) -> u64 {
+        [self.changes, self.checks, self.both, self.unknown]
+            .iter()
+            .fold(0_u64, |sum, part| sum.saturating_add(part.cost_micro_usd))
+    }
+}
+
+impl ReviewSplit {
+    pub fn total(&self) -> u64 {
+        [
+            self.initial,
+            self.revision,
+            self.conflict_only,
+            self.unknown,
+        ]
+        .iter()
+        .fold(0_u64, |sum, part| sum.saturating_add(part.cost_micro_usd))
+    }
+}
+
+impl TurnGroup {
+    /// The kind of the version a review group reviewed: a version of another proposal than the group's own is no record of it.
+    pub fn review_kind(&self) -> Option<ReviewKind> {
+        let (proposal, version) = self.coverage.revision?;
+        if self.proposal != Some(proposal) {
+            return None;
+        }
+        Some(if self.coverage.version.conflict_only {
+            ReviewKind::ConflictOnly
+        } else if version == 1 {
+            ReviewKind::Initial
+        } else {
+            ReviewKind::Revision
+        })
+    }
+}
+
+#[derive(Default)]
+struct TaskSums {
+    title: String,
+    build: Sum,
+    rework: [Sum; 4],
+    review: [Sum; 4],
+    proposals: BTreeMap<ProposalId, u64>,
+}
+
+fn rework_index(cause: Option<ReworkCause>) -> usize {
+    match cause {
+        Some(ReworkCause::Changes) => 0,
+        Some(ReworkCause::Checks) => 1,
+        Some(ReworkCause::Both) => 2,
+        None => 3,
+    }
+}
+
+fn review_index(kind: Option<ReviewKind>) -> usize {
+    match kind {
+        Some(ReviewKind::Initial) => 0,
+        Some(ReviewKind::Revision) => 1,
+        Some(ReviewKind::ConflictOnly) => 2,
+        None => 3,
+    }
+}
+
+fn rework_split(sums: &[Sum; 4]) -> ReworkSplit {
+    ReworkSplit {
+        changes: sums[0].amount,
+        checks: sums[1].amount,
+        both: sums[2].amount,
+        unknown: sums[3].amount,
+    }
+}
+
+fn review_split(sums: &[Sum; 4]) -> ReviewSplit {
+    ReviewSplit {
+        initial: sums[0].amount,
+        revision: sums[1].amount,
+        conflict_only: sums[2].amount,
+        unknown: sums[3].amount,
+    }
+}
+
+/// Splits the build, rework and review groups of `groups` by task, by rework cause and by review kind. Shared work and turns of an unknown phase are no task's.
+pub fn rework_report(groups: &[TurnGroup]) -> ReworkReport {
+    let mut tasks: BTreeMap<TaskId, TaskSums> = BTreeMap::new();
+    let mut build = Sum::default();
+    let mut rework: [Sum; 4] = Default::default();
+    let mut review: [Sum; 4] = Default::default();
+    for group in groups {
+        let Some((task, title)) = &group.subject else {
+            continue;
+        };
+        let entry = || TaskSums {
+            title: title.clone(),
+            ..TaskSums::default()
+        };
+        match group.coverage.phase {
+            TurnPhase::Build => {
+                build.add(group);
+                tasks.entry(*task).or_insert_with(entry).build.add(group);
+            }
+            TurnPhase::Rework => {
+                let index = rework_index(group.coverage.rework_cause);
+                rework[index].add(group);
+                let sums = tasks.entry(*task).or_insert_with(entry);
+                sums.rework[index].add(group);
+                if let Some((proposal, _)) = group.coverage.revision {
+                    let fixes = sums.proposals.entry(proposal).or_default();
+                    *fixes = (*fixes).max(group.coverage.version.reviewer_fix_versions);
+                }
+            }
+            TurnPhase::Review => {
+                let kind = group.review_kind();
+                let index = review_index(kind);
+                review[index].add(group);
+                let sums = tasks.entry(*task).or_insert_with(entry);
+                sums.review[index].add(group);
+                if let Some(proposal) = group.proposal {
+                    let fixes = sums.proposals.entry(proposal).or_default();
+                    if kind.is_some() {
+                        *fixes = (*fixes).max(group.coverage.version.reviewer_fix_versions);
+                    }
+                }
+            }
+            TurnPhase::Shared | TurnPhase::Unknown => {}
+        }
+    }
+    let mut rows: Vec<TaskRework> = tasks
+        .into_iter()
+        .map(|(task, sums)| TaskRework {
+            task,
+            title: sums.title,
+            build: sums.build.amount,
+            rework: rework_split(&sums.rework),
+            review: review_split(&sums.review),
+            reviewer_fix_versions: sums.proposals.values().sum(),
+            proposals: sums.proposals.into_keys().collect(),
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.rework
+            .total()
+            .cmp(&a.rework.total())
+            .then_with(|| a.task.cmp(&b.task))
+    });
+    ReworkReport {
+        reviewer_fix_versions: rows.iter().map(|row| row.reviewer_fix_versions).sum(),
+        tasks: rows,
+        build: build.amount,
+        rework: rework_split(&rework),
+        review: review_split(&review),
+    }
+}
+
+/// What a goal's work cost: the groups of one goal, its own and those of its tasks with no recorded owner.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoalCostReport {
+    /// By goal version, milestone and phase, in that order.
+    pub owned: Vec<((u32, MilestoneId, TurnPhase), Amount)>,
+    pub owned_total: Amount,
+    /// The goal's tasks whose turns have no recorded owner, the most expensive first.
+    pub unattributed: Vec<(TaskId, String, Amount)>,
+    pub unattributed_total: Amount,
+    pub rework: ReworkReport,
+}
+
+/// Sums the groups of `goal`. A group of another owner or of shared work is left out, so a caller can pass a wider range.
+pub fn goal_report(goal: GoalId, groups: &[TurnGroup]) -> GoalCostReport {
+    let mut owned: BTreeMap<(u32, MilestoneId, TurnPhase), Sum> = BTreeMap::new();
+    let mut owned_total = Sum::default();
+    let mut unattributed: BTreeMap<TaskId, (String, Sum)> = BTreeMap::new();
+    let mut unattributed_total = Sum::default();
+    let mut mine = Vec::new();
+    for group in groups {
+        match group.owner() {
+            Owner::Milestone(owner, version, milestone) if owner == goal => {
+                owned
+                    .entry((version, milestone, group.coverage.phase))
+                    .or_default()
+                    .add(group);
+                owned_total.add(group);
+            }
+            Owner::Unattributed => {
+                let Some((task, title)) = &group.subject else {
+                    continue;
+                };
+                unattributed
+                    .entry(*task)
+                    .or_insert_with(|| (title.clone(), Sum::default()))
+                    .1
+                    .add(group);
+                unattributed_total.add(group);
+            }
+            Owner::Milestone(..) | Owner::Shared => continue,
+        }
+        mine.push(group.clone());
+    }
+    let mut unattributed: Vec<(TaskId, String, Amount)> = unattributed
+        .into_iter()
+        .map(|(task, (title, sum))| (task, title, sum.amount))
+        .collect();
+    unattributed.sort_by(|a, b| {
+        b.2.cost_micro_usd
+            .cmp(&a.2.cost_micro_usd)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    GoalCostReport {
+        owned: owned
+            .into_iter()
+            .map(|(key, sum)| (key, sum.amount))
+            .collect(),
+        owned_total: owned_total.amount,
+        unattributed,
+        unattributed_total: unattributed_total.amount,
+        rework: rework_report(&mine),
     }
 }
 
@@ -524,6 +1023,7 @@ mod tests {
             first_at: at(10),
             last_at: at(20),
             coverage: TurnCoverage::default(),
+            helpers: GroupHelpers::default(),
         }
     }
 
@@ -872,7 +1372,8 @@ mod tests {
     fn a_helper_is_measured_unavailable_or_not_applicable() {
         let reports = HelperReports {
             reports: 2,
-            usage: HelperUsage::default(),
+            calls: 0,
+            tokens: Some(Tokens::default()),
         };
         assert_eq!(
             HelperStatus::of(Some(reports), false),
@@ -937,5 +1438,428 @@ mod tests {
             &[row("a", u64::MAX), row("b", 1)],
             u64::MAX
         ));
+    }
+
+    fn priced(model: &str, cost: u64) -> TurnModel {
+        TurnModel {
+            model: model.to_owned(),
+            cost_micro_usd: cost,
+            tokens: Tokens::default(),
+            thinking_tokens: None,
+        }
+    }
+
+    fn calls(model: Option<&str>, calls: u64) -> HelperModel {
+        HelperModel {
+            model: model.map(str::to_owned),
+            calls,
+            tokens: None,
+        }
+    }
+
+    #[test]
+    fn an_advisor_costs_its_own_model_only_when_no_other_caller_shares_it() {
+        // The probe's advisor turn: the haiku caller and the opus advisor.
+        let models = [
+            priced("claude-haiku-5-5", 3840),
+            priced("claude-opus-5-5", 129_536),
+        ];
+        let opus = [calls(Some("claude-opus-5-5"), 1)];
+        let none = HelperRecord::ByModel(Vec::new());
+        let haiku = Some("claude-haiku-5-5");
+        assert_eq!(advisor_cost(&models, haiku, &opus, &none), Some(129_536));
+        assert_eq!(
+            advisor_cost(&models, haiku, &[], &HelperRecord::Unknown),
+            Some(0)
+        );
+        assert_eq!(
+            advisor_cost(&models, haiku, &[calls(Some("claude-opus-5-5"), 0)], &none),
+            Some(0),
+            "a turn without a call owes nothing"
+        );
+        assert_eq!(
+            advisor_cost(&models, Some("claude-opus-5-5"), &opus, &none),
+            None,
+            "the caller's own model merges the advisor's dollars"
+        );
+        assert_eq!(advisor_cost(&models, None, &opus, &none), None);
+        assert_eq!(advisor_cost(&[], haiku, &opus, &none), None, "no split");
+        assert_eq!(
+            advisor_cost(&models, haiku, &[calls(None, 1)], &none),
+            None,
+            "an unnamed advisor"
+        );
+        assert_eq!(
+            advisor_cost(&models, haiku, &opus, &HelperRecord::Unknown),
+            None,
+            "an unknown subagent may share the advisor's model"
+        );
+        assert_eq!(
+            advisor_cost(&models, haiku, &opus, &HelperRecord::Counted),
+            None
+        );
+        let subagent = |model| HelperRecord::ByModel(vec![calls(model, 2)]);
+        assert_eq!(
+            advisor_cost(&models, haiku, &opus, &subagent(Some("claude-opus-5-5"))),
+            None
+        );
+        assert_eq!(advisor_cost(&models, haiku, &opus, &subagent(None)), None);
+        assert_eq!(
+            advisor_cost(&models, haiku, &opus, &subagent(Some("claude-sonnet-5-5"))),
+            Some(129_536)
+        );
+        assert_eq!(
+            advisor_cost(&[priced("claude-haiku-5-5", 1)], haiku, &opus, &none),
+            None,
+            "the advisor's model has no row of its own"
+        );
+        // A subagent is a helper on the same rule, with the advisor as the other one.
+        let advisor = HelperRecord::ByModel(opus.to_vec());
+        assert_eq!(
+            helper_cost(
+                &models,
+                haiku,
+                &[calls(Some("claude-opus-5-5"), 3)],
+                &advisor
+            ),
+            None
+        );
+    }
+
+    fn turn(advisor: HelperRecord, subagent: HelperRecord, models: Vec<TurnModel>) -> TurnHelpers {
+        TurnHelpers {
+            interrupted: false,
+            models,
+            advisor,
+            subagent,
+        }
+    }
+
+    #[test]
+    fn a_groups_helper_dollars_need_every_turn_and_its_models_need_every_name() {
+        let haiku = Some("claude-haiku-5-5");
+        let consulted = || {
+            turn(
+                HelperRecord::ByModel(vec![HelperModel {
+                    model: Some("claude-opus-5-5".to_owned()),
+                    calls: 1,
+                    tokens: Some(counts(10, 1, 0, 0)),
+                }]),
+                HelperRecord::ByModel(Vec::new()),
+                vec![
+                    priced("claude-haiku-5-5", 4),
+                    priced("claude-opus-5-5", 100),
+                ],
+            )
+        };
+        let quiet = turn(
+            HelperRecord::ByModel(Vec::new()),
+            HelperRecord::ByModel(vec![calls(Some("claude-sonnet-5-5"), 2)]),
+            vec![
+                priced("claude-haiku-5-5", 4),
+                priced("claude-sonnet-5-5", 7),
+            ],
+        );
+        let helpers = group_helpers(haiku, &[consulted(), consulted(), quiet.clone()]);
+        assert_eq!(
+            helpers.advisor,
+            HelperBreakdown {
+                models: Some(vec![HelperModel {
+                    model: Some("claude-opus-5-5".to_owned()),
+                    calls: 2,
+                    tokens: Some(counts(20, 2, 0, 0)),
+                }]),
+                cost_micro_usd: Some(200),
+            }
+        );
+        assert_eq!(
+            helpers.subagent,
+            HelperBreakdown {
+                models: Some(vec![calls(Some("claude-sonnet-5-5"), 2)]),
+                cost_micro_usd: Some(7),
+            }
+        );
+        let mut interrupted = turn(HelperRecord::Unknown, HelperRecord::Unknown, Vec::new());
+        interrupted.interrupted = true;
+        assert_eq!(
+            group_helpers(haiku, &[consulted(), interrupted])
+                .advisor
+                .cost_micro_usd,
+            Some(100),
+            "an interruption is no turn"
+        );
+        let unknown = turn(HelperRecord::Unknown, HelperRecord::Unknown, Vec::new());
+        let partial = group_helpers(haiku, &[consulted(), unknown]);
+        assert_eq!(
+            partial.advisor.cost_micro_usd, None,
+            "unknown stays unknown"
+        );
+        assert_eq!(partial.advisor.models.unwrap()[0].calls, 1);
+        let counted = turn(HelperRecord::Counted, HelperRecord::Counted, Vec::new());
+        assert_eq!(
+            group_helpers(haiku, &[quiet, counted]).subagent,
+            HelperBreakdown::default()
+        );
+        assert_eq!(group_helpers(haiku, &[]).advisor.cost_micro_usd, None);
+    }
+
+    fn owned(mut group: TurnGroup, goal: u32, version: u32, milestone: u32) -> TurnGroup {
+        group.coverage.owner = Some((
+            GoalId::from_number(goal).unwrap(),
+            version,
+            MilestoneId::from_number(milestone).unwrap(),
+        ));
+        group
+    }
+
+    fn phase(mut group: TurnGroup, phase: TurnPhase) -> TurnGroup {
+        group.coverage.phase = phase;
+        group
+    }
+
+    fn total_of(amounts: impl IntoIterator<Item = Amount>) -> (u64, Tokens, u64) {
+        amounts.into_iter().fold(
+            (0, Tokens::default(), 0),
+            |(cost, tokens, turns), amount| {
+                (
+                    cost + amount.cost_micro_usd,
+                    tokens.plus(amount.tokens),
+                    turns + amount.turns,
+                )
+            },
+        )
+    }
+
+    #[test]
+    fn shared_work_stays_shared_even_with_an_owner_on_record() {
+        let lead = phase(
+            group("web-lead", Role::AreaLead, Some("web"), 5),
+            TurnPhase::Shared,
+        );
+        let batch = owned(lead.clone(), 1, 1, 1);
+        let built = owned(
+            phase(
+                built(group("w", Role::TaskWorker, Some("web"), 7), 1, "A"),
+                TurnPhase::Build,
+            ),
+            1,
+            2,
+            3,
+        );
+        let old = phase(built.clone(), TurnPhase::Unknown);
+        let old = TurnGroup {
+            coverage: TurnCoverage {
+                owner: None,
+                ..old.coverage
+            },
+            ..old
+        };
+        let split = attribution(&[lead, batch, built, old]);
+        assert_eq!(split.shared.cost_micro_usd, 10);
+        assert_eq!(split.shared.workers, 1);
+        assert_eq!(split.unattributed.cost_micro_usd, 7);
+        assert_eq!(split.owned.len(), 1);
+        let ((goal, version, milestone), amount) = split.owned[0];
+        assert_eq!(
+            (goal.to_string(), version, milestone.to_string()),
+            ("G-1".to_owned(), 2, "MS-3".to_owned())
+        );
+        assert_eq!(amount.cost_micro_usd, 7);
+    }
+
+    fn arbitrary_group() -> impl proptest::strategy::Strategy<Value = TurnGroup> {
+        use proptest::prelude::*;
+        (
+            0_u64..1_000_000,
+            0_u64..50,
+            0_u8..5,
+            proptest::option::of((1_u32..4, 1_u32..3, 1_u32..4)),
+            0_u8..3,
+        )
+            .prop_map(|(cost, turns, phase_index, owner, agent)| {
+                let phases = [
+                    TurnPhase::Build,
+                    TurnPhase::Rework,
+                    TurnPhase::Review,
+                    TurnPhase::Shared,
+                    TurnPhase::Unknown,
+                ];
+                let mut group = group(&format!("w-{agent}"), Role::TaskWorker, Some("web"), cost);
+                group.turns = turns;
+                group.tokens = tokens(turns);
+                group.coverage.phase = phases[usize::from(phase_index)];
+                match owner {
+                    Some((goal, version, milestone)) => owned(group, goal, version, milestone),
+                    None => group,
+                }
+            })
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn owned_shared_and_unattributed_add_up_to_the_total(
+            groups in proptest::collection::vec(arbitrary_group(), 0..24)
+        ) {
+            let total = report(&groups).total;
+            let split = attribution(&groups);
+            let parts = total_of(
+                split.owned.iter().map(|(_, amount)| *amount)
+                    .chain([split.shared, split.unattributed]),
+            );
+            proptest::prop_assert_eq!(parts, (total.cost_micro_usd, total.tokens, total.turns));
+        }
+    }
+
+    fn reworked(cause: Option<ReworkCause>, cost: u64) -> TurnGroup {
+        let mut group = phase(
+            built(group("w", Role::TaskWorker, Some("web"), cost), 1, "A"),
+            TurnPhase::Rework,
+        );
+        group.coverage.rework_cause = cause;
+        group.coverage.revision = ProposalId::from_number(3).map(|p| (p, 1));
+        group.coverage.version.reviewer_fix_versions = 1;
+        group
+    }
+
+    fn review_of(version: u32, conflict_only: bool, cost: u64) -> TurnGroup {
+        let mut group = phase(
+            reviewed(group("r", Role::Reviewer, None, cost), 3, 1, "A"),
+            TurnPhase::Review,
+        );
+        group.coverage.revision = ProposalId::from_number(3).map(|p| (p, version));
+        group.coverage.version = VersionFacts {
+            conflict_only,
+            reviewer_fix_versions: 1,
+        };
+        group
+    }
+
+    #[test]
+    fn rework_and_review_splits_add_up_to_their_phase_totals() {
+        let build = phase(
+            built(group("w", Role::TaskWorker, Some("web"), 11), 1, "A"),
+            TurnPhase::Build,
+        );
+        let other = phase(
+            built(group("v", Role::TaskWorker, Some("web"), 13), 2, "B"),
+            TurnPhase::Build,
+        );
+        let shared = phase(
+            group("web-lead", Role::AreaLead, Some("web"), 17),
+            TurnPhase::Shared,
+        );
+        let mut foreign = review_of(2, false, 19);
+        foreign.coverage.revision = ProposalId::from_number(9).map(|p| (p, 2));
+        let groups = vec![
+            build,
+            other,
+            shared,
+            reworked(Some(ReworkCause::Changes), 100),
+            reworked(Some(ReworkCause::Checks), 200),
+            reworked(Some(ReworkCause::Both), 300),
+            reworked(None, 400),
+            review_of(1, false, 1000),
+            review_of(2, false, 2000),
+            review_of(3, true, 3000),
+            foreign,
+        ];
+        let rework = rework_report(&groups);
+        assert_eq!(rework.build.cost_micro_usd, 24);
+        assert_eq!(
+            [
+                rework.rework.changes,
+                rework.rework.checks,
+                rework.rework.both,
+                rework.rework.unknown
+            ]
+            .map(|amount| amount.cost_micro_usd),
+            [100, 200, 300, 400]
+        );
+        assert_eq!(
+            [
+                rework.review.initial,
+                rework.review.revision,
+                rework.review.conflict_only,
+                rework.review.unknown
+            ]
+            .map(|amount| amount.cost_micro_usd),
+            [1000, 2000, 3000, 19]
+        );
+        let by_phase = |wanted: TurnPhase| -> u64 {
+            groups
+                .iter()
+                .filter(|g| g.coverage.phase == wanted)
+                .map(|g| g.cost_micro_usd)
+                .sum()
+        };
+        assert_eq!(rework.build.cost_micro_usd, by_phase(TurnPhase::Build));
+        assert_eq!(rework.rework.total(), by_phase(TurnPhase::Rework));
+        assert_eq!(rework.review.total(), by_phase(TurnPhase::Review));
+        assert_eq!(rework.tasks.len(), 2);
+        let a = &rework.tasks[0];
+        assert_eq!(a.task.to_string(), "T-1", "the most rework first");
+        assert_eq!(a.build.cost_micro_usd, 11);
+        assert_eq!(
+            a.proposals,
+            ProposalId::from_number(3).into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            a.reviewer_fix_versions, 1,
+            "a count of versions, not of turns"
+        );
+        assert_eq!(rework.reviewer_fix_versions, 1);
+        assert_eq!(rework.tasks[1].rework.total(), 0);
+    }
+
+    #[test]
+    fn a_goal_report_keeps_its_own_groups_and_its_tasks_without_an_owner() {
+        let goal = GoalId::from_number(1).unwrap();
+        let mine = owned(
+            phase(
+                built(group("w", Role::TaskWorker, Some("web"), 10), 1, "A"),
+                TurnPhase::Build,
+            ),
+            1,
+            2,
+            1,
+        );
+        let rework = owned(reworked(Some(ReworkCause::Changes), 30), 1, 2, 1);
+        let theirs = owned(
+            phase(
+                built(group("w", Role::TaskWorker, Some("web"), 50), 2, "B"),
+                TurnPhase::Build,
+            ),
+            2,
+            1,
+            1,
+        );
+        let shared = phase(
+            group("web-lead", Role::AreaLead, Some("web"), 70),
+            TurnPhase::Shared,
+        );
+        let old = phase(
+            built(group("w", Role::TaskWorker, Some("web"), 5), 4, "D"),
+            TurnPhase::Unknown,
+        );
+        let report = goal_report(goal, &[mine, rework, theirs, shared, old]);
+        assert_eq!(report.owned_total.cost_micro_usd, 40);
+        assert_eq!(
+            report
+                .owned
+                .iter()
+                .map(|((v, m, p), a)| (*v, m.to_string(), *p, a.cost_micro_usd))
+                .collect::<Vec<_>>(),
+            vec![
+                (2, "MS-1".to_owned(), TurnPhase::Build, 10),
+                (2, "MS-1".to_owned(), TurnPhase::Rework, 30)
+            ]
+        );
+        assert_eq!(report.unattributed_total.cost_micro_usd, 5);
+        assert_eq!(report.unattributed[0].0.to_string(), "T-4");
+        assert_eq!(report.rework.rework.changes.cost_micro_usd, 30);
+        assert_eq!(
+            report.rework.build.cost_micro_usd, 10,
+            "unknown phase is no build"
+        );
     }
 }

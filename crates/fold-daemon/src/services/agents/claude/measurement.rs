@@ -90,8 +90,8 @@ fn subtract(left: &mut Tokens, right: Tokens) -> Option<()> {
 pub(crate) struct Helpers {
     /// The advisor's calls by model; `None` when the turn's result does not account for them, `Some` of nothing for a turn that consulted no advisor.
     pub(crate) advisor: Option<Vec<HelperModel>>,
-    /// The subagent requests seen in the turn by model, without tokens.
-    pub(crate) subagent: Vec<HelperModel>,
+    /// The subagent requests seen in the turn by model, without tokens; `None` when the turn's requests are not all known, `Some` of nothing for a turn that provably ran no subagent.
+    pub(crate) subagent: Option<Vec<HelperModel>>,
 }
 
 /// Measures the helpers of one turn. The advisor comes from the result's own iterations, never from a difference of totals. Subagent requests are counted from their frames, which carry no stop reason and only preliminary output counts, so a subagent's model and requests are recorded, its tokens never. A background subagent's requests can straddle a result, and the frames between that result and the next turn's start belong to no turn, so both turns leave the subagent unknown.
@@ -162,8 +162,9 @@ impl TurnUsage {
             .as_ref()
             .is_none_or(SubagentStats::running);
         let straddled = std::mem::replace(&mut self.straddled, running);
-        let mut subagent: Vec<HelperModel> = Vec::new();
-        if !self.incomplete && !straddled && !running {
+        // An interrupted or failed result can cut a subagent off before its requests are all seen.
+        let subagent = (complete && !self.incomplete && !straddled && !running).then(|| {
+            let mut subagent: Vec<HelperModel> = Vec::new();
             for model in self.nested.values() {
                 match subagent.iter_mut().find(|row| &row.model == model) {
                     Some(row) => row.calls += 1,
@@ -175,7 +176,8 @@ impl TurnUsage {
                 }
             }
             subagent.sort_by(|left, right| left.model.cmp(&right.model));
-        }
+            subagent
+        });
         Helpers { advisor, subagent }
     }
 }
@@ -229,7 +231,16 @@ mod tests {
     fn last_request_only_iterations_are_not_a_turn_breakdown() {
         for fixture in ["result", "tool_call", "interrupt"] {
             for helpers in results(fixture) {
-                assert_eq!(helpers, Helpers::default(), "{fixture}");
+                // Each recorded result counts no subagent and none still running, so a completed turn provably ran none; an interrupted one proves nothing.
+                let subagent = (fixture != "interrupt").then(Vec::new);
+                assert_eq!(
+                    helpers,
+                    Helpers {
+                        advisor: None,
+                        subagent,
+                    },
+                    "{fixture}"
+                );
             }
         }
         // The single resumed request reconciles: it consulted no advisor.
@@ -237,7 +248,7 @@ mod tests {
             results("resumed"),
             vec![Helpers {
                 advisor: Some(Vec::new()),
-                subagent: Vec::new(),
+                subagent: Some(Vec::new()),
             }]
         );
     }
@@ -276,7 +287,7 @@ mod tests {
             second,
             Helpers {
                 advisor: Some(Vec::new()),
-                subagent: Vec::new(),
+                subagent: None,
             }
         );
         assert_eq!(handback, Helpers::default());
@@ -350,9 +361,9 @@ mod tests {
         counts["input_tokens"] = json!(4);
         counts["cache_read_input_tokens"] = json!(16);
         counts["cache_creation_input_tokens"] = json!(2);
-        assert_eq!(feed(&mut turn, result(counts.clone())), Helpers::default());
+        assert_eq!(feed(&mut turn, result(counts.clone())).advisor, None);
         counts["output_tokens"] = json!(7);
-        assert_eq!(feed(&mut turn, result(counts)), Helpers::default());
+        assert_eq!(feed(&mut turn, result(counts)).advisor, None);
     }
 
     #[test]
@@ -386,7 +397,10 @@ mod tests {
             helpers,
             Helpers {
                 advisor: Some(Vec::new()),
-                subagent: vec![named("claude-haiku-5-5", 2), named("claude-sonnet-5-5", 1)],
+                subagent: Some(vec![
+                    named("claude-haiku-5-5", 2),
+                    named("claude-sonnet-5-5", 1)
+                ]),
             }
         );
 
@@ -398,14 +412,14 @@ mod tests {
             &mut turn,
             assistant("two", Some("agent"), "claude-sonnet-5-5"),
         );
-        assert_eq!(feed(&mut turn, result(counts.clone())).subagent, Vec::new());
+        assert_eq!(feed(&mut turn, result(counts.clone())).subagent, None);
         let mut nameless = assistant("", Some("agent"), "claude-haiku-5-5");
         feed(&mut turn, nameless.clone());
-        assert_eq!(feed(&mut turn, result(counts.clone())).subagent, Vec::new());
+        assert_eq!(feed(&mut turn, result(counts.clone())).subagent, None);
         nameless["message"]["id"] = json!("six");
         nameless["parent_tool_use_id"] = json!("");
         feed(&mut turn, nameless);
-        assert_eq!(feed(&mut turn, result(counts)).subagent, Vec::new());
+        assert_eq!(feed(&mut turn, result(counts)).subagent, None);
     }
 
     #[test]
@@ -426,24 +440,24 @@ mod tests {
         };
         let running = json!({"spawned":1,"completed":0,"failed":0,"killed":{}});
         let done = json!({"spawned":1,"completed":0,"failed":1,"killed":{}});
-        assert_eq!(ended(&mut turn, running.clone()), Vec::new());
-        assert_eq!(ended(&mut turn, done.clone()), Vec::new());
-        assert_eq!(ended(&mut turn, done.clone()), haiku);
-        assert_eq!(ended(&mut turn, Value::Null), Vec::new(), "no counters");
-        assert_eq!(ended(&mut turn, done), Vec::new());
+        assert_eq!(ended(&mut turn, running.clone()), None);
+        assert_eq!(ended(&mut turn, done.clone()), None);
+        assert_eq!(ended(&mut turn, done.clone()), Some(haiku.clone()));
+        assert_eq!(ended(&mut turn, Value::Null), None, "no counters");
+        assert_eq!(ended(&mut turn, done), None);
         assert_eq!(
             ended(
                 &mut turn,
                 json!({"spawned":3,"completed":1,"failed":1,"killed":{"user":1}})
             ),
-            haiku
+            Some(haiku.clone())
         );
         assert_eq!(
             ended(
                 &mut turn,
                 json!({"spawned":3,"completed":1,"failed":0,"killed":{"user":1}})
             ),
-            Vec::new()
+            None
         );
     }
 
@@ -460,18 +474,18 @@ mod tests {
         ] {
             let mut counts = usage(7);
             counts["iterations"] = detail;
-            assert_eq!(feed(&mut turn, result(counts)), Helpers::default());
+            assert_eq!(feed(&mut turn, result(counts)).advisor, None);
         }
         let mut complete = usage(6);
         complete["iterations"] = json!([row("message", 6, None)]);
         let mut interrupted = result(complete.clone());
         interrupted["subtype"] = json!("error_during_execution");
         interrupted["is_error"] = json!(true);
-        assert_eq!(feed(&mut turn, interrupted), Helpers::default());
+        assert_eq!(feed(&mut turn, interrupted).advisor, None);
         // Two requests with only the last one's rows.
         let mut two = result(complete);
         two["num_turns"] = json!(2);
-        assert_eq!(feed(&mut turn, two), Helpers::default());
+        assert_eq!(feed(&mut turn, two).advisor, None);
         let ClaudeMessage::Result(partial) = ClaudeMessage::parse(r#"{"type":"result","subtype":"success","is_error":false,"session_id":"s","usage":{"output_tokens":0}}"#).unwrap() else { panic!() };
         assert!(!partial.usage.reported);
         assert_eq!(partial.total_cost_usd, None);

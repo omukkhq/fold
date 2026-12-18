@@ -20,7 +20,7 @@ function Helpers({ usage }: { usage: Usage }) {
   return (
     <p className="text-13 text-text-2 tabular-nums">
       Advisor: {helperText(usage.advisor, usage.turns)} · Native subagent:{" "}
-      {helperText(usage.subagent, usage.turns)}
+      {helperText(usage.subagent, usage.turns, "request")}
     </p>
   );
 }

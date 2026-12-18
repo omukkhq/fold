@@ -30,7 +30,7 @@ import { applyEvent } from "@/live/apply";
 import { liveStatusStore } from "@/live/status";
 import { agent } from "@/test/agents";
 import { byContent } from "@/test/content";
-import { projectCost, tokens } from "@/test/cost";
+import { helper, projectCost, tokens } from "@/test/cost";
 import { localDayStart } from "@/format/days";
 import { errorReply, stubFetch, type StubReply } from "@/test/stubFetch";
 import {
@@ -1132,7 +1132,7 @@ describe("AgentsScreen", () => {
               cost_micro_usd: null,
               cost_reports: 0,
               tokens: zero,
-              advisor: { reports: entry.turns, calls: 0, tokens: zero },
+              advisor: helper("measured", { reports: entry.turns }),
             })),
           },
         },

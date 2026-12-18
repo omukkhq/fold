@@ -1,12 +1,15 @@
 use fold_core::config::Runtime;
+use std::collections::HashMap;
+
 use fold_core::cost::{
-    HelperModel, HelperReports, HelperStatus, HelperUsage, Tokens, TurnCoverage, TurnGroup,
-    TurnPhase, helper_total, models_reconcile,
+    GroupHelpers, HelperModel, HelperRecord, HelperReports, HelperStatus, HelperUsage, ReworkCause,
+    Tokens, TurnCoverage, TurnGroup, TurnHelpers, TurnModel, TurnPhase, VersionFacts,
+    group_helpers, helper_total, models_reconcile,
 };
 use fold_core::{
     AgentName, AreaName, GoalId, MilestoneId, ProposalId, Role, TaskId, Timestamp, WorkerState,
 };
-use sqlx::SqliteExecutor;
+use sqlx::{Acquire, Sqlite, SqliteConnection, SqliteExecutor};
 
 use super::workers::{TurnTotals, db_count};
 use crate::columns::{count, time};
@@ -188,8 +191,10 @@ async fn insert_helper_models(
     Ok(())
 }
 
+/// A helper's measured turns of a group; `untokened` of them saw calls without their tokens.
 fn helper_reports(
     reports: i64,
+    untokened: i64,
     calls: i64,
     input: i64,
     output: i64,
@@ -202,26 +207,151 @@ fn helper_reports(
     const COLUMN: &str = "worker_turns helper counts";
     Ok(Some(HelperReports {
         reports: count(reports, COLUMN)?,
-        usage: HelperUsage {
-            calls: count(calls, COLUMN)?,
-            tokens: Tokens {
+        calls: count(calls, COLUMN)?,
+        tokens: if untokened > 0 {
+            None
+        } else {
+            Some(Tokens {
                 input: count(input, COLUMN)?,
                 output: count(output, COLUMN)?,
                 cache_read: count(read, COLUMN)?,
                 cache_write: count(write, COLUMN)?,
-            },
+            })
         },
     }))
 }
 
-/// The turns that ended at or after `since`, every turn without it, in groups of one worker, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals.
-pub async fn cost_groups(
-    executor: impl SqliteExecutor<'_>,
+/// Reads the helper and per-model records of `turns` and gives each group its helpers.
+async fn turn_helpers(
+    conn: &mut SqliteConnection,
+    turns: &[i64],
+) -> Result<HashMap<i64, TurnHelpers>, StoreError> {
+    let ids = serde_json::Value::from(turns.to_vec()).to_string();
+    let rows = sqlx::query!(
+        r#"SELECT x.id AS "id!: i64", x.interrupted AS "interrupted!: bool",
+                  x.advisor_calls AS "advisor_calls?: i64", x.subagent_calls AS "subagent_calls?: i64",
+                  r.runtime AS "runtime?: String", IFNULL(r.advisor_disabled, 0) AS "advisor_off!: bool"
+           FROM worker_turns x
+           LEFT JOIN worker_session_routes r ON r.id = x.launch_id
+           WHERE x.id IN (SELECT value FROM json_each(?1))"#,
+        ids
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let helpers = sqlx::query!(
+        r#"SELECT turn_id AS "turn!: i64", kind AS "kind!: String", model AS "model?: String",
+                  calls AS "calls!: i64", input_tokens AS "input?: i64", output_tokens AS "output?: i64",
+                  cache_read_tokens AS "read?: i64", cache_write_tokens AS "write?: i64"
+           FROM worker_turn_helper_models
+           WHERE turn_id IN (SELECT value FROM json_each(?1))
+           ORDER BY id"#,
+        ids
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let models = sqlx::query!(
+        r#"SELECT turn_id AS "turn!: i64", model AS "model!: String", cost_micro_usd AS "cost!: i64",
+                  input_tokens AS "input!: i64", output_tokens AS "output!: i64",
+                  cache_read_tokens AS "read!: i64", cache_write_tokens AS "write!: i64",
+                  thinking_tokens AS "thinking?: i64"
+           FROM worker_turn_models
+           WHERE turn_id IN (SELECT value FROM json_each(?1))
+           ORDER BY id"#,
+        ids
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    const HELPERS: &str = "worker_turn_helper_models";
+    const MODELS: &str = "worker_turn_models";
+    let mut by_kind: HashMap<(i64, bool), Vec<HelperModel>> = HashMap::new();
+    for row in helpers {
+        let tokens = match (row.input, row.output, row.read, row.write) {
+            (Some(input), Some(output), Some(read), Some(write)) => Some(Tokens {
+                input: count(input, HELPERS)?,
+                output: count(output, HELPERS)?,
+                cache_read: count(read, HELPERS)?,
+                cache_write: count(write, HELPERS)?,
+            }),
+            _ => None,
+        };
+        let advisor = match row.kind.as_str() {
+            "advisor" => true,
+            "subagent" => false,
+            _ => return Err(StoreError::Corrupt("worker_turn_helper_models.kind")),
+        };
+        by_kind
+            .entry((row.turn, advisor))
+            .or_default()
+            .push(HelperModel {
+                model: row.model,
+                calls: count(row.calls, HELPERS)?,
+                tokens,
+            });
+    }
+    let mut by_turn: HashMap<i64, Vec<TurnModel>> = HashMap::new();
+    for row in models {
+        by_turn.entry(row.turn).or_default().push(TurnModel {
+            model: row.model,
+            cost_micro_usd: count(row.cost, MODELS)?,
+            tokens: Tokens {
+                input: count(row.input, MODELS)?,
+                output: count(row.output, MODELS)?,
+                cache_read: count(row.read, MODELS)?,
+                cache_write: count(row.write, MODELS)?,
+            },
+            thinking_tokens: row.thinking.map(|n| count(n, MODELS)).transpose()?,
+        });
+    }
+    // A helper the launch ruled out made no call, which is a record by model of nothing.
+    let record =
+        |calls: Option<i64>, rows: Option<Vec<HelperModel>>, ruled_out: bool| match (rows, calls) {
+            _ if ruled_out => HelperRecord::ByModel(Vec::new()),
+            (Some(rows), _) => HelperRecord::ByModel(rows),
+            (None, Some(0)) => HelperRecord::ByModel(Vec::new()),
+            (None, Some(_)) => HelperRecord::Counted,
+            (None, None) => HelperRecord::Unknown,
+        };
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let omp = row.runtime.as_deref().and_then(Runtime::parse) == Some(Runtime::Omp);
+            let helpers = TurnHelpers {
+                interrupted: row.interrupted,
+                models: by_turn.remove(&row.id).unwrap_or_default(),
+                advisor: record(
+                    row.advisor_calls,
+                    by_kind.remove(&(row.id, true)),
+                    omp || row.advisor_off,
+                ),
+                subagent: record(row.subagent_calls, by_kind.remove(&(row.id, false)), omp),
+            };
+            (row.id, helpers)
+        })
+        .collect())
+}
+
+/// The turns that ended at or after `since`, every turn without it, in groups of one worker, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals. With `goal`, only the turns whose recorded owner is the goal, and those of the goal's tasks with no recorded owner. The queries read one snapshot.
+pub async fn cost_groups<'c>(
+    executor: impl Acquire<'c, Database = Sqlite>,
     since: Option<Timestamp>,
     task: Option<TaskId>,
+    goal: Option<GoalId>,
+) -> Result<Vec<TurnGroup>, StoreError> {
+    let mut tx = executor.begin().await?;
+    let groups = read_cost_groups(&mut tx, since, task, goal).await?;
+    tx.commit().await?;
+    Ok(groups)
+}
+
+async fn read_cost_groups(
+    conn: &mut SqliteConnection,
+    since: Option<Timestamp>,
+    task: Option<TaskId>,
+    goal: Option<GoalId>,
 ) -> Result<Vec<TurnGroup>, StoreError> {
     let since = since.map_or(i64::MIN, Timestamp::as_millis);
     let task = task.map(TaskId::to_db);
+    let goal = goal.map(GoalId::to_db);
     let rows = sqlx::query!(
         r#"SELECT g.name AS "agent!: String", x.role AS "role!: String", a.name AS "area?: String",
                   r.runtime AS "runtime?: String", x.phase AS "phase?: String",
@@ -240,8 +370,15 @@ pub async fn cost_groups(
                   SUM(IFNULL(x.advisor_read, 0) * (1 - x.interrupted)) AS "advisor_read!: i64",
                   SUM(IFNULL(x.advisor_write, 0) * (1 - x.interrupted)) AS "advisor_write!: i64",
                   SUM(IFNULL(r.advisor_disabled, 0) * (1 - x.interrupted)) AS "advisor_off!: i64",
-                  COUNT(x.subagent_calls) FILTER (WHERE NOT x.interrupted) AS "subagents!: i64",
-                  SUM(IFNULL(x.subagent_calls, 0) * (1 - x.interrupted)) AS "subagent_calls!: i64",
+                  COUNT(*) FILTER (WHERE NOT x.interrupted AND (x.subagent_calls IS NOT NULL OR EXISTS (
+                      SELECT 1 FROM worker_turn_helper_models h WHERE h.turn_id = x.id AND h.kind = 'subagent'
+                  ))) AS "subagents!: i64",
+                  COUNT(*) FILTER (WHERE NOT x.interrupted AND x.subagent_calls IS NULL AND EXISTS (
+                      SELECT 1 FROM worker_turn_helper_models h WHERE h.turn_id = x.id AND h.kind = 'subagent'
+                  )) AS "subagents_untokened!: i64",
+                  SUM(COALESCE(x.subagent_calls, (
+                      SELECT SUM(h.calls) FROM worker_turn_helper_models h WHERE h.turn_id = x.id AND h.kind = 'subagent'
+                  ), 0) * (1 - x.interrupted)) AS "subagent_calls!: i64",
                   SUM(IFNULL(x.subagent_input, 0) * (1 - x.interrupted)) AS "subagent_input!: i64",
                   SUM(IFNULL(x.subagent_output, 0) * (1 - x.interrupted)) AS "subagent_output!: i64",
                   SUM(IFNULL(x.subagent_read, 0) * (1 - x.interrupted)) AS "subagent_read!: i64",
@@ -255,7 +392,11 @@ pub async fn cost_groups(
                   SUM(x.output_tokens * (1 - x.interrupted)) AS "output!: i64",
                   SUM(x.cache_read_tokens * (1 - x.interrupted)) AS "cache_read!: i64",
                   SUM(x.cache_write_tokens * (1 - x.interrupted)) AS "cache_write!: i64",
-                  MIN(x.created_at) AS "first_at!: i64", MAX(x.created_at) AS "last_at!: i64"
+                  MIN(x.created_at) AS "first_at!: i64", MAX(x.created_at) AS "last_at!: i64",
+                  x.rework_cause AS "rework_cause?: String", v.conflict_only AS "conflict_only?: bool",
+                  (SELECT COUNT(*) FROM proposal_versions f
+                   WHERE f.proposal_id = v.proposal_id AND f.fixed_in_checkout_id IS NOT NULL) AS "fixes!: i64",
+                  json_group_array(x.id) AS "turn_ids!: String"
            FROM worker_turns x
            JOIN worker_processes w ON w.id = x.worker_process_id
            JOIN agents g ON g.id = w.agent_id
@@ -270,17 +411,34 @@ pub async fn cost_groups(
            LEFT JOIN goals goal ON goal.id = c.goal_id
            LEFT JOIN proposal_versions v ON v.id = x.version_id
            LEFT JOIN proposals vp ON vp.id = v.proposal_id
+           LEFT JOIN plan_candidate_tasks sr ON sr.task_number = COALESCE(t.number, pt.number)
+           LEFT JOIN plan_candidates sc ON sc.name = sr.name AND sc.version = sr.version
+           LEFT JOIN goals sg ON sg.id = sc.goal_id
            WHERE x.created_at >= ?1 AND (?2 IS NULL OR t.number = ?2 OR pt.number = ?2)
+             AND (?3 IS NULL OR goal.number = ?3 OR (x.owner_task_number IS NULL AND sg.number = ?3))
            GROUP BY x.worker_process_id, x.model, x.task_id, x.proposal_id,
-                    r.runtime, x.owner_task_number, x.version_id, x.phase
+                    r.runtime, x.owner_task_number, x.version_id, x.phase, x.rework_cause
            ORDER BY x.worker_process_id, MIN(x.created_at), MIN(x.id)"#,
         since,
-        task
+        task,
+        goal
     )
-    .fetch_all(executor)
+    .fetch_all(&mut *conn)
     .await?;
+    let mut ids = Vec::new();
+    for row in &rows {
+        let turns: Vec<i64> = serde_json::from_str(&row.turn_ids)
+            .map_err(|_| StoreError::Corrupt("worker_turns.id"))?;
+        ids.push(turns);
+    }
+    let all: Vec<i64> = ids.iter().flatten().copied().collect();
+    let mut records = turn_helpers(conn, &all).await?;
     rows.into_iter()
-        .map(|row| {
+        .zip(ids)
+        .map(|(row, turns)| {
+            let turns: Vec<TurnHelpers> =
+                turns.iter().filter_map(|id| records.remove(id)).collect();
+            let group_helpers: GroupHelpers = group_helpers(row.model.as_deref(), &turns);
             let runtime = row
                 .runtime
                 .as_deref()
@@ -349,6 +507,20 @@ pub async fn cost_groups(
                         (None, None, None) => None,
                         _ => return Err(StoreError::Corrupt("worker_turns.owner_task_number")),
                     },
+                    version: VersionFacts {
+                        conflict_only: row.conflict_only.unwrap_or(false),
+                        reviewer_fix_versions: count(
+                            row.fixes,
+                            "proposal_versions.fixed_in_checkout_id",
+                        )?,
+                    },
+                    rework_cause: match row.rework_cause.as_deref() {
+                        None => None,
+                        Some("changes") => Some(ReworkCause::Changes),
+                        Some("checks") => Some(ReworkCause::Checks),
+                        Some("both") => Some(ReworkCause::Both),
+                        Some(_) => return Err(StoreError::Corrupt("worker_turns.rework_cause")),
+                    },
                     revision: match (row.revision_proposal, row.version) {
                         (Some(proposal), Some(version)) => Some((
                             ProposalId::try_from_db(proposal)
@@ -364,6 +536,7 @@ pub async fn cost_groups(
                     advisor: HelperStatus::of(
                         helper_reports(
                             row.advisors,
+                            0,
                             row.advisor_calls,
                             row.advisor_input,
                             row.advisor_output,
@@ -375,6 +548,7 @@ pub async fn cost_groups(
                     subagent: HelperStatus::of(
                         helper_reports(
                             row.subagents,
+                            row.subagents_untokened,
                             row.subagent_calls,
                             row.subagent_input,
                             row.subagent_output,
@@ -384,6 +558,7 @@ pub async fn cost_groups(
                         helpers,
                     ),
                 },
+                helpers: group_helpers,
             })
         })
         .collect()

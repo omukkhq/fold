@@ -1,9 +1,11 @@
 use axum::Json;
 use axum::extract::Path;
 use fold_core::cost::{
-    Amount, CostPart, HelperReports, TaskCostReport, Tokens, TurnGroup, TurnPhase,
+    Amount, Attribution, CostPart, GoalCostReport, HelperBreakdown, HelperModel, HelperStatus,
+    ReviewKind, ReviewSplit, ReworkCause, ReworkReport, ReworkSplit, TaskCostReport, Tokens,
+    TurnGroup, TurnPhase,
 };
-use fold_core::{TaskId, Timestamp};
+use fold_core::{GoalId, TaskId, Timestamp};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -20,6 +22,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(project_cost))
         .routes(routes!(task_cost))
+        .routes(routes!(goal_cost))
 }
 
 /// A time of a query string, in UTC milliseconds.
@@ -158,27 +161,81 @@ pub struct CostSlot {
     pub tokens: u64,
 }
 
-/// A subset of the turn usage, not extra tokens or a separate charge.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct HelperUsage {
-    /// Turns with an attributable report, including measured zero.
-    pub reports: u64,
-    /// Advisor iterations or distinct nested model requests.
-    pub calls: u64,
-    pub tokens: TokenCounts,
+/// Whether a helper's usage is known for the turns: `not_applicable` when the runtime or the launch rules the helper out, `unavailable` when no turn reported it.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperState {
+    Measured,
+    Unavailable,
+    NotApplicable,
 }
 
-impl From<HelperReports> for HelperUsage {
-    fn from(helper: HelperReports) -> Self {
+/// One model's share of a helper's calls.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HelperModelUsage {
+    /// Null when the runtime did not name the model.
+    #[schema(required = true, example = "claude-opus-5-5")]
+    pub model: Option<String>,
+    pub calls: u64,
+    /// Null when the calls were seen without their tokens.
+    #[schema(required = true)]
+    pub tokens: Option<TokenCounts>,
+}
+
+/// A helper's part of the turns: a subset of the turn usage, not extra tokens or a separate charge.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HelperReport {
+    pub status: HelperState,
+    /// Turns with an attributable report, including measured zero.
+    pub reports: u64,
+    /// Advisor consultations or subagent requests in the reported turns.
+    pub calls: u64,
+    /// Null when a reported turn saw calls without their tokens, such as a subagent's.
+    #[schema(required = true)]
+    pub tokens: Option<TokenCounts>,
+    /// The calls by model; null when a reported turn did not name its calls by model.
+    #[schema(required = true)]
+    pub models: Option<Vec<HelperModelUsage>>,
+    /// The helper's own API-price equivalent, part of the turns' cost; null when it is not separable from the turns' other models.
+    #[schema(required = true)]
+    pub cost_micro_usd: Option<u64>,
+}
+
+impl HelperReport {
+    fn new(status: HelperStatus, breakdown: HelperBreakdown) -> Self {
+        let (state, reports) = match status {
+            HelperStatus::Measured(reports) => (HelperState::Measured, Some(reports)),
+            HelperStatus::Unavailable => (HelperState::Unavailable, None),
+            HelperStatus::NotApplicable => (HelperState::NotApplicable, None),
+        };
+        let measured = reports.is_some();
         Self {
-            reports: helper.reports,
-            calls: helper.usage.calls,
-            tokens: helper.usage.tokens.into(),
+            status: state,
+            reports: reports.map_or(0, |r| r.reports),
+            calls: reports.map_or(0, |r| r.calls),
+            tokens: reports.and_then(|r| r.tokens).map(TokenCounts::from),
+            models: breakdown.models.filter(|_| measured).map(|models| {
+                models
+                    .into_iter()
+                    .map(
+                        |HelperModel {
+                             model,
+                             calls,
+                             tokens,
+                         }| HelperModelUsage {
+                            model,
+                            calls,
+                            tokens: tokens.map(TokenCounts::from),
+                        },
+                    )
+                    .collect()
+            }),
+            cost_micro_usd: breakdown.cost_micro_usd.filter(|_| measured),
         }
     }
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CostPhase {
     Build,
@@ -189,6 +246,191 @@ pub enum CostPhase {
     Shared,
     /// Historical or missing turn-start evidence.
     Unknown,
+}
+
+impl From<TurnPhase> for CostPhase {
+    fn from(phase: TurnPhase) -> Self {
+        match phase {
+            TurnPhase::Build => Self::Build,
+            TurnPhase::Rework => Self::Rework,
+            TurnPhase::Review => Self::Review,
+            TurnPhase::Shared => Self::Shared,
+            TurnPhase::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Why a task worker reworked, read when its turn started.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReworkCauseKind {
+    /// The review asked for changes.
+    Changes,
+    /// The checks failed.
+    Checks,
+    Both,
+}
+
+impl From<ReworkCause> for ReworkCauseKind {
+    fn from(cause: ReworkCause) -> Self {
+        match cause {
+            ReworkCause::Changes => Self::Changes,
+            ReworkCause::Checks => Self::Checks,
+            ReworkCause::Both => Self::Both,
+        }
+    }
+}
+
+/// Which version a review reviewed: the first, a later one, or one that only resolved an integration conflict.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewKindView {
+    Initial,
+    Revision,
+    ConflictOnly,
+}
+
+impl From<ReviewKind> for ReviewKindView {
+    fn from(kind: ReviewKind) -> Self {
+        match kind {
+            ReviewKind::Initial => Self::Initial,
+            ReviewKind::Revision => Self::Revision,
+            ReviewKind::ConflictOnly => Self::ConflictOnly,
+        }
+    }
+}
+
+/// One goal version's milestone and its cost.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OwnedCost {
+    #[schema(example = "G-7")]
+    pub goal: String,
+    pub goal_version: u32,
+    #[schema(example = "MS-2")]
+    pub milestone: String,
+    pub amount: CostAmount,
+}
+
+/// The total split by owner: `owned`, `shared` and `unattributed` add up to the total's cost, tokens and turns. Their worker counts overlap.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AttributionView {
+    /// By goal, goal version and milestone, the owner recorded when each turn started.
+    pub owned: Vec<OwnedCost>,
+    /// Leads, the supervised main and batches: work for no single task, never split across the tasks it touched.
+    pub shared: CostAmount,
+    /// Task work without a recorded owner, such as turns recorded before owners were or tasks outside a goal.
+    pub unattributed: CostAmount,
+}
+
+impl From<Attribution> for AttributionView {
+    fn from(split: Attribution) -> Self {
+        Self {
+            owned: split
+                .owned
+                .into_iter()
+                .map(|((goal, goal_version, milestone), amount)| OwnedCost {
+                    goal: goal.to_string(),
+                    goal_version,
+                    milestone: milestone.to_string(),
+                    amount: amount.into(),
+                })
+                .collect(),
+            shared: split.shared.into(),
+            unattributed: split.unattributed.into(),
+        }
+    }
+}
+
+/// Rework by its cause at turn start. `unknown` is rework recorded before causes were.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReworkCauses {
+    /// The review asked for changes.
+    pub changes: CostAmount,
+    /// The checks failed.
+    pub checks: CostAmount,
+    pub both: CostAmount,
+    pub unknown: CostAmount,
+}
+
+impl From<ReworkSplit> for ReworkCauses {
+    fn from(split: ReworkSplit) -> Self {
+        Self {
+            changes: split.changes.into(),
+            checks: split.checks.into(),
+            both: split.both.into(),
+            unknown: split.unknown.into(),
+        }
+    }
+}
+
+/// Reviews by the version they reviewed: the first, a later one, or one that only resolved an integration conflict. `unknown` is a review without a recorded version.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReviewKinds {
+    pub initial: CostAmount,
+    pub revision: CostAmount,
+    pub conflict_only: CostAmount,
+    pub unknown: CostAmount,
+}
+
+impl From<ReviewSplit> for ReviewKinds {
+    fn from(split: ReviewSplit) -> Self {
+        Self {
+            initial: split.initial.into(),
+            revision: split.revision.into(),
+            conflict_only: split.conflict_only.into(),
+            unknown: split.unknown.into(),
+        }
+    }
+}
+
+/// One task's build, rework and review. Build turns come before the task has a version, so they belong to the task.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TaskRework {
+    #[schema(example = "T-12")]
+    pub task: String,
+    pub title: String,
+    pub build: CostAmount,
+    pub rework: ReworkCauses,
+    pub review: ReviewKinds,
+    /// The task's proposals that the turns reworked or reviewed, in number order.
+    pub proposals: Vec<String>,
+    /// Versions of those proposals that a reviewer made with a fix: a count of versions, not a cost.
+    pub reviewer_fix_versions: u64,
+}
+
+/// Task work by phase. `build` equals the build phase, `rework` the rework phase and `review` the review phase.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReworkView {
+    pub build: CostAmount,
+    pub rework: ReworkCauses,
+    pub review: ReviewKinds,
+    pub reviewer_fix_versions: u64,
+    /// The most rework first.
+    pub tasks: Vec<TaskRework>,
+}
+
+impl From<ReworkReport> for ReworkView {
+    fn from(report: ReworkReport) -> Self {
+        Self {
+            build: report.build.into(),
+            rework: report.rework.into(),
+            review: report.review.into(),
+            reviewer_fix_versions: report.reviewer_fix_versions,
+            tasks: report
+                .tasks
+                .into_iter()
+                .map(|row| TaskRework {
+                    task: row.task.to_string(),
+                    title: row.title,
+                    build: row.build.into(),
+                    rework: row.rework.into(),
+                    review: row.review.into(),
+                    proposals: row.proposals.iter().map(ToString::to_string).collect(),
+                    reviewer_fix_versions: row.reviewer_fix_versions,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// One non-overlapping part of the total. Owner and revision describe the work
@@ -222,6 +464,12 @@ pub struct TurnMeasurement {
     #[schema(required = true)]
     pub milestone: Option<String>,
     pub phase: CostPhase,
+    /// Set only for `rework`; null for rework recorded before causes were.
+    #[schema(required = true)]
+    pub rework_cause: Option<ReworkCauseKind>,
+    /// Set only for `review` with a recorded version of its own proposal.
+    #[schema(required = true)]
+    pub review_kind: Option<ReviewKindView>,
     pub turns: u64,
     /// Interruptions are not turns, but their reported cost still counts.
     pub interrupted: u64,
@@ -233,16 +481,18 @@ pub struct TurnMeasurement {
     pub tokens: TokenCounts,
     /// Usage reports out of `turns`. For historical data only nonzero usage is identifiable.
     pub token_reports: u64,
-    /// Null without a complete, attributable report.
-    #[schema(required = true)]
-    pub advisor: Option<HelperUsage>,
-    #[schema(required = true)]
-    pub subagent: Option<HelperUsage>,
+    pub advisor: HelperReport,
+    /// Native subagents: their requests by model, never their tokens.
+    pub subagent: HelperReport,
 }
 
 impl From<TurnGroup> for TurnMeasurement {
     fn from(group: TurnGroup) -> Self {
         let coverage = group.coverage;
+        let helpers = group.helpers.clone();
+        let review_kind = (coverage.phase == TurnPhase::Review)
+            .then(|| group.review_kind())
+            .flatten();
         let proposal = group
             .proposal
             .or_else(|| coverage.revision.map(|(proposal, _)| proposal));
@@ -264,21 +514,17 @@ impl From<TurnGroup> for TurnMeasurement {
             milestone: coverage
                 .owner
                 .map(|(_, _, milestone)| milestone.to_string()),
-            phase: match coverage.phase {
-                TurnPhase::Build => CostPhase::Build,
-                TurnPhase::Rework => CostPhase::Rework,
-                TurnPhase::Review => CostPhase::Review,
-                TurnPhase::Shared => CostPhase::Shared,
-                TurnPhase::Unknown => CostPhase::Unknown,
-            },
+            phase: coverage.phase.into(),
+            rework_cause: coverage.rework_cause.map(ReworkCauseKind::from),
+            review_kind: review_kind.map(ReviewKindView::from),
             turns: group.turns,
             interrupted: coverage.interrupted,
             cost_micro_usd: (coverage.cost_reports > 0).then_some(group.cost_micro_usd),
             cost_reports: coverage.cost_reports,
             tokens: group.tokens.into(),
             token_reports: coverage.token_reports,
-            advisor: coverage.advisor.measured().map(HelperUsage::from),
-            subagent: coverage.subagent.measured().map(HelperUsage::from),
+            advisor: HelperReport::new(coverage.advisor, helpers.advisor),
+            subagent: HelperReport::new(coverage.subagent, helpers.subagent),
         }
     }
 }
@@ -293,6 +539,8 @@ pub struct ProjectCostView {
     pub total: CostAmount,
     /// The same total split by launch runtime, assignment and phase, with report coverage.
     pub measurements: Vec<TurnMeasurement>,
+    pub attribution: AttributionView,
+    pub rework: ReworkView,
     /// UTC milliseconds of the end of the oldest turn in the range; null without a turn.
     #[schema(value_type = Option<i64>, required = true)]
     pub first_turn_at: Option<Timestamp>,
@@ -317,6 +565,8 @@ impl From<ProjectCost> for ProjectCostView {
         let ProjectCost {
             since,
             report,
+            attribution,
+            rework,
             measurements,
             slots,
             slot_millis,
@@ -329,6 +579,8 @@ impl From<ProjectCost> for ProjectCostView {
                 .into_iter()
                 .map(TurnMeasurement::from)
                 .collect(),
+            attribution: attribution.into(),
+            rework: rework.into(),
             first_turn_at: report.first_turn_at,
             by_role: report
                 .by_role
@@ -531,6 +783,120 @@ pub async fn task_cost(
     Ok(Json(task_cost_view(task, report, groups)))
 }
 
+/// One goal version's milestone in one phase.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GoalPhaseCost {
+    pub goal_version: u32,
+    #[schema(example = "MS-2")]
+    pub milestone: String,
+    pub phase: CostPhase,
+    pub amount: CostAmount,
+}
+
+/// A task of the goal whose turns have no recorded owner.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UnattributedTaskCost {
+    #[schema(example = "T-12")]
+    pub task: String,
+    pub title: String,
+    pub amount: CostAmount,
+}
+
+/// Reported equivalents for the work on one goal in all time: the turns whose recorded owner is the goal, and the turns of its tasks that have no recorded owner. Shared work is in no goal.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GoalCostView {
+    #[schema(example = "G-7")]
+    pub goal: String,
+    /// `owned` and `unattributed` added up.
+    pub total: CostAmount,
+    pub owned_total: CostAmount,
+    /// By goal version, milestone and phase.
+    pub owned: Vec<GoalPhaseCost>,
+    pub unattributed_total: CostAmount,
+    /// The most expensive first.
+    pub unattributed: Vec<UnattributedTaskCost>,
+    /// The goal's task work by phase, with rework by cause; its rework cost against `total` is the rework share.
+    pub rework: ReworkView,
+    /// The same turns by worker and assignment, with report coverage.
+    pub measurements: Vec<TurnMeasurement>,
+}
+
+fn goal_cost_view(goal: GoalId, report: GoalCostReport, groups: Vec<TurnGroup>) -> GoalCostView {
+    let total = Amount {
+        cost_micro_usd: report
+            .owned_total
+            .cost_micro_usd
+            .saturating_add(report.unattributed_total.cost_micro_usd),
+        tokens: report
+            .owned_total
+            .tokens
+            .plus(report.unattributed_total.tokens),
+        turns: report
+            .owned_total
+            .turns
+            .saturating_add(report.unattributed_total.turns),
+        workers: {
+            let mut agents: Vec<&fold_core::AgentName> = groups.iter().map(|g| &g.agent).collect();
+            agents.sort();
+            agents.dedup();
+            u64::try_from(agents.len()).unwrap_or(u64::MAX)
+        },
+    };
+    GoalCostView {
+        goal: goal.to_string(),
+        total: total.into(),
+        owned_total: report.owned_total.into(),
+        owned: report
+            .owned
+            .into_iter()
+            .map(|((goal_version, milestone, phase), amount)| GoalPhaseCost {
+                goal_version,
+                milestone: milestone.to_string(),
+                phase: phase.into(),
+                amount: amount.into(),
+            })
+            .collect(),
+        unattributed_total: report.unattributed_total.into(),
+        unattributed: report
+            .unattributed
+            .into_iter()
+            .map(|(task, title, amount)| UnattributedTaskCost {
+                task: task.to_string(),
+                title,
+                amount: amount.into(),
+            })
+            .collect(),
+        rework: report.rework.into(),
+        measurements: groups.into_iter().map(TurnMeasurement::from).collect(),
+    }
+}
+
+/// What the work on one goal cost, by goal version, milestone and phase, with the goal's task work that has no recorded owner.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/goals/{goal}/cost",
+    operation_id = "goal_cost",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-7"),
+    ),
+    responses(
+        (status = 200, description = "The goal's cost", body = GoalCostView),
+        (status = 400, description = "`invalid_id`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`: no such goal; `project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn goal_cost(
+    project: Project,
+    Path((_slug, goal)): Path<(String, String)>,
+) -> Result<Json<GoalCostView>, ApiError> {
+    let goal: GoalId = id(&goal)?;
+    let (report, groups) = project.0.agents().goal_cost(goal).await?;
+    Ok(Json(goal_cost_view(goal, report, groups)))
+}
+
 #[cfg(test)]
 mod tests {
     use fold_core::cost::{TurnCoverage, TurnGroup};
@@ -559,6 +925,7 @@ mod tests {
                 cost_reports: 1,
                 ..TurnCoverage::default()
             },
+            helpers: fold_core::cost::GroupHelpers::default(),
         }
     }
 
@@ -577,5 +944,49 @@ mod tests {
             (Some("P-3"), None),
             "a version of another proposal is not paired with P-3"
         );
+    }
+
+    #[test]
+    fn a_helper_report_keeps_unknown_apart_from_zero_and_from_not_applicable() {
+        use fold_core::cost::{HelperBreakdown, HelperModel, HelperReports, HelperStatus};
+
+        use super::{HelperReport, HelperState};
+        let breakdown = HelperBreakdown {
+            models: Some(vec![HelperModel {
+                model: Some("claude-opus-5-5".to_owned()),
+                calls: 1,
+                tokens: None,
+            }]),
+            cost_micro_usd: Some(100),
+        };
+        let measured = HelperReport::new(
+            HelperStatus::Measured(HelperReports {
+                reports: 2,
+                calls: 1,
+                tokens: None,
+            }),
+            breakdown.clone(),
+        );
+        assert!(matches!(measured.status, HelperState::Measured));
+        assert!(
+            measured.tokens.is_none(),
+            "tokens seen without counts stay unknown"
+        );
+        assert_eq!(measured.cost_micro_usd, Some(100));
+        assert_eq!(measured.models.as_ref().map(Vec::len), Some(1));
+        for (status, state) in [
+            (HelperStatus::Unavailable, "unavailable"),
+            (HelperStatus::NotApplicable, "not_applicable"),
+        ] {
+            let report =
+                serde_json::to_value(HelperReport::new(status, breakdown.clone())).unwrap();
+            assert_eq!(report["status"], state);
+            assert_eq!(report["reports"], 0);
+            assert!(report["models"].is_null());
+            assert!(
+                report["cost_micro_usd"].is_null(),
+                "no measurement is never $0"
+            );
+        }
     }
 }

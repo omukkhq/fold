@@ -1,5 +1,5 @@
 use super::super::resume::session_signal;
-use fold_core::cost::helper_total;
+use fold_core::cost::{HelperUsage, helper_total};
 
 use crate::services::agents::claude::{ClaudeMessage, measurement::TurnUsage};
 use crate::services::agents::workers::output::{LineEffect, RowChange, effect_of};
@@ -19,9 +19,13 @@ pub(super) fn decode(
     } else if let RowChange::TurnEnded { totals, .. } = &mut output.change {
         totals.advisor = helpers.advisor.as_deref().and_then(helper_total);
         totals.advisor_models = helpers.advisor.unwrap_or_default();
-        // Subagent tokens cannot be attributed to the turn; only its requests by model are kept.
-        totals.subagent = None;
-        totals.subagent_models = helpers.subagent;
+        // Subagent tokens cannot be attributed to the turn, so only its requests by model are kept. A turn that provably ran no subagent records zero, which tells it apart from a turn whose subagents are unknown.
+        totals.subagent = helpers
+            .subagent
+            .as_ref()
+            .filter(|models| models.is_empty())
+            .map(|_| HelperUsage::default());
+        totals.subagent_models = helpers.subagent.unwrap_or_default();
     }
     Ok((session, output))
 }

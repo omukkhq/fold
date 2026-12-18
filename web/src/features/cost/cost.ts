@@ -103,11 +103,40 @@ export function measuredTokens(
   return usage.tokenReports < usage.turns ? `${amount} (partial)` : amount;
 }
 
-export function helperText(helper: Usage["advisor"], turns: number): string {
+/** `claude-opus-5-5 ×2, unnamed model ×1`: the calls by model, the most first. */
+function modelsText(models: Map<string, number>): string {
+  return Array.from(models)
+    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
+    .map(([model, calls]) => `${model || "unnamed model"} ×${String(calls)}`)
+    .join(", ");
+}
+
+/** A helper's line: not applicable when every turn's runtime or launch rules it out, unavailable without a measured turn, else its calls, tokens, models, own cost and coverage. Unknown tokens and dollars read as unknown, never as zero. */
+export function helperText(
+  helper: Usage["advisor"],
+  turns: number,
+  noun: "call" | "request" = "call",
+): string {
+  const applicable = turns - helper.notApplicable;
+  if (turns > 0 && applicable <= 0) return "Not applicable";
   if (helper.reports === 0) return "Breakdown unavailable";
-  const calls = plural(helper.calls, "call");
-  const reports = reportCount(helper.reports, turns);
-  return `${calls} · ${tokensText(helper.tokens)} tokens · ${reports} reports`;
+  const parts = [
+    plural(helper.calls, noun),
+    helper.tokens === null
+      ? "tokens unknown"
+      : `${tokensText(helper.tokens)} tokens`,
+  ];
+  if (helper.calls > 0) {
+    if (helper.models === null) parts.push("models unknown");
+    else if (helper.models.size > 0) parts.push(modelsText(helper.models));
+    parts.push(
+      helper.cost === null
+        ? "cost not separable"
+        : `${reportedCost(helper.cost)} own cost`,
+    );
+  }
+  parts.push(`${reportCount(helper.reports, applicable)} reports`);
+  return parts.join(" · ");
 }
 
 function tokensLine(tokens: TokenCounts, usage: Coverage): string[] {

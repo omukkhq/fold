@@ -1,5 +1,5 @@
-use fold_core::cost::{self, CostReport, TaskCostReport, TurnGroup};
-use fold_core::{TaskId, Timestamp};
+use fold_core::cost::{self, CostReport, GoalCostReport, ReworkReport, TaskCostReport, TurnGroup};
+use fold_core::{FoldError, GoalId, TaskId, Timestamp, codes};
 use fold_store::StoreError;
 use fold_store::agents::{self, CostSlot, CostTotals};
 
@@ -16,6 +16,8 @@ const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 pub struct ProjectCost {
     pub since: Option<Timestamp>,
     pub report: CostReport,
+    pub attribution: cost::Attribution,
+    pub rework: ReworkReport,
     pub measurements: Vec<TurnGroup>,
     pub slots: Vec<CostSlot>,
     pub slot_millis: i64,
@@ -26,12 +28,14 @@ impl AgentService {
     pub async fn project_cost(&self, since: Option<Timestamp>) -> Result<ProjectCost, AgentError> {
         let slot_millis = cost::slot_millis(since, self.clock.now());
         let mut snapshot = self.store.read().begin().await.map_err(StoreError::from)?;
-        let groups = agents::cost_groups(&mut *snapshot, since, None).await?;
+        let groups = agents::cost_groups(&mut *snapshot, since, None, None).await?;
         let slots = agents::cost_slots(&mut *snapshot, since, slot_millis).await?;
         snapshot.commit().await.map_err(StoreError::from)?;
         Ok(ProjectCost {
             since,
             report: cost::report(&groups),
+            attribution: cost::attribution(&groups),
+            rework: cost::rework_report(&groups),
             measurements: groups,
             slots,
             slot_millis,
@@ -50,8 +54,27 @@ impl AgentService {
         {
             return Err(task_missing(task).into());
         }
-        let groups = agents::cost_groups(pool, None, Some(task)).await?;
+        let groups = agents::cost_groups(pool, None, Some(task), None).await?;
         Ok((cost::task_report(&groups), groups))
+    }
+
+    /// What one goal's work cost in all: its own turns and those of its tasks with no recorded owner. An unknown goal is `not_found`.
+    pub async fn goal_cost(
+        &self,
+        goal: GoalId,
+    ) -> Result<(GoalCostReport, Vec<TurnGroup>), AgentError> {
+        let mut snapshot = self.store.read().begin().await.map_err(StoreError::from)?;
+        if fold_store::tasks::goals::get(&mut snapshot, goal, None)
+            .await?
+            .is_none()
+        {
+            return Err(FoldError::new(codes::NOT_FOUND, format!("no goal {goal}"))
+                .with_hint("list the goals in this project and choose an existing goal")
+                .into());
+        }
+        let groups = agents::cost_groups(&mut *snapshot, None, None, Some(goal)).await?;
+        snapshot.commit().await.map_err(StoreError::from)?;
+        Ok((cost::goal_report(goal, &groups), groups))
     }
 }
 
