@@ -122,6 +122,20 @@ describe("delegation fields", () => {
     expect(sent?.limits.max_retries).toBe(0);
   });
 
+  it("keeps a saved expiry to the millisecond until the person changes it", () => {
+    const saved = {
+      ...terms,
+      expires_at: new Date(2027, 0, 2, 3, 4, 5, 678).getTime(),
+    };
+    const fields = delegationFields(saved);
+    expect(delegationTerms(fields)?.expires_at).toBe(saved.expires_at);
+    const moved = delegationTerms({ ...fields, expires: "2027-01-03T03:04" });
+    expect(moved?.expires_at).toBe(new Date(2027, 0, 3, 3, 4).getTime());
+    expect(delegationTerms({ ...fields, expires: "" })).not.toHaveProperty(
+      "expires_at",
+    );
+  });
+
   it("reads an expiry in local time and ignores an empty or broken one", () => {
     const at = new Date(2027, 5, 7, 8, 9).getTime();
     expect(expiryMillis(expiryInput(at))).toBe(at);
@@ -205,6 +219,13 @@ describe("delegation decisions", () => {
     expect(decisionChoices(version())).toEqual(["approve", "return"]);
     expect(decisionChoices(version(terms))).toEqual([
       "approve_with_delegation",
+      "approve_without_delegation",
+      "return",
+    ]);
+    const expired = version(terms);
+    if (!expired.delegation) throw new Error("missing delegation");
+    expired.delegation.standing = "expired";
+    expect(decisionChoices(expired)).toEqual([
       "approve_without_delegation",
       "return",
     ]);

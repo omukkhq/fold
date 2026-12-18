@@ -38,6 +38,8 @@ export interface DelegationFields {
   maxRetries: string;
   /** A `datetime-local` value in the person's time zone; empty for no expiry. */
   expires: string;
+  /** The saved expiry to the millisecond, kept while `expires` still shows it, so a revision that leaves it alone keeps the terms and their digest. */
+  savedExpiry: number | null;
 }
 
 function list(text: string): string[] {
@@ -82,6 +84,7 @@ export function delegationFields(terms?: Delegation | null): DelegationFields {
       terms?.expires_at === undefined || terms.expires_at === null
         ? ""
         : expiryInput(terms.expires_at),
+    savedExpiry: terms?.expires_at ?? null,
   };
 }
 
@@ -92,7 +95,11 @@ export function delegationTerms(fields: DelegationFields): Delegation | null {
     const value = Number(text);
     return Number.isInteger(value) ? value : 0;
   };
-  const expires = expiryMillis(fields.expires);
+  const expires =
+    fields.savedExpiry !== null &&
+    fields.expires === expiryInput(fields.savedExpiry)
+      ? fields.savedExpiry
+      : expiryMillis(fields.expires);
   return {
     operations: OPERATIONS.map((op) => op.value).filter((op) =>
       fields.operations.includes(op),
@@ -211,11 +218,12 @@ export type GoalChoice =
   | "approve_without_delegation"
   | "return";
 
-/** A version with terms takes an explicit choice about them; one without keeps the single approval. */
+/** A version with terms takes an explicit choice about them; one without keeps the single approval. Terms that can no longer be granted, such as expired ones, leave only the approval plan by plan. */
 export function decisionChoices(value: GoalVersion): GoalChoice[] {
-  return value.delegation
+  if (!value.delegation) return ["approve", "return"];
+  return value.delegation.standing === "proposed"
     ? ["approve_with_delegation", "approve_without_delegation", "return"]
-    : ["approve", "return"];
+    : ["approve_without_delegation", "return"];
 }
 
 /** The decision body names the digest of the terms on screen, so a grant can only be of what the person read. */

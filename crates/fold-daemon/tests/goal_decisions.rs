@@ -837,4 +837,40 @@ async fn expired_terms_are_neither_submitted_nor_granted() {
         (code.as_str(), &details["standing"]),
         (codes::DELEGATION_INACTIVE, &json!("expired"))
     );
+
+    let later = fold_core::Timestamp::from_millis(project.now().as_millis() + 60_000).unwrap();
+    let drafted = tasks
+        .draft_goal(&ana, None, 0, "granted", &bounded(Some(later)))
+        .await
+        .unwrap();
+    let granted = drafted.summary.goal;
+    let digest = drafted.delegation.unwrap().digest;
+    tasks
+        .submit_goal(&ana, granted, 1, "submit-granted")
+        .await
+        .unwrap();
+    tasks
+        .decide_goal(
+            &ana,
+            granted,
+            1,
+            "grant",
+            ApproveWithDelegation { digest },
+            None,
+        )
+        .await
+        .unwrap();
+    project
+        .clock()
+        .advance(std::time::Duration::from_secs(120))
+        .unwrap();
+    let (code, details) = refusal(tasks.revoke_delegation(&ana, granted, 1, "Stop").await);
+    assert_eq!(
+        (code.as_str(), &details["standing"]),
+        (codes::DELEGATION_INACTIVE, &json!("expired"))
+    );
+    assert_eq!(
+        standing(&tasks.goal(granted, None).await.unwrap(), &project),
+        "expired"
+    );
 }

@@ -283,6 +283,36 @@ async fn acceptance_102_a_goal_approved_plan_by_plan_stages_supervised_plans_and
             "{text}: {notices:?}"
         );
     }
+
+    connect_main(&mut h, &fake).await;
+    let second = submit(&h, MAIN, 2).await;
+    h.disconnect(MAIN).await;
+    stop_by_fold(&h).await;
+    let runs = fake.runs_of(MAIN).len();
+    let (status, both) = decide(
+        &h,
+        2,
+        json!({"request_key": "both", "action": "approve_with_delegation", "delegation_digest": second}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{both}");
+    assert_eq!(both["delegation"]["standing"], "granted");
+    until_runs(&fake, MAIN, runs + 1).await;
+    until_state(&h, MAIN, fold_core::WorkerState::Idle).await;
+    assert_eq!(
+        fake.runs_of(MAIN).len(),
+        runs + 1,
+        "one start for an approval with its grant"
+    );
+    let notices = h.fold_messages(MAIN).await;
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| notice.contains("#G-2"))
+            .count(),
+        1,
+        "{notices:?}"
+    );
     assert!(h.handle.tasks.list(true).await.unwrap().is_empty());
     assert_consistent(&h.project).await;
 }

@@ -316,7 +316,7 @@ impl TaskService {
                 let starter = starter_of(tx, actor).await?;
                 policy::can_revoke_delegation(&starter).map_err(FoldError::from)?;
                 let mut saved = load(tx.conn(), goal, Some(version)).await?;
-                let Some(state) = saved.delegation.as_mut() else {
+                let Some(state) = saved.delegation.as_ref() else {
                     return Err(TaskError::from(no_terms(goal, version)));
                 };
                 if let Some(revocation) = &state.revocation {
@@ -344,6 +344,24 @@ impl TaskService {
                 if active != Some(version) {
                     return Err(not_active(goal, version, active).into());
                 }
+                if saved
+                    .draft
+                    .delegation
+                    .as_ref()
+                    .and_then(|terms| terms.expires_at)
+                    .is_some_and(|at| at <= now)
+                {
+                    return Err(inactive(
+                        goal,
+                        version,
+                        DelegationStanding::Expired,
+                        "the delegation already expired; nothing to withdraw",
+                    )
+                    .into());
+                }
+                let Some(state) = saved.delegation.as_mut() else {
+                    return Err(TaskError::from(no_terms(goal, version)));
+                };
                 goals::revoke(tx, goal, version, author.as_str(), reason, now).await?;
                 state.revocation = Some(goals::Revocation {
                     revoked_by: author.as_str().to_owned(),

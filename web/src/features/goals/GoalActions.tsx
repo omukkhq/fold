@@ -306,9 +306,11 @@ function Actions({
           {submitted ? (
             <>
               <p className="text-14 text-text-2">
-                {value.delegation
-                  ? "This version proposes a delegation. Approve it with its delegation to grant the terms, or plan by plan to decide each plan yourself."
-                  : "Approval activates this goal only. It does not publish tasks or approve any plan."}
+                {!value.delegation
+                  ? "Approval activates this goal only. It does not publish tasks or approve any plan."
+                  : value.delegation.standing === "proposed"
+                    ? "This version proposes a delegation. Approve it with its delegation to grant the terms, or plan by plan to decide each plan yourself."
+                    : `Its delegation is ${STANDING[value.delegation.standing].toLowerCase()} and can no longer be granted. Approval activates it plan by plan.`}
               </p>
               <div className="flex flex-wrap gap-8">
                 {decisionChoices(value).map((action, i) => (
