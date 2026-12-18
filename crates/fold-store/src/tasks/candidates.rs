@@ -463,6 +463,28 @@ pub async fn owners(conn: &mut SqliteConnection) -> Result<Vec<(TaskId, Mileston
     .collect()
 }
 
+/// Whether a milestone receipt of a goal names the task while that goal has an approved version that is not yet achieved.
+pub async fn owned_by_active_goal(
+    conn: &mut SqliteConnection,
+    task: TaskId,
+) -> Result<bool, StoreError> {
+    let number = task.to_db();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM plan_candidate_tasks p
+               JOIN plan_decisions d ON d.name = p.name AND d.version = p.version AND d.milestone_number IS NOT NULL
+               JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
+               JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a
+                 ON a.goal_id = c.goal_id
+               WHERE p.task_number = ?
+                 AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = a.goal_id AND o.version = a.version)
+           ) AS "owned!: bool""#,
+        number
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
 /// Only the tasks on a sealed milestone receipt belong to it, not their prerequisites.
 pub(super) async fn board_owners(
     conn: &mut SqliteConnection,

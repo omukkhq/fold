@@ -200,3 +200,63 @@ async fn a_failed_event_write_leaves_no_draft_or_receipt_or_notification() {
     assert_ne!(other.summary.goal, saved.summary.goal);
     assert_ne!(other.milestone_ids, saved.milestone_ids);
 }
+
+#[tokio::test]
+async fn proposed_delegation_terms_name_areas_of_the_project_and_a_future_expiry() {
+    use fold_core::Timestamp;
+    use fold_core::tasks::delegation::{DelegatedOp, Delegation, Limits};
+    let project = TestProject::plain().await;
+    execute(
+        project.store(),
+        "INSERT INTO labels (id, name, color, created_at) VALUES (11, 'web', 'sage', 0);
+         INSERT INTO areas (id, name, label_id, created_by, created_at) VALUES (21, 'web', 11, 'main', 0);",
+    )
+    .await;
+    let tasks = service(&project, &EventBus::new());
+    let ana = author("ana");
+    let mut bounded = outline("Plan the queue within bounds");
+    bounded.delegation = Some(Delegation {
+        operations: [DelegatedOp::Publish].into_iter().collect(),
+        areas: ["docs".to_owned()].into_iter().collect(),
+        kinds: ["proposal".to_owned()].into_iter().collect(),
+        models: Default::default(),
+        human_review_areas: Default::default(),
+        allow_main_approves: false,
+        limits: Limits {
+            max_tasks_per_revision: 5,
+            max_revisions: 2,
+            max_retries: 1,
+        },
+        expires_at: None,
+    });
+    let refusal = |result: Result<_, TaskError>| match result {
+        Err(TaskError::Fold(error)) => error.details().unwrap()["reason"].clone(),
+        other => panic!("expected a refusal: {other:?}"),
+    };
+    assert_eq!(
+        refusal(tasks.draft_goal(&ana, None, 0, "bounded", &bounded).await),
+        "unknown_area"
+    );
+    let terms = bounded.delegation.as_mut().unwrap();
+    terms.areas = ["web".to_owned()].into_iter().collect();
+    terms.expires_at = Some(project.now());
+    assert_eq!(
+        refusal(tasks.draft_goal(&ana, None, 0, "bounded", &bounded).await),
+        "in_the_past"
+    );
+    bounded.delegation.as_mut().unwrap().expires_at =
+        Some(Timestamp::from_millis(project.now().as_millis() + 1).unwrap());
+    let saved = tasks
+        .draft_goal(&ana, None, 0, "bounded", &bounded)
+        .await
+        .unwrap();
+    assert_eq!(saved.draft, bounded);
+    assert_eq!(
+        tasks
+            .draft_goal(&ana, None, 0, "bounded", &bounded)
+            .await
+            .unwrap(),
+        saved,
+        "a retry returns the saved terms"
+    );
+}

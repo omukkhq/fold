@@ -79,6 +79,7 @@ impl TaskService {
         let mut buffer = EventBuffer::new();
         self.store
             .write(async |tx| {
+                self.require_goal_work_authority(tx, actor, task).await?;
                 let edge = tasks::fetch_edge(tx.conn(), task, needs)
                     .await?
                     .ok_or_else(|| {

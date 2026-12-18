@@ -387,7 +387,16 @@ async fn replacement_and_unscoped_bridges_cannot_reverse_milestone_order() {
     assert!(pending["summary"]["review"]["decision"].is_null());
     assert_eq!(graph(&h).await[0]["needs"], json!(["T-2"]));
 
-    h.call(MAIN, "remove_dependency", reverse.clone()).await;
+    // Supervised main leaves a change of the active goal's work to a person.
+    let (status, removed) = h
+        .http(
+            Method::DELETE,
+            &format!("{BASE}/tasks/T-1/dependencies/T-2"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert!(status.is_success(), "{removed}");
     let bridge = json!({
         "candidate": {"name": "bridge", "summary": "Link the queue to sync.", "expected_version": 0, "request_key": "bridge"},
         "tasks": [{"key":"join", "title":"Link the queue", "description":"Coordinate sync.", "parent":"T-1", "needs":["T-2"]}]
@@ -482,4 +491,70 @@ async fn failed_publication_rolls_back_the_decision_graph_and_revision_together(
     assert_eq!(history(&h).await["revision"], 1);
     assert_eq!(graph(&h).await[0]["id"], "T-1");
     scenario.teardown();
+}
+
+/// A plan of two tasks on milestone `MS-1`, where `queue` needs `disk`.
+fn chained(name: &str) -> Value {
+    let mut input = plan(name, "MS-1", 1, 0);
+    input["tasks"] = json!([
+        {"key": "disk", "title": "Write to disk", "description": "Store pending edits."},
+        {"key": "queue", "title": "Queue changes", "description": "Recover pending edits on restart.", "needs": ["disk"]}
+    ]);
+    input
+}
+
+#[tokio::test]
+async fn supervised_main_leaves_changes_to_active_goal_work_to_a_person() {
+    let fake = FakeClaude::new("result");
+    let mut h = supervised(&fake).await;
+    connect_main(&mut h, &fake).await;
+    draft(&h, MAIN, 1).await;
+    activate(&h, 1).await;
+    h.call(MAIN, "create_task_plan", chained("queue")).await;
+    let (status, published) = approve(&h, "queue").await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+    for (tool, arguments) in [
+        ("remove_dependency", json!({"task": "T-2", "needs": "T-1"})),
+        ("archive_task", json!({"id": "T-1"})),
+        ("delete_task", json!({"id": "T-2"})),
+    ] {
+        let denied = h.refused(MAIN, tool, arguments).await;
+        assert_eq!(denied["code"], "plan_approval_required", "{tool}: {denied}");
+        assert_eq!(
+            denied["hint"], "ask a person to make this change on the board or in the CLI",
+            "{tool}"
+        );
+    }
+    assert_eq!(graph(&h).await.as_array().unwrap().len(), 2);
+    let (status, removed) = h
+        .http(
+            Method::DELETE,
+            &format!("{BASE}/tasks/T-2/dependencies/T-1"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert!(status.is_success(), "a person removes it: {removed}");
+    assert_consistent(&h.project).await;
+}
+
+#[tokio::test]
+async fn personal_main_keeps_its_own_rules_for_active_goal_work() {
+    let h = Harness::start_without_leads().await;
+    h.make_main(PERSONAL).await;
+    draft(&h, PERSONAL, 1).await;
+    activate(&h, 1).await;
+    let mut input = chained("local");
+    input["candidate"]["approval"] = json!("Go ahead with both tasks.");
+    let published = h.call(PERSONAL, "create_task_plan", input).await;
+    assert_eq!(published["state"], "published", "{published}");
+    h.call(
+        PERSONAL,
+        "remove_dependency",
+        json!({"task": "T-2", "needs": "T-1"}),
+    )
+    .await;
+    h.call(PERSONAL, "delete_task", json!({"id": "T-2"})).await;
+    h.call(PERSONAL, "archive_task", json!({"id": "T-1"})).await;
+    assert_consistent(&h.project).await;
 }

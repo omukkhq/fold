@@ -41,7 +41,7 @@ INSERT INTO plan_candidates (name,version,summary,author,created_at,goal_id,goal
     VALUES ('write',1,'Save','coordinator',0,1,1,'save',0,'[{"key":"write"},{"key":"inspect"}]',0,'write'),
            ('read',1,'Load','coordinator',0,1,1,'sync',0,'[{"key":"read"},{"key":"flow"}]',0,'read');
 INSERT INTO plan_candidate_tasks VALUES ('write',1,1,'write',41), ('write',1,2,'inspect',31), ('read',1,1,'read',42), ('read',1,2,'flow',43);
-INSERT INTO plan_decisions VALUES ('write',1,'approve_and_publish','human:ana',0,NULL,7,0), ('read',1,'approve_and_publish','human:ana',0,NULL,8,0);
+INSERT INTO plan_decisions (name, version, action, actor, created_at, reason, milestone_number, expected_plan_revision) VALUES ('write',1,'approve_and_publish','human:ana',0,NULL,7,0), ('read',1,'approve_and_publish','human:ana',0,NULL,8,0);
 "#;
 
 fn goal() -> GoalId {
@@ -329,7 +329,7 @@ async fn corrections_regressions_and_invalidations_never_rewrite_the_achievement
         INSERT INTO plan_candidates (name,version,summary,author,created_at,goal_id,goal_version,milestone_key,expected_plan_revision,command,review_all,request_key)
             VALUES ('late',1,'Late','coordinator',0,1,1,'save',1,'[{"key":"late"}]',0,'late');
         INSERT INTO plan_candidate_tasks VALUES ('late',1,1,'late',44);
-        INSERT INTO plan_decisions VALUES ('late',1,'approve_and_publish','human:ana',0,NULL,7,1);"#).await.unwrap_err();
+        INSERT INTO plan_decisions (name, version, action, actor, created_at, reason, milestone_number, expected_plan_revision) VALUES ('late',1,'approve_and_publish','human:ana',0,NULL,7,1);"#).await.unwrap_err();
     assert!(
         error.to_string().contains("plan_decisions_unachieved"),
         "{error}"

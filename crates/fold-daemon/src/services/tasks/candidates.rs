@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fold_core::events::types;
-use fold_core::policy::Starter;
+use fold_core::policy::{MainMode, Starter};
 use fold_core::roles::{Role, check_model};
 use fold_core::tasks::amendments::CandidateKind;
 use fold_core::tasks::goals::check_request_key;
@@ -112,6 +112,27 @@ impl TaskService {
                 .with_hint("pass candidate with name, expected_version, request_key and summary to stage the plan; wait for a human to approve it").into());
         }
         Ok(())
+    }
+}
+
+impl TaskService {
+    /// Supervised main changes the work of an active goal only through a decided plan, so removing a prerequisite of such a task, archiving it or deleting it is a person's step.
+    pub(super) async fn require_goal_work_authority(
+        &self,
+        tx: &mut WriteTx,
+        actor: &Actor,
+        task: fold_core::TaskId,
+    ) -> Result<(), TaskError> {
+        let starter = starter_of(tx, actor).await?;
+        let mode = if self.supervised_in(tx.conn(), actor).await? {
+            MainMode::Supervised
+        } else {
+            MainMode::Personal
+        };
+        let owned = store::owned_by_active_goal(tx.conn(), task).await?;
+        policy::can_change_goal_work(&starter, mode, owned).map_err(|denied| {
+            TaskError::from(FoldError::from(denied).with_detail("task", json!(task.to_string())))
+        })
     }
 }
 

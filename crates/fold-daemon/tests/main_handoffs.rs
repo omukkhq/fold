@@ -244,6 +244,22 @@ async fn main_handoff_names_exact_human_decisions_but_not_terminal_consent() {
     .await;
     append(
         &harness,
+        types::GOAL_DELEGATION_GRANTED,
+        "human:ana",
+        json!({"goal":"G-2","version":4}),
+        1,
+    )
+    .await;
+    append(
+        &harness,
+        types::GOAL_DELEGATION_REVOKED,
+        "human:bea",
+        json!({"goal":"G-2","version":4}),
+        1,
+    )
+    .await;
+    append(
+        &harness,
         types::PLAN_DECIDED,
         MAIN,
         json!({"plan":"personal","version":1,"action":"terminal_consent"}),
@@ -264,6 +280,16 @@ async fn main_handoff_names_exact_human_decisions_but_not_terminal_consent() {
             (
                 "goal.decided".to_owned(),
                 "G-2 version 4: approve".to_owned(),
+                Value::Null
+            ),
+            (
+                "goal.delegation_granted".to_owned(),
+                "G-2 version 4: delegation granted".to_owned(),
+                Value::Null
+            ),
+            (
+                "goal.delegation_revoked".to_owned(),
+                "G-2 version 4: delegation withdrawn".to_owned(),
                 Value::Null
             ),
             (

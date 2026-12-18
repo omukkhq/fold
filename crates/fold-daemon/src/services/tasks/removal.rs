@@ -25,7 +25,10 @@ impl TaskService {
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         self.store
-            .write(async |tx| delete_in_tx(tx, &mut buffer, actor, id, now).await)
+            .write(async |tx| {
+                self.require_goal_work_authority(tx, actor, id).await?;
+                delete_in_tx(tx, &mut buffer, actor, id, now).await
+            })
             .await?;
         self.bus.publish(buffer);
         Ok(())
@@ -47,7 +50,10 @@ impl TaskService {
             let mut buffer = EventBuffer::new();
             let step = self
                 .store
-                .write(async |tx| archive_in_tx(tx, &mut buffer, actor, id, locked, now).await)
+                .write(async |tx| {
+                    self.require_goal_work_authority(tx, actor, id).await?;
+                    archive_in_tx(tx, &mut buffer, actor, id, locked, now).await
+                })
                 .await?;
             let Archive::Done(archived) = step else {
                 continue;
