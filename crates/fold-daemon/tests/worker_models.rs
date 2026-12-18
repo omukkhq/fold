@@ -494,7 +494,14 @@ async fn enabling_the_role_advisor_does_not_override_a_host_disable() {
     lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
     let run = fake.runs_of(LEAD).remove(0);
     assert_eq!(run.env[DISABLE_ADVISOR], "1");
-    assert_eq!(advisor_of(&run).as_deref(), Some(DEFAULT_ADVISOR));
+    // The launch records the advisor as off, as Claude Code runs it, and names none.
+    assert_eq!(advisor_of(&run), None);
+    let row = until_state(&h, LEAD, WorkerState::Idle).await;
+    let route = routes::latest(h.handle.store.read(), row.id, &row.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((route.advisor_disabled, route.advisor), (true, None));
 }
 
 #[tokio::test]

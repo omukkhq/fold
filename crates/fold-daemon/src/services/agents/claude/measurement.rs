@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use fold_core::cost::{HelperModel, Tokens};
 use serde_json::Value;
 
-use super::{AssistantMessage, ClaudeMessage, ResultMessage, ResultSubtype, SystemMessage, Usage};
+use super::{
+    AssistantMessage, ClaudeMessage, ResultMessage, ResultSubtype, SubagentStats, SystemMessage,
+    Usage,
+};
 
 impl Usage {
     fn tokens(&self) -> Option<Tokens> {
@@ -29,7 +32,6 @@ impl Iterations {
         let mut remaining = usage.tokens()?;
         let mut messages = 0;
         let mut advisor: Vec<HelperModel> = Vec::new();
-        let mut consulted = Tokens::default();
         for row in rows.as_array()? {
             let tokens = Tokens {
                 input: row.get("input_tokens")?.as_u64()?,
@@ -47,7 +49,6 @@ impl Iterations {
                         None | Some(Value::Null) => None,
                         Some(name) => Some(name.as_str().filter(|name| !name.is_empty())?),
                     };
-                    consulted = sum_tokens(consulted, tokens)?;
                     match advisor.iter_mut().find(|r| r.model.as_deref() == model) {
                         Some(found) => {
                             found.calls += 1;
@@ -63,10 +64,8 @@ impl Iterations {
                 _ => return None,
             }
         }
-        // The API reports caller tokens alone. Accept an inclusive runtime
-        // aggregate too, but never infer a consultation from a difference.
-        let reconciled = remaining == Tokens::default() || remaining == consulted;
-        (messages != 0 && reconciled).then_some(Self { messages, advisor })
+        // The turn's usage counts the caller's requests alone, so the advisor's tokens are never part of it.
+        (messages != 0 && remaining == Tokens::default()).then_some(Self { messages, advisor })
     }
 }
 
@@ -95,12 +94,14 @@ pub(crate) struct Helpers {
     pub(crate) subagent: Vec<HelperModel>,
 }
 
-/// Measures the helpers of one turn. The advisor comes from the result's own iterations, never from a difference of totals. Subagent requests are counted from their frames, which carry no stop reason and only preliminary output counts; a background subagent's requests can come after the result, and their cost lands in a later result. So a subagent's model and requests are recorded, its tokens never.
+/// Measures the helpers of one turn. The advisor comes from the result's own iterations, never from a difference of totals. Subagent requests are counted from their frames, which carry no stop reason and only preliminary output counts, so a subagent's model and requests are recorded, its tokens never. A background subagent's requests can straddle a result, and the frames between that result and the next turn's start belong to no turn, so both turns leave the subagent unknown.
 #[derive(Default)]
 pub(crate) struct TurnUsage {
     /// The nested requests by message id, with their model. Only ids and names.
     nested: HashMap<String, Option<String>>,
     incomplete: bool,
+    /// The previous result left a subagent running; it outlives [`TurnUsage::clear`].
+    straddled: bool,
 }
 
 impl TurnUsage {
@@ -146,7 +147,7 @@ impl TurnUsage {
         }
     }
 
-    fn finish(&self, result: &ResultMessage) -> Helpers {
+    fn finish(&mut self, result: &ResultMessage) -> Helpers {
         let complete = !result.is_error && result.subtype == ResultSubtype::Success;
         let advisor = result
             .usage
@@ -156,8 +157,13 @@ impl TurnUsage {
                 complete && result.num_turns > 0 && rows.messages >= result.num_turns as usize
             })
             .map(|rows| rows.advisor.clone());
+        let running = result
+            .subagent_stats
+            .as_ref()
+            .is_none_or(SubagentStats::running);
+        let straddled = std::mem::replace(&mut self.straddled, running);
         let mut subagent: Vec<HelperModel> = Vec::new();
-        if !self.incomplete {
+        if !self.incomplete && !straddled && !running {
             for model in self.nested.values() {
                 match subagent.iter_mut().find(|row| &row.model == model) {
                     Some(row) => row.calls += 1,
@@ -261,22 +267,18 @@ mod tests {
     }
 
     #[test]
-    fn a_background_subagent_counts_only_the_requests_seen_before_its_turn_ended() {
+    fn a_background_subagent_leaves_every_turn_it_straddles_unknown() {
         let [first, second, handback] = results("subagent_background").try_into().unwrap();
         // Two requests, but the iterations list only the last one.
         assert_eq!(first, Helpers::default());
+        // One of the subagent's requests came before this result and three after it, while `subagent_stats` still counted it running.
         assert_eq!(
             second,
             Helpers {
                 advisor: Some(Vec::new()),
-                subagent: vec![HelperModel {
-                    model: Some("claude-haiku-5-5".to_owned()),
-                    calls: 1,
-                    tokens: None,
-                }],
+                subagent: Vec::new(),
             }
         );
-        // The subagent's later requests came after that result; the hand-back turn's start forgets them.
         assert_eq!(handback, Helpers::default());
     }
 
@@ -300,7 +302,8 @@ mod tests {
 
     fn result(counts: Value) -> Value {
         json!({"type":"result","session_id":"s","subtype":"success","num_turns":1,
-            "is_error":false,"usage":counts,"total_cost_usd":0.4})
+            "is_error":false,"usage":counts,"total_cost_usd":0.4,
+            "subagent_stats":{"spawned":2,"completed":1,"failed":0,"killed":{"parent":0,"system":1,"user":0}}})
     }
 
     // Controlled variations of the recorded wire shape.
@@ -333,18 +336,21 @@ mod tests {
     }
 
     #[test]
-    fn an_inclusive_aggregate_reconciles_but_a_partial_one_does_not() {
+    fn only_a_caller_only_usage_reconciles_with_its_iterations() {
         let mut turn = TurnUsage::default();
-        let mut counts = usage(96);
-        counts["input_tokens"] = json!(4);
-        counts["cache_read_input_tokens"] = json!(16);
-        counts["cache_creation_input_tokens"] = json!(2);
+        let mut counts = usage(6);
         counts["iterations"] = json!([
             row("message", 6, None),
             row("advisor_message", 90, Some("a")),
         ]);
         let helpers = feed(&mut turn, result(counts.clone()));
         assert_eq!(helpers.advisor.unwrap()[0].calls, 1);
+        // A usage that also counts the advisor's tokens would count them twice beside the advisor's own columns.
+        counts["output_tokens"] = json!(96);
+        counts["input_tokens"] = json!(4);
+        counts["cache_read_input_tokens"] = json!(16);
+        counts["cache_creation_input_tokens"] = json!(2);
+        assert_eq!(feed(&mut turn, result(counts.clone())), Helpers::default());
         counts["output_tokens"] = json!(7);
         assert_eq!(feed(&mut turn, result(counts)), Helpers::default());
     }
@@ -400,6 +406,45 @@ mod tests {
         nameless["parent_tool_use_id"] = json!("");
         feed(&mut turn, nameless);
         assert_eq!(feed(&mut turn, result(counts)).subagent, Vec::new());
+    }
+
+    #[test]
+    fn a_subagent_running_at_a_result_leaves_that_turn_and_the_next_unknown() {
+        let mut turn = TurnUsage::default();
+        let mut counts = usage(6);
+        counts["iterations"] = json!([row("message", 6, None)]);
+        let haiku = vec![HelperModel {
+            model: Some("claude-haiku-5-5".to_owned()),
+            calls: 1,
+            tokens: None,
+        }];
+        let ended = |turn: &mut TurnUsage, stats: Value| {
+            feed(turn, assistant("one", Some("agent"), "claude-haiku-5-5"));
+            let mut line = result(counts.clone());
+            line["subagent_stats"] = stats;
+            feed(turn, line).subagent
+        };
+        let running = json!({"spawned":1,"completed":0,"failed":0,"killed":{}});
+        let done = json!({"spawned":1,"completed":0,"failed":1,"killed":{}});
+        assert_eq!(ended(&mut turn, running.clone()), Vec::new());
+        assert_eq!(ended(&mut turn, done.clone()), Vec::new());
+        assert_eq!(ended(&mut turn, done.clone()), haiku);
+        assert_eq!(ended(&mut turn, Value::Null), Vec::new(), "no counters");
+        assert_eq!(ended(&mut turn, done), Vec::new());
+        assert_eq!(
+            ended(
+                &mut turn,
+                json!({"spawned":3,"completed":1,"failed":1,"killed":{"user":1}})
+            ),
+            haiku
+        );
+        assert_eq!(
+            ended(
+                &mut turn,
+                json!({"spawned":3,"completed":1,"failed":0,"killed":{"user":1}})
+            ),
+            Vec::new()
+        );
     }
 
     #[test]

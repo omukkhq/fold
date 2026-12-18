@@ -116,8 +116,6 @@ pub struct ApiMessage {
     #[serde(default)]
     pub content: Vec<ContentBlock>,
     #[serde(default)]
-    pub stop_reason: Option<String>,
-    #[serde(default)]
     pub usage: Option<Usage>,
 }
 
@@ -278,19 +276,31 @@ pub struct ModelUsage {
     pub cost_usd: Option<f64>,
 }
 
-/// The subagent counters of a result. Decoded, not stored: they count for the session, and a background subagent can start in one turn and end in another.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+/// The subagent counters of a result, for the session so far. Not stored: they only tell whether a subagent was still running when a turn ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SubagentStats {
     #[serde(default)]
     pub spawned: u64,
     #[serde(default)]
-    pub started_in_background: u64,
-    #[serde(default)]
     pub completed: u64,
     #[serde(default)]
     pub failed: u64,
+    /// By who stopped it: `parent`, `system` or `user`.
     #[serde(default)]
-    pub max_depth: u64,
+    pub killed: std::collections::BTreeMap<String, u64>,
+}
+
+impl SubagentStats {
+    /// A subagent the session spawned has not ended yet, such as one that runs in the background past its turn's result.
+    pub fn running(&self) -> bool {
+        let ended = self
+            .killed
+            .values()
+            .fold(self.completed.saturating_add(self.failed), |sum, killed| {
+                sum.saturating_add(*killed)
+            });
+        self.spawned > ended
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

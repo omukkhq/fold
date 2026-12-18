@@ -24,7 +24,7 @@ use super::omp;
 use super::stderr::StderrTail;
 use super::{Control, Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary};
 use crate::push::StdinSink;
-use crate::services::agents::claude::advisor_supported;
+use crate::services::agents::claude::{advisor_off, advisor_supported};
 use crate::services::agents::workers::code_of;
 use crate::services::agents::workers::new_session;
 use crate::services::agents::{AgentError, Told, accounts};
@@ -127,9 +127,14 @@ impl Supervisor {
         if launch_advisor == LaunchAdvisor::Off {
             settings.advisor_enabled = false;
         }
-        let advisor = launch_advisor
-            .model()
-            .filter(|_| runtime == Runtime::Claude && advisor_supported(launcher.claude_version));
+        // The role, an advisor that is the worker's own model, or the daemon's environment turns the advisor tool off; the route records that, not only the missing advisor.
+        let advisor_disabled = runtime == Runtime::Claude
+            && (launch_advisor == LaunchAdvisor::Off || advisor_off(&launcher.env));
+        let advisor = launch_advisor.model().filter(|_| {
+            runtime == Runtime::Claude
+                && !advisor_disabled
+                && advisor_supported(launcher.claude_version)
+        });
         let (openai, review, destination) = if runtime == Runtime::Omp {
             let Ok(pin) = self.pin(row).await else {
                 if self.finish_decided_review(row).await? {
@@ -339,7 +344,7 @@ impl Supervisor {
             native_key: native_key.map(str::to_owned),
             model: model.map(str::to_owned),
             advisor: advisor.map(str::to_owned),
-            advisor_disabled: runtime == Runtime::Claude && !role_settings.advisor_enabled,
+            advisor_disabled,
             pid: pid.map(i64::from),
             started_at: row.started_at,
         };

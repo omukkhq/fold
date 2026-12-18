@@ -102,7 +102,9 @@ pub(super) async fn insert_turn(
     if helpers_add_up(&totals.subagent_models, subagent) {
         insert_helper_models(tx, turn, "subagent", &totals.subagent_models).await?;
     }
-    if models_reconcile(&totals.models, cost_micro_usd) {
+    if models_reconcile(&totals.models, cost_micro_usd)
+        && totals.models.iter().all(|row| storable_model(&row.model))
+    {
         for row in &totals.models {
             let cost = db_count(row.cost_micro_usd);
             let input = db_count(row.tokens.input);
@@ -136,7 +138,10 @@ fn helpers_add_up(models: &[HelperModel], measured: Option<HelperUsage>) -> bool
     let mut names: Vec<Option<&str>> = models.iter().map(|row| row.model.as_deref()).collect();
     names.sort_unstable();
     names.dedup();
-    if models.is_empty() || names.len() != models.len() {
+    if models.is_empty()
+        || names.len() != models.len()
+        || !names.iter().flatten().all(|name| storable_model(name))
+    {
         return false;
     }
     match (helper_total(models), measured) {
@@ -144,6 +149,11 @@ fn helpers_add_up(models: &[HelperModel], measured: Option<HelperUsage>) -> bool
         (None, None) => models.iter().all(|row| row.tokens.is_none()),
         _ => false,
     }
+}
+
+/// A model name the per-model tables take, so that a name the runtime made too long leaves the split unknown instead of failing the turn's own row.
+fn storable_model(name: &str) -> bool {
+    (1..=128).contains(&name.len())
 }
 
 async fn insert_helper_models(

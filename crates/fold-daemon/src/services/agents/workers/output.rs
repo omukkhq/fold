@@ -267,7 +267,6 @@ fn context(usage: &Usage) -> u64 {
         .saturating_add(usage.cache_read_input_tokens)
 }
 
-/// Dollars as whole millionths, the unit of `worker_processes.cost_micro_usd`.
 /// Each real model's own counts and dollars since the process's previous result; `None` when any entry lacks one of them, so a partial split is never stored.
 fn turn_models(since: &BTreeMap<String, ModelUsage>) -> Option<Vec<TurnModel>> {
     since
@@ -292,6 +291,7 @@ fn turn_models(since: &BTreeMap<String, ModelUsage>) -> Option<Vec<TurnModel>> {
         .collect()
 }
 
+/// Dollars as whole millionths, the unit of `worker_processes.cost_micro_usd`.
 fn micro_usd(dollars: f64) -> u64 {
     let micro = (dollars * 1_000_000.0).round();
     if micro.is_finite() && micro > 0.0 {

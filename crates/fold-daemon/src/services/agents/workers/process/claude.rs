@@ -16,7 +16,7 @@ use tokio::process::Command;
 use super::launch::starts_apart;
 use super::{Control, Launcher, own_binary, project_claude};
 use crate::services::agents::claude::{
-    ClaudeInput, ControlResponseBody, OutgoingRequest, advisor_supported,
+    ADVISOR_OFF_ENV, ClaudeInput, ControlResponseBody, OutgoingRequest, advisor_supported,
 };
 use crate::support::{confine_git, remove_daemon_context};
 
@@ -123,7 +123,7 @@ impl Launch<'_> {
         // Omitting advisorModel alone would still allow the user's Claude settings to supply it.
         // Override only this child, after the launcher environment; never undo a host-wide disable.
         if !advisor_enabled {
-            command.env("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "1");
+            command.env(ADVISOR_OFF_ENV, "1");
         }
         Ok(command)
     }

@@ -634,3 +634,18 @@ fn auth_status_reads_only_the_sign_in_state() {
     );
     assert_eq!(AuthStatus::parse("Not logged in"), None);
 }
+
+#[test]
+fn only_a_true_value_of_the_switch_turns_the_advisor_off() {
+    let env = |value: &str| vec![(ADVISOR_OFF_ENV.to_owned(), value.to_owned())];
+    for value in ["1", "true", "TRUE", " yes ", "on"] {
+        assert!(advisor_off(&env(value)), "{value}");
+    }
+    for value in ["0", "false", "", "off", "2"] {
+        assert!(!advisor_off(&env(value)), "{value}");
+    }
+    assert!(!advisor_off(&[]));
+    let mut later = env("1");
+    later.extend(env("0"));
+    assert!(!advisor_off(&later), "the last value wins, as in the child");
+}

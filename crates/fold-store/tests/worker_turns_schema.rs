@@ -593,6 +593,18 @@ async fn per_model_rows_are_kept_only_when_their_dollars_make_up_the_turn() {
             .await
             .is_err()
     );
+    // A name longer than the table takes leaves the split unknown; the turn itself is still kept.
+    let before = model_rows(&store, lead).await;
+    record(1_000, vec![turn_model(&"m".repeat(129), 500, 2)], 60).await;
+    assert_eq!(model_rows(&store, lead).await, before);
+    let kept = sqlx::query_scalar::<_, i64>(
+        "SELECT cost_micro_usd FROM worker_turns WHERE worker_process_id = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(lead)
+    .fetch_one(store.read())
+    .await
+    .unwrap();
+    assert_eq!(kept, 500);
 }
 
 #[tokio::test]
@@ -646,6 +658,15 @@ async fn helper_rows_by_model_add_up_to_the_turns_helper_counts_or_are_left_out(
         ),
         // Rows without a measured total.
         (None, vec![opus(1, 10)], Vec::new()),
+        // A name longer than the table takes.
+        (
+            Some(usage(1, 10)),
+            vec![HelperModel {
+                model: Some("m".repeat(129)),
+                ..opus(1, 10)
+            }],
+            Vec::new(),
+        ),
     ];
     for (index, (advisor, advisor_models, subagent_models)) in cases.into_iter().enumerate() {
         let millis = 20 + i64::try_from(index).unwrap();

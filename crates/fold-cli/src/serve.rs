@@ -406,7 +406,8 @@ pub fn run(args: &ServeArgs) -> Result<(), ServeError> {
         accounts: Some(config.accounts_dir()),
         ..Launcher::default()
     }
-    .with_claude_location(|name| std::env::var_os(name));
+    .with_claude_location(|name| std::env::var_os(name))
+    .with_advisor_switch(|name| std::env::var_os(name));
     let home = dirs.home.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

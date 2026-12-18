@@ -5,8 +5,8 @@ mod wire;
 
 pub use transcript::{LOCATION_ENV, env_value, transcript_path};
 pub use version::{
-    AuthStatus, ClaudeVersion, MIN_ADVISOR_VERSION, MIN_CLAUDE_VERSION, advisor_supported,
-    installed_version,
+    ADVISOR_OFF_ENV, AuthStatus, ClaudeVersion, MIN_ADVISOR_VERSION, MIN_CLAUDE_VERSION,
+    advisor_off, advisor_supported, installed_version,
 };
 pub use wire::{
     ASK_USER_QUESTION, ApiEvent, ApiMessage, ApiRetry, AskUserQuestion, AssistantMessage,
@@ -14,7 +14,8 @@ pub use wire::{
     ControlResponse, ControlResponseBody, Delta, IncomingRequest, Init, InitializeResponse,
     InterruptResponse, McpServerStatus, ModelUsage, OutgoingRequest, PermissionDecision,
     PermissionDenial, PermissionDenied, Question, QuestionOption, ResultMessage, ResultSubtype,
-    StreamEvent, SystemMessage, Usage, UserContent, UserInput, UserMessage, UserRole, UserTurn,
+    StreamEvent, SubagentStats, SystemMessage, Usage, UserContent, UserInput, UserMessage,
+    UserRole, UserTurn,
 };
 
 #[cfg(test)]

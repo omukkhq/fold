@@ -100,7 +100,7 @@ mod tests {
             decode(assistant, true, &mut usage).unwrap();
         }
         let line = r#"{"type":"result","subtype":"success","session_id":"s","num_turns":1,"is_error":false,"total_cost_usd":2.4,
-            "usage":{"input_tokens":3,"output_tokens":12,"cache_read_input_tokens":9,"cache_creation_input_tokens":0,"iterations":[
+            "usage":{"input_tokens":2,"output_tokens":10,"cache_read_input_tokens":6,"cache_creation_input_tokens":0,"iterations":[
                 {"type":"message","input_tokens":2,"output_tokens":10,"cache_read_input_tokens":6,"cache_creation_input_tokens":0},
                 {"type":"advisor_message","input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":0}
             ]},"modelUsage":{"unpriced":{"outputTokens":812,"costUSD":2.4}}}"#;
@@ -109,7 +109,7 @@ mod tests {
             panic!("expected metered turn");
         };
         assert_eq!(totals.reported_micro_usd, 2_400_000);
-        assert_eq!(totals.output_tokens, 12);
+        assert_eq!(totals.output_tokens, 10);
         let advisor = totals.advisor.unwrap();
         assert_eq!(advisor.calls, 1);
         assert_eq!(advisor.tokens.output, 2);
@@ -233,17 +233,13 @@ mod tests {
     }
 
     #[test]
-    fn a_background_subagent_is_seen_by_model_without_tokens() {
+    fn a_background_subagent_leaves_its_turns_without_subagent_counts() {
         let turns = ended("subagent_background");
         assert_eq!(turns.len(), 3);
-        assert!(turns.iter().all(|totals| totals.subagent.is_none()));
-        assert_eq!(
-            turns[1].subagent_models,
-            [HelperModel {
-                model: Some("claude-haiku-5-5".to_owned()),
-                calls: 1,
-                tokens: None,
-            }]
+        assert!(
+            turns
+                .iter()
+                .all(|totals| totals.subagent.is_none() && totals.subagent_models.is_empty())
         );
         // The hand-back turn's window holds the subagent's requests: its per-model input is the caller's 4 and the subagent's 8.
         assert_eq!(turns[2].input_tokens, 4);
