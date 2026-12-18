@@ -14,6 +14,10 @@ use tokio::process::Command;
 #[cfg(test)]
 const PERSONAL: &str = "steeringMode: all\nfollowUpMode: all\ndefaultThinkingLevel: low\n";
 
+/// The person's own endpoint for the provider of [`MODEL`], from their `models.yml`.
+#[cfg(test)]
+const PERSONAL_ENDPOINT: &str = "http://127.0.0.1:9/v1";
+
 /// A model that omp lists offline for an OpenAI API key.
 #[cfg(test)]
 const MODEL: &str = "openai/gpt-5.2";
@@ -42,6 +46,11 @@ fn omp_of_fold_reads_the_login_but_not_the_personal_settings() {
         .unwrap();
     assert!(imported.status.success(), "{imported:?}");
     fs::write(home.join(".omp/agent/config.yml"), PERSONAL).unwrap();
+    fs::write(
+        home.join(".omp/agent/models.yml"),
+        format!("providers:\n  openai:\n    baseUrl: {PERSONAL_ENDPOINT}\n"),
+    )
+    .unwrap();
     let cwd = root.join("cwd");
     fs::create_dir(&cwd).unwrap();
     fs::write(
@@ -65,9 +74,10 @@ fn omp_of_fold_reads_the_login_but_not_the_personal_settings() {
         assert_eq!(state["steeringMode"], "all", "{state}");
         assert_eq!(state["followUpMode"], "all", "{state}");
         assert_eq!(state["thinkingLevel"], "low", "{state}");
+        assert_eq!(state["model"]["baseUrl"], PERSONAL_ENDPOINT, "{state}");
 
         let agent = home.join(".omp/agent");
-        let before = (entries(&agent), store(&agent));
+        let before = (files(&agent), store(&agent));
         let binding = Binding {
             provider: "openai".to_owned(),
             stamp: None,
@@ -82,8 +92,9 @@ fn omp_of_fold_reads_the_login_but_not_the_personal_settings() {
         assert_ne!(state["steeringMode"], "all", "{state}");
         assert_ne!(state["followUpMode"], "all", "{state}");
         assert_ne!(state["thinkingLevel"], "low", "{state}");
-        // The link shares the whole agent folder, so fold's omp must add nothing there and must leave the login's store as it was, which a new `omp login` would change.
-        assert_eq!((entries(&agent), store(&agent)), before);
+        assert_ne!(state["model"]["baseUrl"], PERSONAL_ENDPOINT, "{state}");
+        // The link shares the whole agent folder, so fold's omp must add or change nothing there but the shared model cache, and must leave the login's store as it was, which a new `omp login` would change.
+        assert_eq!((files(&agent), store(&agent)), before);
     });
     assert_eq!(
         fs::read_to_string(home.join(".omp/agent/config.yml")).unwrap(),
@@ -91,13 +102,31 @@ fn omp_of_fold_reads_the_login_but_not_the_personal_settings() {
     );
 }
 
-/// The names in `folder`.
+/// Every path below `folder` with its size and time of change, but for the model cache that the person's omp and fold's share and the SQLite shared-memory files, which every reader of a database touches.
 #[cfg(test)]
-fn entries(folder: &Path) -> BTreeSet<String> {
-    fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect()
+fn files(folder: &Path) -> BTreeSet<(String, u64, i64, i64)> {
+    let mut found = BTreeSet::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let name = path
+                .strip_prefix(folder)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            if name.starts_with("models.db") || name.ends_with("-shm") {
+                continue;
+            }
+            if meta.is_dir() {
+                pending.push(path);
+            }
+            found.insert((name, meta.len(), meta.mtime(), meta.mtime_nsec()));
+        }
+    }
+    found
 }
 
 /// The inode and the time of change of the login's store.

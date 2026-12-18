@@ -509,6 +509,13 @@ fn omp_login_uses_a_fresh_private_profile_and_unlinks_without_removing_native_st
     assert!(!login().status.success());
     let settings = host.accounts().join("omp-settings/profile-fold-work");
     assert_eq!(mode(&settings), 0o700);
+    // A folder that cannot be removed keeps the registration, so the removal can be tried again.
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = host.fold(&["account", "remove", "work", "--provider", "openai-codex"]);
+    assert!(!refused.status.success());
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o700)).unwrap();
+    let listed = host.fold(&["account", "list", "--provider", "openai-codex"]);
+    assert!(stdout(&listed).contains("\nwork (omp login for openai-codex) linked "));
     let detached = host.fold(&["account", "remove", "work", "--provider", "openai-codex"]);
     assert!(detached.status.success(), "{}", stderr(&detached));
     assert!(profile.join("native-login").exists());

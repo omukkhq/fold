@@ -1017,12 +1017,12 @@ pub async fn remove_on_host(host: &HostPaths, name: &AccountName) -> Result<(), 
     let removed = index.accounts.remove(at);
     on_host(move || {
         let _lock = guard;
-        write_index(&dir, &index)?;
-        // Only fold's settings and the link to the login are there; the login itself stays with omp.
+        // Only fold's settings and the link to the login are there; the login itself stays with omp. The folder goes first, so a failure leaves the registration in place for another try, and any later command of the login makes the folder again.
         match fs::remove_dir_all(isolation_root(Some(&removed.profile))?) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_error(&error)),
-            _ => Ok(()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_error(&error)),
+            _ => (),
         }
+        write_index(&dir, &index)
     })
     .await
 }
