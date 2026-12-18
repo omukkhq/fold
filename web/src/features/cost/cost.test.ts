@@ -902,7 +902,6 @@ describe("attribution and rework", () => {
       owned: "$5.50",
       unattributed: "$0.50",
       rework: "Rework $1.20 · 20% of the goal",
-      fixes: "Reviewer fixes made 2 versions.",
       unattributedTasks: [{ task: "T-9", title: "Old work", amount: "$0.50" }],
     });
     const unreported = view.measurements.map((row) => ({

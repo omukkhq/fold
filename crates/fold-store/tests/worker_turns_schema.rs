@@ -521,7 +521,25 @@ async fn the_approved_owner_and_revision_at_turn_start_survive_corrections_and_n
         177,
         "the goal's own turns and its task's turn without an owner, never T-1's"
     );
+    assert!(
+        groups
+            .iter()
+            .all(|g| g.coverage.subject_goal == Some(goal) && g.in_goal(goal)),
+        "every turn here is on T-2, a task of the goal"
+    );
+    let all = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        all.iter()
+            .filter(|g| g.in_goal(goal))
+            .map(|g| g.cost_micro_usd)
+            .sum::<u64>(),
+        177,
+        "the project's groups place the same turns in the goal"
+    );
     let report = fold_core::cost::goal_report(goal, &groups);
+    assert_eq!(report.total.cost_micro_usd, 177);
     assert_eq!(report.owned_total.cost_micro_usd, 170);
     assert_eq!(report.unattributed_total.cost_micro_usd, 7);
     assert_eq!(report.unattributed[0].0, task);

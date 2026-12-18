@@ -1,15 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
+import { RefreshCw } from "lucide-react";
 import { goalCostQuery } from "@/api/cost";
+import { apiErrorCode } from "@/api/errors";
+import { Button } from "@/components/button/Button";
 import { Card } from "@/components/card/Card";
 import { Id } from "@/components/id/Id";
+import { EmptyPanel } from "@/components/states/EmptyPanel";
+import { FailurePanel } from "@/components/states/FailurePanel";
+import { Skeleton } from "@/components/states/Skeleton";
 import { taskPath } from "@/features/board/card";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import { goalCostSummary } from "./cost";
 import { usageOf } from "./measurements";
 import { UsageBreakdown } from "./UsageBreakdown";
-
-const NOTE = "text-14 text-text-2";
 
 /** What the work on a goal cost, across its versions: its own turns and those of its tasks without a recorded owner. Live: the end of a worker's turn reads it again. */
 export function GoalCostSection({
@@ -27,13 +31,25 @@ export function GoalCostSection({
     <section aria-label="Goal cost" className="flex flex-col gap-8">
       <h2 className="font-title text-18 font-semibold">Cost</h2>
       {query.isError ? (
-        <p className={NOTE}>fold could not read the goal's cost.</p>
+        <FailurePanel
+          title="Could not load the goal's cost"
+          text="The daemon answered with an error. Nothing is lost; try again."
+          code={apiErrorCode(query.error)}
+          action={
+            <Button
+              icon={<RefreshCw aria-hidden="true" size={16} />}
+              onClick={() => void query.refetch()}
+            >
+              Try again
+            </Button>
+          }
+        />
       ) : !view || !usage || !summary ? (
-        <p className={NOTE}>Loading the cost…</p>
+        <Skeleton />
       ) : summary.empty ? (
-        <p className={NOTE}>
+        <EmptyPanel title="No cost yet">
           No worker that fold runs has worked on this goal yet.
-        </p>
+        </EmptyPanel>
       ) : (
         <Card className="flex flex-col gap-10">
           <p className="flex flex-wrap items-baseline gap-x-12 gap-y-2 tabular-nums">

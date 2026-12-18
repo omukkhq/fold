@@ -196,7 +196,7 @@ pub struct GroupHelpers {
     pub subagent: HelperBreakdown,
 }
 
-/// The dollars of a helper's own models in one turn. Claude Code reports dollars by model, so a helper's dollars are separable only when each of its models is named, has its own reconciled row, and is neither the caller's model nor a model of the other helper, whose calls must therefore be known by name too. A turn without the helper's calls owes it nothing.
+/// The dollars of a helper's own models in one turn. Claude Code reports dollars by model, so a helper's dollars are separable only when the caller's model has its own row, and each of the helper's models is named, has its own reconciled row, and is neither the caller's model nor a model of the other helper, whose calls must therefore be known by name too. A turn without the helper's calls owes it nothing.
 pub fn helper_cost(
     models: &[TurnModel],
     executor: Option<&str>,
@@ -207,6 +207,10 @@ pub fn helper_cost(
         return Some(0);
     }
     let executor = executor?;
+    // The caller always makes a request in its turn, so a caller without a row of its own is named differently from its model's row, which may then hold the caller's dollars too.
+    if !models.iter().any(|row| row.model == executor) {
+        return None;
+    }
     let HelperRecord::ByModel(other) = other else {
         return None;
     };
@@ -330,6 +334,8 @@ pub struct TurnCoverage {
     pub runtime: Option<Runtime>,
     pub phase: TurnPhase,
     pub owner: Option<(GoalId, u32, MilestoneId)>,
+    /// The goal whose published plan holds the subject task. It places the subject's turns that have no recorded owner, and never moves an owned turn.
+    pub subject_goal: Option<GoalId>,
     pub revision: Option<(ProposalId, u32)>,
     /// The facts of the version of `revision`.
     pub version: VersionFacts,
@@ -852,7 +858,20 @@ pub struct GoalCostReport {
     pub rework: ReworkReport,
 }
 
-/// Sums the groups of `goal`. A group of another owner or of shared work is left out, so a caller can pass a wider range.
+impl TurnGroup {
+    /// Whether the group is part of `goal`'s cost: its recorded owner is the goal, or it has no owner and its subject is a task of the goal. Shared work is in no goal, so no group is in two goals.
+    pub fn in_goal(&self, goal: GoalId) -> bool {
+        match self.owner() {
+            Owner::Milestone(owner, _, _) => owner == goal,
+            Owner::Unattributed => {
+                self.subject.is_some() && self.coverage.subject_goal == Some(goal)
+            }
+            Owner::Shared => false,
+        }
+    }
+}
+
+/// Sums the groups of `goal`; every other group is left out, so a caller can pass a wider range.
 pub fn goal_report(goal: GoalId, groups: &[TurnGroup]) -> GoalCostReport {
     let mut owned: BTreeMap<(u32, MilestoneId, TurnPhase), Sum> = BTreeMap::new();
     let mut owned_total = Sum::default();
@@ -860,9 +879,9 @@ pub fn goal_report(goal: GoalId, groups: &[TurnGroup]) -> GoalCostReport {
     let mut unattributed_total = Sum::default();
     let mut total = Sum::default();
     let mut mine = Vec::new();
-    for group in groups {
+    for group in groups.iter().filter(|group| group.in_goal(goal)) {
         match group.owner() {
-            Owner::Milestone(owner, version, milestone) if owner == goal => {
+            Owner::Milestone(_, version, milestone) => {
                 owned
                     .entry((version, milestone, group.coverage.phase))
                     .or_default()
@@ -880,7 +899,7 @@ pub fn goal_report(goal: GoalId, groups: &[TurnGroup]) -> GoalCostReport {
                     .add(group);
                 unattributed_total.add(group);
             }
-            Owner::Milestone(..) | Owner::Shared => continue,
+            Owner::Shared => continue,
         }
         total.add(group);
         mine.push(group.clone());
@@ -1521,6 +1540,17 @@ mod tests {
             None,
             "the advisor's model has no row of its own"
         );
+        // A caller named apart from its row: the opus row may hold the caller's dollars too.
+        assert_eq!(
+            advisor_cost(
+                &[priced("claude-opus-5-5", 133_376)],
+                Some("claude-opus-5-5[1m]"),
+                &opus,
+                &none
+            ),
+            None,
+            "the caller has no row of its own"
+        );
         // A subagent is a helper on the same rule, with the advisor as the other one.
         let advisor = HelperRecord::ByModel(opus.to_vec());
         assert_eq!(
@@ -1718,6 +1748,42 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #[test]
+        fn every_group_is_in_at_most_one_goal_and_the_goals_never_double_count(
+            groups in proptest::collection::vec(
+                (arbitrary_group(), proptest::option::of(1_u32..4), proptest::bool::ANY),
+                0..24,
+            )
+        ) {
+            let groups: Vec<TurnGroup> = groups
+                .into_iter()
+                .map(|(mut group, subject_goal, subject)| {
+                    if subject {
+                        group = built(group, 1, "A");
+                    }
+                    group.coverage.subject_goal = subject_goal.and_then(GoalId::from_number);
+                    group
+                })
+                .collect();
+            let goals: Vec<GoalId> = (1..4).filter_map(GoalId::from_number).collect();
+            for group in &groups {
+                let homes = goals.iter().filter(|goal| group.in_goal(**goal)).count();
+                proptest::prop_assert!(homes <= 1);
+            }
+            let in_goals: u64 = goals
+                .iter()
+                .map(|goal| goal_report(*goal, &groups).total.cost_micro_usd)
+                .sum();
+            let outside: u64 = groups
+                .iter()
+                .filter(|group| goals.iter().all(|goal| !group.in_goal(*goal)))
+                .map(|group| group.cost_micro_usd)
+                .sum();
+            proptest::prop_assert_eq!(in_goals + outside, report(&groups).total.cost_micro_usd);
+        }
+    }
+
     fn reworked(cause: Option<ReworkCause>, cost: u64) -> TurnGroup {
         let mut group = phase(
             built(group("w", Role::TaskWorker, Some("web"), cost), 1, "A"),
@@ -1845,11 +1911,30 @@ mod tests {
             group("web-lead", Role::AreaLead, Some("web"), 70),
             TurnPhase::Shared,
         );
-        let old = phase(
+        let mut old = phase(
             built(group("w", Role::TaskWorker, Some("web"), 5), 4, "D"),
             TurnPhase::Unknown,
         );
-        let report = goal_report(goal, &[mine, rework, theirs, shared, old]);
+        old.coverage.subject_goal = Some(goal);
+        let mut elsewhere = old.clone();
+        elsewhere.coverage.subject_goal = GoalId::from_number(2);
+        let mut batch = owned(shared.clone(), 1, 2, 1);
+        batch.subject = old.subject.clone();
+        batch.coverage.subject_goal = Some(goal);
+        let mut moved = theirs.clone();
+        moved.coverage.subject_goal = Some(goal);
+        let groups = [mine, rework, theirs, shared, old, elsewhere, batch, moved];
+        let kept: Vec<&TurnGroup> = groups.iter().filter(|g| g.in_goal(goal)).collect();
+        assert_eq!(
+            kept.iter().map(|g| g.cost_micro_usd).collect::<Vec<_>>(),
+            [10, 30, 5],
+            "a batch with the goal on record, another goal's task and another goal's owner are not the goal's"
+        );
+        let report = goal_report(goal, &groups);
+        assert_eq!(
+            report.total.cost_micro_usd,
+            kept.iter().map(|g| g.cost_micro_usd).sum::<u64>()
+        );
         assert_eq!(report.owned_total.cost_micro_usd, 40);
         assert_eq!(
             report

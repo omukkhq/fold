@@ -330,7 +330,7 @@ async fn turn_helpers(
         .collect())
 }
 
-/// The turns that ended at or after `since`, every turn without it, in groups of one worker, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals. With `goal`, only the turns whose recorded owner is the goal, and those of the goal's tasks with no recorded owner. The queries read one snapshot.
+/// The turns that ended at or after `since`, every turn without it, in groups of one worker, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals. With `goal`, only the turns whose recorded owner is the goal, and those of the goal's tasks with no recorded owner; [`TurnGroup::in_goal`] then leaves out the shared work among them. The queries read one snapshot.
 pub async fn cost_groups<'c>(
     executor: impl Acquire<'c, Database = Sqlite>,
     since: Option<Timestamp>,
@@ -356,6 +356,7 @@ async fn read_cost_groups(
         r#"SELECT g.name AS "agent!: String", x.role AS "role!: String", a.name AS "area?: String",
                   r.runtime AS "runtime?: String", x.phase AS "phase?: String",
                   goal.number AS "goal?: i64", c.goal_version AS "goal_version?: i64",
+                  sg.number AS "subject_goal?: i64",
                   d.milestone_number AS "milestone?: i64",
                   vp.number AS "revision_proposal?: i64", v.version AS "version?: i64",
                   SUM(x.interrupted) AS "interrupted!: i64",
@@ -507,6 +508,12 @@ async fn read_cost_groups(
                         (None, None, None) => None,
                         _ => return Err(StoreError::Corrupt("worker_turns.owner_task_number")),
                     },
+                    subject_goal: row
+                        .subject_goal
+                        .map(|goal| {
+                            GoalId::try_from_db(goal).ok_or(StoreError::Corrupt("goals.number"))
+                        })
+                        .transpose()?,
                     version: VersionFacts {
                         conflict_only: row.conflict_only.unwrap_or(false),
                         reviewer_fix_versions: count(

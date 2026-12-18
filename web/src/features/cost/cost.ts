@@ -815,7 +815,6 @@ export function goalCostSummary(view: GoalCost, usage: Usage) {
       usage.costReports === 0
         ? "Rework unavailable"
         : `Rework ${reportedCost(rework)} · ${shareText(rework, total)} of the goal`,
-    fixes: fixesText(view.rework.reviewer_fix_versions),
     unattributedTasks: view.unattributed.map((row) => ({
       task: row.task,
       title: row.title,

@@ -68,6 +68,15 @@ describe("GoalCostSection", () => {
     expect(within(rows).getByText("Review · later version")).toBeTruthy();
   });
 
+  it("shows a loading card until the cost arrives", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
+    show();
+    expect(await screen.findByRole("status", { name: "Loading" })).toBeTruthy();
+  });
+
   it("says when no worker has worked on the goal and when the read fails", async () => {
     stubFetch({ [PATH]: { body: goalCost({ measurements: [] }) } });
     show();
@@ -80,8 +89,13 @@ describe("GoalCostSection", () => {
     vi.unstubAllGlobals();
     stubFetch({ [PATH]: errorReply(404, "not_found") });
     show();
+    const failure = await screen.findByRole("alert");
     expect(
-      await screen.findByText("fold could not read the goal's cost."),
+      within(failure).getByText("Could not load the goal's cost"),
+    ).toBeTruthy();
+    expect(within(failure).getByText("code: not_found")).toBeTruthy();
+    expect(
+      within(failure).getByRole("button", { name: "Try again" }),
     ).toBeTruthy();
   });
 });

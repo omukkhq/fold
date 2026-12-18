@@ -612,7 +612,7 @@ fn by_milestone(report: &Value) -> Result<Vec<String>, RemoteError> {
 const REWORK_CAUSES: [(&str, &str); 4] = [
     ("changes", "review asked for changes"),
     ("checks", "checks failed"),
-    ("both", "both"),
+    ("both", "changes and checks"),
     ("unknown", "cause not recorded"),
 ];
 
@@ -679,6 +679,15 @@ fn by_phase(report: &Value) -> Result<Vec<String>, RemoteError> {
     Ok(lines)
 }
 
+/// The dollars of `micro`, or `unavailable` when no turn behind them reported a cost: unknown is never $0.
+fn known_dollars(micro: u64, known: bool) -> String {
+    if known {
+        dollars(micro)
+    } else {
+        "unavailable".to_owned()
+    }
+}
+
 /// `3 of 4`: reports out of the turns that could have one.
 fn reports_text(reports: u64, expected: u64) -> String {
     format!("{reports} of {expected}")
@@ -716,11 +725,16 @@ fn by_runtime(report: &Value) -> Result<Vec<String>, RemoteError> {
     let rows: Vec<Vec<String>> = runtimes
         .into_iter()
         .map(|(label, cost, turns, reports, expected)| {
+            let known = reports > 0 || expected == 0;
             vec![
                 label.to_owned(),
                 turns_text(turns),
-                dollars(cost),
-                share(cost, total),
+                known_dollars(cost, known),
+                if known {
+                    share(cost, total)
+                } else {
+                    "-".to_owned()
+                },
                 format!("cost reports {}", reports_text(reports, expected)),
             ]
         })
@@ -881,13 +895,16 @@ fn goal_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
         token_reports += number(row, "token_reports")?;
         turns += number(row, "turns")?;
     }
+    // Without a cost report every amount here is unknown, not zero.
+    let known = cost_reports > 0 || cost_expected == 0;
+    let money = |micro: u64| known_dollars(micro, known);
     let mut lines = vec![
         format!(
             "{}  {}  owned {} · unattributed {} · {}",
             text(report, "goal").ok_or(RemoteError::Answer)?,
-            dollars(total),
-            dollars(amount_cost(&report["owned_total"])?),
-            dollars(amount_cost(&report["unattributed_total"])?),
+            money(total),
+            money(amount_cost(&report["owned_total"])?),
+            money(amount_cost(&report["unattributed_total"])?),
             turns_text(number(&report["total"], "turns")?)
         ),
         format!(
@@ -912,7 +929,7 @@ fn goal_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
             ),
             text(entry, "phase").ok_or(RemoteError::Answer)?.to_owned(),
             number(amount, "turns")?.to_string(),
-            dollars(amount_cost(amount)?),
+            money(amount_cost(amount)?),
         ]);
     }
     lines.extend(headed_table(&rows, &[2, 3]));
@@ -923,7 +940,7 @@ fn goal_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
     let parts = |split: &Value, names: &[(&str, &str)]| -> Result<String, RemoteError> {
         names
             .iter()
-            .map(|(key, label)| Ok(format!("{label} {}", dollars(amount_cost(&split[*key])?))))
+            .map(|(key, label)| Ok(format!("{label} {}", money(amount_cost(&split[*key])?))))
             .collect::<Result<Vec<_>, RemoteError>>()
             .map(|parts| parts.join(" · "))
     };
@@ -931,13 +948,17 @@ fn goal_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
     lines.push(String::new());
     lines.push(format!(
         "REWORK  {} ({} of the goal) · {}",
-        dollars(reworked),
-        share(reworked, total),
+        money(reworked),
+        if known {
+            share(reworked, total)
+        } else {
+            "-".to_owned()
+        },
         parts(&rework["rework"], &REWORK_CAUSES)?
     ));
     lines.push(format!(
         "REVIEW  {} · {} · reviewer fixes made {}",
-        dollars(split_total(&rework["review"], &REVIEW_KINDS)?),
+        money(split_total(&rework["review"], &REVIEW_KINDS)?),
         parts(&rework["review"], &REVIEW_KINDS)?,
         output::count(
             usize::try_from(number(rework, "reviewer_fix_versions")?).unwrap_or(usize::MAX),
@@ -958,7 +979,7 @@ fn goal_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
                         text(entry, "task").ok_or(RemoteError::Answer)?,
                         output::escape_control(text(entry, "title").unwrap_or_default())
                     ),
-                    dollars(amount_cost(&entry["amount"])?),
+                    money(amount_cost(&entry["amount"])?),
                 ])
             })
             .collect::<Result<_, RemoteError>>()?;
@@ -1787,7 +1808,7 @@ mod tests {
                 "  Rework                       $2.00   20%",
                 "    review asked for changes   $1.00   10%",
                 "    checks failed              $0.50    5%",
-                "    both                       $0.00    0%",
+                "    changes and checks         $0.00    0%",
                 "    cause not recorded         $0.50    5%",
                 "  Review                       $2.00   20%",
                 "    first version              $1.00   10%",
@@ -1812,6 +1833,28 @@ mod tests {
                 "  omp               1 turn    $2.00   20%   cost reports 1 of 1",
                 "  Unknown runtime   1 turn    $0.00    0%   cost reports 1 of 1",
             ]
+        );
+        let mut unreported = body.clone();
+        unreported["measurements"][4]["cost_reports"] = json!(0);
+        unreported["measurements"][4]["cost_micro_usd"] = Value::Null;
+        let lines = by_runtime(&unreported).unwrap();
+        let unknown: Vec<&str> = lines[3].split_whitespace().collect();
+        assert_eq!(
+            unknown,
+            [
+                "Unknown",
+                "runtime",
+                "1",
+                "turn",
+                "unavailable",
+                "-",
+                "cost",
+                "reports",
+                "0",
+                "of",
+                "1"
+            ],
+            "a runtime without a cost report is unknown, never $0"
         );
         assert_eq!(
             by_advisor(&body).unwrap(),
@@ -1860,7 +1903,7 @@ mod tests {
                 "  v1 · MS-2   build        4   $4.00",
                 "  v1 · MS-2   rework       2   $2.00",
                 "",
-                "REWORK  $2.00 (29% of the goal) · review asked for changes $1.40 · checks failed $0.60 · both $0.00 · cause not recorded $0.00",
+                "REWORK  $2.00 (29% of the goal) · review asked for changes $1.40 · checks failed $0.60 · changes and checks $0.00 · cause not recorded $0.00",
                 "REVIEW  $0.00 · first version $0.00 · later version $0.00 · conflict only $0.00 · version not recorded $0.00 · reviewer fixes made 0 versions",
                 "",
                 "UNATTRIBUTED  the goal's tasks with no recorded owner",
@@ -1868,6 +1911,35 @@ mod tests {
                 "",
                 "Shared work of leads, the main agent and batches is in no goal.",
             ]
+        );
+        let unreported = json!({
+            "goal": "G-7",
+            "total": amount(0, 1, 1),
+            "owned_total": amount(0, 1, 1),
+            "unattributed_total": amount(0, 0, 0),
+            "owned": [{"goal_version": 1, "milestone": "MS-2", "phase": "build", "amount": amount(0, 1, 1)}],
+            "unattributed": [],
+            "rework": {
+                "build": amount(0, 1, 1),
+                "rework": split(0, 0, 0, 0),
+                "review": kinds(0, 0, 0, 0),
+                "reviewer_fix_versions": 0,
+                "tasks": [],
+            },
+            "measurements": [{"turns": 0, "interrupted": 1, "cost_reports": 0, "token_reports": 0}],
+        });
+        let lines = goal_lines(&ok(unreported)).unwrap();
+        assert_eq!(
+            lines[..2],
+            [
+                "G-7  unavailable  owned unavailable · unattributed unavailable · 1 turn",
+                "Cost reports: 0 of 1 · Token reports: 0 of 0",
+            ],
+            "a turn without a cost report is unknown, never $0"
+        );
+        assert!(
+            lines[6].starts_with("REWORK  unavailable (- of the goal)"),
+            "{lines:?}"
         );
         let refused = Response {
             status: 404,

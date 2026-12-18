@@ -58,7 +58,7 @@ impl AgentService {
         Ok((cost::task_report(&groups), groups))
     }
 
-    /// What one goal's work cost in all: its own turns and those of its tasks with no recorded owner. An unknown goal is `not_found`.
+    /// What one goal's work cost in all: its own turns and those of its tasks with no recorded owner, and those groups, so a client's coverage reads the turns of the total and no shared work. An unknown goal is `not_found`.
     pub async fn goal_cost(
         &self,
         goal: GoalId,
@@ -72,8 +72,9 @@ impl AgentService {
                 .with_hint("list the goals in this project and choose an existing goal")
                 .into());
         }
-        let groups = agents::cost_groups(&mut *snapshot, None, None, Some(goal)).await?;
+        let mut groups = agents::cost_groups(&mut *snapshot, None, None, Some(goal)).await?;
         snapshot.commit().await.map_err(StoreError::from)?;
+        groups.retain(|group| group.in_goal(goal));
         Ok((cost::goal_report(goal, &groups), groups))
     }
 }
