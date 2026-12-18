@@ -155,6 +155,7 @@ define_codes! {
     PERMISSION_QUESTION_NOT_FOUND = "permission_question_not_found",
     PERMISSION_QUESTION_CLOSED = "permission_question_closed",
     WORKER_PEER_REFUSED = "worker_peer_refused",
+    MAIN_SESSION_PEER_REFUSED = "main_session_peer_refused",
     CLIENT_HEADER_REQUIRED = "client_header_required",
     INVALID_TASK_KIND = "invalid_task_kind",
     TASK_KIND_DENIED = "task_kind_denied",

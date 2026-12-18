@@ -54,7 +54,7 @@ pub use requests::{
     RequesterStanding, can_claim_request, can_create_request, can_decide_on_request,
     can_read_request, is_drafter,
 };
-pub use sessions::{SessionPeer, can_bind_agent, can_name_human};
+pub use sessions::{HumanPeer, SessionPeer, can_bind_agent, can_name_human};
 pub use shared::{
     FolderFacts, SharedClass, SharedHuman, SharingSettings, SocketCommand, StoredHuman, TokenUse,
     can_act_as_human_on_owner_socket, can_open_database, can_run_shared_command, can_use_web_token,

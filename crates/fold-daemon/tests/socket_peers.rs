@@ -42,6 +42,7 @@ struct Host {
     _project: TestProject,
     root: PathBuf,
     daemon: RunningDaemon,
+    config: DaemonConfig,
 }
 
 #[cfg(test)]
@@ -73,13 +74,25 @@ impl Host {
             .await
             .unwrap();
         registry.close().await.unwrap();
-        let daemon = Daemon::start(config, Arc::new(clock)).await.unwrap();
+        let daemon = Daemon::start(config.clone(), Arc::new(clock))
+            .await
+            .unwrap();
         Self {
             _dir: dir,
             _project: project,
             root,
             daemon,
+            config,
         }
+    }
+
+    /// Stops the daemon and starts a new one on the same data, as `fld restart` does.
+    async fn restart(self) -> Self {
+        self.daemon.shutdown().await;
+        let daemon = Daemon::start(self.config.clone(), Arc::new(ManualClock::new()))
+            .await
+            .unwrap();
+        Self { daemon, ..self }
     }
 
     fn handle(&self) -> Arc<ProjectHandle> {
@@ -565,8 +578,21 @@ async fn peer_http(
     human: &str,
     body: String,
 ) -> (u16, String) {
+    peer_request(host, peer, Method::POST, path, human, body).await
+}
+
+/// [`peer_http`] with any method.
+#[cfg(test)]
+async fn peer_request(
+    host: &Host,
+    peer: SocketPeer,
+    method: Method,
+    path: &str,
+    human: &str,
+    body: String,
+) -> (u16, String) {
     let mut request = Request::builder()
-        .method(Method::POST)
+        .method(method)
         .uri(path)
         .header("host", "fold")
         .header("x-fold-human", human)
@@ -658,5 +684,243 @@ async fn a_check_that_no_worker_asked_for_acts_as_no_agent_and_no_human() {
         );
     }
     check.stop().await;
+    host.daemon.shutdown().await;
+}
+
+/// A fake personal main session: a shell that stands for the Claude Code process that `fld claude` became, and two `sleep`s it started, one for its `fld mcp` adapter and one for a command in its Bash.
+#[cfg(test)]
+struct FakeMainSession {
+    shell: Child,
+    claude: u32,
+    adapter: u32,
+    bash: u32,
+}
+
+#[cfg(test)]
+impl FakeMainSession {
+    async fn spawn() -> Self {
+        let mut shell = Command::new("sh")
+            .args(["-c", "sleep 60 & echo $!; sleep 60 & echo $!; wait"])
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let claude = shell.id().unwrap();
+        let mut lines = BufReader::new(shell.stdout.take().unwrap()).lines();
+        let mut pid = async || -> u32 {
+            lines
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        let adapter = pid().await;
+        let bash = pid().await;
+        Self {
+            shell,
+            claude,
+            adapter,
+            bash,
+        }
+    }
+
+    /// The handshake of the session's adapter with the `main` tag, as `fld claude` gives it, and the stream for MCP.
+    async fn connect(&self, host: &Host) -> RunningService<RoleClient, ()> {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let peer = SocketPeer {
+            pid: Some(self.adapter),
+        };
+        tokio::spawn(handshake::accept(host.daemon.state().clone(), server, peer));
+        let (read, mut write) = tokio::io::split(client);
+        let hello = json!({"fold": PROTOCOL_VERSION, "cwd": host.root, "pid": 4242, "agent": "main", "tags": ["main"]});
+        write
+            .write_all(format!("{hello}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut read = BufReader::new(read);
+        let mut line = String::new();
+        read.read_line(&mut line).await.unwrap();
+        let answer: Answer = serde_json::from_str(&line).unwrap();
+        assert_eq!(answer, Answer::accepted("app"));
+        ().serve((read, write)).await.unwrap()
+    }
+
+    async fn stop(mut self) {
+        for pid in [self.adapter, self.bash] {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status();
+        }
+        self.shell.kill().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+async fn call_tool(client: &RunningService<RoleClient, ()>, tool: &str, arguments: Value) -> Value {
+    let Value::Object(arguments) = arguments else {
+        unreachable!()
+    };
+    let result = client
+        .call_tool(CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments))
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true), "{tool}: {result:?}");
+    serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap()
+}
+
+#[tokio::test]
+async fn a_personal_main_sessions_process_tree_never_decides_as_a_human() {
+    let mut host = Host::start().await;
+    let main = FakeMainSession::spawn().await;
+    let bash = SocketPeer {
+        pid: Some(main.bash),
+    };
+    let terminal = SocketPeer {
+        pid: Some(std::process::id()),
+    };
+    let version = "/api/v1/projects/app/goals/G-1/versions/1";
+    let digest = "a".repeat(64);
+    let decisions = [
+        (
+            format!("{version}/decision"),
+            json!({"request_key": "yes", "action": "approve_with_delegation", "delegation_digest": digest}),
+        ),
+        (
+            format!("{version}/decision"),
+            json!({"request_key": "back", "action": "return", "reason": "Narrow it"}),
+        ),
+        (
+            format!("{version}/delegation"),
+            json!({"action": "grant", "delegation_digest": digest}),
+        ),
+        (
+            format!("{version}/delegation"),
+            json!({"action": "revoke", "reason": "Plan by plan again"}),
+        ),
+        (
+            "/api/v1/projects/app/main/plans/board/versions/1/decision".to_owned(),
+            json!({"action": "approve_and_publish"}),
+        ),
+        (
+            "/api/v1/projects/app/main/plans/board/versions/1/decision".to_owned(),
+            json!({"action": "request_changes", "reason": "Split it"}),
+        ),
+        ("/api/v1/tokens".to_owned(), json!({"human": "ana"})),
+        ("/api/v1/sign-in-links".to_owned(), Value::Null),
+    ];
+    let body = |body: &Value| {
+        if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        }
+    };
+    let (status, code) =
+        peer_http(&host, bash, &decisions[0].0, "ana", body(&decisions[0].1)).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (404, "not_found"),
+        "no main session has connected yet"
+    );
+
+    let client = main.connect(&host).await;
+    for (path, decision) in &decisions {
+        let (status, code) = peer_http(&host, bash, path, "ana", body(decision)).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (403, "main_session_peer_refused"),
+            "{path} {decision}"
+        );
+        let (status, code) = peer_http(&host, terminal, path, "ana", body(decision)).await;
+        assert!(
+            status != 403 && code != "main_session_peer_refused",
+            "the person's own terminal decides: {path} {decision} {status} {code}"
+        );
+    }
+    let (status, _) = peer_request(
+        &host,
+        bash,
+        Method::GET,
+        "/api/v1/projects/app/messages?mine=true",
+        "ana",
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, 200, "a read names the human");
+    let hook = json!({"cwd": host.root, "agent": "main", "workspace": ".fold/ws/review-p-1", "messages": [], "socket": host.root.join("none.sock")});
+    let (status, code) =
+        peer_http(&host, bash, "/api/v1/hooks/stop", "ana", hook.to_string()).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (200, ""),
+        "the session's own hooks run"
+    );
+
+    call_tool(
+        &client,
+        "create_task_plan",
+        json!({"draft": "board", "tasks": [{"key": "search", "title": "Search the board", "description": "Acceptance: a search finds a card"}]}),
+    )
+    .await;
+    let published = call_tool(
+        &client,
+        "publish_task_plan",
+        json!({"draft": "board", "summary": "Search the board", "approval": "Ana said yes"}),
+    )
+    .await;
+    assert_eq!(
+        published["tasks"].as_array().map(Vec::len),
+        Some(1),
+        "main relays the user's words with its own tools: {published}"
+    );
+    client.cancel().await.unwrap();
+
+    let (status, code) =
+        peer_http(&host, bash, &decisions[2].0, "ana", body(&decisions[2].1)).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (403, "main_session_peer_refused"),
+        "the tree is refused while its Claude Code process runs, also after its adapter left"
+    );
+
+    host = host.restart().await;
+    for (path, decision) in &decisions {
+        let (status, code) = peer_http(&host, bash, path, "ana", body(decision)).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (403, "main_session_peer_refused"),
+            "a restarted daemon knows the session before any handshake: {path} {decision}"
+        );
+    }
+    let (status, code) = peer_http(
+        &host,
+        terminal,
+        &decisions[2].0,
+        "ana",
+        body(&decisions[2].1),
+    )
+    .await;
+    assert_eq!((status, code.as_str()), (404, "not_found"));
+
+    let registry = &host.daemon.state().registry;
+    let recorded = fold_store::projects::main_session_processes(registry.read())
+        .await
+        .unwrap();
+    assert_eq!(
+        recorded
+            .iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>(),
+        [main.claude]
+    );
+    let claude = main.claude;
+    main.stop().await;
+    assert!(
+        !peers::main_session_peer(&[claude], &recorded),
+        "an ended Claude Code process no longer counts"
+    );
     host.daemon.shutdown().await;
 }

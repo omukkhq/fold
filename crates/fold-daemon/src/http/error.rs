@@ -92,6 +92,7 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::DRAFTER_REQUIRED
         | codes::ORCHESTRATOR_REQUIRED
         | codes::WORKER_PEER_REFUSED
+        | codes::MAIN_SESSION_PEER_REFUSED
         | codes::CLIENT_HEADER_REQUIRED
         | codes::PROJECT_NOT_SHARED
         | codes::SHARED_COMMAND_REFUSED
@@ -457,6 +458,7 @@ mod tests {
             (codes::HOST_NOT_ALLOWED, StatusCode::FORBIDDEN),
             (codes::CLIENT_HEADER_REQUIRED, StatusCode::FORBIDDEN),
             (codes::WORKER_PEER_REFUSED, StatusCode::FORBIDDEN),
+            (codes::MAIN_SESSION_PEER_REFUSED, StatusCode::FORBIDDEN),
             (codes::HUMAN_REQUIRED, StatusCode::FORBIDDEN),
             (codes::ACTOR_CANNOT_CLAIM, StatusCode::FORBIDDEN),
             (codes::GIT_NOT_FOUND, StatusCode::SERVICE_UNAVAILABLE),

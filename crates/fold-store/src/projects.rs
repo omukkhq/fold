@@ -683,3 +683,54 @@ pub async fn delete_expired_sign_in_links(
         .await?;
     Ok(result.rows_affected())
 }
+
+/// The Claude Code process of a personal main session, by its pid and its start time as the process table gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainSessionProcess {
+    pub pid: u32,
+    pub started: String,
+}
+
+/// Records `process`, replacing an older row of the same pid, and deletes the rows of `ended`.
+pub async fn record_main_session_process(
+    tx: &mut WriteTx,
+    process: &MainSessionProcess,
+    ended: &[u32],
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    for pid in ended {
+        sqlx::query!("DELETE FROM main_session_processes WHERE pid = ?", pid)
+            .execute(tx.conn())
+            .await?;
+    }
+    let now = now.as_millis();
+    sqlx::query!(
+        "INSERT INTO main_session_processes (pid, started, recorded_at) VALUES (?, ?, ?)
+         ON CONFLICT (pid) DO UPDATE SET started = excluded.started, recorded_at = excluded.recorded_at",
+        process.pid,
+        process.started,
+        now
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+pub async fn main_session_processes(
+    executor: impl SqliteExecutor<'_>,
+) -> Result<Vec<MainSessionProcess>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT pid AS "pid!: i64", started FROM main_session_processes ORDER BY pid"#
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(MainSessionProcess {
+                pid: u32::try_from(row.pid)
+                    .map_err(|_| StoreError::Corrupt("main_session_processes.pid"))?,
+                started: row.started,
+            })
+        })
+        .collect()
+}

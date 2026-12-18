@@ -45,16 +45,32 @@ pub fn can_bind_agent(peer: &SessionPeer, agent: &AgentName) -> Result<(), Polic
     }
 }
 
-/// A worker never acts as a human, so `x-fold-human` from any process under a worker is refused. `under_worker` is true when a worker of any project, or a check command that fold runs, is an ancestor of the peer: a check runs commands from a file that a worker can change.
-pub fn can_name_human(under_worker: bool) -> Result<(), PolicyDenied> {
-    if !under_worker {
-        return Ok(());
+/// The process tree that a socket request comes from, as the kernel's peer pid and its parent processes show it. Every process runs as the host's user and can set `FOLD_HUMAN`, so only the tree tells the person's own terminal apart from an agent's Bash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HumanPeer {
+    /// No worker, check or personal main session of fold is an ancestor: the person's own terminal, or a peer whose pid is unknown.
+    Person,
+    /// A worker of any project, or a check command that fold runs, is an ancestor: a check runs commands from a file that a worker can change.
+    Worker,
+    /// The Claude Code process of a personal main session, which `fld claude` or `fld new` started, is an ancestor: the main agent's Bash, its hooks, or a command the person typed into that session.
+    MainSession,
+}
+
+/// A worker never acts as a human, so `x-fold-human` from any process under a worker is refused. The main agent relays the user's words through its fold tools and never acts as the human itself, so a process of the personal main session names a human only for a read (`decides` false), never for a route that requires a human, such as a goal or plan decision, a delegation, a token or a sign-in link.
+pub fn can_name_human(peer: HumanPeer, decides: bool) -> Result<(), PolicyDenied> {
+    match (peer, decides) {
+        (HumanPeer::Person, _) | (HumanPeer::MainSession, false) => Ok(()),
+        (HumanPeer::Worker, _) => Err(PolicyDenied {
+            code: codes::WORKER_PEER_REFUSED,
+            message: "a process that a fold worker or a fold check started cannot act as a human",
+            hint: "use the fold tools of your own session, or ask a human",
+        }),
+        (HumanPeer::MainSession, true) => Err(PolicyDenied {
+            code: codes::MAIN_SESSION_PEER_REFUSED,
+            message: "a process of the main agent's session cannot act as a human for a decision",
+            hint: "run the command in your own terminal outside the main session, or decide in the web app",
+        }),
     }
-    Err(PolicyDenied {
-        code: codes::WORKER_PEER_REFUSED,
-        message: "a process that a fold worker or a fold check started cannot act as a human",
-        hint: "use the fold tools of your own session, or ask a human",
-    })
 }
 
 #[cfg(test)]
@@ -85,11 +101,22 @@ mod tests {
     }
 
     #[test]
-    fn only_a_peer_outside_every_worker_names_a_human() {
-        assert_eq!(can_name_human(false), Ok(()));
+    fn only_the_person_decides_as_a_human_and_the_main_session_only_reads() {
+        for decides in [false, true] {
+            assert_eq!(can_name_human(HumanPeer::Person, decides), Ok(()));
+            let worker = can_name_human(HumanPeer::Worker, decides).unwrap_err();
+            assert_eq!(worker.code(), codes::WORKER_PEER_REFUSED);
+            assert_eq!(
+                worker.hint(),
+                "use the fold tools of your own session, or ask a human"
+            );
+        }
+        assert_eq!(can_name_human(HumanPeer::MainSession, false), Ok(()));
+        let main = can_name_human(HumanPeer::MainSession, true).unwrap_err();
+        assert_eq!(main.code(), codes::MAIN_SESSION_PEER_REFUSED);
         assert_eq!(
-            can_name_human(true).unwrap_err().code(),
-            codes::WORKER_PEER_REFUSED
+            main.hint(),
+            "run the command in your own terminal outside the main session, or decide in the web app"
         );
     }
 }

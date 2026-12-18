@@ -225,7 +225,7 @@ const FOLD_TOOLS: [&str; 127] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 247] = [
+const FOLD_ERROR_CODES: [&str; 248] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -389,6 +389,7 @@ const FOLD_ERROR_CODES: [&str; 247] = [
     "permission_question_not_found",
     "permission_question_closed",
     "worker_peer_refused",
+    "main_session_peer_refused",
     "client_header_required",
     "invalid_task_kind",
     "task_kind_denied",

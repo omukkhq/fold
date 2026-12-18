@@ -10,8 +10,8 @@ use fold_core::{AgentName, Clock, EventFilter, HumanName, ManualClock, Role, Wor
 use fold_daemon::daemon::StartedBy;
 use fold_daemon::mcp::handshake::{Answer, PROTOCOL_VERSION};
 use fold_daemon::projects::{FolderFiles, ProjectHandle, Slot};
-use fold_daemon::services::agents::Launcher;
 use fold_daemon::services::agents::environment::WorkerEnvironment;
+use fold_daemon::services::agents::{Launcher, peers};
 use fold_daemon::services::projects::sharing::{PeerSeam, Sharing, shared_peer_human};
 use fold_daemon::services::projects::{
     DEFAULT_SESSION_LIFETIME, check_web_session, create_web_session, ensure_human, init_project,
@@ -19,7 +19,7 @@ use fold_daemon::services::projects::{
 use fold_daemon::services::reviews::checks::CheckSettings;
 use fold_daemon::{Daemon, DaemonConfig, RunningDaemon};
 use fold_store::agents::{self, NewWorkerProcess};
-use fold_store::projects::{self, ProjectRow};
+use fold_store::projects::{self, MainSessionProcess, ProjectRow};
 use fold_store::testing::TestProject;
 use fold_store::{Store, StoreError};
 use serde_json::{Value, json};
@@ -169,6 +169,22 @@ impl Host {
                 agents::set_worker_state(tx, id, WorkerState::Working, now).await?;
                 Ok::<_, StoreError>(())
             })
+            .await
+            .unwrap();
+    }
+
+    /// Records the test process as the Claude Code process of a personal main session, as the handshake of its adapter does.
+    async fn become_a_main_session(&self) {
+        let pid = std::process::id();
+        let process = MainSessionProcess {
+            pid,
+            started: peers::process_start(pid).unwrap(),
+        };
+        let now = self.clock.now();
+        self.daemon
+            .state()
+            .registry
+            .write(async |tx| projects::record_main_session_process(tx, &process, &[], now).await)
             .await
             .unwrap();
     }
@@ -524,6 +540,25 @@ async fn acceptance_79_the_shared_socket_serves_only_its_own_projects_listed_com
     host.become_a_worker().await;
     let (status, refused) = host.shared("POST", links, None, "").await;
     assert_eq!((status, code(&refused)), (403, "worker_peer_refused"));
+    host.daemon.shutdown().await;
+}
+
+/// Acceptance 79: a process of the owner's personal main session never decides as a human on the shared socket either, and still reads there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_79_a_personal_main_session_decides_nothing_on_the_shared_socket() {
+    let host = Host::start(0o2775).await;
+    host.seam.set(PIA, Some("pia"));
+    let links = "/api/v1/sign-in-links";
+    let (status, link) = host.shared("POST", links, None, "").await;
+    assert_eq!(status, 201, "{link}");
+
+    host.become_a_main_session().await;
+    let (status, refused) = host.shared("POST", links, None, "").await;
+    assert_eq!((status, code(&refused)), (403, "main_session_peer_refused"));
+    let (status, folder) = host
+        .shared("GET", "/api/v1/projects/app/folder", None, "")
+        .await;
+    assert_eq!(status, 200, "{folder}");
     host.daemon.shutdown().await;
 }
 
