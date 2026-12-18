@@ -192,7 +192,7 @@ pub fn classify(
             SocketCommand::Log
         }
         ("GET", Some("/check-runs/{id}" | "/checks/flaky")) => SocketCommand::Checks,
-        ("GET", Some("/cost" | "/cost/tasks/{id}")) => SocketCommand::Cost,
+        ("GET", Some("/cost" | "/cost/tasks/{id}" | "/goals/{goal}/cost")) => SocketCommand::Cost,
         ("GET", Some("/workers")) => SocketCommand::Transcript,
         ("GET", Some("/git")) => SocketCommand::GitStatus,
         ("POST", Some("/record")) => SocketCommand::Record,
@@ -231,6 +231,7 @@ mod tests {
         ("GET", "/api/v1/projects/{slug}/checks/flaky"),
         ("GET", "/api/v1/projects/{slug}/cost"),
         ("GET", "/api/v1/projects/{slug}/cost/tasks/{id}"),
+        ("GET", "/api/v1/projects/{slug}/goals/{goal}/cost"),
         ("GET", "/api/v1/projects/{slug}/workers"),
         ("GET", "/api/v1/projects/{slug}/git"),
         ("POST", "/api/v1/projects/{slug}/record"),

@@ -702,8 +702,11 @@ impl ReviewSplit {
 }
 
 impl TurnGroup {
-    /// The kind of the version a review group reviewed: a version of another proposal than the group's own is no record of it.
+    /// The kind of the version a review group reviewed: a group of another phase has none, and a version of another proposal than the group's own is no record of it.
     pub fn review_kind(&self) -> Option<ReviewKind> {
+        if self.coverage.phase != TurnPhase::Review {
+            return None;
+        }
         let (proposal, version) = self.coverage.revision?;
         if self.proposal != Some(proposal) {
             return None;
@@ -838,6 +841,8 @@ pub fn rework_report(groups: &[TurnGroup]) -> ReworkReport {
 /// What a goal's work cost: the groups of one goal, its own and those of its tasks with no recorded owner.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GoalCostReport {
+    /// `owned_total` and `unattributed_total` added up, each worker counted once.
+    pub total: Amount,
     /// By goal version, milestone and phase, in that order.
     pub owned: Vec<((u32, MilestoneId, TurnPhase), Amount)>,
     pub owned_total: Amount,
@@ -853,6 +858,7 @@ pub fn goal_report(goal: GoalId, groups: &[TurnGroup]) -> GoalCostReport {
     let mut owned_total = Sum::default();
     let mut unattributed: BTreeMap<TaskId, (String, Sum)> = BTreeMap::new();
     let mut unattributed_total = Sum::default();
+    let mut total = Sum::default();
     let mut mine = Vec::new();
     for group in groups {
         match group.owner() {
@@ -876,6 +882,7 @@ pub fn goal_report(goal: GoalId, groups: &[TurnGroup]) -> GoalCostReport {
             }
             Owner::Milestone(..) | Owner::Shared => continue,
         }
+        total.add(group);
         mine.push(group.clone());
     }
     let mut unattributed: Vec<(TaskId, String, Amount)> = unattributed
@@ -888,6 +895,7 @@ pub fn goal_report(goal: GoalId, groups: &[TurnGroup]) -> GoalCostReport {
             .then_with(|| a.0.cmp(&b.0))
     });
     GoalCostReport {
+        total: total.amount,
         owned: owned
             .into_iter()
             .map(|(key, sum)| (key, sum.amount))
@@ -1855,6 +1863,15 @@ mod tests {
             ]
         );
         assert_eq!(report.unattributed_total.cost_micro_usd, 5);
+        assert_eq!(
+            (
+                report.total.cost_micro_usd,
+                report.total.turns,
+                report.total.workers
+            ),
+            (45, 3, 1),
+            "the goal's total is its owned and unattributed parts, each worker once"
+        );
         assert_eq!(report.unattributed[0].0.to_string(), "T-4");
         assert_eq!(report.rework.rework.changes.cost_micro_usd, 30);
         assert_eq!(

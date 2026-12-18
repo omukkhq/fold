@@ -839,6 +839,14 @@ describe("attribution and rework", () => {
     expect(attributionText(view, unreported)).toBe(
       "Goal attribution unavailable",
     );
+    const partial = usageOf(
+      view.measurements.map((row, index) =>
+        index === 0 ? { ...row, cost_reports: 0 } : row,
+      ),
+    );
+    expect(attributionText(view, partial)).toBe(
+      "Goals $7.50 + shared $2.00 + unattributed $0.50 = $10.00 (partial)",
+    );
   });
 
   it("splits rework by its cause and review by the version it reviewed", () => {

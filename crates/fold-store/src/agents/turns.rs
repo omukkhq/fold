@@ -302,13 +302,13 @@ async fn turn_helpers(
             thinking_tokens: row.thinking.map(|n| count(n, MODELS)).transpose()?,
         });
     }
-    // A helper the launch ruled out made no call, which is a record by model of nothing.
+    // Recorded calls win; a helper the launch ruled out and that recorded nothing made no call, which is a record by model of nothing.
     let record =
         |calls: Option<i64>, rows: Option<Vec<HelperModel>>, ruled_out: bool| match (rows, calls) {
-            _ if ruled_out => HelperRecord::ByModel(Vec::new()),
             (Some(rows), _) => HelperRecord::ByModel(rows),
             (None, Some(0)) => HelperRecord::ByModel(Vec::new()),
             (None, Some(_)) => HelperRecord::Counted,
+            (None, None) if ruled_out => HelperRecord::ByModel(Vec::new()),
             (None, None) => HelperRecord::Unknown,
         };
     Ok(rows

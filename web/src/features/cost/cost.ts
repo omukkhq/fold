@@ -780,7 +780,10 @@ export function attributionText(view: ProjectCost, usage: Coverage): string {
     0,
   );
   const { shared, unattributed } = view.attribution;
-  return `Goals ${costText(owned)} + shared ${costText(shared.cost_micro_usd)} + unattributed ${costText(unattributed.cost_micro_usd)} = ${costText(view.total.cost_micro_usd)}`;
+  const line = `Goals ${costText(owned)} + shared ${costText(shared.cost_micro_usd)} + unattributed ${costText(unattributed.cost_micro_usd)} = ${costText(view.total.cost_micro_usd)}`;
+  return usage.costReports < usage.turns + usage.interrupted
+    ? `${line} (partial)`
+    : line;
 }
 
 /** `1 version`: the reviewer fix versions of task work, a count and not a cost. */

@@ -490,9 +490,7 @@ impl From<TurnGroup> for TurnMeasurement {
     fn from(group: TurnGroup) -> Self {
         let coverage = group.coverage;
         let helpers = group.helpers.clone();
-        let review_kind = (coverage.phase == TurnPhase::Review)
-            .then(|| group.review_kind())
-            .flatten();
+        let review_kind = group.review_kind();
         let proposal = group
             .proposal
             .or_else(|| coverage.revision.map(|(proposal, _)| proposal));
@@ -822,29 +820,9 @@ pub struct GoalCostView {
 }
 
 fn goal_cost_view(goal: GoalId, report: GoalCostReport, groups: Vec<TurnGroup>) -> GoalCostView {
-    let total = Amount {
-        cost_micro_usd: report
-            .owned_total
-            .cost_micro_usd
-            .saturating_add(report.unattributed_total.cost_micro_usd),
-        tokens: report
-            .owned_total
-            .tokens
-            .plus(report.unattributed_total.tokens),
-        turns: report
-            .owned_total
-            .turns
-            .saturating_add(report.unattributed_total.turns),
-        workers: {
-            let mut agents: Vec<&fold_core::AgentName> = groups.iter().map(|g| &g.agent).collect();
-            agents.sort();
-            agents.dedup();
-            u64::try_from(agents.len()).unwrap_or(u64::MAX)
-        },
-    };
     GoalCostView {
         goal: goal.to_string(),
-        total: total.into(),
+        total: report.total.into(),
         owned_total: report.owned_total.into(),
         owned: report
             .owned
