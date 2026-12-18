@@ -18,7 +18,7 @@ use tempfile::TempDir;
 
 use crate::common::Session;
 
-const WAIT: Duration = Duration::from_secs(30);
+pub(crate) const WAIT: Duration = Duration::from_secs(30);
 // The only model the fake omp lists, so a substituted model fails the review.
 const MODEL: &str = "openai-codex/gpt-review-test";
 // The fake omp's model when it serves Anthropic.
@@ -180,6 +180,15 @@ def review(message):
     result = tool('submit_review', decision)
     assert result['verdict'] == decision['verdict'] and result['version'] == 'v' + number
     tool('submit_review', decision, denied=True)
+    # Hold the turn open after the verdict committed, so the test can end the daemon before the turn settles.
+    if (home / ('hold-' + number)).exists():
+        held = home / ('submitted-' + number)
+        held.with_suffix('.tmp').write_text(session)
+        held.with_suffix('.tmp').rename(held)
+        stop = receive()
+        assert stop['type'] == 'abort', stop
+        respond(stop)
+        return 'aborted'
     assistant('stop', dict(type='text', text='Submitted.'))
     return 'completed'
 
@@ -221,10 +230,17 @@ while True:
         saved.write_text(str(count))
         respond(req, sessionId=session, tokens=usage(count), cost=count/1000)
     elif cmd == 'prompt':
+        # Every review turn omp receives, so a test can count deliveries across processes.
+        with (home / 'prompts').open('a') as prompts:
+            prompts.write(' '.join(re.match(r'fold review: (P-\d+) version (\d+)\.', req['message']).groups()
+                                   + (session, 'resumed' if resumed else 'fresh')) + '\n')
         respond(req, agentInvoked=True)
         status = review(req['message'])
         send('prompt_result', id=req['id'], agentInvoked=True, status=status)
         send('session_settled')
+    elif cmd == 'abort':
+        # A stop can reach the reviewer between turns. With no turn to abort, omp acknowledges it.
+        respond(req)
     else:
         raise AssertionError(cmd)
 "#;
@@ -256,7 +272,7 @@ stage = "integration"
 run = '''read -r line < greeting.txt && [ "$line" = 'Hello, fold!' ]'''
 "#;
 
-fn fld(home: &Path) -> Command {
+pub(crate) fn fld(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fld"));
     // Never append the invoking PATH. Do not let a login shell replace this
     // PATH or HOME, even if a fixture executable is missing or fails.
@@ -274,7 +290,7 @@ fn fld(home: &Path) -> Command {
     cmd
 }
 
-struct Daemon(Child);
+pub(crate) struct Daemon(Child);
 
 impl Drop for Daemon {
     fn drop(&mut self) {
@@ -285,7 +301,24 @@ impl Drop for Daemon {
     }
 }
 
-async fn get(api: &DaemonClient, path: &str) -> Value {
+/// `fld serve` on the host in `home`, once its socket accepts. Drop the previous daemon first: a second one waits for the host's lock.
+pub(crate) async fn serve(home: &Path) -> Daemon {
+    let daemon = Daemon(
+        fld(home)
+            .arg("serve")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let socket = home.join("run/fold/fold.sock");
+    eventually(WAIT, async || {
+        tokio::net::UnixStream::connect(&socket).await.map(drop)
+    })
+    .await;
+    daemon
+}
+
+pub(crate) async fn get(api: &DaemonClient, path: &str) -> Value {
     let response = api
         .request(Method::GET, &format!("/api/v1/projects/app{path}"), None)
         .await
@@ -325,7 +358,7 @@ fn author(root: &Path, task: &str) {
     );
 }
 
-fn worker<'a>(view: &'a Value, name: &str) -> &'a Value {
+pub(crate) fn worker<'a>(view: &'a Value, name: &str) -> &'a Value {
     view["workers"]
         .as_array()
         .unwrap()
@@ -335,14 +368,14 @@ fn worker<'a>(view: &'a Value, name: &str) -> &'a Value {
 }
 
 /// A host and project whose review lead has just assigned the reviewer `inspector`, on an omp that reports `version`.
-struct Assigned {
-    _daemon: Daemon,
-    _dir: TempDir,
-    home: std::path::PathBuf,
-    api: DaemonClient,
-    main: Session,
-    task: String,
-    proposal: String,
+pub(crate) struct Assigned {
+    pub(crate) daemon: Option<Daemon>,
+    pub(crate) _dir: TempDir,
+    pub(crate) home: std::path::PathBuf,
+    pub(crate) api: DaemonClient,
+    pub(crate) main: Session,
+    pub(crate) task: String,
+    pub(crate) proposal: String,
 }
 
 async fn assigned(version: &str) -> Assigned {
@@ -351,7 +384,7 @@ async fn assigned(version: &str) -> Assigned {
 
 /// The login the reviewer runs on.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Login {
+pub(crate) enum Login {
     /// The omp login `checker` of OpenAI Codex.
     Checker,
     /// omp's own login, which the provider refuses until a new `omp login`.
@@ -360,7 +393,7 @@ enum Login {
     Shared,
 }
 
-async fn assigned_on(version: &str, login: Login) -> Assigned {
+pub(crate) async fn assigned_on(version: &str, login: Login) -> Assigned {
     let own = login == Login::Own;
     let dir = TempDir::new().unwrap();
     let home = dir.path().canonicalize().unwrap();
@@ -413,17 +446,7 @@ async fn assigned_on(version: &str, login: Login) -> Assigned {
     assert!(linked.status.success(), "{linked:?}");
 
     let socket = home.join("run/fold/fold.sock");
-    let daemon = Daemon(
-        fld(&home)
-            .arg("serve")
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    eventually(WAIT, async || {
-        tokio::net::UnixStream::connect(&socket).await.map(drop)
-    })
-    .await;
+    let daemon = serve(&home).await;
     let root = home.join("app");
     fs::write(root.join("fold-checks.toml"), CHECKS).unwrap();
     let init = fld(&home).current_dir(&root).arg("init").output().unwrap();
@@ -483,7 +506,7 @@ async fn assigned_on(version: &str, login: Login) -> Assigned {
     )
     .await;
     Assigned {
-        _daemon: daemon,
+        daemon: Some(daemon),
         _dir: dir,
         home,
         api,
@@ -494,7 +517,7 @@ async fn assigned_on(version: &str, login: Login) -> Assigned {
 }
 
 /// What `omp login` leaves in omp's own folder: a new store renamed into place, private to the user.
-fn omp_login(home: &Path, credential: &str) {
+pub(crate) fn omp_login(home: &Path, credential: &str) {
     let agent = home.join(".omp/agent");
     for folder in [home.join(".omp"), agent.clone()] {
         fs::create_dir_all(&folder).unwrap();
@@ -637,7 +660,7 @@ async fn an_omp_older_than_the_minimum_never_reviews() {
 async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_version_integrates() {
     // Any release after the minimum runs, here a later minor version.
     let Assigned {
-        _daemon,
+        daemon: _daemon,
         _dir,
         home,
         api,
