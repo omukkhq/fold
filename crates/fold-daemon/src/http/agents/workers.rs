@@ -3,6 +3,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use fold_core::accounts::AccountName;
+use fold_core::config::{RoleConfig, Runtime};
+use fold_core::profiles::looks_like_credential;
 use fold_core::roles::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, WorkerLimits, WorkerLimitsChange,
 };
@@ -17,6 +19,7 @@ use super::super::actor::Human;
 use super::super::error::{ApiError, ApiJson, ErrorEnvelope, fold};
 use super::super::{Project, Transport};
 use crate::daemon::AppState;
+use crate::services::agents::workers::account::{RoleChange, SettingsChange};
 use crate::services::agents::{
     PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor, WorkerFacts, peers,
 };
@@ -33,6 +36,8 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(pause_project))
         .routes(routes!(resume_project))
         .routes(routes!(set_project_account))
+        .routes(routes!(set_agent_settings))
+        .routes(routes!(apply_role_settings))
 }
 
 /// The areas and the workers the screens show.
@@ -45,7 +50,7 @@ pub struct WorkerList {
     pub main_label: String,
     /// Every worker that is not stopped and the 5 that stopped last, in start order.
     pub workers: Vec<WorkerEntry>,
-    /// Each role with the cache time a new worker of the role gets; empty when fold cannot read `.fold/config.toml`.
+    /// Settings for new assignments; empty when fold cannot read `.fold/config.toml`.
     pub roles: Vec<RoleEntry>,
     /// The current worker limits; null when fold cannot read `.fold/config.toml`.
     #[schema(required = true)]
@@ -54,6 +59,10 @@ pub struct WorkerList {
     /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on.
     pub main_supervised: bool,
     pub account: ProjectAccountEntry,
+    /// The OpenAI selection and available registrations.
+    pub openai_account: ProviderAccountEntry,
+    /// Each runtime a role can use, with the provider whose account selection its launches take.
+    pub runtimes: Vec<RuntimeEntry>,
     /// The task worker and reviewer starts that wait for a place, in the order fold runs them.
     pub queue: Option<Vec<QueuedStartEntry>>,
 }
@@ -158,25 +167,109 @@ pub struct ProjectAccountEntry {
     pub accounts: Vec<String>,
 }
 
+fn account_label(name: &AccountName) -> String {
+    if looks_like_credential(name.as_str()) {
+        "[redacted]".to_owned()
+    } else {
+        name.to_string()
+    }
+}
+
+fn account_choices(accounts: Vec<AccountName>) -> Vec<String> {
+    accounts
+        .into_iter()
+        .filter(|name| !looks_like_credential(name.as_str()))
+        .map(|name| name.to_string())
+        .collect()
+}
+
 impl From<ProjectAccount> for ProjectAccountEntry {
     fn from(view: ProjectAccount) -> Self {
         Self {
-            account: view.account.as_str().to_owned(),
-            accounts: view
-                .accounts
-                .into_iter()
-                .map(|name| name.as_str().to_owned())
-                .collect(),
+            account: account_label(&view.account),
+            accounts: account_choices(view.accounts),
         }
     }
 }
 
+/// The selected name and host registrations for one provider. Selection does
+/// not establish that workers have switched or that the provider will accept a turn.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProviderAccountEntry {
+    /// Null when no OpenAI account is selected. Claude Code's own login is `default`.
+    #[schema(required = true)]
+    pub account: Option<String>,
+    pub accounts: Vec<String>,
+}
+
+impl From<(Option<AccountName>, Vec<AccountName>)> for ProviderAccountEntry {
+    fn from((account, accounts): (Option<AccountName>, Vec<AccountName>)) -> Self {
+        Self {
+            account: account.as_ref().map(account_label),
+            accounts: account_choices(accounts),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountProvider {
+    #[default]
+    Anthropic,
+    OpenAi,
+}
+
+impl From<Runtime> for AccountProvider {
+    fn from(runtime: Runtime) -> Self {
+        match runtime {
+            Runtime::Claude => Self::Anthropic,
+            Runtime::Omp => Self::OpenAi,
+        }
+    }
+}
+
+/// A runtime and the provider whose selected account its launches use.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RuntimeEntry {
+    pub runtime: WorkerRuntime,
+    pub provider: AccountProvider,
+    /// A role on this runtime must name its model, because the runtime has no role default.
+    pub requires_model: bool,
+    /// A model the runtime accepts, shown as an example only; null when fold names none.
+    #[schema(required = true, example = "openai-codex/gpt-6.3-astra")]
+    pub example_model: Option<String>,
+}
+
+fn runtime_entries() -> Vec<RuntimeEntry> {
+    Runtime::ALL
+        .into_iter()
+        .map(|runtime| RuntimeEntry {
+            runtime: runtime.into(),
+            provider: runtime.into(),
+            requires_model: runtime
+                .check_models(Role::Reviewer, None, std::iter::empty())
+                .is_err(),
+            example_model: (runtime == Runtime::Omp).then(|| fold_core::config::ASTRA.to_owned()),
+        })
+        .collect()
+}
+
 /// The account a person chooses for the project.
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SetProjectAccountBody {
-    /// The name of one of the host's accounts, or `default` for Claude Code's own login; null and `system-default` mean `default` too.
+    /// Defaults to `anthropic` for existing clients.
+    #[serde(default)]
+    #[schema(required = false)]
+    pub provider: AccountProvider,
+    /// A named login. For Claude, null, `default` and `system-default` select
+    /// Claude Code's own login. Null clears an unused OpenAI selection.
+    #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true, example = "work-a")]
     pub account: Option<String>,
+    /// Reject changes since this selection was seen. Empty string means none.
+    #[serde(default)]
+    pub expected_account: Option<String>,
 }
 
 /// Whether the project's agents are paused. While paused, fold runs no worker process; a worker that was working, idle or starting keeps that state and runs again in its own session at the resume.
@@ -244,12 +337,90 @@ pub struct SetWorkerLimitsBody {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RoleEntry {
     pub role: WorkerRole,
+    pub runtime: WorkerRuntime,
+    /// A conflicting reviewer setting that must be resolved before enabling omp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omp_blocked: Option<&'static str>,
+    /// An unsupported legacy model is not disclosed or editable here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub model_unavailable: bool,
     /// The prompt cache time of the role's workers, `1h` or `5m`.
     #[schema(example = "1h")]
     pub cache_ttl: String,
     /// The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
     #[schema(required = true, example = "sonnet")]
     pub model: Option<String>,
+}
+
+fn role_entries(config: &ProjectConfig) -> Vec<RoleEntry> {
+    Role::ALL
+        .into_iter()
+        .map(|role| {
+            let section = config.roles.get(role.as_str());
+            let runtime = section
+                .and_then(|section| section.runtime)
+                .unwrap_or_default();
+            let model = section.and_then(|section| section.model.as_deref());
+            let model_unavailable = model.is_some_and(|model| !runtime.accepts_model(model));
+            let cache_ttl = section
+                .and_then(|section| section.cache_ttl)
+                .unwrap_or_else(|| role.default_cache_ttl());
+            RoleEntry {
+                role: role.into(),
+                runtime: runtime.into(),
+                cache_ttl: cache_ttl.as_str().to_owned(),
+                model: model.filter(|_| !model_unavailable).map(str::to_owned),
+                model_unavailable,
+                omp_blocked: if role == Role::Reviewer {
+                    section.and_then(RoleConfig::omp_blocked)
+                } else {
+                    None
+                },
+            }
+        })
+        .collect()
+}
+
+/// Only explicitly changed role rows are saved.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetAgentSettingsBody {
+    pub roles: Vec<RoleSettingsChange>,
+    /// Required for a new data destination, in either direction.
+    pub confirm_provider_change: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoleSettingsChange {
+    pub role: WorkerRole,
+    pub runtime: WorkerRuntime,
+    /// Null clears the role's model rather than pinning a specific model.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
+    pub model: Option<String>,
+    pub expected_runtime: WorkerRuntime,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
+    pub expected_model: Option<String>,
+    /// The selected account of the destination provider when the change was previewed. Required for a provider change, including `default` for Claude Code's own login.
+    #[serde(default)]
+    pub expected_account: Option<String>,
+}
+
+/// Explicit consent to move one assignment, not a bulk change to running work.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyRoleSettingsBody {
+    /// The current session of the assignment.
+    pub expected_session: String,
+    /// The destination runtime, model and account the operator confirmed.
+    pub expected_runtime: WorkerRuntime,
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
+    pub expected_model: Option<String>,
+    pub expected_account: String,
 }
 
 /// A part of the project that one area lead owns through one task label.
@@ -316,7 +487,7 @@ impl From<WorkerRole> for Role {
     }
 }
 
-/// `starting` until Claude Code reports its session, `working` during a turn, `idle` between turns, `stopping` while fold ends the process, then `stopped` or `failed`.
+/// `starting` until the runtime reports its session, `working` during a turn, `idle` between turns, `stopping` while fold ends the process, then `stopped` or `failed`.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkerProcessState {
@@ -361,10 +532,29 @@ impl From<fold_core::turn_waits::WaitReason> for TurnWaitReason {
     }
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkerRuntime {
     Claude,
+    Omp,
+}
+
+impl From<Runtime> for WorkerRuntime {
+    fn from(runtime: Runtime) -> Self {
+        match runtime {
+            Runtime::Claude => Self::Claude,
+            Runtime::Omp => Self::Omp,
+        }
+    }
+}
+
+impl From<WorkerRuntime> for Runtime {
+    fn from(runtime: WorkerRuntime) -> Self {
+        match runtime {
+            WorkerRuntime::Claude => Self::Claude,
+            WorkerRuntime::Omp => Self::Omp,
+        }
+    }
 }
 
 /// The settings fold supplied at the latest launch of this session. They do not verify the provider's identity, the model used for a turn or the account billed.
@@ -373,7 +563,7 @@ pub struct WorkerRouteEntry {
     pub runtime: WorkerRuntime,
     /// The account name at launch. A worker can finish a turn on a different account from the project's selection.
     pub account: String,
-    /// Whether this launch used a named, isolated Claude Code login folder.
+    /// Whether this launch used a named native login binding.
     pub native: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -383,7 +573,7 @@ pub struct WorkerRouteEntry {
     pub running: bool,
 }
 
-/// One worker agent and its supervised Claude Code process. The totals add up over every process of the worker.
+/// One worker agent and its supervised process. The totals add up over every process of the worker.
 ///
 /// The agents route has its own `WorkerEntry`, so the schema takes another name: two schemas of one name leave only one in the OpenAPI document.
 #[derive(Debug, Serialize, ToSchema)]
@@ -400,7 +590,12 @@ pub struct WorkerEntry {
     /// Absent if fold has no launch record for this session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<WorkerRouteEntry>,
-    /// The model Claude Code reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none.
+    /// Runtime pinned to this assignment, independent of later project settings.
+    pub planned_runtime: WorkerRuntime,
+    /// Role model pinned to this assignment, absent for the role default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_model: Option<String>,
+    /// The model reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none.
     #[schema(required = true)]
     pub model: Option<String>,
     /// The model of the latest `start_worker` call that named one, which each later start, restart and resume of the worker runs; left out when the worker follows the model of its tasks, area, role and fold's default.
@@ -421,7 +616,7 @@ pub struct WorkerEntry {
     pub stopped_at: Option<fold_core::Timestamp>,
     /// Finished turns.
     pub turns: u64,
-    /// The cost Claude Code reported, in millionths of a US dollar.
+    /// Reported cost in millionths of a US dollar. Unreported usage is not included.
     pub cost_micro_usd: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
@@ -433,7 +628,7 @@ pub struct WorkerEntry {
     /// Why the worker's latest process failed, such as `exited`, `spawn`, `mcp_unavailable` (its fold MCP server did not connect), `fld_missing` (the fld binary of that server is gone) or `claude_not_found` (the daemon found no `claude` on the `PATH` it gives workers); null unless `state` is `failed`, and for a worker that failed before fold stored the reason.
     #[schema(required = true, example = "mcp_unavailable")]
     pub failed_reason: Option<String>,
-    /// Claude Code's error text of the worker's latest failed turn, or the last stderr lines of its latest process that exited with an error, at most 1000 characters; null once a turn ends without an error.
+    /// The runtime error of the latest failed turn, or the last stderr lines of its latest process that exited with an error, at most 1000 characters; null once a turn ends without an error.
     #[schema(required = true, example = "Invalid API key · Please run /login")]
     pub last_error: Option<String>,
     /// UTC milliseconds of `last_error`; null without one.
@@ -441,9 +636,9 @@ pub struct WorkerEntry {
     pub last_error_at: Option<fold_core::Timestamp>,
     /// The turns in a row that failed before any token reached the model.
     pub failed_turns: u64,
-    /// The worker's turns failed often enough in a row without reaching the model that it cannot work until a human fixes Claude Code; the daemon decides it, and the human's list of what waits for them holds an item for it.
+    /// The worker's turns repeatedly failed before reaching the model and require human attention.
     pub model_unreachable: bool,
-    /// What the idle worker's last turn waits for: `network` when Claude Code could not reach the model, `usage_limit` when the account reached a usage limit, `login` when the API refused the login of the project's account. fold runs the turn again in the worker's session once the cause has passed, so the worker is neither stalled nor failing; null when it waits for nothing.
+    /// What the idle worker's last turn waits for: `network`, `usage_limit` or `login`; null when it waits for nothing.
     #[schema(required = true)]
     pub waits_for: Option<TurnWaitReason>,
     /// What the human checks for a worker that cannot reach the model; null otherwise.
@@ -452,10 +647,10 @@ pub struct WorkerEntry {
         example = "check the Claude Code sign-in, model and usage limit, or run `fld doctor`"
     )]
     pub hint: Option<String>,
-    /// The prompt cache time of the worker's role from `.fold/config.toml`, `1h` or `5m`; null when fold cannot read the file.
+    /// Claude Code prompt cache time of the role, `1h` or `5m`; null for omp or an unreadable config.
     #[schema(required = true, example = "5m")]
     pub cache_ttl: Option<String>,
-    /// The worker's current Claude Code session, whose transcript Claude Code keeps under this id.
+    /// The worker's current session. A session is private to its runtime.
     pub session_id: String,
     /// The sessions the worker had before its current one, oldest first.
     pub previous_sessions: Vec<PreviousSessionEntry>,
@@ -486,7 +681,7 @@ pub struct WorkerParkEntry {
     pub since: fold_core::Timestamp,
 }
 
-/// Why a worker left a session: a hand-off, lost session, explicit restart or change to a different Claude Code login folder.
+/// Why a worker left a session: a hand-off, lost session, explicit restart or change of login.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionEndReason {
@@ -508,11 +703,13 @@ impl From<fold_store::agents::SessionEnd> for SessionEndReason {
     }
 }
 
-/// A Claude Code session a worker had before its current one.
+/// A session a worker had before its current one.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PreviousSessionEntry {
-    /// The session id, which names the session's Claude Code transcript.
     pub session_id: String,
+    /// The runtime of this session, absent when there is no launch record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<WorkerRuntime>,
     /// The account at the last launch of this session, absent when there is no launch record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
@@ -522,11 +719,12 @@ pub struct PreviousSessionEntry {
     pub ended_at: fold_core::Timestamp,
 }
 
-impl From<(PreviousSessionRow, Option<AccountName>)> for PreviousSessionEntry {
-    fn from((row, account): (PreviousSessionRow, Option<AccountName>)) -> Self {
+impl From<(PreviousSessionRow, Option<(Runtime, AccountName)>)> for PreviousSessionEntry {
+    fn from((row, route): (PreviousSessionRow, Option<(Runtime, AccountName)>)) -> Self {
         Self {
             session_id: row.session_id,
-            account: account.map(|name| name.to_string()),
+            runtime: route.as_ref().map(|(runtime, _)| (*runtime).into()),
+            account: route.map(|(_, name)| account_label(&name)),
             reason: row.reason.into(),
             ended_at: row.ended_at,
         }
@@ -541,15 +739,24 @@ impl WorkerEntry {
         transcript: Option<String>,
         older_fold: bool,
     ) -> Self {
-        let cache_ttl = config.map(|config| config.role(row.role).cache_ttl.as_str().to_owned());
+        let omp = row.planned_runtime == Runtime::Omp;
+        let cache_ttl = config.filter(|_| !omp).map(|config| {
+            config
+                .roles
+                .get(row.role.as_str())
+                .and_then(|section| section.cache_ttl)
+                .unwrap_or_else(|| row.role.default_cache_ttl())
+                .as_str()
+                .to_owned()
+        });
         let model_unreachable =
             fold_core::turn_errors::model_unreachable(row.failed_turns, row.state);
         let waits_for = crate::services::agents::waits_for(&row).map(Into::into);
         let route = facts
             .take_route(&row)
             .map(|(route, running)| WorkerRouteEntry {
-                runtime: WorkerRuntime::Claude,
-                account: route.account.to_string(),
+                runtime: route.runtime.into(),
+                account: account_label(&route.account),
                 native: route.native,
                 model: route.model,
                 advisor: route.advisor,
@@ -562,6 +769,10 @@ impl WorkerEntry {
             area: row.area.map(|area| area.to_string()),
             state: row.state.into(),
             route,
+            planned_runtime: row.planned_runtime.into(),
+            planned_model: row
+                .planned_model
+                .filter(|name| row.planned_runtime.accepts_model(name)),
             model: row.model,
             requested_model: row.requested_model,
             tasks: row.tasks.iter().map(ToString::to_string).collect(),
@@ -581,13 +792,18 @@ impl WorkerEntry {
             failed_turns: row.failed_turns,
             model_unreachable,
             waits_for,
-            hint: model_unreachable
-                .then(|| fold_core::turn_errors::MODEL_UNREACHABLE_HINT.to_owned()),
+            hint: model_unreachable.then(|| {
+                if omp {
+                    "check the omp login selected in Settings, the omp installation and access to the role's model".to_owned()
+                } else {
+                    fold_core::turn_errors::MODEL_UNREACHABLE_HINT.to_owned()
+                }
+            }),
             cache_ttl,
             session_id: row.session_id,
             previous_sessions,
-            transcript,
-            older_fold,
+            transcript: transcript.filter(|_| !omp),
+            older_fold: !omp && older_fold,
             parked: row.park.map(|park| WorkerParkEntry {
                 by: park.by.to_string(),
                 wait_for: park.wait_for,
@@ -709,19 +925,11 @@ pub async fn list_workers(
     let workers = agents.list_current_workers().await?;
     let mut facts = agents.worker_facts(&workers).await?;
     let config = agents.worker_config().await;
-    let roles = config.as_ref().map_or_else(Vec::new, |config| {
-        Role::ALL
-            .into_iter()
-            .map(|role| {
-                let settings = config.role(role);
-                RoleEntry {
-                    role: role.into(),
-                    cache_ttl: settings.cache_ttl.as_str().to_owned(),
-                    model: settings.model,
-                }
-            })
-            .collect()
-    });
+    let roles = config.as_ref().map_or_else(Vec::new, role_entries);
+    let (account, openai_account) = tokio::join!(
+        agents.project_account_for(config.as_ref()),
+        agents.project_openai_account(config.as_ref()),
+    );
     let native_paths = if parts.extensions.get::<Transport>() == Some(&Transport::Socket)
         && let Some(pid) = parts
             .extensions
@@ -751,7 +959,9 @@ pub async fn list_workers(
         limits: config.as_ref().map(|config| config.workers.limits().into()),
         pause: agents.pause_state().await?.into(),
         main_supervised: config.as_ref().is_some_and(|config| config.main.supervised),
-        account: agents.project_account().await.into(),
+        account: account.into(),
+        openai_account: openai_account.into(),
+        runtimes: runtime_entries(),
         queue: Some(
             agents
                 .queued_starts()
@@ -865,7 +1075,7 @@ pub struct RestartWorkerBody {
     pub instructions: Option<String>,
 }
 
-/// A named human starts a worker of any role again in a new Claude Code session, for example when its session is broken. A running worker's process ends first, and the worker keeps its place under the worker limits. A stopped or failed task worker or reviewer starts only within the worker limits, but a human's restart never waits for the resumes that fold owes other workers. The worker keeps its name, claims, bound tasks and proposals and the workers it started; its old session id stays in `previous_sessions`, and the new session gets the role's first turn.
+/// A named human restarts a worker in a new session on its assigned runtime. A running worker's process ends first. The worker keeps its name, claims, bound tasks and proposals; the prior session stays in `previous_sessions`.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/workers/{name}/restart",
@@ -1061,7 +1271,7 @@ pub async fn resume_project(human: Human, project: Project) -> Result<Json<Pause
     Ok(Json(state.into()))
 }
 
-/// A named human selects a Claude account for future launches, or `default` for Claude Code's own login. Idle workers can switch at once; a busy worker first finishes its turn. A different login folder requires a new session for the same assignment. `fld claude` keeps its account until its next start. The answer confirms selection, not activation.
+/// Select a login for one provider. Managed assignments on that provider switch at safe turn boundaries, with a new session if necessary. Personal terminals stay as they are. The answer confirms selection, not activation.
 #[utoipa::path(
     put,
     path = "/api/v1/projects/{slug}/account",
@@ -1069,11 +1279,11 @@ pub async fn resume_project(human: Human, project: Project) -> Result<Json<Pause
     params(("slug" = String, Path, description = "The project slug")),
     request_body = SetProjectAccountBody,
     responses(
-        (status = 200, description = "The project's account after the change", body = ProjectAccountEntry),
-        (status = 400, description = "`invalid_account_name`", body = ErrorEnvelope),
+        (status = 200, description = "The project's account for this provider after the change", body = ProviderAccountEntry),
+        (status = 400, description = "`invalid_account_name` or `invalid_request`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
-        (status = 404, description = "`project_not_found`, or `account_not_found` with the name in `details.account`: the host has no such account, or the account is `default` while Claude Code has no login of its own on the host", body = ErrorEnvelope),
-        (status = 409, description = "`invalid_config`: `.fold/config.toml` is not valid", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found` or `account_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`stale_version`, `account_in_use` or `invalid_config`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )
@@ -1082,15 +1292,119 @@ pub async fn set_project_account(
     human: Human,
     project: Project,
     ApiJson(body): ApiJson<SetProjectAccountBody>,
-) -> Result<Json<ProjectAccountEntry>, ApiError> {
-    let account = fold(body.account.as_deref().map(AccountName::parse).transpose())?
-        .and_then(AccountName::stored);
-    let chosen = project
+) -> Result<Json<ProviderAccountEntry>, ApiError> {
+    let account = fold(body.account.as_deref().map(AccountName::parse).transpose())?;
+    let (runtime, account) = match body.provider {
+        AccountProvider::Anthropic => (Runtime::Claude, account.and_then(AccountName::stored)),
+        AccountProvider::OpenAi => (Runtime::Omp, account),
+    };
+    let agents = project.0.agents();
+    let config = agents
+        .save_settings(
+            &human.actor(),
+            SettingsChange::Account {
+                runtime,
+                account,
+                expected_account: body.expected_account,
+            },
+        )
+        .await?;
+    let selected = match runtime {
+        Runtime::Claude => {
+            let view = agents.project_account_for(Some(&config)).await;
+            (Some(view.account), view.accounts)
+        }
+        Runtime::Omp => agents.project_openai_account(Some(&config)).await,
+    };
+    Ok(Json(selected.into()))
+}
+
+/// Save role defaults for new assignments together. Existing work keeps its current settings.
+#[utoipa::path(
+    put,
+    path = "/api/v1/projects/{slug}/agent-settings",
+    operation_id = "set_agent_settings",
+    params(("slug" = String, Path, description = "The project slug")),
+    request_body = SetAgentSettingsBody,
+    responses(
+        (status = 200, description = "All roles after saving the changed rows", body = Vec<RoleEntry>),
+        (status = 400, description = "`invalid_request`, including unconfirmed provider changes", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found` or `account_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`stale_version`, `invalid_config` or `main_not_supervised`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn set_agent_settings(
+    human: Human,
+    project: Project,
+    ApiJson(body): ApiJson<SetAgentSettingsBody>,
+) -> Result<Json<Vec<RoleEntry>>, ApiError> {
+    let roles = body
+        .roles
+        .into_iter()
+        .map(|row| RoleChange {
+            role: row.role.into(),
+            runtime: row.runtime.into(),
+            model: row.model,
+            expected_runtime: row.expected_runtime.into(),
+            expected_model: row.expected_model,
+            expected_account: row.expected_account,
+        })
+        .collect();
+    let change = SettingsChange::Roles {
+        roles,
+        confirm_provider_change: body.confirm_provider_change,
+    };
+    let config = project
         .0
         .agents()
-        .set_account(&human.actor(), account)
+        .save_settings(&human.actor(), change)
         .await?;
-    Ok(Json(chosen.into()))
+    Ok(Json(role_entries(&config)))
+}
+
+/// Explicitly continue one assignment with the role settings a human confirmed.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/workers/{name}/apply-settings",
+    operation_id = "apply_role_settings",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("name" = String, Path, description = "The worker's agent name"),
+    ),
+    request_body = ApplyRoleSettingsBody,
+    responses(
+        (status = 204, description = "The assignment accepted the settings"),
+        (status = 400, description = "`invalid_request` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`, `worker_process_not_found` or `account_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, or `invalid_config`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn apply_role_settings(
+    human: Human,
+    project: Project,
+    Path((_slug, name)): Path<(String, String)>,
+    ApiJson(body): ApiJson<ApplyRoleSettingsBody>,
+) -> Result<StatusCode, ApiError> {
+    let name = fold(AgentName::parse(&name))?;
+    project
+        .0
+        .agents()
+        .apply_role_settings(
+            &human.actor(),
+            &name,
+            &body.expected_session,
+            Runtime::from(body.expected_runtime).as_str(),
+            body.expected_model.as_deref(),
+            &body.expected_account,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]
@@ -1108,5 +1422,22 @@ mod tests {
             let wire = WorkerProcessState::from(state);
             assert_eq!(serde_json::to_value(wire).unwrap(), state.as_str());
         }
+    }
+
+    #[test]
+    fn each_runtime_names_the_provider_and_the_model_need_of_fold_core() {
+        for runtime in Runtime::ALL {
+            assert_eq!(
+                serde_json::to_value(AccountProvider::from(runtime)).unwrap(),
+                runtime.provider()
+            );
+            assert_eq!(
+                serde_json::to_value(WorkerRuntime::from(runtime)).unwrap(),
+                runtime.as_str()
+            );
+        }
+        let entries = serde_json::to_value(runtime_entries()).unwrap();
+        assert_eq!(entries[0]["requires_model"], false, "{entries}");
+        assert_eq!(entries[1]["requires_model"], true, "{entries}");
     }
 }

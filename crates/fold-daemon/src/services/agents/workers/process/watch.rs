@@ -2,7 +2,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use crate::services::agents::claude::measurement::TurnUsage;
 use fold_core::accounts::AccountName;
+use fold_core::config::Runtime;
 use fold_core::events::types;
 use fold_core::roles::MCP_UNAVAILABLE;
 use fold_core::turn_errors::MODEL_UNREACHABLE_TURNS;
@@ -43,11 +45,12 @@ impl Supervisor {
         reaped: Arc<AtomicBool>,
     ) {
         let mut lines = Lines::new(stdout);
+        let mut usage = TurnUsage::default();
         let status = loop {
             tokio::select! {
                 line = lines.next_line() => match line {
                     Ok(Some(line)) => {
-                        self.on_line(&process, &line, detached.load(Ordering::SeqCst)).await;
+                        self.on_line(&process, &line, detached.load(Ordering::SeqCst), &mut usage).await;
                     }
                     Ok(None) | Err(_) => {
                         let status = child.wait().await;
@@ -61,7 +64,7 @@ impl Supervisor {
                     while let Ok(Ok(Some(line))) =
                         tokio::time::timeout(LAST_LINES, lines.next_line()).await
                     {
-                        self.on_line(&process, &line, detached.load(Ordering::SeqCst)).await;
+                        self.on_line(&process, &line, detached.load(Ordering::SeqCst), &mut usage).await;
                     }
                     break status;
                 }
@@ -98,8 +101,14 @@ impl Supervisor {
     }
 
     /// A process the daemon lets go of at its stop changes no row: the interrupted turn's result would make a working worker look idle, and the next start resumes the worker by the state it had.
-    async fn on_line(&self, process: &Process, line: &str, detached: bool) {
-        let Ok((session, output)) = claude::decode(line, process.resumed) else {
+    async fn on_line(&self, process: &Process, line: &str, detached: bool, usage: &mut TurnUsage) {
+        let decoded = match process.runtime {
+            Runtime::Claude => claude::decode(line, process.resumed, usage).map_err(|_| ()),
+            Runtime::Omp => {
+                super::super::output::omp::decode(line, process.resumed, process.model.as_deref())
+            }
+        };
+        let Ok((session, output)) = decoded else {
             tracing::debug!(agent = %process.agent, "a worker wrote an invalid output line");
             return;
         };
@@ -134,6 +143,9 @@ impl Supervisor {
             if first && went {
                 lock(&self.inner.resumed_own_work).remove(&process.agent);
             }
+            if !first && !went && !detached && process.runtime == Runtime::Omp {
+                process.lost_after_ready.send_replace(true);
+            }
         }
         match request {
             Some(Request::Unsupported(id)) => {
@@ -153,6 +165,26 @@ impl Supervisor {
         let mut ended = None;
         let mut waits = false;
         let written: Result<(), AgentError> = match change {
+            RowChange::TurnEnded { totals, .. } if detached && process.runtime == Runtime::Omp => {
+                let now = self.inner.clock.now();
+                self.inner
+                    .store
+                    .write(async |tx| {
+                        if agents::find_worker_process(tx.conn(), &process.agent)
+                            .await?
+                            .is_some_and(|current| {
+                                current.id == process.id
+                                    && current.session_id == process.session_id
+                                    && current.pid == process.pid.map(i64::from)
+                            })
+                        {
+                            agents::record_interruption(tx, process.id, totals, now).await?;
+                        }
+                        Ok::<_, StoreError>(())
+                    })
+                    .await
+                    .map_err(AgentError::from)
+            }
             _ if detached => Ok(()),
             RowChange::None => Ok(()),
             RowChange::RegistrationFailed => {
@@ -178,6 +210,7 @@ impl Supervisor {
                 mut error,
             } => {
                 if process.native
+                    && process.runtime == Runtime::Claude
                     && let Some(error) = &mut error
                 {
                     error.text = "Claude Code reported an error on the named native login. Check the account on the host.".to_owned();
@@ -189,7 +222,7 @@ impl Supervisor {
                         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
                             open.checked_sub(1)
                         });
-                match self.end_turn(process, totals, error.as_ref()).await {
+                match self.end_turn(process, totals, error.as_deref()).await {
                     Ok(true) => {
                         waits = true;
                         Ok(())
@@ -314,7 +347,7 @@ impl Supervisor {
                         let new =
                             agents::record_turn_wait(tx, id, &error.text, wait, &account, now)
                                 .await?;
-                        if matches!(wait, TurnWait::Login) {
+                        if matches!(wait, TurnWait::Login) && process.runtime == Runtime::Claude {
                             agents::record_refused_login(tx, &account, now).await?;
                         }
                         if new == Some(true) {
@@ -372,7 +405,11 @@ impl Supervisor {
                     (None, _) => agents::clear_turn_error(tx, id).await?,
                 }
                 // Native renewal keeps the registration stamp. A setup token instead needs a new stamp.
-                if answered && wait.is_none() && (account.is_default() || process.native) {
+                if process.runtime == Runtime::Claude
+                    && answered
+                    && wait.is_none()
+                    && (account.is_default() || process.native)
+                {
                     agents::clear_refused_login(tx, &account).await?;
                 }
                 if wait.is_none() {
@@ -450,6 +487,7 @@ impl Supervisor {
         }
         let stderr = match code {
             Some(0) => None,
+            _ if process.runtime==Runtime::Omp => Some("The omp process stopped unexpectedly. Check the login, then restart this reviewer.".to_owned()),
             _ if process.native => Some("Claude Code exited unsuccessfully on the named native login. Check the account on the host.".to_owned()),
             _ => process.stderr.text(LAST_LINES).await,
         };

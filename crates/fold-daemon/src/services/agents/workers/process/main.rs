@@ -646,7 +646,7 @@ impl Supervisor {
                 refuse_while_paused(tx).await?;
                 let (agent, _) = Self::main_agent_in(tx.conn()).await?;
                 let agent_id = Self::register_main_in(tx, &mut buffer, &agent, now).await?;
-                agents::insert_worker_process(
+                let worker = agents::insert_worker_process(
                     tx,
                     &NewWorkerProcess {
                         agent_id,
@@ -659,6 +659,7 @@ impl Supervisor {
                     },
                 )
                 .await?;
+                agents::routes::plan(tx, worker, fold_core::config::Runtime::Claude, model).await?;
                 let event = NewEvent::new(types::WORKER_STARTED, by.clone())?.data(json!({
                     "agent": agent.as_str(),
                     "role": Role::Main.as_str(),

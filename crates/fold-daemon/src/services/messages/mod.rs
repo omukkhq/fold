@@ -18,6 +18,7 @@ use serde_json::json;
 use thiserror::Error;
 
 use crate::push::PushTargets;
+use crate::services::agents::reviewer::ReviewGuard;
 use crate::services::agents::{actor_worker, worker_actor, worker_not_found};
 use crate::services::events::{EventBuffer, EventBus};
 #[cfg(feature = "failpoints")]
@@ -286,6 +287,18 @@ impl MessageService {
         request: Option<RequestId>,
         marks: SendMarks,
     ) -> Result<MessageView, MessageError> {
+        self.send_authorized(actor, input, request, marks, None)
+            .await
+    }
+
+    pub(crate) async fn send_authorized(
+        &self,
+        actor: &Actor,
+        input: SendMessage,
+        request: Option<RequestId>,
+        marks: SendMarks,
+        review: Option<&ReviewGuard>,
+    ) -> Result<MessageView, MessageError> {
         if marks.no_reply
             && (marks.asks_human || marks.choices.is_some() || marks.questions.is_some())
         {
@@ -293,6 +306,7 @@ impl MessageService {
         }
         // A question set asks by itself; its sender's mark adds nothing to it.
         let send = SendOptions {
+            review,
             asks_human: marks.asks_human && marks.questions.is_none(),
             questions: marks.questions,
             no_reply: marks.no_reply,
@@ -364,7 +378,7 @@ impl MessageService {
         input: SendMessage,
         request: Option<RequestId>,
         choices: Option<MessageChoices>,
-        send: SendOptions,
+        send: SendOptions<'_>,
     ) -> Result<MessageView, MessageError> {
         policy::can_send_message(actor).map_err(FoldError::from)?;
         let humans = projects::list_humans(self.registry.read()).await?;
@@ -374,6 +388,9 @@ impl MessageService {
         let view = self
             .store
             .write(async |tx| {
+                if let Some(review) = send.review {
+                    review.check_actor(tx.conn(), actor).await?;
+                }
                 let sender_worker = require_sender(tx, actor).await?;
                 let parent = match input.reply_to {
                     Some(parent) => Some(
@@ -383,6 +400,22 @@ impl MessageService {
                     ),
                     None => None,
                 };
+                if let Some(review) = send.review
+                    && (input.proposal != Some(review.proposal())
+                        || input.task.is_some()
+                        || request.is_some()
+                        || parent.is_some_and(|parent| {
+                            parent.proposal.is_some_and(|id| id != review.proposal())
+                                || parent.request.is_some()
+                        }))
+                {
+                    return Err(FoldError::new(
+                        codes::INVALID_REQUEST,
+                        "a pinned message must concern its assigned proposal",
+                    )
+                    .with_hint("send a message linked only to the assigned proposal")
+                    .into());
+                }
                 if let (Some(request), Some(parent)) = (request, parent)
                     && parent.request != Some(request)
                 {
@@ -457,6 +490,9 @@ impl MessageService {
                     "send_message_in_transaction"
                 )
                 .into()));
+                if let Some(review) = send.review {
+                    review.check_live()?;
+                }
                 Ok::<_, MessageError>(view)
             })
             .await?;
@@ -554,8 +590,9 @@ struct Draft<'a> {
 }
 
 /// How [`MessageService::send_inner`] sends beyond its input.
-#[derive(Debug, Clone, Default)]
-pub(super) struct SendOptions {
+#[derive(Clone, Default)]
+pub(super) struct SendOptions<'a> {
+    pub review: Option<&'a ReviewGuard>,
     /// The message goes to the drafter of its request instead of to its `to`.
     pub to_drafter: bool,
     /// The sender marks the message as asking a human for an answer.

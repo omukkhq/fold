@@ -25,7 +25,7 @@ const NOTE_WORD: &str = "lantern";
 
 /// Starts the installed Claude Code headless the way fold starts a worker and records every line it reads and sends as fixtures in `tests/fixtures/claude/`. Each step records what happened and goes on, so one run answers every question; only a missing login or binary stops it.
 ///
-/// It runs in a fresh temporary project with harmless prompts, never passes a flag that skips permissions, removes every `CLAUDE*` variable and `ANTHROPIC_API_KEY` from the child's environment (so only the user's existing login can sign it in), and stops every process it starts. The fixtures replace paths below the temporary directory and the home directory, the account, the process id and every UUID, and they keep only Claude Code's own slash commands: the user's skills, plugins, agents and output styles become neutral examples.
+/// It runs in a fresh temporary project with harmless prompts, never passes a flag that skips permissions, removes `CLAUDE*` variables (except the host's advisor disable) and `ANTHROPIC_API_KEY` from the child's environment (so only the user's existing login can sign it in), and stops every process it starts. The fixtures replace paths below the temporary directory and the home directory, the account, the process id and every UUID, and they keep only Claude Code's own slash commands: the user's skills, plugins, agents and output styles become neutral examples.
 ///
 /// `FOLD_PROBE_CLAUDE` names the binary (default `claude` on `PATH`), `FOLD_PROBE_MODEL` the model (default `haiku`), `FOLD_PROBE_OUT` the fixture directory, and `FOLD_PROBE_RUNS` a comma-separated choice of the runs `main`, `resume`, `error`, `5m` and `question` (default all; `resume` resumes the session of `main`). Only the fixtures of the runs that ran are written.
 #[test]
@@ -100,6 +100,162 @@ fn claude_probe() {
         println!("- {finding}");
     }
     println!("fixtures: {}", out.display());
+}
+
+/// Separately opt in with FOLD_PROBE_MODEL and FOLD_PROBE_ADVISOR_MODEL.
+/// Four paid turns at most. Unlike the fixture recorder, emit only metering
+/// data; no fixture files, hook logs, model text, tool input or raw IDs.
+#[test]
+#[ignore = "paid Claude advisor diagnostic; requires explicit owner consent"]
+fn advisor_usage_probe() {
+    if std::env::var_os("CLAUDE_CODE_DISABLE_ADVISOR_TOOL").is_some() {
+        println!("inconclusive: host advisor disable is set; no probe run");
+        return;
+    }
+    let model = std::env::var("FOLD_PROBE_MODEL").expect("choose a supported caller");
+    let advisor = std::env::var("FOLD_PROBE_ADVISOR_MODEL").expect("choose a supported advisor");
+    let claude = std::env::var_os("FOLD_PROBE_CLAUDE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("claude"));
+    let scratch = tempfile::tempdir().expect("temporary directory");
+    let mut probe = Probe::new(claude, model, scratch.path());
+    println!("claude version: {}", probe.plain(&["--version"]));
+    let session = new_uuid();
+    let question = "Consult your advisor once to check whether 91 is prime. Reply yes or no. Do not use any other tool.";
+    for step in ["off", "consult", "resume"] {
+        let mut settings = json!({"permissions":{"ask":["Bash"]}});
+        if step != "off" {
+            settings["advisorModel"] = json!(advisor);
+        }
+        std::fs::write(&probe.settings, settings.to_string()).expect("write settings");
+        let extra = match step {
+            "off" => ["--session-id".to_owned(), new_uuid()],
+            "resume" => ["--resume".to_owned(), session.clone()],
+            _ => ["--session-id".to_owned(), session.clone()],
+        };
+        let mut command = probe.headless(&probe.project, "1h", &extra);
+        if step == "off" {
+            command.env("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "1");
+        }
+        println!("== {step}");
+        let mut worker = Worker::spawn(command, step);
+        worker.meter = Some(Meter::default());
+        let id = probe.request_id();
+        worker.send(&json!({"type":"control_request","request_id":id,
+            "request":{"subtype":"initialize","hooks":null}}));
+        let initialized = worker.until(START_TIMEOUT, |line| {
+            line["type"] == "control_response" && line["response"]["request_id"] == id
+        });
+        assert!(
+            initialized.is_some_and(|line| line["response"]["subtype"] == "success"),
+            "initialize failed"
+        );
+        let prompt = if step == "resume" {
+            "Reply with the word resumed."
+        } else {
+            question
+        };
+        let turn = probe.turn(&mut worker, prompt, Answer::Deny);
+        assert!(
+            turn.result.is_some_and(|line| line["is_error"] == false),
+            "turn failed"
+        );
+        if step == "consult" {
+            if !worker.meter.as_ref().unwrap().consulted {
+                println!(
+                    "inconclusive: no advisor_message observed; this does not establish zero usage"
+                );
+            }
+            println!("== interrupt");
+            let turn = probe.turn(
+                &mut worker,
+                "Use Bash to run exactly: sleep 30",
+                Answer::Interrupt,
+            );
+            if !turn
+                .result
+                .is_some_and(|line| line["subtype"] == "error_during_execution")
+                || turn.interrupt_response.is_none()
+            {
+                println!("inconclusive: interruption not confirmed");
+            }
+        }
+        worker.stop();
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct Meter {
+    messages: BTreeMap<String, usize>,
+    consulted: bool,
+}
+
+#[cfg(test)]
+impl Meter {
+    fn record(&mut self, line: &Value) {
+        let usage = match line["type"].as_str() {
+            Some("assistant") => {
+                let message = &line["message"];
+                let next = self.messages.len() + 1;
+                let id = message["id"]
+                    .as_str()
+                    .map(|id| *self.messages.entry(id.to_owned()).or_insert(next));
+                println!(
+                    "request {id:?}: model {:?}, nested {}, stop reason present {}",
+                    message["model"].as_str(),
+                    !line["parent_tool_use_id"].is_null(),
+                    message["stop_reason"].is_string()
+                );
+                &message["usage"]
+            }
+            Some("result") => {
+                println!(
+                    "turn: requests {:?}, cumulative USD {:?}",
+                    line["num_turns"].as_u64(),
+                    line["total_cost_usd"].as_f64()
+                );
+                if let Some(models) = line["modelUsage"].as_object() {
+                    for (model, counts) in models {
+                        println!(
+                            "cumulative {model:?}: {:?}, USD {:?}",
+                            [
+                                "inputTokens",
+                                "outputTokens",
+                                "cacheReadInputTokens",
+                                "cacheCreationInputTokens"
+                            ]
+                            .map(|key| counts[key].as_u64()),
+                            counts["costUSD"].as_f64()
+                        );
+                    }
+                }
+                &line["usage"]
+            }
+            _ => return,
+        };
+        let counts = |row: &Value| {
+            [
+                "input_tokens",
+                "output_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ]
+            .map(|key| row[key].as_u64())
+        };
+        println!("  input/output/read/write {:?}", counts(usage));
+        if let Some(rows) = usage["iterations"].as_array() {
+            for row in rows {
+                self.consulted |= row["type"] == "advisor_message";
+                println!(
+                    "  iteration {:?} model {:?}: {:?}",
+                    row["type"].as_str(),
+                    row["model"].as_str(),
+                    counts(row)
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -191,7 +347,9 @@ impl Probe {
         let mut command = Command::new(&self.claude);
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
-            if text.starts_with("CLAUDE") || text == "ANTHROPIC_API_KEY" {
+            if (text.starts_with("CLAUDE") && text != "CLAUDE_CODE_DISABLE_ADVISOR_TOOL")
+                || text == "ANTHROPIC_API_KEY"
+            {
                 command.env_remove(&name);
             }
         }
@@ -308,7 +466,7 @@ impl Probe {
                 turn.closed = worker.closed;
                 break;
             };
-            if line["type"] == "system" && line["subtype"] == "init" {
+            if worker.meter.is_none() && line["type"] == "system" && line["subtype"] == "init" {
                 self.note(describe_init(&line));
                 worker.fixture = worker.fixture.replace("init", "result");
             }
@@ -329,10 +487,7 @@ impl Probe {
                 let request = &line["request"];
                 let id = line["request_id"].clone();
                 if request["subtype"] != "can_use_tool" {
-                    self.note(format!(
-                        "an unexpected control request {}; answered with an error",
-                        request["subtype"]
-                    ));
+                    self.note("unexpected control request; answered with an error".to_owned());
                     worker.send(&json!({
                         "type": "control_response",
                         "response": {"subtype": "error", "request_id": id, "error": "the fold probe does not handle this request"},
@@ -814,6 +969,7 @@ struct Worker {
     /// The fixture the next line goes to; a sent line goes to `<fixture>.sent`.
     fixture: String,
     log: Vec<(String, String)>,
+    meter: Option<Meter>,
     closed: bool,
 }
 
@@ -850,14 +1006,17 @@ impl Worker {
             stderr,
             fixture: fixture.to_owned(),
             log: Vec::new(),
+            meter: None,
             closed: false,
         }
     }
 
     fn send(&mut self, value: &Value) {
         let line = value.to_string();
-        self.log
-            .push((format!("{}.sent", self.fixture), line.clone()));
+        if self.meter.is_none() {
+            self.log
+                .push((format!("{}.sent", self.fixture), line.clone()));
+        }
         if let Some(stdin) = &mut self.stdin
             && (stdin.write_all(line.as_bytes()).is_err()
                 || stdin.write_all(b"\n").is_err()
@@ -877,6 +1036,10 @@ impl Worker {
             {
                 Ok(line) => match serde_json::from_str::<Value>(&line) {
                     Ok(value) => {
+                        if let Some(meter) = &mut self.meter {
+                            meter.record(&value);
+                            return Some(value);
+                        }
                         println!(
                             "<- {} {}",
                             value["type"],

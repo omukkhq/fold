@@ -30,7 +30,7 @@ use crate::services::reviews::{Assignment, assign_reviews_in_tx};
 use crate::services::tasks::assign_in_tx;
 use tokio::sync::OwnedMutexGuard;
 
-mod account;
+pub(crate) mod account;
 mod back_to_todo;
 mod fresh;
 mod handoff;
@@ -147,7 +147,12 @@ impl WorkerFacts<'_> {
     pub fn take_previous(
         &mut self,
         row: &WorkerProcessRow,
-    ) -> impl Iterator<Item = (PreviousSessionRow, Option<AccountName>)> {
+    ) -> impl Iterator<
+        Item = (
+            PreviousSessionRow,
+            Option<(fold_core::config::Runtime, AccountName)>,
+        ),
+    > {
         self.previous
             .remove(&row.agent)
             .unwrap_or_default()
@@ -158,7 +163,7 @@ impl WorkerFacts<'_> {
                 let account = self
                     .routes
                     .remove(&session.session_id)
-                    .map(|route| route.account);
+                    .map(|route| (route.runtime, route.account));
                 (session, account)
             })
     }
@@ -620,6 +625,17 @@ impl AgentService {
         };
         let config = load_config(supervisor.paths()).await?;
         let role_config = config.role(role);
+        if role_config.runtime == fold_core::config::Runtime::Omp {
+            if request.plan.is_some() || request.proposals.len() != 1 {
+                return Err(FoldError::new(
+                    codes::INVALID_REQUEST,
+                    "omp needs a single proposal, not a review plan or batch",
+                )
+                .with_hint("start one reviewer per proposal or ask a human to select Claude Code")
+                .into());
+            }
+            supervisor.openai_binding(&config).await?;
+        }
         let session = new_session()?;
         let by = actor.event_actor();
         let clock = &*self.clock;
@@ -688,6 +704,7 @@ impl AgentService {
                     &role_config,
                 )
                 .map(str::to_owned);
+                role_config.runtime.check_launch_models(role,role_config.model.as_deref(),[requested,task_model,model.as_deref()])?;
                 let turn = match queued {
                     Some(_) => limits::Turn::Owed {
                         agent: None,
@@ -745,6 +762,7 @@ impl AgentService {
                 )
                 .await?;
                 agents::set_requested_model(tx, id, requested).await?;
+                routes::plan(tx, id, role_config.runtime, role_config.model.as_deref()).await?;
                 if let Some(queued) = queued {
                     queue::mark_started(tx, queued, id, now).await?;
                 }
@@ -762,6 +780,13 @@ impl AgentService {
                     |start| start.proposals.clone(),
                 );
                 for proposal in &proposals {
+                    if role_config.runtime==fold_core::config::Runtime::Omp {
+                        super::reviewer::pending_version(tx.conn(),*proposal,&name).await?;
+                        if fold_store::reviews::batches::open_batch_of(tx.conn(),*proposal).await?.is_some() {
+                            return Err(FoldError::new(codes::INVALID_REQUEST,"omp cannot take a batch review")
+                                .with_hint("leave the batch with its reviewer or select Claude Code before assignment").into());
+                        }
+                    }
                     if !agents::bind_proposal(tx, id, *proposal).await? {
                         return Err(crate::services::reviews::proposal_missing(*proposal).into());
                     }

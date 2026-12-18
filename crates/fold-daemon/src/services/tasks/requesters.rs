@@ -144,6 +144,8 @@ mod tests {
             area: None,
             model: None,
             requested_model: None,
+            planned_runtime: fold_core::config::Runtime::Claude,
+            planned_model: None,
             session_id: "s".to_owned(),
             pid: None,
             state,

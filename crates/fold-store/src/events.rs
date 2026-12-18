@@ -517,7 +517,7 @@ pub async fn newest_by_agent(
     rows.into_iter().map(EventRecord::into_event).collect()
 }
 
-/// The events of `types` by agent `main`, a worker of it or a human that happened after `after` (any time when `None`), oldest first, at most `limit` (capped at [`MAX_PAGE`]). The actor filter keeps the changes of other agents and fold from filling the page. `created_at` has no index, so the read starts after the newest event at or before `after`, found by `seq` from the newest event backwards, and reads only the events since then.
+/// The events of `types` by agent `main`, a worker of it or a human that happened after `after` (any time when `None`), oldest first, at most `limit` (capped at [`MAX_PAGE`]). The actor filter keeps the changes of other agents and fold from filling the page. A writer reads the clock before its commit, so an event with a later `seq` can have an earlier `created_at`; the time filter alone, through `events_created_at`, selects the events.
 pub async fn handoff_changes_after(
     executor: impl SqliteExecutor<'_>,
     main: &AgentName,
@@ -535,10 +535,7 @@ pub async fn handoff_changes_after(
         r#"SELECT seq AS "seq!: i64", type AS event_type, actor, task_id, proposal_id,
                   workspace_id, revision_id, data, created_at
            FROM events
-           WHERE seq > CASE WHEN ?1 IS NULL THEN 0 ELSE COALESCE(
-                     (SELECT seq FROM events WHERE created_at <= ?1 ORDER BY seq DESC LIMIT 1), 0)
-                 END
-             AND (?1 IS NULL OR created_at > ?1)
+           WHERE (?1 IS NULL OR created_at > ?1)
              AND type IN (SELECT value FROM json_each(?2))
              AND (actor = ?3
                   OR substr(actor, 1, length(?3) + 1) = ?3 || '/'

@@ -9,6 +9,7 @@ mod hook;
 mod init;
 mod mcp;
 mod news;
+mod omp_reviewer;
 mod output;
 mod platform;
 mod restart;
@@ -122,7 +123,9 @@ enum Command {
     #[cfg(feature = "dev-seed")]
     #[command(hide = true)]
     Dev(seed::DevArgs),
-    /// Sign in to Claude Code on the host, list accounts, or select an account for a project
+    #[command(hide = true)]
+    OmpReviewer(omp_reviewer::Args),
+    /// Manage native provider logins on the host or select an account for a project
     Account(commands::account::AccountArgs),
 }
 
@@ -154,6 +157,7 @@ fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
         Command::Init(args) => ("init", args.dir.as_deref()),
         Command::Serve(_) => ("serve", None),
         Command::Mcp(_) => ("mcp", None),
+        Command::OmpReviewer(_) => ("omp-reviewer", None),
         Command::Restart(_) => ("restart", None),
         Command::Setup(_) => ("setup", None),
         Command::Gc(_) => ("gc", None),
@@ -203,6 +207,12 @@ fn run_as(
         Some(Command::Setup(args)) => service::run(&args, out).map_err(Failure::Service),
         Some(Command::Restart(args)) => restart::run(&args, out).map_err(Failure::Restart),
         Some(Command::Mcp(args)) => mcp::run(&args).map_err(Failure::Mcp),
+        Some(Command::OmpReviewer(args)) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(Failure::Write)?
+            .block_on(omp_reviewer::run(args))
+            .map_err(Failure::Write),
         Some(Command::Gc(args)) => commands::gc::run(
             &args,
             &serve::Dirs::from_env(),

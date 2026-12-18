@@ -1028,6 +1028,9 @@ const NEEDS_YOU_LINE: usize = 120;
 fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("kind".into(), json!(item.kind.as_str()));
+    if let Some(runtime) = item.runtime {
+        object.insert("provider".into(), json!(runtime.provider()));
+    }
     if let Some(id) = needs_you_id(item) {
         object.insert("id".into(), json!(id));
     }

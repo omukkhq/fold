@@ -361,3 +361,25 @@ async fn changes_of_other_agents_never_fill_the_page_before_a_change_of_main() {
         [("task.created".to_owned(), "human:ana".to_owned())]
     );
 }
+
+#[tokio::test]
+async fn a_later_commit_with_an_earlier_clock_never_hides_a_change_after_the_time() {
+    let (_dir, _paths, store) = open().await;
+    append_events(
+        &store,
+        &[
+            (types::TASK_CREATED, "human:ana", 30),
+            (types::TASK_UPDATED, "fold", 5),
+            (types::TASK_UPDATED, "main", 8),
+            (types::TASK_ARCHIVED, "main", 31),
+        ],
+    )
+    .await;
+    assert_eq!(
+        changes(&store, Some(10), 10).await,
+        [
+            ("task.created".to_owned(), "human:ana".to_owned()),
+            ("task.archived".to_owned(), "main".to_owned()),
+        ]
+    );
+}

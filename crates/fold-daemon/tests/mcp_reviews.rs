@@ -416,6 +416,31 @@ async fn knowing_the_reviewers_session_and_pid_does_not_make_an_adapter_its_peer
     )
     .await;
     assert_eq!(denied["code"], "worker_peer_refused");
+
+    // A resumed worker keeps its UUID and claim, not the old adapter's authority.
+    fx.agents().resume_project(&human("tanim")).await.unwrap();
+    let decision = json!({
+        "id": "P-1", "version": 1, "reviewer_session": session,
+        "verdict": "approve", "body": "Read the rename.",
+    });
+    let stale = err(&review, "submit_review", decision.clone()).await;
+    assert_eq!(stale["code"], "worker_peer_refused");
+    let resumed = fx
+        .handle
+        .workers
+        .pid(&AgentName::parse("review").unwrap())
+        .unwrap();
+    let mut adapter = fx.agents().start_session(resumed).await.unwrap();
+    adapter.peer = peers::session_peer(
+        peers::peer_worker(&fx.state.projects, Some(resumed))
+            .await
+            .unwrap(),
+        &fx.handle.slug,
+    );
+    let current = connect_session(&fx, "review", adapter).await;
+    let approved = ok(&current, "submit_review", decision).await;
+    assert_eq!(approved["reviewer_bound"], true);
+    fx.handle.workers.shutdown().await;
 }
 
 #[tokio::test]
@@ -472,6 +497,244 @@ async fn pinned_reads_require_the_current_version_and_renew_only_a_live_claim() 
         assert_eq!(denied["code"], "review_claim_required");
     }
     fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_pinned_verdict_decides_only_one_pending_version_once() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, pid) = start_reviewer(&fx, &["P-1"]).await;
+    let outside =
+        connect_session(&fx, "review", fx.agents().start_session(pid).await.unwrap()).await;
+    let decision = |version: u32, verdict: &str| {
+        json!({
+            "id": "P-1", "version": version, "reviewer_session": session,
+            "verdict": verdict, "body": "Checked the exported function.",
+        })
+    };
+    let spoof = err(&outside, "submit_review", decision(1, "approve")).await;
+    assert_eq!(spoof["code"], "worker_peer_refused");
+    assert!(!spoof.to_string().contains(&session));
+    for verdict in ["reject", "comment"] {
+        let refused = err(&review, "submit_review", decision(1, verdict)).await;
+        assert_eq!(refused["code"], "invalid_request");
+    }
+    let changes = ok(&review, "submit_review", decision(1, "request_changes")).await;
+    assert_eq!(changes["reviewer_bound"], true);
+    assert_eq!(changes["turn"], "with_author");
+    assert!(!changes.to_string().contains(&session));
+    let refused = err(&review, "submit_review", decision(1, "approve")).await;
+    assert_eq!(refused["code"], "review_claim_required");
+
+    fx.write(1, "src/lib.rs", "pub fn z() {}\n");
+    ok(
+        &frontend,
+        "update_proposal",
+        json!({
+            "id": "P-1", "intent": whole_change_json(&["src/lib.rs"])
+        }),
+    )
+    .await;
+    let old = err(&review, "submit_review", decision(1, "approve")).await;
+    assert_eq!(old["code"], "stale_version");
+    let (a, b) = tokio::join!(
+        call_raw(&review, "submit_review", decision(2, "approve")),
+        call_raw(&review, "submit_review", decision(2, "approve")),
+    );
+    let (accepted, refused) = if a.is_error == Some(false) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(body(&accepted)["reviewer_bound"], true);
+    assert_eq!(body(&refused)["error"]["code"], "review_claim_required");
+    let view = ok(&frontend, "get_proposal", json!({"id": "P-1"})).await;
+    let reviews = view["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 2);
+    assert_eq!(reviews[0]["verdict"], "request_changes");
+    assert_eq!(reviews[1]["version"], "v2");
+    assert_eq!(reviews[1]["verdict"], "approve");
+    fx.handle.workers.shutdown().await;
+}
+
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replacing_a_claim_after_validation_refuses_the_pending_write() {
+    use crate::workers_failpoints::{arrival, hold};
+    use fold_store::reviews;
+
+    let scenario = fail::FailScenario::setup();
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    let (arrived, release) = hold("review_before_write");
+    let replace = async {
+        arrival(arrived).await;
+        let proposal = "P-1".parse().unwrap();
+        fx.handle
+            .store
+            .write(async |tx| {
+                let claim = reviews::unreleased_review_claim(tx.conn(), proposal)
+                    .await?
+                    .unwrap();
+                reviews::release_review_claim(tx, proposal, "released", claim.acquired_at).await?;
+                // Even the same holder and timestamp cannot revive the superseded claim.
+                reviews::insert_review_claim(tx, proposal, claim.worker_id, claim.acquired_at).await
+            })
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+    };
+    let decision = err(
+        &review,
+        "submit_review",
+        json!({
+            "id": "P-1", "version": 1, "reviewer_session": session,
+            "verdict": "approve", "body": "Checked v1.",
+        }),
+    );
+    let (refused, ()) = tokio::join!(decision, replace);
+    scenario.teardown();
+    assert_eq!(refused["code"], "review_claim_required");
+    let view = ok(&frontend, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(view["reviews"], json!([]));
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn private_messages_require_the_same_live_review_as_decisions() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    let pin = json!({"proposal": "P-1", "version": 1, "reviewer_session": session});
+    // This fixture uses a Claude process. Leave the message for the private inbox instead of letting Claude's stdin push read it first.
+    fx.handle
+        .push
+        .clear_stdin(&AgentName::parse("review").unwrap());
+    let sent = ok(
+        &frontend,
+        "send_message",
+        json!({
+            "to": ["review"], "proposal": "P-1", "body": "Check the rename."
+        }),
+    )
+    .await;
+    let inbox = ok(&review, "get_inbox", pin.clone()).await;
+    assert_eq!(inbox["reviewer_bound"], true);
+    assert!(
+        inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["id"] == sent["id"])
+    );
+    let mut ack = pin.clone();
+    ack["ids"] = json!([sent["id"]]);
+    let done = ok(&review, "acknowledge_message", ack.clone()).await;
+    assert_eq!(done["reviewer_bound"], true);
+    assert_eq!(done["acknowledged"], ack["ids"]);
+    let mut send = pin.clone();
+    send["to"] = json!(["frontend"]);
+    send["body"] = json!("Was the old name public?");
+    let answer = ok(&review, "send_message", send.clone()).await;
+    assert_eq!(answer["reviewer_bound"], true);
+    assert_eq!(answer["awaiting_answer"], false);
+    let mut ask = send.clone();
+    ask["to"] = json!(["humans"]);
+    ask["asks_human"] = json!(true);
+    let question = ok(&review, "send_message", ask).await;
+    assert_eq!(question["awaiting_answer"], true);
+    let inbox = ok(&frontend, "get_inbox", json!({})).await;
+    assert!(
+        inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["id"] == answer["id"] && message["proposal"] == "P-1")
+    );
+
+    ok(&review, "release_review", json!({"id": "P-1"})).await;
+    for (tool, args) in [
+        ("send_message", send),
+        ("get_inbox", pin),
+        ("acknowledge_message", ack),
+    ] {
+        let denied = err(&review, tool, args).await;
+        assert_eq!(denied["code"], "review_claim_required");
+    }
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_existing_unbound_adapter_cannot_inherit_an_omp_assignment() {
+    use fold_core::config::{ASTRA, Runtime};
+    use fold_store::agents;
+
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let review = reviewer(&fx).await;
+    give_p1(&fx).await;
+    let name = AgentName::parse("review").unwrap();
+    fx.handle
+        .store
+        .write(async |tx| {
+            let row = agents::find_worker_process(tx.conn(), &name)
+                .await?
+                .unwrap();
+            agents::routes::plan(tx, row.id, Runtime::Omp, Some(ASTRA)).await
+        })
+        .await
+        .unwrap();
+    let mut names: Vec<_> = review
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "acknowledge_message",
+            "get_inbox",
+            "get_proposal",
+            "get_proposal_diff",
+            "send_message",
+            "submit_review",
+        ]
+    );
+    for (tool, args) in [
+        ("get_proposal", json!({"id": "P-1"})),
+        ("get_inbox", json!({})),
+        ("release_review", json!({"id": "P-1"})),
+        ("create_review_checkout", json!({"id": "P-1"})),
+        (
+            "submit_review",
+            json!({"id": "P-1", "version": 1, "verdict": "approve", "body": "ok"}),
+        ),
+        (
+            "submit_review",
+            json!({"id": "P-1", "version": 1, "reviewer_session": "guess", "verdict": "approve", "body": "ok"}),
+        ),
+    ] {
+        let denied = err(&review, tool, args).await;
+        assert_eq!(denied["code"], "worker_peer_refused");
+    }
+    let mut session = fx.agents().start_session(7).await.unwrap();
+    let refused = fx
+        .agents()
+        .register_agent(&mut session, &name, &[])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.log_code(), "worker_peer_refused");
+    let view = ok(&frontend, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(view["claim"]["holder"], "review");
+    assert_eq!(view["reviews"], json!([]));
 }
 
 #[tokio::test]
@@ -2066,11 +2329,19 @@ async fn create_proposal_answers_with_the_run_and_wait_for_events_wakes_on_its_e
 #[tokio::test]
 async fn an_approve_waits_while_an_update_runs_the_checks_of_the_next_version() {
     let fx = Fixture::new().await;
-    let review = reviewer(&fx).await;
     let author = fx.agent("frontend").await;
     let gate = tempfile::tempdir().unwrap();
     let go = gate.path().join("go");
     let update = fx.updating_proposal(&author, &go).await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    let pinned = err(
+        &review,
+        "submit_review",
+        json!({"id": "P-1", "version": 1, "reviewer_session": session,
+            "verdict": "request_changes", "body": "The author is updating this."}),
+    )
+    .await;
+    assert_eq!(pinned["code"], "review_claim_required");
     let view = ok(&review, "get_proposal", json!({"id": "P-1"})).await;
     assert_eq!(
         view["update_run"],
@@ -2110,6 +2381,7 @@ async fn an_approve_waits_while_an_update_runs_the_checks_of_the_next_version() 
         json!({"id": "P-1", "version": 2, "verdict": "approve", "body": "ok"}),
     )
     .await;
+    fx.handle.workers.shutdown().await;
 }
 
 #[tokio::test]

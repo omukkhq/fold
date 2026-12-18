@@ -82,6 +82,13 @@ impl Host {
             String::from_utf8_lossy(&init.stderr)
         );
         let root = root.canonicalize().unwrap();
+        // A role runs the stub only with the development model; any other model starts Claude Code.
+        let config = root.join(".fold").join("config.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(
+            "\n[roles.area_lead]\nmodel = \"fold-dev-stub\"\n\n[roles.task_worker]\nmodel = \"fold-dev-stub\"\n",
+        );
+        std::fs::write(&config, text).unwrap();
         std::fs::create_dir_all(root.join(".fold").join(DEV_STUB_DIR)).unwrap();
         Self {
             _dir: dir,

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use fold_core::accounts::{AccountName, AccountStamp};
-use fold_core::config::RoleSettings;
+use fold_core::config::{RoleSettings, Runtime};
 use fold_core::events::types;
 use fold_core::roles::{
     CLAUDE_NOT_FOUND, FLD_MISSING, model_of_tasks, needs_restart, needs_update_note, reload_note,
@@ -20,6 +20,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, watch};
 
 use super::claude::{self, FilesError};
+use super::omp;
 use super::stderr::StderrTail;
 use super::{Control, Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary};
 use crate::push::StdinSink;
@@ -61,7 +62,11 @@ impl Supervisor {
         } else {
             None
         };
-        let role_settings = config.role(row.role);
+        // New role settings apply to a new assignment, not to an automatic resumption.
+        let mut role_settings = config.role(row.role);
+        let runtime = row.planned_runtime;
+        role_settings.runtime = runtime;
+        role_settings.model.clone_from(&row.planned_model);
         let mut settings = role_settings.clone();
         let mut area_instructions = None;
         let mut area_profile = None;
@@ -109,10 +114,40 @@ impl Supervisor {
             area_profile.as_ref(),
             &role_settings,
         );
+        if let Err(refusal) = runtime.check_launch_models(
+            row.role,
+            role_settings.model.as_deref(),
+            [row.requested_model.as_deref(), task_model.as_deref(), model],
+        ) {
+            self.fail(row.id, &row.agent, refusal.code()).await?;
+            return Ok(None);
+        }
         let launcher = lock(&self.inner.launcher).clone();
         let advisor = resolve_advisor(row.role, area_profile.as_ref(), &role_settings)
-            .filter(|_| advisor_supported(launcher.claude_version));
-        let account = match config.account.as_ref() {
+            .filter(|_| runtime == Runtime::Claude && advisor_supported(launcher.claude_version));
+        let (openai, review) = if runtime == Runtime::Omp {
+            let Ok(pin) = self.pin(row).await else {
+                if self.finish_decided_review(row).await? {
+                    return Ok(None);
+                }
+                self.fail(row.id, &row.agent, codes::REVIEW_CLAIM_REQUIRED)
+                    .await?;
+                return Ok(None);
+            };
+            let Ok(binding) = self.openai_binding(&config).await else {
+                self.fail(row.id, &row.agent, codes::ACCOUNT_NOT_FOUND)
+                    .await?;
+                return Ok(None);
+            };
+            (Some(binding), Some(pin))
+        } else {
+            (None, None)
+        };
+        let account = match config
+            .account
+            .as_ref()
+            .filter(|_| runtime == Runtime::Claude)
+        {
             None => None,
             Some(name) => match account_binding(&launcher, name).await {
                 Ok(Some(found)) => Some(found),
@@ -135,7 +170,12 @@ impl Supervisor {
             .map(|dir| {
                 accounts::native_key(dir).ok_or(StoreError::Corrupt("native account reference"))
             })
-            .transpose()?;
+            .transpose()?
+            .or_else(|| openai.as_ref().map(|login| login.key.as_str()));
+        let stamp = account
+            .as_ref()
+            .map(|(stamp, _)| stamp)
+            .or_else(|| openai.as_ref().map(|login| &login.stamp));
         let rollover = if resume {
             self.account_rollover(row, native_key).await?
         } else {
@@ -151,19 +191,33 @@ impl Supervisor {
             .iter()
             .map(|(name, hash)| (name.clone(), hash.clone()))
             .collect();
-        let launch = claude::Launch {
-            agent: &row.agent,
-            role: row.role,
-            session_id,
-            resume,
-            model,
-            advisor,
-            account: account.as_ref(),
+        let prepared = match (openai.as_ref(), review) {
+            (Some(binding), Some(pin)) => {
+                let launch = omp::OmpLaunch {
+                    review: pin,
+                    model,
+                    session: session_id,
+                    resume,
+                };
+                self.omp_command(&launcher, binding, row, launch).await
+            }
+            _ if runtime == Runtime::Claude => {
+                let launch = claude::Launch {
+                    agent: &row.agent,
+                    role: row.role,
+                    session_id,
+                    resume,
+                    model,
+                    advisor,
+                    account: account.as_ref(),
+                };
+                launch
+                    .command(&self.inner.paths, &launcher, settings, area_instructions)
+                    .await
+            }
+            _ => Err(FilesError::Io),
         };
-        let mut command = match launch
-            .command(&self.inner.paths, &launcher, settings, area_instructions)
-            .await
-        {
+        let mut command = match prepared {
             Ok(command) => command,
             Err(FilesError::FldMissing) => {
                 tracing::warn!(agent = %row.agent, "the fld binary of the worker's MCP server is not there");
@@ -184,7 +238,7 @@ impl Supervisor {
             .process_group(0)
             .kill_on_drop(true);
         lower_priority(&mut command, launcher.nice);
-        let login = if account.is_none() {
+        let login = if stamp.is_none() {
             self.login_mark().await
         } else {
             None
@@ -199,7 +253,7 @@ impl Supervisor {
                 return Ok(None);
             }
             Err(_) => {
-                tracing::warn!(agent = %row.agent, "could not start Claude Code for a worker");
+                tracing::warn!(agent = %row.agent, runtime = runtime.as_str(), "could not start the worker process");
                 self.fail(row.id, &row.agent, "spawn").await?;
                 return Ok(None);
             }
@@ -219,14 +273,19 @@ impl Supervisor {
         let open_turns = Arc::new(AtomicU64::new(0));
         let park_ended = Arc::new(AtomicBool::new(false));
         let (session, sessions) = watch::channel(None);
+        let review = review.map(|pin| Arc::new(std::sync::Mutex::new(pin)));
         let process = Process {
             id: row.id,
+            runtime,
+            model: model.map(str::to_owned),
+            review: review.clone(),
             agent: row.agent.clone(),
             generation,
             pid,
             resumed: resume,
             session_id: session_id.to_owned(),
             native: native_key.is_some(),
+            lost_after_ready: watch::channel(false).0,
             session: Arc::new(session),
             stderr: StderrTail::read(stderr),
             open_turns: Arc::clone(&open_turns),
@@ -237,16 +296,14 @@ impl Supervisor {
             session: sessions,
             exited: exited.clone(),
         };
-        if account.is_none() {
+        if stamp.is_none() {
             self.default_login_at_start(generation, login);
         }
         let mut route = agents::routes::Route {
+            runtime,
             session_id: session_id.to_owned(),
-            account: config
-                .account
-                .clone()
-                .unwrap_or_else(AccountName::default_account),
-            account_added_at: account.as_ref().map(|(stamp, _)| stamp.added_at),
+            account: stamp.map_or_else(AccountName::default_account, |s| s.name.clone()),
+            account_added_at: stamp.map(|stamp| stamp.added_at),
             native: native_key.is_some(),
             native_key: native_key.map(str::to_owned),
             model: model.map(str::to_owned),
@@ -255,19 +312,21 @@ impl Supervisor {
             started_at: row.started_at,
         };
         let bound = NewEvent::new(types::WORKER_ROUTE_BOUND, EventActor::fold())?.data(json!({
-            "agent": row.agent.as_str(), "role": row.role.as_str(), "runtime": "claude",
+            "agent": row.agent.as_str(), "role": row.role.as_str(), "runtime": runtime.as_str(),
             "account": route.account.as_str(), "fresh_session": !resume,
         }))?;
         let mut buffer = EventBuffer::new();
         let run = Running {
             generation,
+            runtime,
+            review,
             input: input.clone(),
             exited,
             pid,
             detached: Arc::clone(&detached),
             reaped: Arc::clone(&reaped),
             open_turns,
-            account: account.map(|(stamp, _)| stamp),
+            account: stamp.cloned(),
             park_ended,
         };
         lock(&self.inner.running).insert(row.agent.clone(), run.clone());
@@ -288,6 +347,8 @@ impl Supervisor {
                         current.id == row.id
                             && current.state == WorkerState::Starting
                             && current.session_id == session_id
+                            && current.planned_runtime == runtime
+                            && current.planned_model == row.planned_model
                     });
                 let paused = agents::pause_state(tx.conn()).await?.is_paused();
                 let mut update = None;
@@ -359,6 +420,9 @@ impl Supervisor {
             tokio::spawn(async move { supervisor.terminate(&run, false).await });
             return Ok(None);
         }
+        if runtime == Runtime::Omp {
+            self.watch_reopened_session(&process, &run);
+        }
         let _ = input.send(Input::Control(Control::Initialize(self.request_id())));
         if let Some(turn) = turn {
             let _ = input.send(Input::Turn(turn));
@@ -381,6 +445,23 @@ impl Supervisor {
         Ok(Some(start))
     }
 
+    /// Authentication recovery can reopen the native session after the original start watcher saw Ready.
+    fn watch_reopened_session(&self, process: &Process, run: &Running) {
+        let supervisor = self.clone();
+        let agent = process.agent.clone();
+        let mut lost = process.lost_after_ready.subscribe();
+        let mut ended = run.exited.clone();
+        let was_abandoned = run.detached.clone();
+        tokio::spawn(async move {
+            if lost.wait_for(|signal| *signal).await.is_ok()
+                && ended.wait_for(|exit| *exit).await.is_ok()
+                && !was_abandoned.load(Ordering::SeqCst)
+            {
+                supervisor.start_lost(agent, None).await;
+            }
+        });
+    }
+
     /// A native sign-in owns its transcript directory. An older installation's sessions belong to the shared default directory, never a named native login.
     async fn account_rollover(
         &self,
@@ -391,12 +472,16 @@ impl Supervisor {
             agents::routes::latest(self.inner.store.read(), row.id, &row.session_id).await?;
         if previous
             .as_ref()
-            .and_then(|route| route.native_key.as_deref())
-            == native_key
+            .map_or(Runtime::Claude, |route| route.runtime)
+            == row.planned_runtime
+            && previous
+                .as_ref()
+                .and_then(|route| route.native_key.as_deref())
+                == native_key
         {
             return Ok(None);
         }
-        let reason = "The project changed accounts. This is a new session for the same assignment. Read your inbox and check current fold records before continuing.";
+        let reason = "This is a new runtime or account session for the same assignment. Use current fold records, open questions and your inbox. Reconcile any earlier decisions before continuing. Do not repeat an accepted submission.";
         let context = if self.tells_owed_work(&row.agent) {
             let text = self.fresh_instructions(row, reason, None).await?;
             self.role_turn(row, &text).await?
@@ -479,7 +564,10 @@ impl Supervisor {
                 let event = NewEvent::new(types::WORKER_FAILED, EventActor::fold())?
                     .data(json!({"agent": agent.as_str(), "reason": reason}))?;
                 buffer.append(tx, &event, now).await?;
-                if current.turns == 0 && !needs_restart(reason) {
+                if current.turns == 0
+                    && !needs_restart(reason)
+                    && current.planned_runtime != Runtime::Omp
+                {
                     give_back_claims(tx, &mut buffer, &current, now).await?;
                 }
                 notify_ended_requester_in_tx(tx, &mut buffer, agent, now).await?;
@@ -511,6 +599,9 @@ impl Supervisor {
     ) {
         while let Some(input) = inputs.recv().await {
             let (line, turn) = match input {
+                Input::Control(control) if process.runtime == Runtime::Omp => {
+                    (omp::control(control), None)
+                }
                 Input::Control(control) => (claude::control(control), None),
                 Input::Turn(text) => {
                     let Some(text) = self.holds_for_switch(&process, text).await else {
@@ -526,7 +617,16 @@ impl Supervisor {
                         Some(note) => format!("{note}\n\n{text}"),
                         None => text,
                     };
-                    (claude::turn(text), Some(noted))
+                    let line = match process.runtime {
+                        Runtime::Claude => claude::turn(text),
+                        Runtime::Omp => {
+                            let Some(line) = self.omp_turn(&process, text).await else {
+                                continue;
+                            };
+                            Ok(line)
+                        }
+                    };
+                    (line, Some(noted))
                 }
                 Input::Close => break,
             };
@@ -600,7 +700,7 @@ async fn reviewer_denies(
 }
 
 /// The model of a task worker's tasks: that of the lowest task number that sets one. Another role takes no task model.
-async fn task_model(
+pub(super) async fn task_model(
     pool: &fold_store::SqlitePool,
     row: &WorkerProcessRow,
 ) -> Result<Option<String>, StoreError> {

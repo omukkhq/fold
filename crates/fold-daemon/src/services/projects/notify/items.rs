@@ -17,6 +17,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
             .proposal
             .map(|id| id.to_string())
             .or_else(|| item.task.map(|id| id.to_string())),
+        NeedsYouKind::WorkerModelUnreachable if item.agent.is_none() => item.about.clone(),
         NeedsYouKind::WorkerUnreachable
         | NeedsYouKind::WorkerModelUnreachable
         | NeedsYouKind::ClaudeNotFound => item.agent.as_ref().map(ToString::to_string),
@@ -44,6 +45,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
 fn public_id(item: &NeedsYouItem) -> Option<String> {
     match item.kind {
         NeedsYouKind::IntegrationBlocked => item.proposal.map(|id| id.to_string()),
+        NeedsYouKind::WorkerModelUnreachable if item.agent.is_none() => None,
         NeedsYouKind::HumanChange
         | NeedsYouKind::HeadMoved
         | NeedsYouKind::FolderHeld
@@ -74,6 +76,7 @@ fn title(item: &NeedsYouItem) -> String {
     let on_task = item
         .task
         .map_or_else(String::new, |task| format!(" on {task}"));
+    let openai = item.runtime == Some(fold_core::config::Runtime::Omp);
     match item.kind {
         NeedsYouKind::Question => match &item.header {
             Some(header) if !short_title(header).is_empty() => short_title(header),
@@ -102,6 +105,7 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::WorkerUnreachable => format!("{agent} cannot reach fold"),
         NeedsYouKind::WorkerModelUnreachable => match &item.agent {
             Some(_) => format!("{agent} cannot reach the model"),
+            None if openai => "fold cannot reach OpenAI".to_owned(),
             None => "fold cannot reach the model".to_owned(),
         },
         NeedsYouKind::ClaudeNotFound => {
@@ -119,10 +123,12 @@ fn title(item: &NeedsYouItem) -> String {
             format!("{}{on_task}", own(&item.title, &format!("{agent} stalled")))
         }
         NeedsYouKind::UsageLimit => format!(
-            "Claude Code reached its {}",
+            "{} reached its {}",
+            if openai { "OpenAI" } else { "Claude Code" },
             item.limit.map_or("usage limit", |limit| limit.words())
         ),
         NeedsYouKind::StaleClaim => format!("The claim of {agent}{on_task} went stale"),
+        NeedsYouKind::LoginRefused if openai => "OpenAI refused the reviewer's login".to_owned(),
         NeedsYouKind::LoginRefused => {
             fold_core::turn_waits::login_refused_title(item.account.as_ref())
         }

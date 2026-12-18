@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM agents g JOIN worker_processes w ON w.agent_id = g.id\n               WHERE g.name = ? AND (w.planned_runtime = 'omp' OR (\n                   SELECT runtime FROM worker_session_routes\n                   WHERE worker_process_id = w.id AND session_id = w.session_id\n                   ORDER BY id DESC LIMIT 1\n               ) = 'omp')\n           ) AS \"omp!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "omp!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9b9fab1838718e293b6c44cb00417c7db3472958d10dee793ff8de0f99132e51"
+}

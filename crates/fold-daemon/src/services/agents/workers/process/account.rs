@@ -2,8 +2,11 @@ use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use crate::services::agents::AgentService;
+use crate::services::agents::workers::limits::REWRITE;
 use fold_core::accounts::AccountStamp;
-use fold_core::{AgentName, WorkerState};
+use fold_core::config::Runtime;
+use fold_core::{Actor, AgentName, FoldError, Role, WorkerState, codes, policy};
 use fold_store::StoreError;
 use fold_store::agents::{self, ProcessEnd};
 
@@ -16,10 +19,143 @@ use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
 
+struct MoveTo {
+    session: String,
+    runtime: Runtime,
+    model: Option<String>,
+}
+
+fn moved() -> AgentError {
+    FoldError::new(
+        codes::WORKER_BUSY,
+        "the assignment, selection or safe restart boundary changed",
+    )
+    .with_hint("refresh Agents, wait for an idle worker and confirm the current destination")
+    .into()
+}
+
+impl AgentService {
+    pub(crate) async fn apply_role_settings(
+        &self,
+        actor: &Actor,
+        agent: &AgentName,
+        expected_session: &str,
+        expected_runtime: &str,
+        expected_model: Option<&str>,
+        expected_account: &str,
+    ) -> Result<(), AgentError> {
+        policy::can_set_account(&self.starter(actor).await?).map_err(FoldError::from)?;
+        let supervisor = self.supervisor()?;
+        let row = self.get_worker(agent).await?;
+        let config = load_config(supervisor.paths()).await?;
+        let settings = config.role(row.role);
+        if row.session_id != expected_session
+            || row.state != WorkerState::Idle
+            || row.requested_model.is_some()
+            || settings.runtime.as_str() != expected_runtime
+            || settings.model.as_deref() != expected_model
+            || (row.role == Role::Main && !config.main.supervised)
+        {
+            return Err(moved());
+        }
+        let current = supervisor
+            .current_account(settings.runtime)
+            .await
+            .map_err(|_| moved())?;
+        if current.as_ref().map_or("default", |s| s.name.as_str()) != expected_account {
+            return Err(moved());
+        }
+        if current.is_none() && !supervisor.claude_login().await {
+            return Err(accounts::default_not_found().into());
+        }
+        if settings.runtime == Runtime::Omp {
+            supervisor.pin(&row).await?;
+            accounts::openai::verify(&supervisor.openai_binding(&config).await?).await?;
+        }
+        let _guard = REWRITE.lock().await;
+        if load_config(supervisor.paths()).await? != config || supervisor.is_paused().await? {
+            return Err(moved());
+        }
+        let targets = settings.model.as_deref();
+        if settings.runtime == row.planned_runtime && targets == row.planned_model.as_deref() {
+            return Ok(());
+        }
+        // A task or area pin outranks the role model. It must not be silently discarded by the handoff.
+        let area = match &row.area {
+            Some(name) => agents::find_area(self.store.read(), name).await?,
+            None => None,
+        };
+        let task = super::launch::task_model(self.store.read(), &row).await?;
+        let effective = fold_core::roles::resolve_model(
+            row.role,
+            None,
+            task.as_deref(),
+            area.as_ref().map(|a| &a.profile),
+            &settings,
+        );
+        if effective != targets.or_else(|| fold_core::roles::default_model(row.role)) {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "a task or area already selects a different model",
+            )
+            .with_hint("change the task or area model before continuing")
+            .into());
+        }
+        if row.role == Role::TaskWorker {
+            for id in &row.tasks {
+                if let Some(workspace) =
+                    fold_store::workspaces::live_task_workspace(self.store.read(), *id).await?
+                {
+                    if !workspace
+                        .worker
+                        .as_ref()
+                        .is_some_and(|owner| owner.as_str() == agent.as_str())
+                    {
+                        return Err(moved());
+                    }
+                    let service = self.reviews.as_ref().ok_or_else(moved)?.workspace_service();
+                    service
+                        .take_auto_checkpoint(
+                            &Actor::System,
+                            workspace.id,
+                            fold_core::checkpoint_policy::AutoReason::Quiet,
+                        )
+                        .await
+                        .map_err(|_| {
+                            FoldError::new(
+                                codes::WORKER_BUSY,
+                                "the worker's files could not be checkpointed",
+                            )
+                            .with_hint("check the workspace before continuing")
+                        })?;
+                }
+            }
+        }
+        let destination = MoveTo {
+            session: expected_session.to_owned(),
+            runtime: settings.runtime,
+            model: settings.model,
+        };
+        supervisor
+            .switch_account(agent, None, Some(&destination))
+            .await
+    }
+}
+
 impl Supervisor {
     /// The account the project names now, `None` for Claude Code's own login. An account that cannot be read or that the host lacks gives `Err`, and then no worker changes its account: a start would fail, while the running process can go on.
-    pub(super) async fn current_account(&self) -> Result<Option<AccountStamp>, ()> {
+    pub(super) async fn current_account(
+        &self,
+        runtime: Runtime,
+    ) -> Result<Option<AccountStamp>, ()> {
         let config = load_config(&self.inner.paths).await.map_err(|_| ())?;
+        if runtime == Runtime::Omp {
+            return self
+                .openai_binding(&config)
+                .await
+                .map(|b| Some(b.stamp))
+                .map_err(|_| ());
+        }
         let Some(name) = config.account else {
             return Ok(None);
         };
@@ -61,7 +197,7 @@ impl Supervisor {
         let supervisor = self.clone();
         let agent = agent.clone();
         tokio::spawn(async move {
-            if let Err(error) = supervisor.switch_account(&agent, relogin).await {
+            if let Err(error) = supervisor.switch_account(&agent, relogin, None).await {
                 tracing::warn!(%agent, code = code_of(&error), "could not give a worker the project's account");
             }
         });
@@ -87,7 +223,7 @@ impl Supervisor {
                 run.generation == process.generation && !run.detached.load(Ordering::SeqCst)
             })
             .map(|run| run.account.clone())?;
-        match self.current_account().await {
+        match self.current_account(process.runtime).await {
             Ok(current) if current == account => Some(text),
             _ => {
                 let first = {
@@ -109,9 +245,16 @@ impl Supervisor {
         &self,
         agent: &AgentName,
         relogin: Option<u64>,
+        target: Option<&MoveTo>,
     ) -> Result<(), AgentError> {
         let mut sent_turn = false;
-        let Some((ran, held)) = self.switch_process(agent, relogin, &mut sent_turn).await? else {
+        let Some((ran, held)) = self
+            .switch_process(agent, relogin, &mut sent_turn, target)
+            .await?
+        else {
+            if target.is_some() {
+                return Err(moved());
+            }
             // A busy or unavailable binding keeps its queue until the next eligible boundary.
             return Ok(());
         };
@@ -121,6 +264,12 @@ impl Supervisor {
         texts.extend(held);
         if ran {
             self.account_replaced(agent, relogin, sent_turn || !texts.is_empty());
+        }
+        if !ran && target.is_some() {
+            if !texts.is_empty() {
+                self.send_turn(agent, &texts.join("\n\n"));
+            }
+            return Err(moved());
         }
         if !texts.is_empty() {
             let text = texts.join("\n\n");
@@ -135,12 +284,16 @@ impl Supervisor {
         agent: &AgentName,
         relogin: Option<u64>,
         sent_turn: &mut bool,
+        target: Option<&MoveTo>,
     ) -> Result<Option<(bool, Vec<String>)>, AgentError> {
         let none = || Ok(Some((false, Vec::new())));
         let Some(run) = lock(&self.inner.running).get(agent).cloned() else {
             return none();
         };
-        let Ok(current) = self.current_account().await else {
+        let Ok(current) = self
+            .current_account(target.map_or(run.runtime, |next| next.runtime))
+            .await
+        else {
             // The new selection is unavailable. Never flush its queue on the preceding login.
             return Ok(None);
         };
@@ -149,11 +302,11 @@ impl Supervisor {
         }) {
             return Ok(None);
         }
-        if run.account == current && relogin.is_none() {
-            return none();
-        }
         if run.open_turns.load(Ordering::SeqCst) > 0 {
             return Ok(None);
+        }
+        if target.is_none() && run.account == current && relogin.is_none() {
+            return none();
         }
         let mut conn = self
             .inner
@@ -167,6 +320,11 @@ impl Supervisor {
         let Some(row) = found else {
             return none();
         };
+        if target
+            .is_some_and(|next| row.session_id != next.session || row.pid != run.pid.map(i64::from))
+        {
+            return Err(moved());
+        }
         let waits_for_login = row
             .wait
             .as_ref()
@@ -212,7 +370,7 @@ impl Supervisor {
             lock(&self.inner.refreshing).remove(agent);
             return Ok(Some((false, std::mem::take(&mut *lock(&held)))));
         }
-        let switched = self.switch_row(agent, &run, &row, sent_turn).await;
+        let switched = self.switch_row(agent, &run, &row, sent_turn, target).await;
         lock(&self.inner.switching).remove(agent);
         lock(&self.inner.refreshing).remove(agent);
         if !matches!(switched, Ok(true)) {
@@ -235,6 +393,7 @@ impl Supervisor {
         run: &super::Running,
         row: &agents::WorkerProcessRow,
         sent_turn: &mut bool,
+        target: Option<&MoveTo>,
     ) -> Result<bool, AgentError> {
         run.detached.store(true, Ordering::SeqCst);
         self.terminate(run, false).await;
@@ -266,7 +425,19 @@ impl Supervisor {
                     WorkerState::Idle | WorkerState::Working => {
                         let started = crate::services::start_ordered_now(tx, clock).await?;
                         agents::restart_worker_process(tx, current.id, started).await?;
-                        Ok(Some(current))
+                        let mut updated = current;
+                        if let Some(next) = target {
+                            agents::routes::plan(
+                                tx,
+                                updated.id,
+                                next.runtime,
+                                next.model.as_deref(),
+                            )
+                            .await?;
+                            updated.planned_runtime = next.runtime;
+                            updated.planned_model.clone_from(&next.model);
+                        }
+                        Ok(Some(updated))
                     }
                     _ => Ok(None),
                 }

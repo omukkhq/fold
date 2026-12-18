@@ -1,0 +1,723 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
+
+use fold_core::config::Runtime;
+use fold_daemon::services::agents::accounts::openai;
+use fold_daemon::services::agents::omp::frames::Frames;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
+
+use super::{Event, FRAME, Failure, Result, emit};
+
+const MAX_CALLS: usize = 1024;
+
+/// A provider has a route only when fold registers its login and can check that login on the RPC connection itself. omp's endpoint and wire API for each are pinned, so a models file or gateway can never redirect the review.
+const ROUTES: &[(&str, &str, &str)] = &[(
+    "openai-codex",
+    "openai-codex-responses",
+    "https://chatgpt.com/backend-api",
+)];
+
+/// The planned `provider/id` model of the review. A model without a route is refused, never run on another provider or login.
+#[derive(Clone, Debug)]
+pub(super) struct Route {
+    provider: &'static str,
+    api: &'static str,
+    base_url: &'static str,
+    id: String,
+}
+
+impl Route {
+    pub(super) fn parse(model: &str) -> Result<Self> {
+        if !Runtime::Omp.accepts_model(model) {
+            return Err(Failure::Protocol);
+        }
+        let (provider, id) = model.split_once('/').ok_or(Failure::Protocol)?;
+        let &(provider, api, base_url) = ROUTES
+            .iter()
+            .find(|(known, ..)| *known == provider)
+            .ok_or(Failure::Protocol)?;
+        Ok(Self {
+            provider,
+            api,
+            base_url,
+            id: id.to_owned(),
+        })
+    }
+
+    pub(super) fn model(&self) -> String {
+        format!("{}/{}", self.provider, self.id)
+    }
+
+    fn matches(&self, provider: &Value, id: &Value) -> bool {
+        provider == self.provider && id.as_str() == Some(self.id.as_str())
+    }
+}
+
+/// The receiver is cancellation-safe. Dropping a Frames::next future halfway through a chunked message is not.
+pub(super) struct Rpc<W> {
+    frames: mpsc::Receiver<Value>,
+    input: W,
+    identity: String,
+    route: Route,
+    sequence: u32,
+    tools: Vec<String>,
+    calls: HashSet<String>,
+    requests: HashSet<String>,
+}
+
+impl<W: AsyncWrite + Unpin> Rpc<W> {
+    pub(super) fn new(
+        reader: impl AsyncBufRead + Unpin + Send + 'static,
+        input: W,
+        identity: String,
+        route: Route,
+    ) -> Self {
+        let (sender, frames) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let mut reader = Frames::new(reader);
+            while let Ok(Some(frame)) = reader.next().await {
+                match frame["type"].as_str() {
+                    Some(
+                        "available_commands_update"
+                        | "session_info_update"
+                        | "advisor_cost_changed",
+                    ) => continue,
+                    Some("notice") if frame["level"] != "error" => continue,
+                    _ => (),
+                }
+                if sender.send(frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            frames,
+            input,
+            identity,
+            route,
+            sequence: 0,
+            tools: Vec::new(),
+            calls: HashSet::new(),
+            requests: HashSet::new(),
+        }
+    }
+
+    pub(super) async fn next(&mut self) -> Result<Value> {
+        self.frames.recv().await.ok_or(Failure::Protocol)
+    }
+
+    async fn send(&mut self, frame: &Value) -> Result<()> {
+        let mut bytes = serde_json::to_vec(frame).map_err(|_| Failure::Protocol)?;
+        if bytes.len() >= FRAME {
+            return Err(Failure::Protocol);
+        }
+        bytes.push(b'\n');
+        self.input.write_all(&bytes).await?;
+        self.input.flush().await?;
+        Ok(())
+    }
+
+    async fn call(&mut self, command: &str, fields: Value) -> Result<Value> {
+        self.command(command, fields, None).await
+    }
+
+    async fn command(
+        &mut self,
+        command: &str,
+        mut fields: Value,
+        mut turn: Option<&mut Turn>,
+    ) -> Result<Value> {
+        self.sequence += 1;
+        let id = self.sequence.to_string();
+        fields["id"] = json!(id);
+        fields["type"] = json!(command);
+        self.send(&fields).await?;
+        let mut frame = loop {
+            let frame = self.next().await?;
+            if frame["type"] == "response" {
+                break frame;
+            }
+            let turn = turn.as_deref_mut().ok_or(Failure::Protocol)?;
+            if self.accept(turn, frame)? || turn.error.is_some() {
+                return Err(Failure::Rejected("interrupted"));
+            }
+        };
+        if frame["id"] != id || frame["command"] != command {
+            return Err(Failure::Protocol);
+        }
+        if frame["success"] == false && command == "get_logout_accounts" {
+            return Err(Failure::Login);
+        }
+        if frame["success"] == false && command == "prompt" {
+            return Err(Failure::Rejected(reason(&frame["error"])));
+        }
+        if frame["success"] != true {
+            return Err(Failure::Protocol);
+        }
+        Ok(frame["data"].take())
+    }
+
+    pub(super) async fn register(
+        &mut self,
+        dir: &Path,
+        session: &str,
+        resume: bool,
+        definitions: Vec<Value>,
+    ) -> Result<Usage> {
+        let ready = self.next().await?;
+        if ready["type"] != "ready"
+            || ready["protocolVersion"] != 1
+            || ready["maxFrameBytes"] != FRAME
+            || ready["maxReassembledFrameBytes"] != 64 * FRAME
+            || !ready["supportedProtocolVersions"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|n| n == 2))
+            || self
+                .call("negotiate_protocol", json!({"protocolVersion":2}))
+                .await?["protocolVersion"]
+                != 2
+        {
+            return Err(Failure::Protocol);
+        }
+        self.check_account(None).await?;
+        let opened = self
+            .call(
+                "open_session",
+                json!({"sessionDir":dir,"sessionId":session}),
+            )
+            .await?;
+        if opened["cancelled"] != false || opened["sessionId"] != session {
+            return Err(Failure::Protocol);
+        }
+        if resume && opened["resumed"] == false {
+            return Err(Failure::Lost);
+        }
+        if opened["resumed"] != resume {
+            return Err(Failure::Protocol);
+        }
+        // Omit deltas and full transcript snapshots. A fallback, model change or unrequested background run is a protocol failure.
+        let events = [
+            "message_end",
+            "tool_execution_start",
+            "tool_execution_end",
+            "retry_fallback_applied",
+            "model_changed",
+            "auto_retry_start",
+            "cache_warming_start",
+            "advisor_yielded",
+        ];
+        let filter = self
+            .call("set_event_filter", json!({"events":events}))
+            .await?;
+        if filter["events"] != json!(events) {
+            return Err(Failure::Protocol);
+        }
+        self.tools = definitions
+            .iter()
+            .map(|tool| identifier(&tool["name"]).map(str::to_owned))
+            .collect::<Result<_>>()?;
+        let mut request = json!({});
+        request["tools"] = Value::Array(definitions);
+        let tools = self.call("set_host_tools", request).await?;
+        if self.tools.is_empty() || tools["toolNames"] != json!(self.tools) {
+            return Err(Failure::Protocol);
+        }
+        self.state(session).await?;
+        self.stats(session).await
+    }
+
+    /// Status checks in a different process cannot prove which account the RPC process reloaded. Check the registered credential fingerprint on this connection before releasing material.
+    pub(super) async fn check_account(&mut self, turn: Option<&mut Turn>) -> Result<()> {
+        let reply = self
+            .command(
+                "get_logout_accounts",
+                json!({"providerId":self.route.provider}),
+                turn,
+            )
+            .await?;
+        if openai::rpc_identity(&reply).map_err(|_| Failure::Login)? != self.identity {
+            return Err(Failure::Login);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn state(&mut self, session: &str) -> Result<()> {
+        let data = self.call("get_state", json!({})).await?;
+        let model = &data["model"];
+        let tools = data["dumpTools"].as_array().ok_or(Failure::Protocol)?;
+        if !self.route.matches(&model["provider"], &model["id"])
+            || model["api"] != self.route.api
+            || model["baseUrl"] != self.route.base_url
+            || data["sessionId"] != session
+            || data["isSettled"] != true
+            || data["hasPendingAsyncWork"] != false
+            || data["queuedMessageCount"] != 0
+            || data["autoCompactionEnabled"] != false
+            || tools.len() != self.tools.len()
+            || !self
+                .tools
+                .iter()
+                .all(|name| tools.iter().any(|t| t["name"] == *name))
+        {
+            return Err(Failure::Protocol);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn stats(&mut self, session: &str) -> Result<Usage> {
+        let data = self.call("get_session_stats", json!({})).await?;
+        if data["sessionId"] != session {
+            return Err(Failure::Protocol);
+        }
+        let cost = data["cost"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .ok_or(Failure::Protocol)?;
+        Ok(Usage {
+            tokens: Tokens::parse(&data["tokens"])?,
+            cost,
+        })
+    }
+
+    pub(super) async fn prompt(&mut self, message: String) -> Result<Turn> {
+        let mut request = json!({});
+        request["message"] = Value::String(message);
+        let ack = self.call("prompt", request).await?;
+        if ack["agentInvoked"] == false {
+            return Err(Failure::Rejected("failed"));
+        }
+        Ok(Turn::new(self.sequence.to_string()))
+    }
+
+    pub(super) async fn receive(&mut self, turn: &mut Turn) -> Result<bool> {
+        let frame = self.next().await?;
+        self.accept(turn, frame)
+    }
+
+    fn accept(&mut self, turn: &mut Turn, frame: Value) -> Result<bool> {
+        turn.accept(
+            frame,
+            &self.route,
+            &self.tools,
+            &mut self.calls,
+            &mut self.requests,
+        )
+    }
+
+    pub(super) async fn reply(
+        &mut self,
+        turn: &mut Turn,
+        request: String,
+        mut result: Value,
+    ) -> Result<()> {
+        self.check_account(Some(turn)).await?;
+        let error = result
+            .as_object_mut()
+            .and_then(|r| r.remove("isError"))
+            .unwrap_or(Value::Bool(false));
+        let mut frame = json!({"type":"host_tool_result", "id":request, "isError":error});
+        frame["result"] = result;
+        self.send(&frame).await
+    }
+
+    pub(super) async fn interrupt(
+        &mut self,
+        session: &str,
+        turn: &Turn,
+        before: &Usage,
+        error: &'static str,
+    ) -> Result<Event> {
+        self.send(&json!({"type":"abort","id":"stop"})).await?;
+        if turn.id.is_empty() {
+            return Err(Failure::Protocol);
+        }
+        let (mut ack, mut result, mut settled) = (false, turn.result, false);
+        while !ack || !settled {
+            let frame = self.next().await?;
+            match frame["type"].as_str() {
+                Some("response")
+                    if !ack
+                        && frame["id"] == "stop"
+                        && frame["command"] == "abort"
+                        && frame["success"] == true =>
+                {
+                    ack = true
+                }
+                Some("prompt_result") if !result && frame["id"] == turn.id => result = true,
+                Some("session_settled") if result => settled = true,
+                Some("tool_execution_end") => {
+                    let id = identifier(&frame["toolCallId"])?;
+                    if turn.active.get(id).is_some_and(|call| call.started) {
+                        emit(Event::ToolEnd { id: id.to_owned() })?;
+                    }
+                }
+                Some("message_end") if frame["message"]["role"] == "assistant" => {
+                    let message = &frame["message"];
+                    if !self.route.matches(&message["provider"], &message["model"]) {
+                        return Err(Failure::Protocol);
+                    }
+                }
+                Some(
+                    "host_tool_cancel" | "host_tool_call" | "message_end" | "tool_execution_start",
+                ) => (),
+                _ => return Err(Failure::Protocol),
+            }
+        }
+        self.state(session).await?;
+        let after = self.stats(session).await?;
+        // Cancellation can race a paid assistant response. The settled native delta includes it, without admitting any late tool call or double-counting a replayed frame.
+        let tokens = after.tokens.since(&before.tokens)?;
+        if after.cost < before.cost || tokens.since(&turn.tokens).is_err() {
+            return Err(Failure::Protocol);
+        }
+        Ok(tokens.event(Some((before.cost, after.cost)), Some(error)))
+    }
+
+    pub(super) async fn close(mut self, abort: bool) {
+        if abort {
+            let _ = self.send(&json!({"type":"abort","id":"stop"})).await;
+        }
+        drop(self.input);
+        while self.frames.recv().await.is_some() {}
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Tokens {
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+}
+
+impl Tokens {
+    fn parse(value: &Value) -> Result<Self> {
+        Self::deserialize(value).map_err(|_| Failure::Protocol)
+    }
+
+    fn since(&self, before: &Self) -> Result<Self> {
+        let delta = |a: u64, b| a.checked_sub(b).ok_or(Failure::Protocol);
+        Ok(Self {
+            input: delta(self.input, before.input)?,
+            output: delta(self.output, before.output)?,
+            cache_read: delta(self.cache_read, before.cache_read)?,
+            cache_write: delta(self.cache_write, before.cache_write)?,
+        })
+    }
+
+    fn event(&self, measured: Option<(f64, f64)>, error: Option<&str>) -> Event {
+        Event::Finished {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            tokens_reported: measured.is_some(),
+            baseline_usd: measured.map(|(baseline, _)| baseline),
+            total_usd: measured.map(|(_, total)| total),
+            error: error.map(str::to_owned),
+        }
+    }
+
+    fn plus(&self, rhs: &Self) -> Result<Self> {
+        let add = |a: u64, b| a.checked_add(b).ok_or(Failure::Protocol);
+        Ok(Self {
+            input: add(self.input, rhs.input)?,
+            output: add(self.output, rhs.output)?,
+            cache_read: add(self.cache_read, rhs.cache_read)?,
+            cache_write: add(self.cache_write, rhs.cache_write)?,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Usage {
+    tokens: Tokens,
+    cost: f64,
+}
+
+struct Invocation {
+    name: String,
+    arguments: Option<Value>,
+    started: bool,
+    replied: bool,
+}
+
+pub(super) struct Request {
+    pub id: String,
+    pub call: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+#[derive(Default)]
+pub(super) struct Turn {
+    id: String,
+    active: HashMap<String, Invocation>,
+    queue: VecDeque<Request>,
+    tokens: Tokens,
+    final_message: bool,
+    result: bool,
+    pub error: Option<&'static str>,
+}
+
+impl Turn {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn request(&mut self) -> Option<Request> {
+        if self.result || !self.active.get(&self.queue.front()?.call)?.started {
+            return None;
+        }
+        self.queue.pop_front()
+    }
+
+    pub(super) fn replied(&mut self, id: &str) -> Result<()> {
+        self.active.get_mut(id).ok_or(Failure::Protocol)?.replied = true;
+        Ok(())
+    }
+
+    fn assistant(
+        &mut self,
+        message: &mut Value,
+        route: &Route,
+        tools: &[String],
+        calls: &mut HashSet<String>,
+    ) -> Result<()> {
+        if self.final_message
+            || !self.active.is_empty()
+            || !route.matches(&message["provider"], &message["model"])
+        {
+            return Err(Failure::Protocol);
+        }
+        let tokens = self.tokens.plus(&Tokens::parse(&message["usage"])?)?;
+        match message["stopReason"].as_str() {
+            Some("stop") => self.final_message = true,
+            Some("toolUse") => (),
+            Some("aborted" | "error" | "length") => {
+                self.error = Some(match message["stopReason"].as_str() {
+                    Some("aborted") => "interrupted",
+                    _ => reason(&message["errorMessage"]),
+                });
+                self.tokens = tokens;
+                return Ok(());
+            }
+            _ => return Err(Failure::Protocol),
+        }
+        let content = message["content"].as_array_mut().ok_or(Failure::Protocol)?;
+        // Parallel calls originate from the same model response. Serializing their execution cannot make an earlier-generated verdict depend on a later-observed diff.
+        let mut batch = content.iter().filter(|b| b["type"] == "toolCall");
+        if batch.clone().any(|b| b["name"] == "submit_review") && batch.nth(1).is_some() {
+            return Err(Failure::Protocol);
+        }
+        for block in content.iter_mut().filter(|b| b["type"] == "toolCall") {
+            let name = identifier(&block["name"])?;
+            let id = identifier(&block["id"])?;
+            if self.final_message
+                || self.active.len() >= 64
+                || calls.len() >= MAX_CALLS
+                || !tools.iter().any(|t| t == name)
+                || !block["arguments"].is_object()
+                || !calls.insert(id.to_owned())
+            {
+                return Err(Failure::Protocol);
+            }
+            self.active.insert(
+                id.to_owned(),
+                Invocation {
+                    name: name.to_owned(),
+                    arguments: Some(block["arguments"].take()),
+                    started: false,
+                    replied: false,
+                },
+            );
+        }
+        if (self.final_message && content.is_empty())
+            || (!self.final_message && self.active.is_empty())
+        {
+            return Err(Failure::Protocol);
+        }
+        self.tokens = tokens;
+        Ok(())
+    }
+
+    /// Native host requests can precede their tool_execution_start. Neither alone is authority to execute a call: the assistant must have named that tool, id and exact arguments.
+    fn accept(
+        &mut self,
+        mut frame: Value,
+        route: &Route,
+        tools: &[String],
+        calls: &mut HashSet<String>,
+        requests: &mut HashSet<String>,
+    ) -> Result<bool> {
+        if self.result {
+            return if frame["type"] == "session_settled" {
+                Ok(true)
+            } else {
+                Err(Failure::Protocol)
+            };
+        }
+        match frame["type"].as_str() {
+            Some("message_end") => match frame["message"]["role"].as_str() {
+                Some("assistant") if self.error.is_none() => {
+                    self.assistant(&mut frame["message"], route, tools, calls)?
+                }
+                Some("toolResult" | "user") => (),
+                _ => return Err(Failure::Protocol),
+            },
+            Some("host_tool_call" | "tool_execution_start" | "tool_execution_end") => {
+                let mut dispatched = frame["arguments"].take();
+                let id = identifier(&frame["toolCallId"])?;
+                let call = self.active.get_mut(id).ok_or(Failure::Protocol)?;
+                if frame["toolName"] != call.name {
+                    return Err(Failure::Protocol);
+                }
+                match frame["type"].as_str().ok_or(Failure::Protocol)? {
+                    "host_tool_call" => {
+                        let mut arguments = call.arguments.take().ok_or(Failure::Protocol)?;
+                        // Codex emits null for omitted optional fields. omp removes those fields before dispatch. Compare canonical bodies, retaining every required and every non-null value.
+                        normalize_optional(&call.name, &mut arguments);
+                        normalize_optional(&call.name, &mut dispatched);
+                        let request = identifier(&frame["id"])?;
+                        if arguments != dispatched || !requests.insert(request.to_owned()) {
+                            return Err(Failure::Protocol);
+                        }
+                        self.queue.push_back(Request {
+                            id: request.to_owned(),
+                            call: id.to_owned(),
+                            name: call.name.clone(),
+                            arguments,
+                        });
+                    }
+                    "tool_execution_start" if !call.started => {
+                        call.started = true;
+                        emit(Event::ToolStart {
+                            id: id.to_owned(),
+                            name: call.name.clone(),
+                        })?;
+                    }
+                    "tool_execution_end"
+                        if call.started && call.replied && frame["isError"].is_boolean() =>
+                    {
+                        self.active.remove(id);
+                        emit(Event::ToolEnd { id: id.to_owned() })?;
+                    }
+                    _ => return Err(Failure::Protocol),
+                }
+            }
+            Some("host_tool_cancel") if requests.contains(identifier(&frame["targetId"])?) => {
+                return Err(Failure::Rejected("interrupted"));
+            }
+            Some("prompt_result")
+                if frame["id"] == self.id && frame["agentInvoked"].is_boolean() =>
+            {
+                match frame["status"].as_str() {
+                    Some("completed")
+                        if self.final_message
+                            && self.active.is_empty()
+                            && frame["agentInvoked"] == true => {}
+                    Some("error") => {
+                        let outcome = reason(&frame["error"]);
+                        if outcome != "failed" || self.error.is_none() {
+                            self.error = Some(outcome);
+                        }
+                    }
+                    Some("aborted") => self.error = Some("interrupted"),
+                    _ => return Err(Failure::Protocol),
+                }
+                self.result = true;
+            }
+            _ => return Err(Failure::Protocol),
+        }
+        Ok(false)
+    }
+
+    pub(super) fn require_resolution(&mut self, completed: bool) {
+        if !completed {
+            self.error.get_or_insert("incomplete");
+        }
+    }
+
+    pub(super) fn reconcile(&self, before: &Usage, after: &Usage) -> Result<Event> {
+        if before.cost > after.cost || before.tokens.plus(&self.tokens)? != after.tokens {
+            return Err(Failure::Protocol);
+        }
+        Ok(self
+            .tokens
+            .event(Some((before.cost, after.cost)), self.error))
+    }
+
+    pub(super) fn partial(&self, error: &str) -> Event {
+        self.tokens.event(None, Some(error))
+    }
+}
+
+fn normalize_optional(name: &str, value: &mut Value) {
+    let optional: &[&str] = match name {
+        "submit_review" => &["comments"],
+        "send_message" => &["reply_to", "choices", "questions", "asks_human", "no_reply"],
+        _ => return,
+    };
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|key, field| !field.is_null() || !optional.contains(&key.as_str()));
+    }
+}
+
+fn identifier(id: &Value) -> Result<&str> {
+    id.as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 256 && !s.contains(char::is_control))
+        .ok_or(Failure::Protocol)
+}
+
+fn reason(error: &Value) -> &'static str {
+    match error["httpStatus"].as_u64() {
+        Some(401 | 403) => return "login",
+        Some(429) => return "limit",
+        Some(408 | 500..=599) => return "network",
+        _ => (),
+    }
+    let message = error
+        .as_str()
+        .or_else(|| error["message"].as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if [
+        "invalid_grant",
+        "token expired",
+        "token has expired",
+        "unauthorized",
+        "not logged in",
+        "no api key",
+        "authentication",
+        "refresh token",
+        "sign in again",
+    ]
+    .iter()
+    .any(|s| message.contains(s))
+    {
+        "login"
+    } else if error["code"] == "cost_cap"
+        || message.contains("usage limit")
+        || message.contains("rate limit")
+        || message.contains("quota")
+    {
+        "limit"
+    } else if error["retryable"] == true
+        || message.contains("network")
+        || message.contains("timed out")
+    {
+        "network"
+    } else {
+        "failed"
+    }
+}
+
+#[cfg(test)]
+mod tests;

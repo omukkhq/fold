@@ -25,6 +25,7 @@ mod turns;
 mod workers;
 
 pub use activity::agent_activity;
+pub use fold_core::cost::HelperUsage;
 pub use handoffs::{
     HandoffRow, OpenProposalRow, OpenTaskRow, handoff_asked, insert_handoff, latest_handoff,
     latest_handoffs, open_area_proposals, open_area_tasks, refresh_session, session_handoff,
@@ -53,9 +54,10 @@ pub use workers::{
     areas_of_bound_proposals, bind_proposal, bind_task, claims_held, clear_worker_pid, find_area,
     find_worker_process, hold_worker, insert_area, insert_worker_process, label_id, list_areas,
     list_worker_processes, mark_session_lost, mark_worker_working, proposals_without_verdict,
-    record_exit, record_turn, restart_worker_process, review_lead, reviewers_of_proposal,
-    running_counts, set_area_lead, set_area_profile, set_requested_model, set_worker_context,
-    set_worker_pid, set_worker_state, task_workers_of_task, tasks_awaiting_proposal, worker_held,
+    record_exit, record_interruption, record_turn, restart_worker_process, review_lead,
+    reviewers_of_proposal, running_counts, set_area_lead, set_area_profile, set_requested_model,
+    set_worker_context, set_worker_pid, set_worker_state, task_workers_of_task,
+    tasks_awaiting_proposal, worker_held,
 };
 pub use workers::{EndedWorker, ended_short_lived_workers};
 pub use workers::{

@@ -1,3 +1,4 @@
+pub(crate) mod measurement;
 mod transcript;
 mod version;
 mod wire;

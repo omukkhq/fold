@@ -1,6 +1,6 @@
 # Check an omp installation offline
 
-This diagnostic tests the standalone **omp 19.7.0** binary, not a fold worker. It neither enables omp in fold nor changes the default runtime. From the checkout on Linux x86-64, run:
+This diagnostic tests the standalone **omp 19.7.0 or 19.7.1** binary, not a fold worker. It neither enables omp in fold nor changes the default runtime. From the checkout on Linux x86-64, run:
 
 ```sh
 scripts/build-gate.sh python3 -I scripts/omp_probe.py
@@ -26,6 +26,16 @@ The scores check transport and scoring behavior, not model quality. Both scripts
 With a development build and a separate development daemon, run `fld dev seed --omp-review --dir PATH --socket SOCKET`. Use a new disposable directory. This option requires the same Linux isolation and omp version as the probe. It does not require a provider account.
 
 The seeded reviewer uses its own private `fld mcp` connection. The daemon checks the live process, session, proposal, exact version and review claim. The scripted omp child can request one bounded packet through `inspect_proposal`. It has no project files, daemon socket, login or authority to send a verdict. The worker checks its assignment again before reporting completion. A failed check fails the trial. The normal seed script supplies the demo verdict independently of the assessment.
+
+## Run an authorized correction exercise
+
+A live review uses the [project's selected accounts](accounts.md#openai-reviewers). It can consume both subscriptions. Use a disposable host registry, a fresh project directory, an explicitly authorized usage limit and a separate watchdog. Never run this exercise in a production project.
+
+Build `fold-cli` with the `dev-seed` feature. Run a private daemon with the same executable and an empty registry. Connect the approved accounts on that host. `python3 -I scripts/mixed_review.py --help` lists the required arguments. Name the reviewer model with `--reviewer-model`. The harness has no default model, and fold refuses a model that the selected login cannot run. The watchdog supplies `OK` plus a newline on a pipe before launch and at intervals shorter than 25 seconds. Closing the pipe stops the exercise. The harness limits execution to 30 minutes and requests a project pause on exit.
+
+Only the two dispatch leads use scripts to assign the work. Claude Code writes the proposal. The omp reviewer must read the proposal and each changed file before submitting its own decision. With `--legacy-port`, the author gets an initial pagination algorithm for a regression exercise. The reviewer gets the requirements and diff without a verdict. A first-pass approval is not a correction cycle. After a failure, inspect the current claim and proposal before using `--resume-interrupted-review`. Never run a second exercise to replay a committed decision.
+
+A review session has a stable private directory. omp checks the working directory when it reopens the session, even when the session ID matches. Removing the directory or changing the native login can require a new conversation. fold retains the assignment and earlier decisions.
 
 ## Observed on 19.7.0
 

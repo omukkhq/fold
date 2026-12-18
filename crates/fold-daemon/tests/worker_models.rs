@@ -140,14 +140,14 @@ async fn a_lead_without_a_model_runs_the_role_default_and_a_reported_model_never
 }
 
 #[tokio::test]
-async fn a_role_model_added_after_the_start_reaches_the_restart() {
+async fn a_role_edit_does_not_change_the_model_of_a_restarted_assignment() {
     let (fake, mut h) = project(None).await;
     lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
     write_config(&h, "[roles.area_lead]\nmodel = \"claude-sonnet-5-5\"\n");
     restart(&h).await;
     let runs = until_runs(&fake, LEAD, 2).await;
     assert_eq!(runs[0].flag("--model"), Some(DEFAULT_LEAD_MODEL));
-    assert_eq!(runs[1].flag("--model"), Some("claude-sonnet-5-5"));
+    assert_eq!(runs[1].flag("--model"), runs[0].flag("--model"));
 }
 
 #[tokio::test]
@@ -288,6 +288,25 @@ async fn a_task_worker_runs_the_model_of_its_lowest_task_that_names_one() {
     assert_eq!(started["worker"]["model"], "claude-opus-5-5", "{started}");
     let run = until_runs(&fake, &name, 1).await.remove(0);
     assert_eq!(run.flag("--model"), Some("claude-opus-5-5"));
+}
+
+#[tokio::test]
+async fn a_claude_code_project_keeps_its_custom_gateway_aliases_for_roles_and_tasks() {
+    let (fake, mut h) = project(None).await;
+    write_config(&h, "[roles.area_lead]\nmodel = \"corp-lead\"\n");
+    lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
+    assert_eq!(fake.runs_of(LEAD)[0].flag("--model"), Some("corp-lead"));
+    set_task_model(&h, 1, "corp-gateway-sonnet").await;
+    let started = h
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"]}),
+        )
+        .await;
+    let name = started["worker"]["name"].as_str().unwrap().to_owned();
+    let run = until_runs(&fake, &name, 1).await.remove(0);
+    assert_eq!(run.flag("--model"), Some("corp-gateway-sonnet"));
 }
 
 #[tokio::test]

@@ -1,0 +1,186 @@
+use fold_core::stall::CallKind;
+use fold_core::turn_waits::{LimitKind, TurnWait};
+use fold_store::agents::TurnTotals;
+
+use super::{Activity, LineEffect, RowChange, Step, ToolEvent, TurnError, micro_usd, tools};
+use crate::services::agents::omp::WorkerEvent;
+
+pub(in crate::services::agents::workers) fn decode(
+    line: &str,
+    resume: bool,
+    planned: Option<&str>,
+) -> Result<(Option<bool>, LineEffect), ()> {
+    let event: WorkerEvent = serde_json::from_str(line).map_err(|_| ())?;
+    let plain = |name| LineEffect::new(Step::kind(name));
+    let mut registered = None;
+    let output = match event {
+        WorkerEvent::Ready { resumed, model }
+            if resumed == resume && planned == Some(model.as_str()) =>
+        {
+            registered = Some(true);
+            plain("init")
+        }
+        WorkerEvent::Lost => {
+            registered = Some(false);
+            plain("system")
+        }
+        WorkerEvent::Ready { .. } | WorkerEvent::RegistrationFailed => LineEffect {
+            change: RowChange::RegistrationFailed,
+            ..plain("system")
+        },
+        WorkerEvent::Started => LineEffect {
+            change: RowChange::TurnStarted {
+                model: planned.map(str::to_owned),
+            },
+            ..plain("init")
+        },
+        WorkerEvent::ToolStart { id, name } => LineEffect {
+            activity: tools(
+                false,
+                std::iter::once(ToolEvent::Opened {
+                    id,
+                    kind: CallKind::of(&name),
+                    may_write: false,
+                }),
+            ),
+            ..LineEffect::new(Step {
+                kind: "tool_use",
+                tool: Some(name),
+                text_length: None,
+            })
+        },
+        WorkerEvent::ToolEnd { id } => LineEffect {
+            activity: tools(false, std::iter::once(ToolEvent::Closed { id })),
+            ..plain("tool_result")
+        },
+        WorkerEvent::Finished {
+            input,
+            output,
+            cache_read,
+            cache_write,
+            total_usd,
+            baseline_usd,
+            tokens_reported,
+            error,
+        } => {
+            let reached = input != 0 || output != 0 || cache_read != 0 || cache_write != 0;
+            let error=error.as_deref().map(|cause| {
+                let (text,wait)=match cause {
+                    "login"=>("OpenAI sign-in is unavailable. Check the selected native login.",Some(TurnWait::Login)),
+                    "limit"=>("The selected OpenAI login reached a usage limit.",Some(TurnWait::UsageLimit{kind:LimitKind::Usage,reset:None,resets_at:None})),
+                    "network"=>("The OpenAI service is unreachable.",Some(TurnWait::Network)),
+                    "interrupted"=>("The review was interrupted. Check the current proposal before continuing.",None),
+                    "incomplete"=>("The reviewer returned without a decision or question. Check the proposal and ask the reviewer to finish.",None),
+                    _=>("The omp review could not finish. Check the proposal and assigned version.",None),
+                };
+                TurnError{text:text.to_owned(),reached_model:reached,wait}
+            });
+            let totals = TurnTotals {
+                reported_micro_usd: micro_usd(total_usd.unwrap_or_default()),
+                cost_reported: total_usd.is_some_and(|cost| cost >= 0.0),
+                tokens_reported,
+                baseline_micro_usd: baseline_usd.map(micro_usd),
+                input_tokens: input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                failed: error.is_some(),
+                waited: error.as_ref().is_some_and(|err| err.wait.is_some()),
+                advisor: None,
+                subagent: None,
+            };
+            LineEffect {
+                activity: Activity::Settled,
+                step: Step::kind(if error.is_some() {
+                    "result_error"
+                } else {
+                    "result"
+                }),
+                change: RowChange::TurnEnded {
+                    totals,
+                    error: error.map(Box::new),
+                    windows: Vec::new(),
+                },
+                request: None,
+            }
+        }
+    };
+    Ok((registered, output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substitute_models_and_silent_session_replacement_never_register() {
+        const PLANNED: &str = "openai-codex/gpt-6.4";
+        let ready = |resumed, model: &str| {
+            serde_json::to_string(&WorkerEvent::Ready {
+                resumed,
+                model: model.to_owned(),
+            })
+            .unwrap()
+        };
+        for (resumed, model, planned) in [
+            (true, "other", Some(PLANNED)),
+            (true, fold_core::config::ASTRA, Some(PLANNED)),
+            (false, PLANNED, Some(PLANNED)),
+            (true, PLANNED, None),
+        ] {
+            let (signal, effect) = decode(&ready(resumed, model), true, planned).unwrap();
+            assert_eq!(signal, None);
+            assert_eq!(effect.change, RowChange::RegistrationFailed);
+        }
+        assert_eq!(
+            decode(&ready(true, PLANNED), true, Some(PLANNED))
+                .unwrap()
+                .0,
+            Some(true)
+        );
+        let (_, started) = decode(r#"{"type":"started"}"#, true, Some(PLANNED)).unwrap();
+        assert_eq!(
+            started.change,
+            RowChange::TurnStarted {
+                model: Some(PLANNED.to_owned())
+            }
+        );
+        assert_eq!(
+            decode(r#"{"type":"lost"}"#, true, Some(PLANNED)).unwrap().0,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn authenticated_usage_and_missing_cost_have_independent_coverage() {
+        let event = WorkerEvent::Finished {
+            input: 33,
+            output: 7,
+            cache_read: 15,
+            cache_write: 20,
+            total_usd: None,
+            baseline_usd: Some(2.0),
+            tokens_reported: true,
+            error: Some("limit".to_owned()),
+        };
+        let (_, effect) = decode(&serde_json::to_string(&event).unwrap(), false, None).unwrap();
+        let RowChange::TurnEnded { totals, error, .. } = effect.change else {
+            panic!("missing result")
+        };
+        assert!(totals.tokens_reported && totals.waited && totals.failed);
+        assert!(!totals.cost_reported);
+        assert_eq!(
+            (
+                totals.input_tokens,
+                totals.output_tokens,
+                totals.cache_read_tokens,
+                totals.cache_write_tokens
+            ),
+            (33, 7, 15, 20)
+        );
+        assert!(matches!(
+            error.unwrap().wait,
+            Some(TurnWait::UsageLimit { .. })
+        ));
+    }
+}

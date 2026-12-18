@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::push::{private_folder, read_private, remove_temporary, write_private_here};
 
 mod native;
+pub mod openai;
 
 pub use native::{Binding, NATIVE_ACCOUNT_ENV, native_key, prepare_native, register_native};
 
@@ -515,9 +516,22 @@ pub fn remove(dir: &Path, name: &AccountName) -> Result<Option<PathBuf>, FoldErr
 pub async fn usage_on_host(
     host: &HostPaths,
 ) -> Result<BTreeMap<AccountName, Vec<String>>, FoldError> {
+    usage_by(
+        host,
+        |config| Some(config.account.unwrap_or_else(AccountName::default_account)),
+        false,
+    )
+    .await
+}
+
+async fn usage_by(
+    host: &HostPaths,
+    selected: fn(ProjectConfig) -> Option<AccountName>,
+    require_readable: bool,
+) -> Result<BTreeMap<AccountName, Vec<String>>, FoldError> {
     if !tokio::fs::try_exists(host.registry_db())
         .await
-        .unwrap_or(false)
+        .map_err(|error| io_error(&error))?
     {
         return Ok(BTreeMap::new());
     }
@@ -548,15 +562,23 @@ pub async fn usage_on_host(
                 }
                 Err(_) => None,
             };
-            if let Some(config) = config {
-                let name = config.account.unwrap_or_else(AccountName::default_account);
+            if require_readable && config.is_none() {
+                return Err(FoldError::new(
+                    codes::ACCOUNTS_IO,
+                    "cannot rule out account use by a project with an unreadable configuration",
+                )
+                .with_hint(
+                    "repair the registered project's configuration before removing a login",
+                ));
+            }
+            if let Some(name) = config.and_then(selected) {
                 usage.entry(name).or_default().push(row.slug);
             }
         }
-        usage
+        Ok(usage)
     })
     .await
-    .map_err(|_| FoldError::new(codes::INTERNAL_ERROR, "the read of the projects stopped"))
+    .map_err(|_| FoldError::new(codes::INTERNAL_ERROR, "the read of the projects stopped"))?
 }
 
 /// [`remove`] for `fld account remove`, refused for `default` and while a registered project names the account: its workers could not start without it.

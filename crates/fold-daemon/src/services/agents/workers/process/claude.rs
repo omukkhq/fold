@@ -306,6 +306,7 @@ async fn write_files(
         .filter(|_| advisor_supported(launcher.claude_version))
         .map(str::to_owned);
     let claude = launcher.claude.clone();
+    let stub = launch.model == Some("fold-dev-stub");
     let root = paths.root().to_owned();
     let start = starts_apart(role).then(|| paths.worker_start_dir(launch.agent));
     let workspaces = paths.root().join(WS_DIR);
@@ -319,7 +320,11 @@ async fn write_files(
         let Some(fold) = fold.or_else(own_binary).filter(|fold| fold.is_file()) else {
             return Err(FilesError::FldMissing);
         };
-        let (program, program_args) = worker_program(&fold_dir, claude, &fold);
+        let (program, program_args) = if stub {
+            worker_program(&fold_dir, claude, &fold)
+        } else {
+            (claude, &[][..])
+        };
         // The worker's shell reaches its own folder, so a link it planted there is replaced, never followed.
         fold_vcs::platform::real_dir_below(&fold_dir, &dir)?;
         // A worker in its start folder reads neither the project's `.mcp.json` nor the servers the user added for the project folder, so it gets the servers the user approved or added there; the supervised main reads them in the project folder.
@@ -404,7 +409,7 @@ async fn write_files(
     .map_err(|_| FilesError::Io)?
 }
 
-/// Claude Code, or, in a build for development whose project holds [`super::DEV_STUB_DIR`] as a real folder, never a symlink, the fld binary of the worker's MCP server as `fld dev stub`, which runs the agent's script from that folder through the same tools. Blocking.
+/// The program of a role whose model is `fold-dev-stub`: in a build for development whose project holds [`super::DEV_STUB_DIR`] as a real folder, never a symlink, the fld binary of the worker's MCP server as `fld dev stub`, which runs the agent's script from that folder through the same tools; else Claude Code, which the launch then refuses. A role with any other model always runs Claude Code. Blocking.
 #[cfg(feature = "dev-launcher")]
 fn worker_program(
     fold_dir: &Path,

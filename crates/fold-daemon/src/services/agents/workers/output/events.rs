@@ -69,7 +69,7 @@ pub enum RowChange {
         totals: TurnTotals,
         /// The context window of each model the process used, by model name.
         windows: Vec<(String, u64)>,
-        error: Option<TurnError>,
+        error: Option<Box<TurnError>>,
     },
 }
 

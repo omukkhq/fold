@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::{AgentName, AreaName, ProposalId, Role, TaskId, Timestamp, WorkerState};
+use crate::config::Runtime;
+use crate::{
+    AgentName, AreaName, GoalId, MilestoneId, ProposalId, Role, TaskId, Timestamp, WorkerState,
+};
 
 /// What one turn of a session cost, and the session's running total after it. Claude Code reports the running total of the session in each result, and `--resume` goes on from the total the session had, so a turn costs what the total grew by. A total below `session_total` comes from a process that counted again from nothing, so all of it is the turn's; a total of 0 is a result without a count, such as an answer to an interrupt, and changes nothing.
 pub fn session_turn(reported: u64, session_total: u64) -> (u64, u64) {
@@ -53,6 +56,46 @@ pub struct TurnGroup {
     pub tokens: Tokens,
     pub first_at: Timestamp,
     pub last_at: Timestamp,
+    pub coverage: TurnCoverage,
+}
+
+/// The assignment at the start of a turn, not the current state of the proposal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TurnPhase {
+    Build,
+    Rework,
+    Review,
+    Shared,
+    #[default]
+    Unknown,
+}
+
+/// Measured helper usage is already part of the parent turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HelperUsage {
+    pub calls: u64,
+    pub tokens: Tokens,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HelperReports {
+    pub reports: u64,
+    pub usage: HelperUsage,
+}
+
+/// Coverage of a group. A reported equivalent may include an interrupted turn;
+/// token and helper counts, like the group's `turns`, exclude interruptions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnCoverage {
+    pub runtime: Option<Runtime>,
+    pub phase: TurnPhase,
+    pub owner: Option<(GoalId, u32, MilestoneId)>,
+    pub revision: Option<(ProposalId, u32)>,
+    pub interrupted: u64,
+    pub cost_reports: u64,
+    pub token_reports: u64,
+    pub advisor: Option<HelperReports>,
+    pub subagent: Option<HelperReports>,
 }
 
 /// The tokens of turns, each turn's own from the usage Claude Code reported for it, so a resumed session counts none twice. A stop's interrupt adds none, as it adds no turn.
@@ -144,11 +187,22 @@ pub struct CostReport {
     pub tasks: Vec<TaskCost>,
 }
 
-/// The area a turn counts for in the split by area: reviewers and the review lead review every area's work, and the supervised main plans for all of them, so they have none.
-fn area_of(group: &TurnGroup) -> Option<AreaName> {
-    match group.role {
-        Role::ReviewLead | Role::Reviewer | Role::Main => None,
-        Role::AreaLead | Role::TaskWorker => group.area.clone(),
+impl TurnGroup {
+    /// The area a turn counts for in the split by area: reviewers and the review lead review every area's work, and the supervised main plans for all of them, so they have none.
+    pub fn report_area(&self) -> Option<&AreaName> {
+        match self.role {
+            Role::ReviewLead | Role::Reviewer | Role::Main => None,
+            Role::AreaLead | Role::TaskWorker => self.area.as_ref(),
+        }
+    }
+
+    /// The part of its task's cost the turns are: a turn bound to a proposal reviewed it, any other built it.
+    pub fn part(&self) -> CostPart {
+        if self.proposal.is_some() {
+            CostPart::Review
+        } else {
+            CostPart::Build
+        }
     }
 }
 
@@ -184,7 +238,7 @@ pub fn report(groups: &[TurnGroup]) -> CostReport {
     for group in groups {
         add(&mut total, (), group);
         add(&mut roles, group.role, group);
-        add(&mut areas, area_of(group), group);
+        add(&mut areas, group.report_area().cloned(), group);
         add(&mut models, group.model.clone(), group);
         let (worker, newest) = workers.entry(group.agent.clone()).or_insert_with(|| {
             (
@@ -220,13 +274,17 @@ pub fn report(groups: &[TurnGroup]) -> CostReport {
             });
             entry.turns = entry.turns.saturating_add(group.turns);
             entry.tokens = entry.tokens.plus(group.tokens);
-            if group.proposal.is_some() {
-                entry.review_micro_usd =
-                    entry.review_micro_usd.saturating_add(group.cost_micro_usd);
-            } else {
-                entry.build_micro_usd = entry.build_micro_usd.saturating_add(group.cost_micro_usd);
-                if entry.area.is_none() {
-                    entry.area = group.area.clone();
+            match group.part() {
+                CostPart::Review => {
+                    entry.review_micro_usd =
+                        entry.review_micro_usd.saturating_add(group.cost_micro_usd);
+                }
+                CostPart::Build => {
+                    entry.build_micro_usd =
+                        entry.build_micro_usd.saturating_add(group.cost_micro_usd);
+                    if entry.area.is_none() {
+                        entry.area = group.area.clone();
+                    }
                 }
             }
         }
@@ -307,11 +365,7 @@ pub fn task_report(groups: &[TurnGroup]) -> TaskCostReport {
     let mut report = TaskCostReport::default();
     let mut rows: Vec<(TaskWorkerCost, Timestamp, Timestamp)> = Vec::new();
     for group in groups {
-        let part = if group.proposal.is_some() {
-            CostPart::Review
-        } else {
-            CostPart::Build
-        };
+        let part = group.part();
         match part {
             CostPart::Build => {
                 report.build_micro_usd =
@@ -395,6 +449,7 @@ mod tests {
             tokens: tokens(1),
             first_at: at(10),
             last_at: at(20),
+            coverage: TurnCoverage::default(),
         }
     }
 
@@ -409,6 +464,31 @@ mod tests {
         group.proposal = ProposalId::from_number(proposal);
         group.subject = Some((TaskId::from_number(task).unwrap(), title.to_owned()));
         group
+    }
+
+    #[test]
+    fn a_group_reports_the_part_and_area_that_the_totals_use() {
+        let build = built(
+            group("web-worker", Role::TaskWorker, Some("web"), 1),
+            1,
+            "A",
+        );
+        assert_eq!(build.part(), CostPart::Build);
+        assert_eq!(build.report_area(), area("web").as_ref());
+        let review = reviewed(
+            group("reviewer-1", Role::Reviewer, Some("web"), 1),
+            3,
+            1,
+            "A",
+        );
+        assert_eq!(review.part(), CostPart::Review);
+        assert_eq!(review.report_area(), None);
+        let bound_lead = reviewed(group("review", Role::ReviewLead, None, 1), 3, 1, "A");
+        assert_eq!(bound_lead.part(), CostPart::Review);
+        assert_eq!(
+            group("main", Role::Main, Some("web"), 1).report_area(),
+            None
+        );
     }
 
     /// The tokens of `turns` groups of [`group`].

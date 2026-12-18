@@ -1,6 +1,8 @@
 use axum::Json;
 use axum::extract::Path;
-use fold_core::cost::{Amount, CostPart, TaskCostReport, Tokens};
+use fold_core::cost::{
+    Amount, CostPart, HelperReports, TaskCostReport, Tokens, TurnGroup, TurnPhase,
+};
 use fold_core::{TaskId, Timestamp};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -10,7 +12,7 @@ use utoipa_axum::routes;
 use super::super::Project;
 use super::super::error::{ApiError, ApiQuery, ErrorEnvelope};
 use super::super::tasks::id;
-use super::workers::{WorkerProcessState, WorkerRole};
+use super::workers::{WorkerProcessState, WorkerRole, WorkerRuntime};
 use crate::daemon::AppState;
 use crate::services::agents::ProjectCost;
 
@@ -33,7 +35,7 @@ pub struct CostQuery {
     pub since: Option<i64>,
 }
 
-/// The tokens of turns, each turn's own from the usage Claude Code reported for it, so a resumed session counts none twice. A stop's interrupt adds none.
+/// The tokens of turns, each turn's own from the reported usage. A stop's interrupt adds none.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TokenCounts {
     /// Input tokens that the prompt cache did not hold.
@@ -60,7 +62,7 @@ impl From<Tokens> for TokenCounts {
 /// A sum of turns.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CostAmount {
-    /// Millionths of a US dollar, as Claude Code reported them.
+    /// Known equivalent in millionths of a US dollar, not an invoice. See measurements for coverage.
     pub cost_micro_usd: u64,
     pub tokens: TokenCounts,
     pub turns: u64,
@@ -101,7 +103,7 @@ pub struct AreaCost {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ModelCost {
-    /// Null for turns that ended before Claude Code named a model.
+    /// Null for turns with no model on record.
     #[schema(required = true, example = "claude-sonnet-5")]
     pub model: Option<String>,
     pub cost_micro_usd: u64,
@@ -156,13 +158,141 @@ pub struct CostSlot {
     pub tokens: u64,
 }
 
-/// What the project's supervised workers cost since `since`, from the values Claude Code reported for each turn; fold keeps no price table. The main agent is the user's own Claude Code session, which fold does not supervise, so its cost is not here.
+/// A subset of the turn usage, not extra tokens or a separate charge.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct HelperUsage {
+    /// Turns with an attributable report, including measured zero.
+    pub reports: u64,
+    /// Advisor iterations or distinct nested model requests.
+    pub calls: u64,
+    pub tokens: TokenCounts,
+}
+
+impl From<HelperReports> for HelperUsage {
+    fn from(helper: HelperReports) -> Self {
+        Self {
+            reports: helper.reports,
+            calls: helper.usage.calls,
+            tokens: helper.usage.tokens.into(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CostPhase {
+    Build,
+    /// The author's open revision needed changes or failed integration checks at turn start.
+    Rework,
+    Review,
+    /// A lead, supervised main or a worker without a single bound subject.
+    Shared,
+    /// Historical or missing turn-start evidence.
+    Unknown,
+}
+
+/// One non-overlapping part of the total. Owner and revision describe the work
+/// at the time, not the current goal draft or the proposal's latest revision.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TurnMeasurement {
+    pub worker: String,
+    pub role: WorkerRole,
+    /// The area the cost view counts the turns for: null for the review lead, the reviewers and the main agent, which serve every area.
+    #[schema(required = true)]
+    pub area: Option<String>,
+    /// The part of the task's cost, the same split as the task's build and review amounts. A shared turn is `build`.
+    pub part: CostPartKind,
+    /// Actual launch runtime. Null without a recorded binding.
+    #[schema(required = true)]
+    pub runtime: Option<WorkerRuntime>,
+    /// The worker's model at the end of the turn.
+    #[schema(required = true)]
+    pub model: Option<String>,
+    /// The task built or reviewed. Null for shared work.
+    #[schema(required = true)]
+    pub task: Option<String>,
+    #[schema(required = true)]
+    pub proposal: Option<String>,
+    #[schema(required = true)]
+    pub proposal_version: Option<u32>,
+    #[schema(required = true)]
+    pub goal: Option<String>,
+    #[schema(required = true)]
+    pub goal_version: Option<u32>,
+    #[schema(required = true)]
+    pub milestone: Option<String>,
+    pub phase: CostPhase,
+    pub turns: u64,
+    /// Interruptions are not turns, but their reported cost still counts.
+    pub interrupted: u64,
+    /// Reported API-price equivalent subtotal; null without a report. Not billed spend.
+    #[schema(required = true)]
+    pub cost_micro_usd: Option<u64>,
+    /// Reports out of `turns + interrupted`.
+    pub cost_reports: u64,
+    pub tokens: TokenCounts,
+    /// Usage reports out of `turns`. For historical data only nonzero usage is identifiable.
+    pub token_reports: u64,
+    /// Null without a complete, attributable report.
+    #[schema(required = true)]
+    pub advisor: Option<HelperUsage>,
+    #[schema(required = true)]
+    pub subagent: Option<HelperUsage>,
+}
+
+impl From<TurnGroup> for TurnMeasurement {
+    fn from(group: TurnGroup) -> Self {
+        let coverage = group.coverage;
+        let proposal = group
+            .proposal
+            .or_else(|| coverage.revision.map(|(proposal, _)| proposal));
+        Self {
+            worker: group.agent.to_string(),
+            role: group.role.into(),
+            area: group.report_area().map(ToString::to_string),
+            part: group.part().into(),
+            runtime: coverage.runtime.map(WorkerRuntime::from),
+            model: group.model,
+            task: group.subject.map(|(task, _)| task.to_string()),
+            proposal: proposal.map(|proposal| proposal.to_string()),
+            proposal_version: coverage
+                .revision
+                .filter(|(revision, _)| Some(*revision) == proposal)
+                .map(|(_, version)| version),
+            goal: coverage.owner.map(|(goal, _, _)| goal.to_string()),
+            goal_version: coverage.owner.map(|(_, version, _)| version),
+            milestone: coverage
+                .owner
+                .map(|(_, _, milestone)| milestone.to_string()),
+            phase: match coverage.phase {
+                TurnPhase::Build => CostPhase::Build,
+                TurnPhase::Rework => CostPhase::Rework,
+                TurnPhase::Review => CostPhase::Review,
+                TurnPhase::Shared => CostPhase::Shared,
+                TurnPhase::Unknown => CostPhase::Unknown,
+            },
+            turns: group.turns,
+            interrupted: coverage.interrupted,
+            cost_micro_usd: (coverage.cost_reports > 0).then_some(group.cost_micro_usd),
+            cost_reports: coverage.cost_reports,
+            tokens: group.tokens.into(),
+            token_reports: coverage.token_reports,
+            advisor: coverage.advisor.map(HelperUsage::from),
+            subagent: coverage.subagent.map(HelperUsage::from),
+        }
+    }
+}
+
+/// Reported equivalents for supervised workers since `since`. No price table
+/// or interactive sessions outside the supervisor are included.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ProjectCostView {
     /// The `since` of the request; null for all time.
     #[schema(value_type = Option<i64>, required = true)]
     pub since: Option<Timestamp>,
     pub total: CostAmount,
+    /// The same total split by launch runtime, assignment and phase, with report coverage.
+    pub measurements: Vec<TurnMeasurement>,
     /// UTC milliseconds of the end of the oldest turn in the range; null without a turn.
     #[schema(value_type = Option<i64>, required = true)]
     pub first_turn_at: Option<Timestamp>,
@@ -187,6 +317,7 @@ impl From<ProjectCost> for ProjectCostView {
         let ProjectCost {
             since,
             report,
+            measurements,
             slots,
             slot_millis,
         } = cost;
@@ -194,6 +325,10 @@ impl From<ProjectCost> for ProjectCostView {
         Self {
             since,
             total: report.total.into(),
+            measurements: measurements
+                .into_iter()
+                .map(TurnMeasurement::from)
+                .collect(),
             first_turn_at: report.first_turn_at,
             by_role: report
                 .by_role
@@ -293,12 +428,21 @@ pub async fn project_cost(
     Ok(Json(cost.into()))
 }
 
-/// Which part of a task's cost a worker's turns are: `build` for a task worker's, `review` for a reviewer's.
+/// Which part of a task's cost a worker's turns are: `review` for turns bound to a proposal, `build` for the others.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CostPartKind {
     Build,
     Review,
+}
+
+impl From<CostPart> for CostPartKind {
+    fn from(part: CostPart) -> Self {
+        match part {
+            CostPart::Build => Self::Build,
+            CostPart::Review => Self::Review,
+        }
+    }
 }
 
 /// One worker's turns for the task.
@@ -318,7 +462,7 @@ pub struct TaskWorkerCost {
     pub tokens: TokenCounts,
 }
 
-/// What one task cost in all: its task workers' turns and the turns of the reviewers of its proposals, from the values Claude Code reported.
+/// Reported equivalents for the task workers and the reviewers of the task's proposals.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TaskCostView {
     #[schema(example = "T-12")]
@@ -330,11 +474,13 @@ pub struct TaskCostView {
     pub turns: u64,
     /// The builders first, then the reviewers, each in the order they first worked on the task.
     pub workers: Vec<TaskWorkerCost>,
+    pub measurements: Vec<TurnMeasurement>,
 }
 
-fn task_cost_view(task: TaskId, report: TaskCostReport) -> TaskCostView {
+fn task_cost_view(task: TaskId, report: TaskCostReport, groups: Vec<TurnGroup>) -> TaskCostView {
     TaskCostView {
         task: task.to_string(),
+        measurements: groups.into_iter().map(TurnMeasurement::from).collect(),
         build_micro_usd: report.build_micro_usd,
         review_micro_usd: report.review_micro_usd,
         total_micro_usd: report
@@ -348,10 +494,7 @@ fn task_cost_view(task: TaskId, report: TaskCostReport) -> TaskCostView {
             .map(|row| TaskWorkerCost {
                 name: row.agent.to_string(),
                 role: row.role.into(),
-                part: match row.part {
-                    CostPart::Build => CostPartKind::Build,
-                    CostPart::Review => CostPartKind::Review,
-                },
+                part: row.part.into(),
                 model: row.model,
                 proposals: row.proposals.iter().map(ToString::to_string).collect(),
                 turns: row.turns,
@@ -384,6 +527,55 @@ pub async fn task_cost(
     Path((_slug, task)): Path<(String, String)>,
 ) -> Result<Json<TaskCostView>, ApiError> {
     let task: TaskId = id(&task)?;
-    let report = project.0.agents().task_cost(task).await?;
-    Ok(Json(task_cost_view(task, report)))
+    let (report, groups) = project.0.agents().task_cost(task).await?;
+    Ok(Json(task_cost_view(task, report, groups)))
+}
+
+#[cfg(test)]
+mod tests {
+    use fold_core::cost::{TurnCoverage, TurnGroup};
+    use fold_core::{AgentName, AreaName, ProposalId, Role, TaskId, Timestamp, WorkerState};
+
+    use super::{CostPartKind, TurnMeasurement};
+
+    fn reviewer_group(revision: u32) -> TurnGroup {
+        let proposal = ProposalId::from_number(3);
+        TurnGroup {
+            agent: AgentName::parse("reviewer-1").unwrap(),
+            role: Role::Reviewer,
+            area: Some(AreaName::parse("web").unwrap()),
+            state: WorkerState::Idle,
+            model: None,
+            task: None,
+            proposal,
+            subject: Some((TaskId::from_number(1).unwrap(), "A".to_owned())),
+            turns: 1,
+            cost_micro_usd: 5,
+            tokens: fold_core::cost::Tokens::default(),
+            first_at: Timestamp::from_millis(1).unwrap(),
+            last_at: Timestamp::from_millis(2).unwrap(),
+            coverage: TurnCoverage {
+                revision: ProposalId::from_number(revision).map(|id| (id, 2)),
+                cost_reports: 1,
+                ..TurnCoverage::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_measurement_takes_the_part_and_area_of_the_totals_and_only_its_own_proposal_version() {
+        let row = TurnMeasurement::from(reviewer_group(3));
+        assert!(matches!(row.part, CostPartKind::Review));
+        assert_eq!(row.area, None, "reviewers count for every area");
+        assert_eq!(
+            (row.proposal.as_deref(), row.proposal_version),
+            (Some("P-3"), Some(2))
+        );
+        let other = TurnMeasurement::from(reviewer_group(4));
+        assert_eq!(
+            (other.proposal.as_deref(), other.proposal_version),
+            (Some("P-3"), None),
+            "a version of another proposal is not paired with P-3"
+        );
+    }
 }

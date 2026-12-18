@@ -11,6 +11,7 @@ use crate::services::agents::claude::{
 };
 
 mod events;
+pub(super) mod omp;
 
 use events::Step;
 pub(super) use events::{Activity, RowChange, ToolEvent, TurnError};
@@ -113,10 +114,12 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                 .as_deref()
                 .is_some_and(|model| real_model(model).is_none());
             let change = match message.usage {
-                Some(usage) if !made_up => RowChange::Context {
-                    tokens: context(&usage),
-                    model: message.model,
-                },
+                Some(usage) if !made_up && assistant.parent_tool_use_id.is_none() => {
+                    RowChange::Context {
+                        tokens: context(&usage),
+                        model: message.model,
+                    }
+                }
                 _ => RowChange::None,
             };
             let calls = message.content.into_iter().filter_map(|block| match block {
@@ -155,7 +158,12 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
         ClaudeMessage::Result(result) => {
             let error = result_error(&result);
             let totals = TurnTotals {
-                reported_micro_usd: micro_usd(result.total_cost_usd),
+                reported_micro_usd: micro_usd(result.total_cost_usd.unwrap_or_default()),
+                cost_reported: result.total_cost_usd.is_some_and(|cost| cost >= 0.0),
+                baseline_micro_usd: None,
+                tokens_reported: result.usage.reported,
+                advisor: None,
+                subagent: None,
                 input_tokens: result.usage.input_tokens,
                 output_tokens: result.usage.output_tokens,
                 cache_read_tokens: result.usage.cache_read_input_tokens,
@@ -182,7 +190,7 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                         .filter(|(model, _)| real_model(model).is_some())
                         .map(|(model, usage)| (model, usage.context_window))
                         .collect(),
-                    error,
+                    error: error.map(Box::new),
                 },
                 request: None,
             }
@@ -496,7 +504,7 @@ mod tests {
 
     fn turn_error_of(effects: &[LineEffect]) -> Option<Option<TurnError>> {
         effects.iter().find_map(|effect| match &effect.change {
-            RowChange::TurnEnded { error, .. } => Some(error.clone()),
+            RowChange::TurnEnded { error, .. } => Some(error.as_deref().cloned()),
             _ => None,
         })
     }

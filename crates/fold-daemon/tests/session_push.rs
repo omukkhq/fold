@@ -307,6 +307,123 @@ async fn a_committed_message_posts_the_auth_line_then_the_notice() {
 }
 
 #[tokio::test]
+async fn a_private_review_wakes_only_for_its_inbox_and_no_pointer_acknowledges_a_message() {
+    use crate::common::roles::give_review_claim;
+    use fold_core::config::{ASTRA, Runtime};
+    use fold_store::{agents, messages};
+
+    let mut fx = crate::proposal_tools_support::Fixture::new().await;
+    fx.proposal(&actor("frontend"), 1, "pub fn y() {}\n").await;
+    fx.proposal(&actor("backend"), 2, "pub fn z() {}\n").await;
+    let review = name("review");
+    let assigned = "P-1".parse().unwrap();
+    let other = "P-2".parse().unwrap();
+    let store = &fx.handle.store;
+    give_role(store, "review", Role::Reviewer, None).await;
+    give_review_claim(store, "review", assigned, fx.handle.clock.now()).await;
+    store
+        .write(async |tx| {
+            let row = agents::find_worker_process(tx.conn(), &review)
+                .await?
+                .unwrap();
+            agents::bind_proposal(tx, row.id, assigned).await?;
+            agents::routes::plan(tx, row.id, Runtime::Omp, Some(ASTRA)).await
+        })
+        .await
+        .unwrap();
+
+    let (hidden, visible) = {
+        let bus = EventBus::new();
+        let targets = PushTargets::new();
+        let _push = push::run(
+            store.clone(),
+            fx.handle.clock.clone(),
+            &bus,
+            targets.clone(),
+        );
+        let service = MessageService::new(
+            store.clone(),
+            fx.state.registry.clone(),
+            bus,
+            fx.handle.clock.clone(),
+        );
+        let (sender, mut posted) = mpsc::unbounded_channel();
+        targets.register_stdin(
+            &review,
+            Arc::new(move |text| sender.send(text.to_owned()).is_ok()),
+        );
+        let message = |proposal, body: &str| SendMessage {
+            to: Address::parse_all(&["review"]).unwrap(),
+            body: MessageBody::parse(body).unwrap(),
+            task: None,
+            proposal: Some(proposal),
+            reply_to: None,
+        };
+        let hidden = service
+            .send(&actor("backend"), message(other, "unrelated code"))
+            .await
+            .unwrap()
+            .id;
+        let visible = service
+            .send(&actor("frontend"), message(assigned, "check export"))
+            .await
+            .unwrap()
+            .id;
+        let first = tokio::time::timeout(WAIT, posted.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, "fold: A message is waiting. Call get_inbox.");
+        // A later generic wake is a barrier for the ordered queue. Neither
+        // message's body nor any unrelated event excerpt may reach stdin.
+        targets.deliver(
+            &[Notice {
+                agent: review.clone(),
+                text: "unrelated payload".to_owned(),
+                next_tool: "get_proposal",
+                needs_no_action: false,
+            }],
+            3,
+        );
+        let next = tokio::time::timeout(WAIT, posted.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            next.contains("get_proposal") && !next.contains("unrelated"),
+            "{next}"
+        );
+        (hidden, visible)
+    };
+
+    fx.restart().await;
+    let store = &fx.handle.store;
+    let owed = messages::owed_to_stopped(store.read(), Some(&review))
+        .await
+        .unwrap();
+    assert_eq!(
+        owed.iter().map(|item| item.message).collect::<Vec<_>>(),
+        [visible]
+    );
+    let service = fx.handle.messages(&fx.state.registry);
+    let unread = service.inbox(&actor("review")).await.unwrap();
+    assert_eq!(
+        unread.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [visible]
+    );
+    let acknowledged = service
+        .acknowledge(&actor("review"), visible, true)
+        .await
+        .unwrap();
+    assert_eq!(acknowledged, [visible]);
+    let thread = service.thread(hidden).await.unwrap();
+    let recipient = &thread[0].recipients[0];
+    assert_eq!(recipient.pushed_at, None);
+    assert_eq!(recipient.delivered_at, None);
+    assert_eq!(recipient.acknowledged_at, None);
+}
+
+#[tokio::test]
 async fn a_message_to_every_agent_is_carried_to_each_recipient() {
     let fixture = Fixture::new().await;
     let mut backend = fixture.inbox("backend", "backend.sock").await;

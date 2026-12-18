@@ -302,6 +302,7 @@ mod review_plans;
 mod review_rights;
 mod review_scopes;
 mod reviews;
+mod runtime_settings;
 mod services_agents;
 mod services_inbox;
 mod services_messages;

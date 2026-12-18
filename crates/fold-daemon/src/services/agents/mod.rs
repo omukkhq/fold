@@ -36,9 +36,9 @@ mod overview;
 pub mod peers;
 mod presence;
 mod push;
-mod reviewer;
+pub(crate) mod reviewer;
 mod takeover;
-mod workers;
+pub(crate) mod workers;
 
 pub use context::{
     CONTEXT_READY_TASKS, ContextClaim, MAX_MAIN_SESSION_CONTEXT, MAX_SESSION_CONTEXT, SessionFacts,
@@ -340,6 +340,22 @@ impl AgentService {
         let written = self
             .store
             .write(async |tx| {
+                // An omp worker has exactly one private tool transport. Registering
+                // by name from an unrelated adapter must not even renew its claim.
+                if agents::routes::is_omp(tx.conn(), name).await? {
+                    let peer = self
+                        .review_peer(ctx)
+                        .filter(|peer| {
+                            peer.omp
+                                && origin == TagOrigin::Handshake
+                                && ctx.peer.worker() == Some(name)
+                        })
+                        .ok_or_else(reviewer::wrong_session)?;
+                    let session = agents::find_session(tx.conn(), session_id)
+                        .await?
+                        .ok_or_else(reviewer::wrong_session)?;
+                    peer.check_adapter(session.pid).await?;
+                }
                 let registered =
                     register_agent_in(tx, &mut buffer, session_id, name, tags, origin, now).await?;
                 // A direct send can establish the main identity before the
@@ -513,6 +529,18 @@ impl AgentService {
         tool: &str,
         task: Option<TaskId>,
     ) -> Result<(), AgentError> {
+        self.record_authorized_call(ctx, worker, tool, task, None)
+            .await
+    }
+
+    pub(crate) async fn record_authorized_call(
+        &self,
+        ctx: &SessionContext,
+        worker: &WorkerRow,
+        tool: &str,
+        task: Option<TaskId>,
+        review: Option<(&reviewer::ReviewGuard, bool)>,
+    ) -> Result<(), AgentError> {
         let now = self.clock.now();
         let activity = match task {
             Some(task) => format!("{tool} {task}"),
@@ -522,11 +550,17 @@ impl AgentService {
         let (before, after) = self
             .store
             .write(async |tx| {
+                if let Some((review, pending)) = review {
+                    review.check(tx.conn(), pending).await?;
+                }
                 let before = agents::open_session_calls(tx.conn(), worker.agent_id).await?;
                 agents::touch_session(tx, ctx.session_id, now).await?;
                 agents::touch_worker(tx, worker.id, now, &activity).await?;
                 let after = agents::open_session_calls(tx.conn(), worker.agent_id).await?;
                 renew_leases::<AgentError>(tx, &mut buffer, &[worker.id], now).await?;
+                if let Some((review, _)) = review {
+                    review.check_live()?;
+                }
                 Ok::<_, AgentError>((
                     presence_of(now, &presence::facts(&before)),
                     presence_of(now, &presence::facts(&after)),

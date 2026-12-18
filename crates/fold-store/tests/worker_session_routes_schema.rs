@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use fold_core::accounts::AccountName;
+use fold_core::config::{ASTRA, Runtime};
 use fold_core::turn_waits::{LimitKind, TurnWait};
 use fold_core::{AgentName, ProjectPaths, TaskId, Timestamp, WorkerState};
 use fold_store::agents::routes::{self, Route};
@@ -11,13 +12,14 @@ use sqlx::Connection;
 use crate::common::{before_migration, count, exec, open};
 
 const ROWS: &str = "
-INSERT INTO agents (id, name, created_at) VALUES (1, 'builder', 0), (2, 'review-lead', 0);
+INSERT INTO agents (id, name, created_at) VALUES (1, 'builder', 0), (2, 'review-lead', 0), (3, 'reviewer-1', 0);
 INSERT INTO labels (id, name, color, created_at) VALUES (11, 'ui', 'sage', 0);
 INSERT INTO areas (id, name, label_id, created_by, created_at) VALUES (11, 'web', 11, 'main', 0);
 INSERT INTO tasks (id, number, title, created_by, created_at, updated_at) VALUES (7, 7, 'one', 'fold', 0, 0);
 INSERT INTO worker_processes (id, agent_id, role, area_id, session_id, state, started_by, started_at, requested_model)
 VALUES (1, 1, 'task_worker', 11, 's1', 'starting', 'main', 10, 'sonnet'),
-       (2, 2, 'review_lead', NULL, 's2', 'starting', 'main', 10, NULL);
+       (2, 2, 'review_lead', NULL, 's2', 'starting', 'main', 10, NULL),
+       (3, 3, 'reviewer', NULL, 'review', 'starting', 'main', 10, NULL);
 INSERT INTO worker_tasks (worker_process_id, task_id) VALUES (1, 7);
 ";
 
@@ -39,8 +41,18 @@ async fn seeded() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
+async fn selection(store: &Store, name: &str) -> (Runtime, Option<String>) {
+    let mut conn = store.read().acquire().await.unwrap();
+    let row = agents::find_worker_process(&mut conn, &AgentName::parse(name).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    (row.planned_runtime, row.planned_model)
+}
+
 fn launch(session: &str) -> Route {
     Route {
+        runtime: Runtime::Claude,
         account: AccountName::default_account(),
         account_added_at: None,
         native: false,
@@ -60,6 +72,15 @@ fn named(session: &str, key: Option<&str>) -> Route {
         native: key.is_some(),
         native_key: key.map(str::to_owned),
         ..launch(session)
+    }
+}
+
+fn omp(session: &str) -> Route {
+    Route {
+        runtime: Runtime::Omp,
+        model: Some(ASTRA.into()),
+        advisor: None,
+        ..named(session, Some(KEY))
     }
 }
 
@@ -314,6 +335,330 @@ async fn a_wait_follows_the_failed_launch_across_a_replacement_restart_and_sessi
 }
 
 #[tokio::test]
+async fn upgrade_keeps_the_claude_launch_and_wait_until_an_explicit_fresh_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ProjectPaths::new(dir.path().join("project"));
+    let mut conn = before_migration(&paths, "reviewer runtime").await;
+    sqlx::raw_sql(ROWS).execute(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO worker_session_routes
+             (id, worker_process_id, session_id, started_at, account, account_added_at, native_key, model, advisor)
+         VALUES (14, 3, 'review', 10, 'work', 5, '0123456789abcdef0123456789abcdef', 'sonnet', 'opus'),
+                (22, 3, 'review', 10, 'work', 5, '0123456789abcdef0123456789abcdef', 'haiku', 'opus');
+         UPDATE worker_processes SET model = 'reported', wait_reason = 'login', wait_account = 'work',
+             wait_since = 5, wait_tried_at = 9, wait_route_id = 14 WHERE id = 3;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let store = Store::open_project(&paths).await.unwrap();
+    for (name, model) in [
+        ("builder", Some("sonnet")),
+        ("review-lead", None),
+        ("reviewer-1", Some("haiku")),
+    ] {
+        assert_eq!(
+            selection(&store, name).await,
+            (Runtime::Claude, model.map(str::to_owned))
+        );
+    }
+    let waiting = named("review", Some(KEY));
+    let latest = Route {
+        model: Some("haiku".into()),
+        ..waiting.clone()
+    };
+    assert_eq!(
+        routes::latest(store.read(), 3, "review").await.unwrap(),
+        Some(latest.clone())
+    );
+    assert!(record(&store, 3, &omp("review")).await.is_err());
+    store
+        .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(ASTRA)).await)
+        .await
+        .unwrap();
+    // Even the same account label and opaque native key cannot bridge providers.
+    let error = record(&store, 3, &omp("review")).await.unwrap_err();
+    assert!(error.to_string().contains("session boundary"), "{error}");
+    store
+        .write(async |tx| {
+            routes::change_session(tx, 3, "fresh", at(20)).await?;
+            routes::record(tx, 3, &omp("fresh")).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        routes::waiting(store.read(), 3).await.unwrap(),
+        Some(waiting)
+    );
+    let history = routes::all(store.read()).await.unwrap();
+    assert_eq!(history["review"], latest);
+    assert_eq!(history["fresh"], omp("fresh"));
+}
+
+#[tokio::test]
+async fn assignment_pin_survives_restart_before_launch_and_native_session_rollover() {
+    let (dir, store) = seeded().await;
+    store
+        .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(ASTRA)).await)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let paths = ProjectPaths::new(dir.path().join("project"));
+    let store = Store::open_project(&paths).await.unwrap();
+    let pin = (Runtime::Omp, Some(ASTRA.into()));
+    let reviewer = AgentName::parse("reviewer-1").unwrap();
+    assert_eq!(selection(&store, reviewer.as_str()).await, pin);
+    assert!(routes::is_omp(store.read(), &reviewer).await.unwrap());
+    assert!(record(&store, 3, &launch("review")).await.is_err());
+    let original = omp("review");
+    record(&store, 3, &original).await.unwrap();
+    store
+        .write(async |tx| {
+            agents::record_turn_wait(tx, 3, "login", &TurnWait::Login, &original.account, at(11))
+                .await?;
+            agents::restart_worker_process(tx, 3, at(12)).await
+        })
+        .await
+        .unwrap();
+    let mut replacement = Route {
+        started_at: at(12),
+        native_key: Some("aa112233445566778899001122334455".into()),
+        ..omp("review")
+    };
+    let error = record(&store, 3, &replacement).await.unwrap_err();
+    assert!(error.to_string().contains("session boundary"), "{error}");
+    replacement.session_id = "fresh".into();
+    store
+        .write(async |tx| {
+            routes::change_session(tx, 3, "fresh", at(13)).await?;
+            routes::record(tx, 3, &replacement).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(selection(&store, reviewer.as_str()).await, pin);
+    assert_eq!(
+        routes::waiting(store.read(), 3).await.unwrap(),
+        Some(original)
+    );
+    assert_eq!(
+        routes::latest(store.read(), 3, "fresh").await.unwrap(),
+        Some(replacement)
+    );
+
+    store
+        .write(async |tx| routes::plan(tx, 3, Runtime::Claude, None).await)
+        .await
+        .unwrap();
+    assert!(routes::is_omp(store.read(), &reviewer).await.unwrap());
+    store
+        .write(async |tx| routes::change_session(tx, 3, "back", at(14)).await)
+        .await
+        .unwrap();
+    assert!(!routes::is_omp(store.read(), &reviewer).await.unwrap());
+}
+
+#[tokio::test]
+async fn only_an_explicit_native_astra_reviewer_can_launch_omp() {
+    let (_dir, store) = seeded().await;
+    for (worker, runtime, model) in [
+        (1, Runtime::Omp, Some(ASTRA)),
+        (3, Runtime::Claude, Some(ASTRA)),
+        (3, Runtime::Omp, None),
+        (3, Runtime::Omp, Some("sonnet")),
+    ] {
+        assert!(
+            store
+                .write(async |tx| routes::plan(tx, worker, runtime, model).await)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        selection(&store, "reviewer-1").await,
+        (Runtime::Claude, None)
+    );
+    assert!(record(&store, 3, &omp("review")).await.is_err());
+    store
+        .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(ASTRA)).await)
+        .await
+        .unwrap();
+    for route in [
+        Route {
+            native: false,
+            native_key: None,
+            ..omp("review")
+        },
+        Route {
+            advisor: Some("opus".into()),
+            ..omp("review")
+        },
+        Route {
+            model: None,
+            ..omp("review")
+        },
+        Route {
+            model: Some("sonnet".into()),
+            ..omp("review")
+        },
+    ] {
+        assert!(record(&store, 3, &route).await.is_err());
+    }
+    assert!(routes::all(store.read()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_omp_reviewer_takes_any_approved_provider_model_but_the_schema_still_needs_one() {
+    let (_dir, store) = seeded().await;
+    const OTHER: &str = "openai-codex/gpt-6.4";
+    for model in ["anthropic/claude-sonnet-5-5", "openai/gpt-6.4"] {
+        assert!(
+            store
+                .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(model)).await)
+                .await
+                .is_err(),
+            "{model}"
+        );
+    }
+    store
+        .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(OTHER)).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        selection(&store, "reviewer-1").await,
+        (Runtime::Omp, Some(OTHER.to_owned()))
+    );
+    let route = Route {
+        model: Some(OTHER.into()),
+        ..omp("review")
+    };
+    record(&store, 3, &route).await.unwrap();
+    assert_eq!(
+        routes::latest(store.read(), 3, "review").await.unwrap(),
+        Some(route)
+    );
+
+    // A Claude Code worker keeps a custom gateway alias that a legacy role or a task names.
+    let alias = Route {
+        model: Some("corp-gateway-sonnet".into()),
+        advisor: Some("corp-gateway-opus".into()),
+        ..launch("s1")
+    };
+    store
+        .write(async |tx| {
+            routes::plan(tx, 1, Runtime::Claude, Some("corp-gateway-sonnet")).await?;
+            routes::record(tx, 1, &alias).await
+        })
+        .await
+        .unwrap();
+    assert!(
+        store
+            .write(async |tx| routes::plan(tx, 1, Runtime::Claude, Some(OTHER)).await)
+            .await
+            .is_err()
+    );
+
+    // The schema keeps the runtime's own invariants even for a writer that skips the Rust check.
+    for statement in [
+        "UPDATE worker_processes SET planned_model = NULL WHERE id = 3",
+        "UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'x' WHERE id = 1",
+    ] {
+        let error = store
+            .write(async |tx| {
+                sqlx::raw_sql(statement).execute(tx.conn()).await?;
+                Ok::<_, StoreError>(())
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("CHECK"), "{statement}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn grouped_waits_use_the_refused_route_but_only_the_current_launch_for_network() {
+    let (_dir, store) = seeded().await;
+    let original = omp("review");
+    let network = launch("s1");
+    store
+        .write(async |tx| {
+            routes::plan(tx, 3, Runtime::Omp, Some(ASTRA)).await?;
+            routes::record(tx, 3, &original).await?;
+            agents::record_turn_wait(tx, 3, "login", &TurnWait::Login, &original.account, at(11))
+                .await?;
+            agents::restart_worker_process(tx, 3, at(12)).await?;
+            routes::change_session(tx, 3, "replacement", at(12)).await?;
+            routes::plan(tx, 3, Runtime::Claude, None).await?;
+            let mut next = launch("replacement");
+            next.started_at = at(12);
+            routes::record(tx, 3, &next).await?;
+            routes::record(tx, 1, &network).await?;
+            agents::record_turn_wait(
+                tx,
+                1,
+                "offline",
+                &TurnWait::Network,
+                &network.account,
+                at(14),
+            )
+            .await?;
+            routes::record(tx, 2, &launch("s2")).await
+        })
+        .await
+        .unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    let rows = agents::list_worker_processes(&mut conn).await.unwrap();
+    let routes = routes::waiting_for_workers(&mut *conn, &rows)
+        .await
+        .unwrap();
+    assert_eq!(routes.len(), 2);
+    assert_eq!(routes[&3], original);
+    assert_eq!(routes[&1], network);
+}
+
+#[tokio::test]
+async fn a_stopped_reviewer_needs_its_account_until_the_claimed_review_is_decided() {
+    let (_dir, store) = seeded().await;
+    assert!(!routes::omp_in_use(store.read()).await.unwrap());
+    store
+        .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(ASTRA)).await)
+        .await
+        .unwrap();
+    assert!(routes::omp_in_use(store.read()).await.unwrap());
+    store
+        .write(async |tx| {
+            agents::set_worker_state(tx, 3, WorkerState::Stopped, at(11)).await?;
+            sqlx::raw_sql(
+                "INSERT INTO workers (id, agent_id, name, created_at) VALUES (1, 1, 'builder', 0), (3, 3, 'reviewer-1', 0);
+                 INSERT INTO revisions (id, number, hash, tree_hash, created_at) VALUES (1, 1, 'h1', 't1', 0);
+                 INSERT INTO workspaces (id, number, task_id, worker_id, kind, path, base_revision_id, state, created_at)
+                 VALUES (1, 1, 7, 1, 'task', 'ws/t-7', 1, 'active', 0);
+                 INSERT INTO changesets (id, number, workspace_id, task_id, base_revision_id, tree_hash, message, created_by, created_at)
+                 VALUES (1, 1, 1, 7, 1, 't2', 'm', 'builder', 0);
+                 INSERT INTO proposals (id, number, task_id, author_worker_id, title, created_at, updated_at) VALUES (1, 1, 7, 1, 'p', 0, 0);
+                 INSERT INTO proposal_versions (id, proposal_id, version, base_revision_id, tree_hash, head_changeset_id, created_by, created_at)
+                 VALUES (1, 1, 1, 1, 't2', 1, 'builder', 12);
+                 INSERT INTO worker_proposals (worker_process_id, proposal_id) VALUES (3, 1);
+                 INSERT INTO claims (kind, proposal_id, worker_id, acquired_at, renewed_at) VALUES ('review', 1, 3, 0, 0);",
+            )
+            .execute(tx.conn())
+            .await?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
+    assert!(routes::omp_in_use(store.read()).await.unwrap());
+    exec(
+        &store,
+        "INSERT INTO reviews (version_id, reviewer_worker_id, verdict, body, created_at)
+         VALUES (1, 3, 'approve', 'ok', 13)",
+    )
+    .await
+    .unwrap();
+    assert!(!routes::omp_in_use(store.read()).await.unwrap());
+}
+
+#[tokio::test]
 async fn an_upgrade_never_attributes_a_legacy_wait_to_a_replacement_launch() {
     let dir = tempfile::tempdir().unwrap();
     let paths = ProjectPaths::new(dir.path().join("project"));
@@ -331,6 +676,15 @@ async fn an_upgrade_never_attributes_a_legacy_wait_to_a_replacement_launch() {
     conn.close().await.unwrap();
     let store = Store::open_project(&paths).await.unwrap();
     assert_eq!(routes::waiting(store.read(), 1).await.unwrap(), None);
+    let mut conn = store.read().acquire().await.unwrap();
+    let rows = agents::list_worker_processes(&mut conn).await.unwrap();
+    assert!(
+        routes::waiting_for_workers(&mut *conn, &rows)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(conn);
     assert_eq!(
         count(
             &store,

@@ -14,6 +14,16 @@ A change into or out of a separate login starts a new session for the same assig
 
 If a login stops working, sign in under a new name and select that account. To disconnect an unused name, run `fld account remove work-a`. This unlinks a native profile but does not erase its files or revoke provider access. Revoke access in the provider's account settings.
 
+## OpenAI reviewers
+
+On Linux, use a supported omp installation with one OpenAI Codex subscription login. Run `fld account link reviewer --provider openai` to register the current native login. For an existing isolated omp login, add `--profile NAME`. To sign in separately instead, run `fld account login reviewer --provider openai`. Repeat with another name for a second account. `fld account list --provider openai` lists registered names. Registration checks the login without requesting inference. It does not confirm access to a model or remaining quota.
+
+In **Settings → Accounts**, choose one account for each provider. From the project folder, `fld account use reviewer --provider openai` changes only OpenAI. Without `--provider`, `fld account use` selects Claude Code. A limit never authorizes switching providers. If a native profile has several eligible credentials, an API key, or a provider override that fold cannot isolate, use a separate login. Removing a reference with `fld account remove reviewer --provider openai` leaves the native login with omp.
+
+In **Settings → Agents**, choose a runtime and a model per role. Only a single-proposal reviewer can use omp, with an `openai-codex` model such as `openai-codex/gpt-6.3-astra`; fold refuses a model of a provider that the selected OpenAI login does not cover. This route can inspect the assigned proposal, read its diffs, exchange fold messages and submit its decision. It cannot run commands, edit a checkout or review a batch. For those reviews select Claude Code before assignment. No OpenAI setup is necessary for a Claude-only project.
+
+A role change affects new assignments. Use **Continue with current role settings** on an eligible idle worker to move it explicitly. Review the destination first. The same human login, assignment, workspaces, decisions and pending messages remain with fold. A new provider starts with fold's current records, not another provider's conversation. Switching an account does not change the configured model or move sessions on the other provider.
+
 ## Named setup tokens
 
 For a deployment that permits setup tokens, fold keeps each named token in a private file on the host and passes it to workers through their environment. Adding or updating a token can run a small model turn to check it. Do not use these commands for an offline preview.

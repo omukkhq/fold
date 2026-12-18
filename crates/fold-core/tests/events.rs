@@ -150,6 +150,7 @@ fn all_equals_the_plans_event_types() {
         "stash.discarded",
         "worker.stalled",
         "workers.account_changed",
+        "workers.roles_changed",
         "worker.waiting",
         "worker.wait_ended",
         "claim.needs_person",

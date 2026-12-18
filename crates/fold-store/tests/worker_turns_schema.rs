@@ -1,10 +1,12 @@
-use fold_core::cost::{LONG_SLOT_MILLIS, SHORT_SLOT_MILLIS as SLOT_MILLIS};
-use fold_core::{AgentName, ProposalId, Role, TaskId, Timestamp, WorkerState};
+use fold_core::accounts::AccountName;
+use fold_core::config::{ASTRA, Runtime};
+use fold_core::cost::{LONG_SLOT_MILLIS, SHORT_SLOT_MILLIS as SLOT_MILLIS, TurnPhase};
+use fold_core::{AgentName, GoalId, MilestoneId, ProposalId, Role, TaskId, Timestamp, WorkerState};
 use fold_store::Store;
-use fold_store::agents::{self, CostSlot, CostTotals, NewWorkerProcess, TurnTotals};
+use fold_store::agents::{self, CostSlot, CostTotals, NewWorkerProcess, TurnTotals, routes};
 use fold_store::tasks;
 
-use crate::common::{count, exec, open};
+use crate::common::{before_migration, count, exec, open};
 
 const ROWS: &str = "
 INSERT INTO agents (id, name, created_at) VALUES (1, 'web-lead', 0), (2, 'web-worker', 0), (3, 'reviewer-1', 0), (4, 'author', 0);
@@ -57,6 +59,7 @@ async fn process(store: &Store, agent_id: i64, role: Role, area_id: Option<i64>)
 async fn turn(store: &Store, id: i64, total: u64, millis: i64) {
     store
         .write(async |tx| {
+            agents::mark_worker_working(tx, id).await?;
             agents::record_turn(
                 tx,
                 id,
@@ -66,8 +69,9 @@ async fn turn(store: &Store, id: i64, total: u64, millis: i64) {
                     output_tokens: 4,
                     cache_read_tokens: 5,
                     cache_write_tokens: 6,
-                    failed: false,
-                    waited: false,
+                    cost_reported: true,
+                    tokens_reported: true,
+                    ..TurnTotals::default()
                 },
                 at(millis),
             )
@@ -89,6 +93,36 @@ async fn subjects(store: &Store, id: i64) -> Vec<(Option<i64>, Option<i64>)> {
     .fetch_all(store.read())
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn historical_zeroes_and_launches_are_not_guessed_during_upgrade() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let paths = fold_core::ProjectPaths::new(dir.path().join("project"));
+    let mut conn = before_migration(&paths, "turn measurements").await;
+    sqlx::raw_sql(
+        "INSERT INTO agents(id,name,created_at) VALUES(1,'review-lead',0);
+         INSERT INTO worker_processes(id,agent_id,role,session_id,state,started_by,started_at)
+           VALUES(1,1,'review_lead','session','starting','human:ana',0);
+         INSERT INTO worker_session_routes(worker_process_id,session_id,started_at,account)
+           VALUES(1,'session',0,'default');
+         INSERT INTO worker_turns(worker_process_id,role,cost_micro_usd,input_tokens,output_tokens,
+                                  cache_read_tokens,cache_write_tokens,failed,interrupted,created_at)
+           VALUES(1,'review_lead',20,10,0,0,0,0,0,1),(1,'review_lead',0,0,0,0,0,0,0,2);",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    drop(conn);
+    let store = Store::open_project(&paths).await.unwrap();
+    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    let group = &groups[0];
+    assert_eq!((group.turns, group.cost_micro_usd), (2, 20));
+    assert_eq!(group.coverage.cost_reports, 1);
+    assert_eq!(group.coverage.token_reports, 1);
+    assert_eq!(group.coverage.runtime, None);
+    assert_eq!(group.coverage.phase, TurnPhase::Unknown);
+    assert_eq!(group.coverage.owner, None);
 }
 
 #[tokio::test]
@@ -157,7 +191,7 @@ async fn each_turn_appends_the_cost_it_added_and_the_row_keeps_its_totals() {
 }
 
 #[tokio::test]
-async fn a_task_workers_turn_counts_for_its_claimed_or_its_only_task() {
+async fn a_task_batch_stays_shared_even_with_a_current_or_released_claim() {
     let (_dir, store) = seeded().await;
     let worker = process(&store, 2, Role::TaskWorker, Some(21)).await;
     turn(&store, worker, 10, 1_000).await;
@@ -191,7 +225,7 @@ async fn a_task_workers_turn_counts_for_its_claimed_or_its_only_task() {
     )
     .await
     .unwrap();
-    // The claim it held last still names the task it worked on.
+    // Neither the last active claim nor the last released one proves a batch split.
     turn(&store, worker, 50, 5_000).await;
     assert_eq!(
         subjects(&store, worker).await,
@@ -199,8 +233,8 @@ async fn a_task_workers_turn_counts_for_its_claimed_or_its_only_task() {
             (None, None),
             (Some(1), None),
             (None, None),
-            (Some(2), None),
-            (Some(2), None)
+            (None, None),
+            (None, None)
         ]
     );
     let history = store
@@ -219,7 +253,37 @@ async fn a_task_workers_turn_counts_for_its_claimed_or_its_only_task() {
 }
 
 #[tokio::test]
-async fn a_reviewers_turn_counts_for_its_claimed_or_its_only_proposal() {
+async fn deleting_a_batch_member_only_changes_ownership_of_future_turns() {
+    let (_dir, store) = seeded().await;
+    let worker = process(&store, 2, Role::TaskWorker, Some(21)).await;
+    let deleted = TaskId::from_number(1).unwrap();
+    let remaining = TaskId::from_number(2).unwrap();
+    store
+        .write(async |tx| {
+            agents::bind_task(tx, worker, deleted).await?;
+            agents::bind_task(tx, worker, remaining).await?;
+            agents::mark_worker_working(tx, worker).await?;
+            tasks::delete(tx, deleted).await
+        })
+        .await
+        .unwrap();
+    turn(&store, worker, 80, 20).await;
+    turn(&store, worker, 100, 30).await;
+    assert_eq!(
+        subjects(&store, worker).await,
+        [(None, None), (Some(2), None)]
+    );
+    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    assert_eq!(groups[0].coverage.phase, TurnPhase::Shared);
+    assert_eq!(groups[0].coverage.owner, None);
+    let task = agents::cost_groups(store.read(), None, Some(remaining))
+        .await
+        .unwrap();
+    assert_eq!(fold_core::cost::task_report(&task).build_micro_usd, 20);
+}
+
+#[tokio::test]
+async fn a_review_batch_does_not_charge_the_last_claimed_proposal() {
     let (_dir, store) = seeded().await;
     let reviewer = process(&store, 3, Role::Reviewer, None).await;
     store
@@ -246,8 +310,185 @@ async fn a_reviewers_turn_counts_for_its_claimed_or_its_only_proposal() {
     turn(&store, reviewer, 25, 2_000).await;
     assert_eq!(
         subjects(&store, reviewer).await,
-        [(None, Some(4)), (None, Some(5))]
+        [(None, Some(4)), (None, None)]
     );
+    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    assert_eq!(groups[1].coverage.phase, TurnPhase::Shared);
+    assert_eq!(groups[1].cost_micro_usd, 15);
+    assert!(groups[1].subject.is_none());
+}
+
+#[tokio::test]
+async fn the_approved_owner_and_revision_at_turn_start_survive_corrections_and_new_drafts() {
+    let (_dir, store) = seeded().await;
+    let author = process(&store, 4, Role::TaskWorker, Some(21)).await;
+    let reviewer = process(&store, 3, Role::Reviewer, None).await;
+    let task = TaskId::from_number(2).unwrap();
+    let proposal = ProposalId::from_number(4).unwrap();
+    store
+        .write(async |tx| {
+            sqlx::raw_sql(
+                r#"INSERT INTO goals(id,number,owner,created_at) VALUES(5,7,'human:ana',0);
+                   INSERT INTO milestones(number,goal_id,key,created_at) VALUES(8,5,'first',0);
+                   INSERT INTO goal_criteria(goal_id,version,key,position,required,proof,expect,target)
+                     VALUES(5,1,'C1',1,1,'human','works','');
+                   INSERT INTO milestone_versions VALUES(5,1,'first',1,'works');
+                   INSERT INTO goal_versions(goal_id,version,outcome,rationale,created_by,created_at,request_key)
+                     VALUES(5,1,'works','','human:ana',0,'v1');
+                   INSERT INTO goal_submissions VALUES(5,1,'main',0);
+                   INSERT INTO goal_decisions VALUES(5,1,'approve','human:ana',0,NULL);
+                   INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key,
+                                               goal_id,goal_version,milestone_key,expected_plan_revision)
+                     VALUES('one',1,'s','main',0,'[{"key":"two"}]',0,'publish',5,1,'first',0);
+                   INSERT INTO plan_candidate_tasks VALUES('one',1,1,'two',2);
+                   INSERT INTO plan_decisions(name,version,action,actor,created_at,milestone_number,expected_plan_revision)
+                     VALUES('one',1,'approve_and_publish','human:ana',0,8,0);
+                   INSERT INTO revisions(id,number,hash,tree_hash,created_at) VALUES(1,1,'h','t',0);
+                   INSERT INTO workspaces(id,number,task_id,worker_id,kind,path,base_revision_id,state,created_at)
+                     VALUES(1,1,2,4,'task','ws/t-2',1,'active',0);
+                   INSERT INTO changesets(id,number,workspace_id,task_id,base_revision_id,tree_hash,message,created_by,created_at)
+                     VALUES(1,1,1,2,1,'t2','m','author',0);
+                   INSERT INTO proposal_versions(id,proposal_id,version,base_revision_id,tree_hash,head_changeset_id,created_by,created_at)
+                     VALUES(9,1,1,1,'t2',1,'author',0);"#,
+            )
+            .execute(tx.conn())
+            .await?;
+            agents::bind_task(tx, author, task).await?;
+            agents::bind_proposal(tx, reviewer, proposal).await?;
+            agents::mark_worker_working(tx, author).await?;
+            agents::mark_worker_working(tx, reviewer).await
+        })
+        .await
+        .unwrap();
+    exec(
+        &store,
+        "INSERT INTO reviews(version_id,reviewer_worker_id,verdict,body,created_at)
+         VALUES(9,3,'request_changes','revise',15)",
+    )
+    .await
+    .unwrap();
+    turn(&store, author, 90, 20).await;
+    turn(&store, reviewer, 20, 21).await;
+    store
+        .write(async |tx| agents::mark_worker_working(tx, author).await)
+        .await
+        .unwrap();
+    exec(
+        &store,
+        "INSERT INTO proposal_versions(id,proposal_id,version,base_revision_id,tree_hash,head_changeset_id,created_by,created_at)
+         VALUES(10,1,2,1,'t2',1,'author',25)",
+    )
+    .await
+    .unwrap();
+    turn(&store, author, 120, 30).await;
+    exec(
+        &store,
+        "INSERT INTO goal_versions(goal_id,version,outcome,rationale,created_by,created_at,request_key)
+         VALUES(5,2,'new scope','','human:ana',31,'v2')",
+    )
+    .await
+    .unwrap();
+
+    let groups = agents::cost_groups(store.read(), None, Some(task))
+        .await
+        .unwrap();
+    let owner = Some((
+        GoalId::from_number(7).unwrap(),
+        1,
+        MilestoneId::from_number(8).unwrap(),
+    ));
+    assert!(groups.iter().all(|g| g.coverage.owner == owner));
+    assert_eq!(
+        groups
+            .iter()
+            .map(|g| (g.coverage.phase, g.coverage.revision, g.cost_micro_usd))
+            .collect::<Vec<_>>(),
+        [
+            (TurnPhase::Build, None, 90),
+            (TurnPhase::Rework, Some((proposal, 1)), 30),
+            (TurnPhase::Review, Some((proposal, 1)), 20),
+        ]
+    );
+    let report = fold_core::cost::task_report(&groups);
+    assert_eq!((report.build_micro_usd, report.review_micro_usd), (120, 20));
+}
+
+#[tokio::test]
+async fn a_new_runtime_and_an_unreported_turn_do_not_relabel_the_previous_launch() {
+    let (_dir, store) = seeded().await;
+    let worker = process(&store, 3, Role::Reviewer, None).await;
+    let mut launch = routes::Route {
+        runtime: Runtime::Claude,
+        account: AccountName::default_account(),
+        account_added_at: None,
+        native: false,
+        native_key: None,
+        model: Some("sonnet".to_owned()),
+        advisor: None,
+        session_id: "s-3".to_owned(),
+        started_at: at(10),
+        pid: None,
+    };
+    store
+        .write(async |tx| {
+            agents::bind_proposal(tx, worker, ProposalId::from_number(4).unwrap()).await?;
+            routes::record(tx, worker, &launch).await
+        })
+        .await
+        .unwrap();
+    turn(&store, worker, 10, 11).await;
+    launch.runtime = Runtime::Omp;
+    launch.session_id = "fresh".to_owned();
+    launch.started_at = at(12);
+    launch.account = AccountName::parse("review").unwrap();
+    launch.account_added_at = Some(at(1));
+    launch.native = true;
+    launch.native_key = Some("a".repeat(32));
+    launch.model = Some(ASTRA.to_owned());
+    store
+        .write(async |tx| {
+            agents::refresh_session(tx, worker, &launch.session_id, launch.started_at).await?;
+            routes::plan(tx, worker, launch.runtime, Some(ASTRA)).await?;
+            routes::record(tx, worker, &launch).await?;
+            agents::set_worker_context(tx, worker, Some(ASTRA), None).await?;
+            agents::record_turn(tx, worker, TurnTotals::default(), at(13)).await
+        })
+        .await
+        .unwrap();
+    // The failed turn added 50 to the native session without a reliable report.
+    // On resume the observed 50 is not part of this turn's 15.
+    let resumed = TurnTotals {
+        baseline_micro_usd: Some(50),
+        reported_micro_usd: 65,
+        cost_reported: true,
+        tokens_reported: true,
+        ..TurnTotals::default()
+    };
+    store
+        .write(async |tx| agents::record_turn(tx, worker, resumed, at(14)).await)
+        .await
+        .unwrap();
+    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].coverage.runtime, Some(Runtime::Claude));
+    assert_eq!(groups[0].cost_micro_usd, 10);
+    assert_eq!(groups[1].coverage.runtime, Some(Runtime::Omp));
+    assert_eq!(groups[1].cost_micro_usd, 15);
+    let totals = agents::cost_totals(store.read(), at(14), at(0))
+        .await
+        .unwrap();
+    assert_eq!((totals.today, totals.all_time), (15, 25));
+    let mut conn = store.read().acquire().await.unwrap();
+    let row = agents::find_worker_process(&mut conn, &AgentName::parse("reviewer-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.cost_micro_usd, 25);
+    assert_eq!(groups[1].turns, 2);
+    assert_eq!(groups[1].coverage.cost_reports, 1);
+    assert_eq!(groups[1].coverage.token_reports, 1);
+    assert!(groups[1].coverage.advisor.is_none());
+    assert!(groups[1].coverage.subagent.is_none());
 }
 
 #[tokio::test]
@@ -428,6 +669,63 @@ async fn a_turn_is_append_only_and_carries_its_workers_role_and_area() {
 }
 
 #[tokio::test]
+async fn a_detached_settlement_only_advances_cost_and_is_not_charged_on_resume() {
+    let (_dir, store) = seeded().await;
+    let id = process(&store, 3, Role::Reviewer, None).await;
+    let agent = AgentName::parse("reviewer-1").unwrap();
+    store
+        .write(async |tx| agents::mark_worker_working(tx, id).await)
+        .await
+        .unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    let mut expected = agents::find_worker_process(&mut conn, &agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let settlement = TurnTotals {
+        baseline_micro_usd: Some(0),
+        reported_micro_usd: 40,
+        cost_reported: true,
+        tokens_reported: true,
+        cache_read_tokens: 7,
+        cache_write_tokens: 9,
+        ..TurnTotals::default()
+    };
+    store
+        .write(async |tx| agents::record_interruption(tx, id, settlement, at(20)).await)
+        .await
+        .unwrap();
+    expected.cost_micro_usd = 40;
+    assert_eq!(
+        agents::find_worker_process(&mut conn, &agent)
+            .await
+            .unwrap(),
+        Some(expected)
+    );
+    let groups = agents::cost_groups(&mut *conn, None, None).await.unwrap();
+    assert_eq!((groups[0].turns, groups[0].coverage.interrupted), (0, 1));
+    assert_eq!(groups[0].coverage.cost_reports, 1);
+    assert_eq!(groups[0].tokens.total(), 0);
+    assert_eq!(groups[0].cost_micro_usd, 40);
+    let resumed = TurnTotals {
+        reported_micro_usd: 55,
+        ..settlement
+    };
+    store
+        .write(async |tx| {
+            agents::restart_worker_process(tx, id, at(30)).await?;
+            agents::record_turn(tx, id, resumed, at(40)).await
+        })
+        .await
+        .unwrap();
+    let totals = agents::cost_totals(&mut *conn, at(30), at(0))
+        .await
+        .unwrap();
+    assert_eq!((totals.today, totals.all_time), (15, 55));
+    assert_eq!(totals.all_time_tokens, 16);
+}
+
+#[tokio::test]
 async fn a_stops_interrupt_keeps_its_cost_but_is_not_a_turn() {
     let (_dir, store) = seeded().await;
     let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
@@ -468,6 +766,8 @@ async fn a_stops_interrupt_keeps_its_cost_but_is_not_a_turn() {
         groups[0].tokens.input, 10,
         "a failed turn adds its tokens; an interrupt adds none, as it adds no turn"
     );
+    assert_eq!(groups[0].coverage.interrupted, 1);
+    assert_eq!(groups[0].coverage.cost_reports, 3);
     let refused = exec(
         &store,
         &format!(

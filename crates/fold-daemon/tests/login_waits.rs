@@ -127,6 +127,148 @@ async fn each_refused_login_waits_with_one_item_for_the_project_and_no_failed_tu
 }
 
 #[tokio::test]
+async fn identical_account_names_keep_provider_waits_and_switches_separate() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use fold_core::Role;
+    use fold_core::config::{ASTRA, Runtime};
+    use fold_core::turn_waits::{LimitKind, TurnWait};
+    use fold_store::agents::{self, routes};
+
+    use crate::common::roles::give_role;
+
+    let (_accounts, dir) = accounts_with_two(&ManualClock::new());
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, false);
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    let now = harness.project.now();
+    let store = &harness.handle.store;
+    // Only local registration metadata is used. No native login or provider process runs.
+    let index = accounts::openai::index_path(&dir);
+    let key = "a".repeat(32);
+    let identity = "c".repeat(64);
+    let rpc_identity = "e".repeat(64);
+    std::fs::write(&index, json!({"accounts":[
+        {"name":"work-a", "added_at":now, "key":key, "profile":null, "identity":identity, "rpc_identity":rpc_identity},
+        {"name":"backup", "added_at":now, "key":"b".repeat(32), "profile":"backup", "identity":"d".repeat(64), "rpc_identity":"f".repeat(64)}
+    ]}).to_string()).unwrap();
+    std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(
+        harness.handle.paths.config(),
+        "account = 'work-a'\nopenai_account = 'work-a'\n",
+    )
+    .unwrap();
+    // A previous refusal on Claude must not hide an OpenAI switch with the same label.
+    let old = AccountName::parse("backup").unwrap();
+    store
+        .write(async |tx| agents::record_refused_login(tx, &old, now).await)
+        .await
+        .unwrap();
+    let account = AccountName::parse("work-a").unwrap();
+    let mut ids = Vec::new();
+    for (name, runtime) in [
+        ("reviewer-1", Runtime::Claude),
+        ("reviewer-2", Runtime::Omp),
+    ] {
+        give_role(store, name, Role::Reviewer, None).await;
+        let row = worker(&harness, name).await;
+        let omp = runtime == Runtime::Omp;
+        let route = routes::Route {
+            runtime,
+            account: account.clone(),
+            account_added_at: Some(now),
+            native: omp,
+            native_key: omp.then(|| key.clone()),
+            model: omp.then(|| ASTRA.to_owned()),
+            advisor: None,
+            session_id: row.session_id,
+            started_at: now,
+            pid: None,
+        };
+        store
+            .write(async |tx| {
+                agents::restart_worker_process(tx, row.id, now).await?;
+                routes::plan(tx, row.id, runtime, route.model.as_deref()).await?;
+                routes::record(tx, row.id, &route).await?;
+                agents::set_worker_state(tx, row.id, WorkerState::Idle, now).await
+            })
+            .await
+            .unwrap();
+        ids.push(row.id);
+    }
+    for (kind, wait) in [
+        ("login_refused", TurnWait::Login),
+        (
+            "usage_limit",
+            TurnWait::UsageLimit {
+                kind: LimitKind::Usage,
+                reset: None,
+                resets_at: None,
+            },
+        ),
+        ("worker_model_unreachable", TurnWait::Network),
+    ] {
+        store
+            .write(async |tx| {
+                for id in &ids {
+                    agents::record_turn_wait(tx, *id, "retry", &wait, &account, now).await?;
+                }
+                Ok::<_, fold_store::StoreError>(())
+            })
+            .await
+            .unwrap();
+        let items = needs_you(&harness).await;
+        let waits: Vec<_> = items.iter().filter(|item| item["kind"] == kind).collect();
+        assert_eq!(waits.len(), 2, "{items:?}");
+        for (provider, agent, alternate) in [
+            ("anthropic", "reviewer-1", "work-b"),
+            ("openai", "reviewer-2", "backup"),
+        ] {
+            let item = waits
+                .iter()
+                .find(|item| item["provider"] == provider)
+                .unwrap();
+            assert_eq!(item["account"], "work-a");
+            assert_eq!(item["agents"], json!([agent]));
+            if wait != TurnWait::Network {
+                assert_eq!(item["selected_account"], "work-a");
+                assert_eq!(
+                    item["actions"],
+                    json!([
+                        {"action":"pause"}, {"action":"switch_account", "account":alternate}
+                    ])
+                );
+            }
+            if wait == TurnWait::Login {
+                assert_eq!(
+                    item["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("--provider openai"),
+                    provider == "openai"
+                );
+            }
+        }
+        let listed = harness.call(MAIN, "get_needs_you", json!({})).await;
+        for provider in ["anthropic", "openai"] {
+            assert!(
+                listed["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["kind"] == kind && item["provider"] == provider),
+                "{listed}"
+            );
+        }
+        for private in [&key, &identity, &rpc_identity] {
+            assert!(!items.iter().any(|item| item.to_string().contains(private)));
+            assert!(!listed.to_string().contains(private));
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_refused_login_runs_again_only_after_its_long_backoff_when_nothing_changes() {
     let dir = TempDir::new().unwrap();
     let (fake, turn) = fake_with_turn(&dir, &login_turn(RECORDED));
@@ -238,6 +380,7 @@ async fn the_item_keeps_naming_the_refused_account_through_a_pause_and_a_switch(
         item["account"], "work-a",
         "the refused account, not the project's"
     );
+    assert_eq!(item["selected_account"], "work-b");
     assert!(
         item["reason"]
             .as_str()

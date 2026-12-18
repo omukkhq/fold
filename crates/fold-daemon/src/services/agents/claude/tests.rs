@@ -237,7 +237,7 @@ fn a_turn_ends_with_a_result_that_counts_the_one_hour_cache() {
     assert!(!result.is_error);
     assert_eq!(result.num_turns, 2, "the Stop hook's block adds one turn");
     assert_eq!(result.result.as_deref(), Some("again"));
-    assert!(result.total_cost_usd > 0.0);
+    assert!(result.total_cost_usd.unwrap() > 0.0);
     let cache = result.usage.cache_creation.unwrap();
     assert!(cache.ephemeral_1h_input_tokens > 0);
     assert_eq!(cache.ephemeral_5m_input_tokens, 0);

@@ -179,9 +179,10 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::CHECKLIST_DENIED => Some(StatusCode::FORBIDDEN),
         codes::CHECKLIST_AMBIGUOUS => Some(StatusCode::CONFLICT),
         codes::HUMAN_EDIT_DENIED => Some(StatusCode::FORBIDDEN),
-        codes::WORKER_BUSY | codes::VERSION_UNCHANGED | codes::NOT_WORKSPACE_OWNER => {
-            Some(StatusCode::CONFLICT)
-        }
+        codes::WORKER_BUSY
+        | codes::VERSION_UNCHANGED
+        | codes::NOT_WORKSPACE_OWNER
+        | codes::REVIEW_CLAIM_REQUIRED => Some(StatusCode::CONFLICT),
         codes::FILE_NOT_EDITABLE => Some(StatusCode::UNPROCESSABLE_ENTITY),
         codes::TASK_KIND_MISMATCH
         | codes::TASK_NOT_DONE
@@ -520,6 +521,7 @@ mod tests {
             (codes::WORKER_BUSY, StatusCode::CONFLICT),
             (codes::VERSION_UNCHANGED, StatusCode::CONFLICT),
             (codes::NOT_WORKSPACE_OWNER, StatusCode::CONFLICT),
+            (codes::REVIEW_CLAIM_REQUIRED, StatusCode::CONFLICT),
             (codes::FILE_NOT_EDITABLE, StatusCode::UNPROCESSABLE_ENTITY),
             (codes::TASK_ON_HOLD, StatusCode::CONFLICT),
             (codes::SETUP_PREFLIGHT_FAILED, StatusCode::CONFLICT),

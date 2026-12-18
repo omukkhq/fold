@@ -3,9 +3,39 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
 
-mod frames;
+pub mod frames;
 mod isolated;
 pub use isolated::isolated;
+
+/// Worker process to supervisor. Only typed lifecycle and accounting facts cross this pipe, never the model transcript or private MCP traffic.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkerEvent {
+    Ready {
+        resumed: bool,
+        model: String,
+    },
+    Started,
+    ToolStart {
+        id: String,
+        name: String,
+    },
+    ToolEnd {
+        id: String,
+    },
+    Finished {
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        total_usd: Option<f64>,
+        baseline_usd: Option<f64>,
+        tokens_reported: bool,
+        error: Option<String>,
+    },
+    Lost,
+    RegistrationFailed,
+}
 #[cfg(test)]
 mod tests;
 use frames::{FRAME, Frames};

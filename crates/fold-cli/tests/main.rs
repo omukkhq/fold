@@ -47,6 +47,8 @@ mod init;
 mod init_folder;
 mod log;
 mod mcp_relay;
+#[cfg(all(feature = "dev-seed", target_os = "linux"))]
+mod mixed_review;
 mod news;
 mod notify;
 mod plans;

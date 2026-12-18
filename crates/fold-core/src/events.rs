@@ -179,6 +179,7 @@ define_event_types! {
     STASH_DISCARDED = "stash.discarded",
     WORKER_STALLED = "worker.stalled",
     WORKERS_ACCOUNT_CHANGED = "workers.account_changed",
+    WORKERS_ROLES_CHANGED = "workers.roles_changed",
     WORKER_WAITING = "worker.waiting",
     WORKER_WAIT_ENDED = "worker.wait_ended",
     CLAIM_NEEDS_PERSON = "claim.needs_person",

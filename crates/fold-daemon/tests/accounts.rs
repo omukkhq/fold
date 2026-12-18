@@ -175,9 +175,9 @@ async fn a_change_of_the_account_resumes_each_idle_worker_in_its_own_session_wit
     assert_eq!(
         account_events(&events),
         [
-            json!({"old": "default", "new": "work-a"}),
-            json!({"old": "work-a", "new": "work-b"}),
-            json!({"old": "work-b", "new": "default"}),
+            json!({"provider": "anthropic", "old": "default", "new": "work-a"}),
+            json!({"provider": "anthropic", "old": "work-a", "new": "work-b"}),
+            json!({"provider": "anthropic", "old": "work-b", "new": "default"}),
         ],
         "a choice of the same account stores nothing"
     );

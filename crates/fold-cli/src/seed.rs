@@ -73,7 +73,7 @@ enum DevCommand {
     Seed(SeedArgs),
     /// Build a large project shaped like a long-running real one, about 2,000 tasks and 3,500 ended workers, through the same tools, for timings and profiling
     Spotlight(spotlight::SpotlightArgs),
-    /// Stand in for Claude Code as a worker of a project with a .fold/dev-stub folder: run the agent's script from it through the fold MCP tools
+    /// Stand in for Claude Code as a worker whose role model is fold-dev-stub, in a project with a .fold/dev-stub folder: run the agent's script from it through the fold MCP tools
     Stub(stub::StubArgs),
 }
 

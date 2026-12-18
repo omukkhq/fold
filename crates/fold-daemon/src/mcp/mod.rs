@@ -12,9 +12,9 @@ pub mod tasks;
 pub mod workspaces;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
-use fold_core::{FoldError, codes};
+use fold_core::{FoldError, ProposalId, codes};
 use fold_store::agents::WorkerRow;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -26,6 +26,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use crate::services::agents::reviewer::{ReviewGuard, ReviewPeer, wrong_session};
 use crate::services::agents::{AgentService, SessionContext};
 use crate::services::events::EventService;
 use crate::services::messages::MessageService;
@@ -54,6 +55,8 @@ pub struct FoldServer {
     notify: Option<crate::services::projects::notify::NotifySettings>,
     /// Held across the `register_agent` command, which binds the session.
     session: Mutex<SessionContext>,
+    /// Never rebind an old socket to a resumed process with the same agent or session.
+    review_peer: Option<ReviewPeer>,
     footer: Vec<Arc<dyn FooterSource>>,
 }
 
@@ -84,6 +87,7 @@ impl FoldServer {
             tasks.clone(),
         ));
         Self {
+            review_peer: agents.review_peer(&session),
             agents,
             events,
             workspaces,
@@ -167,40 +171,120 @@ impl FoldServer {
         }
     }
 
+    async fn bind_review(
+        &self,
+        session: Option<&str>,
+        proposal: Option<ProposalId>,
+        version: Option<u32>,
+    ) -> Result<Option<Arc<ReviewGuard>>, FoldError> {
+        let Some(session) = session else {
+            return Ok(None);
+        };
+        let missing = |field: &'static str| {
+            FoldError::new(
+                codes::INVALID_REQUEST,
+                format!("reviewer_session requires {field}"),
+            )
+            .with_details([("field", json!(field))])
+            .with_hint("call the tool with the proposal and version assigned for review")
+        };
+        let call = CALL.try_with(Arc::clone).map_err(|_| wrong_session())?;
+        let guard = Arc::new(
+            self.agents
+                .bind_review(
+                    &self.session().await,
+                    self.review_peer,
+                    call.worker.as_ref().ok_or_else(wrong_session)?,
+                    session,
+                    proposal.ok_or_else(|| missing("proposal"))?,
+                    version.ok_or_else(|| missing("version"))?,
+                )
+                .await?,
+        );
+        call.review
+            .set(guard.clone())
+            .map_err(|_| wrong_session())?;
+        Ok(Some(guard))
+    }
+
     async fn run(
         &self,
         request: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
     ) -> Result<Option<Reply>, FoldError> {
         let tool = request.name.as_ref();
-        let arguments = request.arguments.clone().unwrap_or_default();
+        let empty = JsonObject::new();
+        let arguments = request.arguments.as_ref().unwrap_or(&empty);
         let before = self.session().await;
+        let omp = self.agents.omp_session(&before, self.review_peer).await?;
+        if omp
+            && (!self.review_peer.is_some_and(|peer| peer.omp)
+                || !review_tool(tool)
+                || !arguments
+                    .get("reviewer_session")
+                    .is_some_and(Value::is_string))
+        {
+            return Err(wrong_session());
+        }
         // Every tool but the identity tools needs an agent, so its worker is known before it runs.
         let resolved = if identity::is_identity_tool(tool) {
             None
         } else {
             Some(self.resolve(&before).await?)
         };
-        let call = Call {
-            worker: resolved.clone(),
-            actor: Arc::default(),
-        };
-        let value = CALL
+        let call = Arc::new(Call {
+            worker: resolved,
+            actor: Default::default(),
+            review: OnceLock::new(),
+        });
+        let result = CALL
             .scope(
-                call,
-                self.dispatch(tool, resolved.as_ref(), &arguments, context),
+                call.clone(),
+                self.dispatch(tool, call.worker.as_ref(), arguments, context),
             )
-            .await?;
-        let Some(reply) = value else {
+            .await;
+        let guard = call.review.get().map(Arc::as_ref);
+        // A diff can race a replacement. Do not return even its error with stale authority.
+        if result.is_err()
+            && let Some(guard) = guard
+        {
+            self.agents.recheck_review(guard).await?;
+        }
+        let Some(mut reply) = result? else {
             return Ok(None);
         };
+        if omp && guard.is_none() {
+            return Err(wrong_session());
+        }
+        if guard.is_some() {
+            reply.value["reviewer_bound"] = Value::Bool(true);
+        }
         let after = self.session().await;
         if after.agent.is_some() {
-            let worker = match resolved {
+            let bound;
+            let worker = match call.worker.as_ref() {
                 Some(worker) => worker,
-                None => self.resolve(&after).await?,
+                None => {
+                    bound = self.resolve(&after).await?;
+                    &bound
+                }
             };
-            if let Err(error) = self.agents.record_call(&after, &worker, tool, None).await {
+            let review = guard.map(|guard| (guard, tool != reviews::SUBMIT_REVIEW));
+            if let Err(error) = self
+                .agents
+                .record_authorized_call(&after, worker, tool, None, review)
+                .await
+            {
+                // A verdict or message can already be committed. Never report that
+                // write as refused just because its follow-up stamp lost a race.
+                if guard.is_some()
+                    && matches!(
+                        tool,
+                        reviews::GET_PROPOSAL | reviews::GET_PROPOSAL_DIFF | messages::GET_INBOX
+                    )
+                {
+                    return Err(from_agent(error));
+                }
                 tracing::warn!(
                     tool,
                     code = error.log_code(),
@@ -292,20 +376,16 @@ impl FoldServer {
 
     /// The acting agent of the current call. The call resolved its worker before the tool ran, so only the agent's tags are read here, once per call.
     async fn actor(&self) -> Result<fold_core::Actor, FoldError> {
-        let cached = CALL
-            .try_with(|call| {
-                call.worker
-                    .clone()
-                    .map(|worker| (worker, Arc::clone(&call.actor)))
-            })
-            .ok()
-            .flatten();
-        let Some((worker, actor)) = cached else {
+        let call = CALL.try_with(Arc::clone).ok();
+        let Some((call, worker)) = call
+            .as_ref()
+            .and_then(|call| call.worker.as_ref().map(|worker| (call, worker)))
+        else {
             let session = self.session().await;
             return self.agents.actor(&session).await.map_err(from_agent);
         };
-        actor
-            .get_or_try_init(async || self.agents.actor_of(&worker).await)
+        call.actor
+            .get_or_try_init(async || self.agents.actor_of(worker).await)
             .await
             .cloned()
             .map_err(from_agent)
@@ -358,14 +438,28 @@ impl From<Value> for Reply {
 
 tokio::task_local! {
     /// The worker the current tool call acts as, scoped to the call's task instead of passed through every tool's signature.
-    static CALL: Call;
+    static CALL: Arc<Call>;
 }
 
 struct Call {
     /// `None` for an identity tool.
     worker: Option<WorkerRow>,
     /// The agent's tags are read the first time a tool asks for its actor.
-    actor: Arc<tokio::sync::OnceCell<fold_core::Actor>>,
+    actor: tokio::sync::OnceCell<fold_core::Actor>,
+    review: OnceLock<Arc<ReviewGuard>>,
+}
+
+/// Both discovery and dispatch use the same narrow private transport.
+fn review_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        reviews::GET_PROPOSAL
+            | reviews::GET_PROPOSAL_DIFF
+            | reviews::SUBMIT_REVIEW
+            | messages::GET_INBOX
+            | messages::ACKNOWLEDGE_MESSAGE
+            | messages::SEND_MESSAGE
+    )
 }
 
 /// The module that serves a tool which the dispatch does not name itself.
@@ -550,6 +644,14 @@ impl ServerHandler for FoldServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut tools = all_tools(self.reviews.is_some());
+        if self
+            .agents
+            .omp_session(&self.session().await, self.review_peer)
+            .await
+            .map_err(|_| ErrorData::internal_error("could not authorize this session", None))?
+        {
+            tools.retain(|tool| review_tool(&tool.name));
+        }
         loading::mark(&mut tools, self.seat().await);
         Ok(ListToolsResult::with_all_items(tools))
     }

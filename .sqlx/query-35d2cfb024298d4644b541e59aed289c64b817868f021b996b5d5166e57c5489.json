@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worker_session_routes\n             (worker_process_id, session_id, started_at, pid, runtime, account, account_added_at, native_key, model, advisor)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "35d2cfb024298d4644b541e59aed289c64b817868f021b996b5d5166e57c5489"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes SET cost_micro_usd = ?, session_cost_micro_usd = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "84119e7260bf605d4c9c689a104ce99f6016578eeeaf4d0d9e5204509fae2572"
+}

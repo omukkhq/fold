@@ -229,7 +229,7 @@ pub struct ResultMessage {
     pub num_turns: u32,
     pub session_id: String,
     #[serde(default)]
-    pub total_cost_usd: f64,
+    pub total_cost_usd: Option<f64>,
     #[serde(default)]
     pub duration_ms: u64,
     #[serde(default)]
@@ -279,17 +279,48 @@ pub struct PermissionDenial {
 
 /// Token counts of a request or a turn. `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` puts the written cache in `cache_creation.ephemeral_1h_input_tokens` and `5m` in `ephemeral_5m_input_tokens`; the probe saw both on Haiku.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "UsageFields")]
 pub struct Usage {
-    #[serde(default)]
     pub input_tokens: u64,
-    #[serde(default)]
     pub output_tokens: u64,
-    #[serde(default)]
     pub cache_creation_input_tokens: u64,
-    #[serde(default)]
     pub cache_read_input_tokens: u64,
-    #[serde(default)]
     pub cache_creation: Option<CacheCreation>,
+    /// Partial usage still contributes to context but is not a measured total.
+    pub reported: bool,
+    pub(super) iterations: Option<super::measurement::Iterations>,
+}
+
+#[derive(Deserialize)]
+struct UsageFields {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation: Option<CacheCreation>,
+    // Optional telemetry must not make an otherwise valid result unreadable.
+    iterations: Option<Value>,
+}
+
+impl From<UsageFields> for Usage {
+    fn from(fields: UsageFields) -> Self {
+        let mut usage = Self {
+            input_tokens: fields.input_tokens.unwrap_or_default(),
+            output_tokens: fields.output_tokens.unwrap_or_default(),
+            cache_creation_input_tokens: fields.cache_creation_input_tokens.unwrap_or_default(),
+            cache_read_input_tokens: fields.cache_read_input_tokens.unwrap_or_default(),
+            cache_creation: fields.cache_creation,
+            reported: fields.input_tokens.is_some()
+                && fields.output_tokens.is_some()
+                && fields.cache_creation_input_tokens.is_some()
+                && fields.cache_read_input_tokens.is_some(),
+            iterations: None,
+        };
+        if let Some(rows) = fields.iterations {
+            usage.iterations = super::measurement::Iterations::read(&rows, &usage);
+        }
+        usage
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

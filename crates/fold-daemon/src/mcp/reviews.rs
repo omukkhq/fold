@@ -412,6 +412,9 @@ pub struct SubmitReviewInput {
     /// The version you reviewed, such as 2 for v2: the version of your review checkout. When the current version is another one, nothing is written and the error is stale_version.
     #[serde(deserialize_with = "super::args::version")]
     pub version: u32,
+    /// Pin approve or request_changes to your supervised reviewer session and its single pending review. Require reviewer_bound: true in the result. Omit for an ordinary review.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
     /// comment, request_changes, approve or reject. Only the main agent and the reviewers that the review lead starts can approve or reject; reject closes the proposal. The review lead gives no verdict (review_lead_delegates).
     pub verdict: String,
     /// The review text. It may be empty only when the review carries a comment; a reject needs it. In the text `#` names a fold item (#T-12) and `@` names a file (@web/src/board.ts); the daemon parses nothing.
@@ -606,7 +609,7 @@ pub async fn call(
         CLAIM_REVIEW => claim_review(reviews, &actor, arguments).await?,
         RELEASE_REVIEW => release_review(reviews, &actor, arguments).await?,
         CREATE_REVIEW_CHECKOUT => create_review_checkout(reviews, &actor, arguments).await?,
-        SUBMIT_REVIEW => submit_review(reviews, &actor, arguments).await?,
+        SUBMIT_REVIEW => submit_review(server, reviews, &actor, arguments).await?,
         GET_REVIEW_COMMENTS => get_review_comments(reviews, arguments).await?,
         INTEGRATE_PROPOSAL => integrate_proposal(reviews, &actor, arguments).await?,
         REQUIRE_HUMAN_REVIEW => require_human_review(reviews, &actor, arguments).await?,
@@ -1130,25 +1133,6 @@ async fn list_proposals(
     Ok(json!({"proposals": listed}))
 }
 
-async fn proposal_read(
-    server: &FoldServer,
-    reviewer_session: Option<&str>,
-    proposal: ProposalId,
-    version: Option<u32>,
-    read: impl Future<Output = Result<Value, FoldError>>,
-) -> Result<Value, FoldError> {
-    let Some(session_id) = reviewer_session else {
-        return read.await;
-    };
-    let mut value = server
-        .agents
-        .reviewer_read(&server.session().await, session_id, proposal, version, read)
-        .await?;
-    // A daemon that does not know reviewer_session can ignore the argument and return an ordinary read.
-    value["reviewer_bound"] = Value::Bool(true);
-    Ok(value)
-}
-
 async fn get_proposal(
     server: &FoldServer,
     reviews: &ReviewService,
@@ -1158,20 +1142,18 @@ async fn get_proposal(
     let input: GetProposalInput = parse(arguments)?;
     let full = full_detail(input.detail.as_deref(), "get_proposal", "the short form")?;
     let proposal = proposal_id(&input.id)?;
-    proposal_read(
-        server,
-        input.reviewer_session.as_deref(),
-        proposal,
-        input.version,
-        async {
-            let view = reviews
-                .view_proposal(actor, proposal, input.version)
-                .await
-                .map_err(from_review)?;
-            Ok(view_json(&view, full))
-        },
-    )
-    .await
+    server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            Some(proposal),
+            input.version,
+        )
+        .await?;
+    let view = reviews
+        .view_proposal(actor, proposal, input.version)
+        .await
+        .map_err(from_review)?;
+    Ok(view_json(&view, full))
 }
 
 async fn get_proposal_diff(
@@ -1185,14 +1167,14 @@ async fn get_proposal_diff(
         version: input.version,
         since: input.since,
     };
-    proposal_read(
-        server,
-        input.reviewer_session.as_deref(),
-        proposal,
-        input.version,
-        proposal_diff(reviews, proposal, range, input.path.as_deref()),
-    )
-    .await
+    server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            Some(proposal),
+            input.version,
+        )
+        .await?;
+    proposal_diff(reviews, proposal, range, input.path.as_deref()).await
 }
 
 async fn proposal_diff(
@@ -1449,6 +1431,7 @@ async fn submit_review_fix(
 }
 
 async fn submit_review(
+    server: &FoldServer,
     reviews: &ReviewService,
     actor: &Actor,
     arguments: &JsonObject,
@@ -1469,9 +1452,16 @@ async fn submit_review(
         .enumerate()
         .map(|(index, comment)| comment_input(index, comment))
         .collect::<Result<Vec<_>, _>>()?;
+    let guard = server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            Some(proposal),
+            Some(input.version),
+        )
+        .await?;
     let submitted = reviews
-        .submit_review(
-            actor,
+        .submit_authorized_review(
+            (actor, guard.as_deref()),
             proposal,
             input.version,
             verdict,

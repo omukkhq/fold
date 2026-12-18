@@ -1,5 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use fold_core::accounts::AccountName;
+use fold_core::config::Runtime;
 use fold_core::policy::RequesterStanding;
 use fold_core::requests::{RequestState, Requester};
 use fold_core::reviews::checks::CHECKS_FILE;
@@ -58,7 +60,7 @@ pub enum NeedsYouKind {
     CleanupFailed,
     /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker.
     WorkerUnreachable,
-    /// A worker's turns failed [`fold_core::turn_errors::MODEL_UNREACHABLE_TURNS`] times in a row before any token reached the model, so it does no work until a human fixes what Claude Code needs, such as its sign-in: `title` holds Claude Code's error and `reason` what to check. The same kind without an `agent` is the project's one item for the turns that could not reach the model at all: `agents` names the workers whose turn waits, `title` holds Claude Code's newest error and `reason` says that fold runs each turn again once the model answers, which ends the item. The item ends when a turn of the worker reaches the model, with or without an error, or when the worker is stopped. A worker whose process failed cannot be stopped, so it keeps the item until `resume_worker` runs it again and a turn reaches the model; a start that runs a stopped worker again shows the item again until then.
+    /// A worker failed several turns before any token reached the model. Without an `agent`, this groups the workers waiting for the same provider and account to answer.
     WorkerModelUnreachable,
     /// A worker failed because the daemon found no `claude` on the `PATH` it gives workers. The daemon reads that `PATH` from the user's login shell at its start, so `reason` names `fld restart`, after which the daemon start resumes the worker; the item ends when the worker runs again.
     ClaudeNotFound,
@@ -70,13 +72,13 @@ pub enum NeedsYouKind {
     SharedChanged,
     /// A worker's stall that fold told its lead, or else the main agent, of and that lasted one more stall window, or that no agent can act on: `agent` names the worker, `task` its task, `activity` what fold saw and `reason` what the human does. It lives in memory, as the stall does, and ends when the worker works again.
     WorkerStalled,
-    /// Turns of the project's workers reached the usage limit `limit`, one item per limit: `agents` names the workers whose turn waits, `title` holds Claude Code's newest message, `reset` its wording of the reset and `resets_at` the reset instant when the message gives one, `reason` what fold does and `actions` what the human can do. fold runs each turn again after the reset; the item ends when no turn waits for the limit.
+    /// The workers on one provider and account that reached the usage limit `limit`. The newest message supplies the reset wording and instant, when known.
     UsageLimit,
     /// A claim went stale: its holder made no fold call for the lease, fold told the holder's lead, or else the main agent, and one more stall window passed without a renewal, or no agent can act on it. `agent` names the holder, `task` its task, `proposal` the proposal of a review claim, `action` and `reason` what the human does. The item ends when the holder renews the claim, which any of its fold calls does, or when the claim is released or taken over.
     StaleClaim,
     /// The automatic integration skips an approved open proposal because fold's own step failed its integration run: fold could not run the checks (`fold_failed`), or their setup failed the first time for the version in fold's check directory (`check_dir_setup`). `proposal`, `task`, `version` and `run` name it, `blocked` holds the reason, `title` the proposal title and `reason` the next steps. fold told the review lead and the main agent once for the run. The item ends when the proposal integrates, a newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run.
     IntegrationBlocked,
-    /// The API refused the login of turns of the project's workers: the token of an account, or Claude Code's own login for `default`. One item for the project: `agents` names the workers whose turn waits, `title` holds Claude Code's newest message, `account` the account of that newest refusal, which the process ran with, `reason` that account's fix and `actions` the pause and a switch to each account other than the project's and other than a refused one; `reason` names a switch only when there is one. A new token of the account, a switch of the account or a new login of Claude Code runs every waiting turn again at once in its session; the item ends when no turn waits for a working login.
+    /// One provider refused an account's login. The item names the failed binding even after the project switches accounts.
     LoginRefused,
 }
 
@@ -343,8 +345,11 @@ pub struct NeedsYouItem {
     pub actions: Vec<NeedsYouAction>,
     /// What the human does about the worker of a `WorkerStalled` or a `StaleClaim`.
     pub action: Option<PersonAction>,
-    /// The project's account of a `UsageLimit` when fold lists the item, and the account whose login the API refused in the newest turn of a `LoginRefused`; `default` for Claude Code's own login.
-    pub account: Option<fold_core::accounts::AccountName>,
+    /// The runtime and account of the failed turn, not a later project selection.
+    pub runtime: Option<Runtime>,
+    pub account: Option<AccountName>,
+    /// The current selection for a same-provider switch, separate from the failure.
+    pub selected_account: Option<AccountName>,
     /// The end of the setup's log of a `SetupPreflightFailed`, or of the cleanup's log of a `CleanupFailed`.
     pub log: Option<String>,
     /// The folder of a `CleanupFailed`: a workspace id, or `checks` for fold's check folder.
@@ -410,7 +415,9 @@ impl NeedsYouItem {
             resets_at: None,
             actions: Vec::new(),
             action: None,
+            runtime: None,
             account: None,
+            selected_account: None,
             log: None,
             folder: None,
             code: None,
@@ -667,7 +674,13 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
     }
     // A stopped row gives no item of its own; only a stale claim's holder needs its process, ended or not.
     let processes = agents::list_unstopped_worker_processes(&mut conn).await?;
-    items.extend(wait_items(&processes));
+    if processes
+        .iter()
+        .any(|row| row.wait.is_some() && shows_wait(row.state))
+    {
+        let routes = agents::routes::waiting_for_workers(&mut *conn, &processes).await?;
+        items.extend(wait_items(&processes, &routes));
+    }
     let stale = claims::claims_for_person(&mut *conn).await?;
     let holders: Vec<AgentName> = stale
         .iter()
@@ -697,7 +710,14 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
             );
             item.agent = Some(row.agent.clone());
             item.title = row.last_error.clone();
-            item.reason = Some(MODEL_UNREACHABLE_HINT.to_owned());
+            item.runtime = Some(row.planned_runtime);
+            item.reason = Some(match row.planned_runtime {
+                Runtime::Claude => MODEL_UNREACHABLE_HINT.to_owned(),
+                Runtime::Omp => {
+                    "check the OpenAI login and usage limit for this reviewer's omp account"
+                        .to_owned()
+                }
+            });
             items.push(item);
         }
         let hint = row
@@ -865,67 +885,91 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
     Ok(items)
 }
 
-/// The project's items of the workers whose idle turn waits for a cause outside them: one for the turns that could not reach the model, one for each usage limit the turns reached, and one for the turns whose login the API refused, each from its oldest wait and with the newest message. The refused-login item names the account of the newest refusal, the one its message is about, with that account's fix; its switches come from the project's account (see `AgentService::needs_you`).
-fn wait_items(rows: &[agents::WorkerProcessRow]) -> Vec<NeedsYouItem> {
-    let waiting: Vec<(&agents::WorkerProcessRow, &agents::StoredWait)> = rows
-        .iter()
-        .filter(|row| shows_wait(row.state))
-        .filter_map(|row| Some((row, row.wait.as_ref()?)))
-        .collect();
-    let mut groups: Vec<fold_core::turn_waits::WaitGroup> =
-        waiting.iter().map(|(_, wait)| wait.group()).collect();
-    groups.sort();
-    groups.dedup();
-    let mut items = Vec::new();
-    for group in groups {
-        let members: Vec<&(&agents::WorkerProcessRow, &agents::StoredWait)> = waiting
-            .iter()
-            .filter(|(_, wait)| wait.group() == group)
-            .collect();
-        let Some(since) = members.iter().map(|(_, wait)| wait.since).min() else {
+/// Group by the failed launch, never by the account currently selected in settings.
+/// Each item starts at the oldest wait and quotes the latest failure in that group.
+fn wait_items(
+    rows: &[agents::WorkerProcessRow],
+    routes: &HashMap<i64, agents::routes::Route>,
+) -> Vec<NeedsYouItem> {
+    let mut groups = BTreeMap::new();
+    for row in rows {
+        let Some(wait) = row.wait.as_ref().filter(|_| shows_wait(row.state)) else {
             continue;
         };
-        let newest = members
-            .iter()
-            .max_by_key(|(row, wait)| (wait.tried_at, row.agent.clone()));
-        let mut item = match group.reason {
-            WaitReason::Network => {
-                let mut item = NeedsYouItem::new(NeedsYouKind::WorkerModelUnreachable, since);
-                item.reason = Some(NETWORK_WAIT_HINT.to_owned());
-                item
+        let route = routes.get(&row.id);
+        let runtime = route.map_or(row.planned_runtime, |route| route.runtime);
+        let account = route.map(|route| &route.account).or(wait.account.as_ref());
+        let group = wait.group();
+        let key = (group, runtime.provider(), account);
+        let (item, newest) = groups.entry(key).or_insert_with(|| {
+            let kind = match group.reason {
+                WaitReason::Network => NeedsYouKind::WorkerModelUnreachable,
+                WaitReason::UsageLimit => NeedsYouKind::UsageLimit,
+                WaitReason::Login => NeedsYouKind::LoginRefused,
+            };
+            let mut item = NeedsYouItem::new(kind, wait.since);
+            item.runtime = Some(runtime);
+            item.account = account.cloned();
+            item.limit = group.limit;
+            if group.reason != WaitReason::Network {
+                item.actions.push(NeedsYouAction::Pause);
             }
-            WaitReason::UsageLimit => {
-                let mut item = NeedsYouItem::new(NeedsYouKind::UsageLimit, since);
-                item.limit = group.limit;
-                item.about = group.limit.map(|limit| limit.as_str().to_owned());
-                item.reset = newest.and_then(|(_, wait)| wait.reset.clone());
-                item.resets_at = newest.and_then(|(_, wait)| wait.resets_at);
-                item.reason = Some(LIMIT_WAIT_HINT.to_owned());
-                item.actions = vec![NeedsYouAction::Pause];
-                item
+            item.reason = Some(match group.reason {
+                WaitReason::Network => NETWORK_WAIT_HINT.to_owned(),
+                WaitReason::UsageLimit => LIMIT_WAIT_HINT.to_owned(),
+                WaitReason::Login => item.login_hint(false),
+            });
+            // Preserve the established default-account notice keys. Other providers and
+            // named credentials must never collapse into the same row or notification.
+            let mut about = group.limit.map(|limit| limit.as_str().to_owned());
+            if let Some(name) =
+                account.filter(|name| !name.is_default() || group.reason == WaitReason::Login)
+            {
+                about = Some(match about {
+                    Some(limit) => format!("{limit}:{name}"),
+                    None if group.reason == WaitReason::Network => format!("account:{name}"),
+                    None => name.to_string(),
+                });
             }
-            WaitReason::Login => {
-                let account = newest
-                    .and_then(|(_, wait)| wait.account.clone())
-                    .unwrap_or_else(fold_core::accounts::AccountName::default_account);
-                let mut item = NeedsYouItem::new(NeedsYouKind::LoginRefused, since);
-                item.reason = Some(login_wait_hint(Some(&account), false));
-                item.about = Some(account.as_str().to_owned());
-                item.account = Some(account);
-                item.actions = vec![NeedsYouAction::Pause];
-                item
+            if runtime == Runtime::Omp {
+                about = Some(format!("openai:{}", about.unwrap_or_default()));
             }
-        };
-        item.title = newest.and_then(|(row, _)| row.last_error.clone());
-        item.agents = members
-            .iter()
-            .map(|(row, _)| row.agent.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        items.push(item);
+            item.about = about;
+            (item, None)
+        });
+        item.since = item.since.min(wait.since);
+        item.agents.push(row.agent.clone());
+        let tried = (wait.tried_at, &row.agent);
+        if newest.is_none_or(|last| tried > last) {
+            *newest = Some(tried);
+            item.title.clone_from(&row.last_error);
+            item.reset.clone_from(&wait.reset);
+            item.resets_at = wait.resets_at;
+        }
     }
-    items
+    groups
+        .into_values()
+        .map(|(mut item, _)| {
+            item.agents.sort_unstable();
+            item
+        })
+        .collect()
+}
+
+impl NeedsYouItem {
+    pub(crate) fn login_hint(&self, can_switch: bool) -> String {
+        if self.runtime != Some(Runtime::Omp) {
+            return login_wait_hint(self.account.as_ref(), can_switch);
+        }
+        let switch = if can_switch {
+            ", or switch to another OpenAI account"
+        } else {
+            ""
+        };
+        format!(
+            "sign in with `fld account login NEW --provider openai`, then select it with `fld account use NEW --provider openai` in this project{switch}; fold retries affected turns when their workers can continue"
+        )
+    }
 }
 
 /// `items` with a `WorkerStalled` item for each live workspace whose stall needs a person, oldest first.

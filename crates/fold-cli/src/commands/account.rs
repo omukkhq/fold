@@ -21,6 +21,7 @@ use crate::init::host_paths;
 use crate::output;
 use crate::serve::{Dirs, current_thread_runtime};
 
+mod openai;
 mod preview;
 
 /// The most bytes `fld account add` reads from a pipe: far more than a token, so a file given by mistake is refused as no token.
@@ -39,7 +40,8 @@ impl AccountArgs {
             AccountCommand::Use(args) => args.project.as_deref(),
             AccountCommand::Add(_)
             | AccountCommand::Login(_)
-            | AccountCommand::List
+            | AccountCommand::Link { .. }
+            | AccountCommand::List { .. }
             | AccountCommand::Preview(_)
             | AccountCommand::Remove(_)
             | AccountCommand::Update(_) => None,
@@ -49,17 +51,29 @@ impl AccountArgs {
 
 #[derive(Subcommand, Debug)]
 enum AccountCommand {
-    /// Sign in with `claude auth login` under a new name in a private folder on this Linux host. Run in a terminal. No token or model turn is needed. For default, run `claude auth login` directly
-    Login(NameArgs),
+    /// Sign in at a host terminal under a new name. Uses Claude Code on Linux, or an isolated omp profile with --provider openai. Does not run a model turn
+    Login(NativeArgs),
+    /// Link an existing native omp login with one OpenAI Codex OAuth identity. Does not change the terminal login
+    Link {
+        name: String,
+        #[arg(long, value_parser = ["openai"])]
+        provider: String,
+        /// Named omp profile; without this option, link the host's default omp login
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Add a Claude subscription with a `claude setup-token` token from stdin. One small Claude Code turn checks the token first
     Add(NameArgs),
-    /// List default (Claude Code's own login) when present, named accounts and the projects that use each
-    List,
+    /// List the provider's registered accounts and the projects that use each
+    List {
+        #[arg(long, value_enum, default_value_t = Provider::Anthropic)]
+        provider: Provider,
+    },
     /// Show registered projects, their accounts and role models, and optional host profile mappings without changing anything or contacting a provider
     Preview(preview::PreviewArgs),
-    /// Remove an unused account. This deletes a setup token but only unlinks a native login. Revoke access in your Claude account settings
-    Remove(NameArgs),
-    /// Select the project's account, or default for Claude Code's own login. Workers switch between turns. A change of native login starts a new session
+    /// Remove an unused account. This deletes a setup token but only unlinks a native login. Revoke access at the provider
+    Remove(NativeArgs),
+    /// Select the project's account for one provider. Only Claude Code supports default. Workers switch between turns. A change of native login starts a new session
     Use(UseArgs),
     /// Give an account a new token from stdin, as for an expired or revoked one; one small Claude Code turn checks the token first
     Update(NameArgs),
@@ -71,10 +85,25 @@ struct NameArgs {
     name: String,
 }
 
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum Provider {
+    Anthropic,
+    #[value(name = "openai")]
+    OpenAi,
+}
+
 #[derive(Args, Debug)]
-struct UseArgs {
+struct NativeArgs {
     /// The account's name, such as work-a
     name: String,
+    #[arg(long, value_enum, default_value_t = Provider::Anthropic)]
+    provider: Provider,
+}
+
+#[derive(Args, Debug)]
+struct UseArgs {
+    #[command(flatten)]
+    account: NativeArgs,
     /// Unix socket of the daemon; overrides daemon.toml (default $XDG_RUNTIME_DIR/fold/fold.sock)
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -128,6 +157,12 @@ pub fn run(
     out: &mut impl Write,
 ) -> Result<(), AccountError> {
     match &args.command {
+        AccountCommand::Link { name, profile, .. } => {
+            openai::link(dirs, &AccountName::parse(name)?, profile.clone(), out)?;
+        }
+        AccountCommand::Login(args) if args.provider == Provider::OpenAi => {
+            openai::login(dirs, &AccountName::parse(&args.name)?, terminal, out)?;
+        }
         AccountCommand::Login(args) => {
             let name = AccountName::parse(&args.name)?;
             name.check_not_reserved()?;
@@ -166,7 +201,12 @@ pub fn run(
             output::line(out, &updated_line(&name))?;
             warn_unchecked(out, &name, checked)?;
         }
-        AccountCommand::List => {
+        AccountCommand::List {
+            provider: Provider::OpenAi,
+        } => openai::list(dirs, out)?,
+        AccountCommand::List {
+            provider: Provider::Anthropic,
+        } => {
             let host = host_paths(dirs)?;
             let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
             let usage = runtime.block_on(accounts::usage_on_host(&host))?;
@@ -190,6 +230,9 @@ pub fn run(
             }
         }
         AccountCommand::Preview(args) => preview::run(args, dirs, out)?,
+        AccountCommand::Remove(args) if args.provider == Provider::OpenAi => {
+            openai::remove(dirs, &AccountName::parse(&args.name)?, out)?;
+        }
         AccountCommand::Remove(args) => {
             let name = AccountName::parse(&args.name)?;
             name.check_not_reserved()?;
@@ -207,8 +250,11 @@ pub fn run(
                 output::line(out, &format!("removed account {name} and its token"))?;
             }
         }
+        AccountCommand::Use(args) if args.account.provider == Provider::OpenAi => {
+            openai::select(args, &AccountName::parse(&args.account.name)?, out)?;
+        }
         AccountCommand::Use(args) => {
-            let name = AccountName::parse(&args.name)?;
+            let name = AccountName::parse(&args.account.name)?;
             let body = json!({ "account": name.as_str() });
             let response = request_project_with(
                 args.socket.as_deref(),

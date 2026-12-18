@@ -16,6 +16,7 @@ const TOKEN_B: &str = "sk-ant-oat01-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 #[cfg(test)]
 struct Sandbox {
     dir: TempDir,
+    fixtures_only: bool,
 }
 
 #[cfg(test)]
@@ -23,6 +24,7 @@ impl Sandbox {
     fn new() -> Self {
         let sandbox = Self {
             dir: TempDir::new().unwrap(),
+            fixtures_only: false,
         };
         fs::create_dir_all(sandbox.path("config/fold")).unwrap();
         fs::set_permissions(
@@ -114,6 +116,70 @@ fi
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    fn fake_omp(&mut self) {
+        self.fixtures_only = true;
+        // The Claude fixture uses these two programs, never an ambient provider CLI.
+        std::os::unix::fs::symlink("/bin/cat", self.path("bin/cat")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/tr", self.path("bin/tr")).unwrap();
+        fs::create_dir_all(self.path("home")).unwrap();
+        fs::set_permissions(self.path("home"), fs::Permissions::from_mode(0o700)).unwrap();
+        let program = self.path("bin/omp");
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+case "$*" in *"--mode rpc"*) [ -f preflight.yml ] || exit 1 ;; *) [ "$PWD" = / ] || exit 1 ;; esac
+[ -z "$OPENAI_API_KEY$OPENAI_BASE_URL$OMP_PROFILE$OMP_AUTH_BROKER_TOKEN$OMP_AUTH_BROKER_URL$OMP_AUTH_GATEWAY_URL$PI_CODING_AGENT_DIR$XDG_DATA_HOME$FOLD_HUMAN" ] || exit 2
+if [ "$1" = --profile ]; then
+  profile=$2
+  shift 2
+fi
+echo "$profile:$1" >> "$HOME/omp-runs"
+case "$*" in
+  "--mode rpc --model openai-codex/gpt-6.3-astra "*"--no-tools "*"--no-session "*)
+    echo '{"type":"ready","protocolVersion":1}'
+    IFS= read -r request || exit 9
+    [ "$request" = '{"id":"preflight","type":"get_logout_accounts","providerId":"openai-codex"}' ] || exit 10
+    if IFS= read -r extra; then exit 11; fi
+    id=1
+    label=operator@example.invalid
+    more=''
+    if [ -f "$HOME/replaced" ]; then id=2; fi
+    if [ -f "$HOME/swapped" ]; then label=another@example.invalid; fi
+    if [ -f "$HOME/api-key" ]; then more=',{"provider":"openai-codex","type":"api_key","credentialId":3}'; fi
+    printf '{"type":"response","command":"get_logout_accounts","id":"preflight","success":true,"data":{"accounts":[{"provider":"openai-codex","type":"oauth","credentialId":%s,"label":"%s","detail":"account private-id"}%s]}}\n' "$id" "$label" "$more" ;;
+  "login openai-codex")
+    [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ "$profile" = fold-work ] || exit 3
+    echo operator@example.invalid
+    echo 'authorized' > "$HOME/.omp/profiles/fold-work/native-login" ;;
+  "config get auth.broker.url --json")
+    if [ -f "$HOME/broker" ]; then
+      echo '{"key":"auth.broker.url","type":"string","value":"https://operator@example.invalid"}'
+    else
+      echo '{"key":"auth.broker.url","type":"string","description":""}'
+    fi ;;
+  "usage accounts --json --provider openai-codex --no-extensions")
+    if [ -t 0 ]; then exit 4; fi
+    echo 'operator@example.invalid' >&2
+    case "$profile" in
+      fold-work) [ -f "$HOME/.omp/profiles/fold-work/native-login" ] || exit 5 ;;
+      ""|office) ;;
+      *) exit 6 ;;
+    esac
+    if [ -f "$HOME/response" ]; then
+      IFS= read -r response < "$HOME/response"
+      printf '%s\n' "$response"
+    else
+      echo '{"accounts":[{"provider":"openai-codex","identityKey":"email:operator@example.invalid|org:private-id","orgName":"Example Org"}]}'
+    fi
+    if [ -f "$HOME/failed" ]; then exit 7; fi ;;
+  *) exit 8 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// Makes the stand-in's next check turns end in Claude Code's error `text`, which reached no model.
     fn check_ends_in(&self, text: &str) {
         let result = serde_json::json!({
@@ -165,7 +231,11 @@ fi
             .env("FOLD_HUMAN", "ana")
             .env(
                 "PATH",
-                format!("{}:{}", self.path("bin").display(), system_path()),
+                if self.fixtures_only {
+                    self.path("bin").into_os_string()
+                } else {
+                    format!("{}:{}", self.path("bin").display(), system_path()).into()
+                },
             )
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -330,6 +400,240 @@ fn holds_no_token(output: &Output) {
             "an output holds a token"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_openai_sign_in_releases_its_empty_profile_so_the_same_name_can_retry() {
+    let mut host = Sandbox::new();
+    host.fake_omp();
+    // The fixture signs in only the profile fold-work, so this name fails inside omp.
+    let args = ["account", "login", "other", "--provider", "openai"];
+    let login = || {
+        let tty = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/ptmx")
+            .unwrap();
+        host.command(&args).stdin(tty).output().unwrap()
+    };
+    for _ in 0..2 {
+        let failed = login();
+        assert!(!failed.status.success());
+        assert!(
+            stderr(&failed).contains("omp did not complete OpenAI sign-in"),
+            "{}",
+            stderr(&failed)
+        );
+        assert!(!host.path("home/.omp/profiles/fold-other").exists());
+    }
+    assert!(!host.accounts().join("openai.json").exists());
+    let kept = host.path("home/.omp/profiles/fold-other");
+    fs::create_dir_all(&kept).unwrap();
+    fs::write(kept.join("native-login"), "partial").unwrap();
+    assert!(!login().status.success());
+    assert!(kept.join("native-login").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn openai_login_uses_a_fresh_private_profile_and_unlinks_without_removing_native_state() {
+    let mut host = Sandbox::new();
+    host.fake_omp();
+    let args = ["account", "login", "work", "--provider", "openai"];
+    assert!(!host.fold(&args).status.success());
+    assert!(!host.path("home/omp-runs").exists());
+    let login = || {
+        let tty = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/ptmx")
+            .unwrap();
+        host.command(&args)
+            .stdin(tty)
+            .env("OMP_PROFILE", "other")
+            .env("OPENAI_API_KEY", TOKEN_B)
+            .env("OPENAI_BASE_URL", "https://example.invalid")
+            .env("OMP_AUTH_BROKER_TOKEN", TOKEN_A)
+            .env("OMP_AUTH_GATEWAY_URL", "https://example.invalid")
+            .env("PI_CODING_AGENT_DIR", host.path("other"))
+            .output()
+            .unwrap()
+    };
+    let added = login();
+    assert!(added.status.success(), "{}", stderr(&added));
+    holds_no_token(&added);
+    assert!(!stdout(&added).contains("operator@example.invalid"));
+    assert!(!stderr(&added).contains("operator@example.invalid"));
+    let profile = host.path("home/.omp/profiles/fold-work");
+    let index = host.accounts().join("openai.json");
+    assert_eq!(mode(&profile), 0o700);
+    assert_eq!(mode(&host.accounts()), 0o700);
+    assert_eq!(mode(&index), 0o600);
+    let registered = fs::read_to_string(&index).unwrap();
+    assert!(!registered.contains("operator@example.invalid"));
+    assert!(!registered.contains("private-id"));
+    assert!(!registered.contains("Example Org"));
+    assert!(!registered.contains(host.path("home").to_str().unwrap()));
+    let record: Value = serde_json::from_str(&registered).unwrap();
+    assert_eq!(record["accounts"][0]["profile"], "fold-work");
+    let listed = host.fold(&["account", "list", "--provider", "openai"]);
+    assert!(stdout(&listed).starts_with("work (OpenAI Codex) linked "));
+    assert!(!stdout(&listed).contains("fold-work"));
+    assert!(stdout(&host.fold(&["account", "list"])).is_empty());
+    assert!(!login().status.success());
+    let detached = host.fold(&["account", "remove", "work", "--provider", "openai"]);
+    assert!(detached.status.success(), "{}", stderr(&detached));
+    assert!(profile.join("native-login").exists());
+    assert!(
+        !login().status.success(),
+        "an existing native profile must not be overwritten"
+    );
+    assert_eq!(
+        fs::read_to_string(host.path("home/omp-runs")).unwrap(),
+        "fold-work:login\nfold-work:usage\nfold-work:--mode\nfold-work:usage\n"
+    );
+}
+
+#[test]
+fn openai_link_rejects_ambiguous_mismatched_and_overridden_logins_without_exposing_identity() {
+    let mut host = Sandbox::new();
+    host.fake_omp();
+    let args = ["account", "link", "work", "--provider", "openai"];
+    let rejected = || {
+        let output = host.fold(&args);
+        assert!(!output.status.success());
+        assert!(!stdout(&output).contains("operator@example.invalid"));
+        assert!(!stderr(&output).contains("operator@example.invalid"));
+        assert!(!host.accounts().join("openai.json").exists());
+    };
+    for bad in [
+        r#"{"accounts":[]}"#,
+        r#"{"accounts":[{"provider":"openai-codex","identityKey":null}]}"#,
+        r#"{"accounts":[{"provider":"openai-codex","identityKey":" "}]}"#,
+        r#"{"accounts":[{"provider":"openai","identityKey":"operator@example.invalid"}]}"#,
+        r#"{"accounts":[{"provider":"openai-codex","identityKey":"one"},{"provider":"openai-codex","identityKey":"two"}]}"#,
+        "operator@example.invalid",
+    ] {
+        fs::write(host.path("home/response"), bad).unwrap();
+        rejected();
+    }
+    fs::remove_file(host.path("home/response")).unwrap();
+    fs::write(host.path("home/failed"), "").unwrap();
+    rejected();
+    fs::remove_file(host.path("home/failed")).unwrap();
+    fs::create_dir_all(host.path("home/.omp/agent")).unwrap();
+    fs::set_permissions(
+        host.path("home/.omp/agent"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    for file in [
+        "home/.env",
+        "home/.omp/.env",
+        "home/.omp/agent/.env",
+        "home/.omp/agent/models.yaml",
+    ] {
+        fs::write(host.path(file), TOKEN_B).unwrap();
+        rejected();
+        fs::remove_file(host.path(file)).unwrap();
+    }
+    fs::write(host.path("home/.omp/agent/config.yml"), "").unwrap();
+    fs::write(host.path("home/broker"), "").unwrap();
+    rejected();
+    fs::remove_file(host.path("home/broker")).unwrap();
+    fs::write(host.path("home/api-key"), "").unwrap();
+    rejected();
+    fs::remove_file(host.path("home/api-key")).unwrap();
+    let added = host.fold(&args);
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert!(
+        !host
+            .fold(&[
+                "account",
+                "link",
+                "again",
+                "--provider",
+                "openai",
+                "--profile",
+                "office"
+            ])
+            .status
+            .success()
+    );
+    let index = host.accounts().join("openai.json");
+    fs::set_permissions(index, fs::Permissions::from_mode(0o644)).unwrap();
+    let unsafe_index = host.fold(&["account", "list", "--provider", "openai"]);
+    assert!(!unsafe_index.status.success());
+    assert!(stdout(&unsafe_index).is_empty());
+}
+
+#[test]
+fn openai_selection_rechecks_the_linked_identity_and_guards_removal_for_that_provider_only() {
+    let mut host = Sandbox::new();
+    host.fake_omp();
+    let project = host.project();
+    let added = host.fold_with_input(&["account", "add", "work"], TOKEN_A);
+    assert!(added.status.success(), "{}", stderr(&added));
+    let linked = host.fold(&[
+        "account",
+        "link",
+        "work",
+        "--provider",
+        "openai",
+        "--profile",
+        "office",
+    ]);
+    assert!(linked.status.success(), "{}", stderr(&linked));
+    let _daemon = host.serve();
+    let select = || {
+        host.fold(&[
+            "account",
+            "use",
+            "work",
+            "--provider",
+            "openai",
+            "--socket",
+            host.socket().to_str().unwrap(),
+            "--project",
+            project.to_str().unwrap(),
+        ])
+    };
+    let read = || {
+        ProjectConfig::from_toml(&fs::read_to_string(project.join(".fold/config.toml")).unwrap())
+            .unwrap()
+    };
+    fs::write(
+        host.path("home/response"),
+        r#"{"accounts":[{"provider":"openai-codex","identityKey":"different"}]}"#,
+    )
+    .unwrap();
+    let rejected = select();
+    assert!(!rejected.status.success());
+    assert!(!stderr(&rejected).contains("operator@example.invalid"));
+    assert!(read().openai_account.is_none());
+    fs::remove_file(host.path("home/response")).unwrap();
+    for marker in ["home/api-key", "home/replaced", "home/swapped"] {
+        fs::write(host.path(marker), "").unwrap();
+        let rejected = select();
+        assert!(!rejected.status.success(), "{marker}");
+        assert!(!stderr(&rejected).contains("@example.invalid"));
+        assert!(read().openai_account.is_none());
+        fs::remove_file(host.path(marker)).unwrap();
+    }
+    let selected = select();
+    assert!(selected.status.success(), "{}", stderr(&selected));
+    let config = read();
+    assert_eq!(config.openai_account.unwrap().as_str(), "work");
+    assert!(config.account.is_none());
+    assert!(
+        stdout(&host.fold(&["account", "list", "--provider", "openai"]))
+            .ends_with(" used by app\n")
+    );
+    let refused = host.fold(&["account", "remove", "work", "--provider", "openai"]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("account_in_use"));
+    assert!(host.fold(&["account", "remove", "work"]).status.success());
 }
 
 #[cfg(target_os = "linux")]

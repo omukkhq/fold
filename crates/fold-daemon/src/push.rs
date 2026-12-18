@@ -445,7 +445,7 @@ impl PushTargets {
         let agent = agent.clone();
         tokio::spawn(async move {
             while let Some(notice) = queue.next().await {
-                let Some(prepared) = prepare(&targets, &agent, &notice).await else {
+                let Some(prepared) = prepare(&targets, &agent, &notice, true).await else {
                     continue;
                 };
                 if !sink(&prepared.text) {
@@ -733,7 +733,42 @@ struct Prepared {
 }
 
 /// The text to post for `notice`. A notice whose next tool is `get_inbox` carries the messages that nothing has shown the agent's worker yet, read just before the post, so a notice posted after an earlier one has got through never carries the same message again. `None` skips a notice about a message that something has shown already, even when newer messages wait: each of those has its own notice behind this one. Without a store, or when the messages cannot be read, the notice keeps its call to `get_inbox`. A digest that waited for the notice follows its text in the same post, or posts alone when the notice is skipped.
-async fn prepare(targets: &Weak<Inner>, agent: &AgentName, notice: &Queued) -> Option<Prepared> {
+async fn prepare(
+    targets: &Weak<Inner>,
+    agent: &AgentName,
+    notice: &Queued,
+    supervised: bool,
+) -> Option<Prepared> {
+    // A private review has no Claude socket. Never forward a body, a digest
+    // or an event excerpt to the other runtime. Only a guarded inbox read
+    // may deliver its messages, so a failed wake leaves them owed on restart.
+    let inner = targets.upgrade()?;
+    if let Some(recorder) = inner.recorder.get()
+        && agents::routes::is_omp(recorder.store.read(), agent)
+            .await
+            .ok()?
+    {
+        if !supervised {
+            return None;
+        }
+        let text = if let Some(about) = notice.about {
+            if !fold_store::messages::review_wake(recorder.store.read(), agent, about.message)
+                .await
+                .ok()?
+            {
+                return None;
+            }
+            "fold: A message is waiting. Call get_inbox."
+        } else {
+            "fold: Check the assigned review with get_proposal and read get_inbox."
+        };
+        return Some(Prepared {
+            text: Arc::from(text),
+            rows: Vec::new(),
+            read: Vec::new(),
+            messages: Vec::new(),
+        });
+    }
     let Some(mut prepared) = prepare_own(targets, agent, notice).await else {
         return notice.digest.as_ref().map(|digest| Prepared {
             text: Arc::clone(digest),
@@ -1038,7 +1073,7 @@ impl Sender {
             } else {
                 None
             };
-            let Some(prepared) = prepare(&self.targets, &self.agent, &notice).await else {
+            let Some(prepared) = prepare(&self.targets, &self.agent, &notice, false).await else {
                 drop(turn);
                 if self.probe().await.is_err_and(|error| session_gone(&error)) {
                     self.drop_gone(notice.seq).await;

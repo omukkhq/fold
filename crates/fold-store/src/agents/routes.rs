@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use fold_core::Timestamp;
 use fold_core::accounts::AccountName;
-use fold_core::roles::is_command_word;
+use fold_core::config::Runtime;
+use fold_core::{AgentName, Timestamp};
 use sqlx::SqliteExecutor;
 
 use super::{SessionEnd, WorkerProcessRow, record_previous_session, refresh_session};
@@ -10,9 +10,10 @@ use crate::columns::{optional_time, time};
 use crate::error::StoreError;
 use crate::store::WriteTx;
 
-/// The binding used to launch Claude Code, not a claim about the identity or model the provider accepted.
+/// The launch binding, not a claim about the identity or model the provider accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
+    pub runtime: Runtime,
     pub account: AccountName,
     pub account_added_at: Option<Timestamp>,
     pub native: bool,
@@ -23,6 +24,82 @@ pub struct Route {
     pub session_id: String,
     pub started_at: Timestamp,
     pub pid: Option<i64>,
+}
+
+fn valid_model(runtime: Runtime, model: Option<&str>) -> bool {
+    model.map_or(runtime == Runtime::Claude, |name| {
+        runtime.admits_model(name)
+    })
+}
+
+/// Pin the role selection when creating the assignment or explicitly moving it
+/// to new settings. Ordinary resumes and changes of account keep this choice.
+pub async fn plan(
+    tx: &mut WriteTx,
+    worker: i64,
+    runtime: Runtime,
+    model: Option<&str>,
+) -> Result<(), StoreError> {
+    if !valid_model(runtime, model) {
+        return Err(StoreError::Invalid("worker_processes.planned_model"));
+    }
+    let runtime = runtime.as_str();
+    let result = sqlx::query!(
+        "UPDATE worker_processes SET planned_runtime = ?, planned_model = ? WHERE id = ?",
+        runtime,
+        model,
+        worker
+    )
+    .execute(tx.conn())
+    .await?;
+    if result.rows_affected() != 1 {
+        return Err(StoreError::Invalid("worker assignment"));
+    }
+    Ok(())
+}
+
+/// Restrict MCP access before the first launch and until the old session has
+/// actually ended, even if an explicit handoff has changed the assignment plan.
+pub async fn is_omp(
+    executor: impl SqliteExecutor<'_>,
+    agent: &AgentName,
+) -> Result<bool, StoreError> {
+    let name = agent.as_str();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM agents g JOIN worker_processes w ON w.agent_id = g.id
+               WHERE g.name = ? AND (w.planned_runtime = 'omp' OR (
+                   SELECT runtime FROM worker_session_routes
+                   WHERE worker_process_id = w.id AND session_id = w.session_id
+                   ORDER BY id DESC LIMIT 1
+               ) = 'omp')
+           ) AS "omp!: bool""#,
+        name
+    )
+    .fetch_one(executor)
+    .await?)
+}
+
+/// A stopped reviewer may still need the OpenAI login to finish a held turn
+/// or review the newest version of an open proposal it still claims.
+pub async fn omp_in_use(executor: impl SqliteExecutor<'_>) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM worker_processes w
+               WHERE w.planned_runtime = 'omp' AND (
+                   w.state NOT IN ('stopped', 'failed') OR w.wait_reason IS NOT NULL OR EXISTS (
+                       SELECT 1 FROM worker_proposals b
+                       JOIN proposals p ON p.id = b.proposal_id AND p.state = 'open'
+                       JOIN claims c ON c.proposal_id = p.id AND c.kind = 'review' AND c.released_at IS NULL
+                       JOIN workers k ON k.id = c.worker_id AND k.agent_id = w.agent_id
+                       WHERE b.worker_process_id = w.id
+                         AND (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) IS NULL
+                   )
+               )
+           ) AS "in_use!: bool""#
+    )
+    .fetch_one(executor)
+    .await?)
 }
 
 /// Move a pending start to a fresh session without consuming its outstanding turn or changing the assignment.
@@ -36,7 +113,8 @@ pub async fn change_session(
     let started_at = sqlx::query_scalar!(
         "SELECT started_at FROM worker_processes
          WHERE id = ?1 AND state = 'starting' AND pid IS NULL AND session_id <> ?2
-           AND NOT EXISTS (SELECT 1 FROM worker_previous_sessions WHERE session_id = ?2)",
+           AND NOT EXISTS (SELECT 1 FROM worker_previous_sessions WHERE session_id = ?2)
+           AND NOT EXISTS (SELECT 1 FROM worker_session_routes WHERE session_id = ?2)",
         worker,
         session
     )
@@ -50,27 +128,31 @@ pub async fn change_session(
 
 /// Record the binding in the same transaction that sets the worker PID, before it leaves `starting`.
 pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), StoreError> {
-    if route.native != route.native_key.is_some() {
+    if route.native != route.native_key.is_some()
+        || (route.runtime == Runtime::Omp && !route.native)
+    {
         return Err(StoreError::Invalid("worker_session_routes.native_key"));
     }
-    if [&route.model, &route.advisor]
-        .into_iter()
-        .flatten()
-        .any(|model| !is_command_word(model))
+    if !valid_model(route.runtime, route.model.as_deref())
+        || route.advisor.as_deref().is_some_and(|advisor| {
+            route.runtime != Runtime::Claude || !route.runtime.admits_model(advisor)
+        })
     {
         return Err(StoreError::Invalid("worker route model or advisor"));
     }
+    let runtime = route.runtime.as_str();
     let account = route.account.as_str();
     let added_at = route.account_added_at.map(Timestamp::as_millis);
     let started_at = route.started_at.as_millis();
     sqlx::query!(
         "INSERT INTO worker_session_routes
-             (worker_process_id, session_id, started_at, pid, account, account_added_at, native_key, model, advisor)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (worker_process_id, session_id, started_at, pid, runtime, account, account_added_at, native_key, model, advisor)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         worker,
         route.session_id,
         started_at,
         route.pid,
+        runtime,
         account,
         added_at,
         route.native_key,
@@ -83,6 +165,8 @@ pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), 
 }
 
 struct RawRoute {
+    worker_process_id: i64,
+    runtime: String,
     account: String,
     account_added_at: Option<i64>,
     native_key: Option<String>,
@@ -96,6 +180,10 @@ struct RawRoute {
 impl RawRoute {
     fn decode(self) -> Result<Route, StoreError> {
         Ok(Route {
+            runtime: self
+                .runtime
+                .parse()
+                .map_err(|_| StoreError::Corrupt("worker_session_routes.runtime"))?,
             account: AccountName::parse(&self.account)
                 .map_err(|_| StoreError::Corrupt("worker_session_routes.account"))?,
             account_added_at: optional_time(
@@ -117,7 +205,7 @@ macro_rules! select_routes {
     ($tail:literal $(, $arg:expr)* $(,)?) => {
         sqlx::query_as!(
             RawRoute,
-            "SELECT account, account_added_at, native_key, model, advisor, session_id, started_at, pid
+            "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor, session_id, started_at, pid
              FROM worker_session_routes " + $tail
             $(, $arg)*
         )
@@ -155,6 +243,40 @@ pub async fn waiting(
     .await?
     .map(RawRoute::decode)
     .transpose()
+}
+
+/// Login and quota waits follow the failed launch, never its replacement. A
+/// network wait has no provider refusal; use the last launch of the current session.
+pub async fn waiting_for_workers(
+    executor: impl SqliteExecutor<'_>,
+    workers: &[WorkerProcessRow],
+) -> Result<HashMap<i64, Route>, StoreError> {
+    let ids: Vec<_> = workers
+        .iter()
+        .filter(|worker| worker.wait.is_some())
+        .map(|worker| worker.id.into())
+        .collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = serde_json::Value::Array(ids).to_string();
+    let rows = select_routes!(
+        "WHERE id IN (
+             SELECT CASE WHEN w.wait_reason = 'network' THEN (
+                 SELECT max(r.id) FROM worker_session_routes r
+                 WHERE r.worker_process_id = w.id AND r.session_id = w.session_id
+             ) ELSE w.wait_route_id END
+             FROM worker_processes w WHERE w.id IN (SELECT value FROM json_each(?))
+         )",
+        ids
+    )
+    .fetch_all(executor)
+    .await?;
+    let mut routes = HashMap::with_capacity(rows.len());
+    for row in rows {
+        routes.insert(row.worker_process_id, row.decode()?);
+    }
+    Ok(routes)
 }
 
 fn by_session(rows: Vec<RawRoute>) -> Result<HashMap<String, Route>, StoreError> {

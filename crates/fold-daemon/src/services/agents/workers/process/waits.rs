@@ -1,9 +1,11 @@
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
+use fold_core::accounts::AccountStamp;
+use fold_core::config::Runtime;
 use fold_core::turn_waits::{
     LOGIN_RELEASES, WaitGroup, WaitReason, WaitingTurn, released_by, relogin_at, relogin_due,
     rerun_plan, rerun_turn,
@@ -25,17 +27,105 @@ const OWED_POLL: Duration = Duration::from_secs(1);
 /// Restoring a native credential or repairing the project config need not touch the account index. This checks local state only; provider probes still follow the project's clock.
 const BINDING_RECHECK: Duration = Duration::from_secs(5);
 
+type IndexMark = (u64, SystemTime);
+
 #[derive(Default)]
 struct Schedule {
     due: Option<Timestamp>,
     recheck_binding: bool,
+    indexes: Vec<(PathBuf, Option<IndexMark>)>,
+    login: Option<accounts::LoginMark>,
 }
 
 impl Schedule {
-    const RECHECK: Self = Self {
-        due: None,
-        recheck_binding: true,
-    };
+    fn wake_at(&mut self, at: Timestamp) {
+        self.due = Some(self.due.map_or(at, |old| old.min(at)));
+    }
+
+    async fn index_changed(&self) -> bool {
+        for (path, seen) in &self.indexes {
+            if index_mark(path).await != *seen {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Both the timed probe and the peers an answer can release belong to this credential.
+#[derive(PartialEq, Eq)]
+struct Binding<'a> {
+    runtime: Runtime,
+    account: Option<&'a AccountStamp>,
+    login: Option<&'a accounts::LoginMark>,
+}
+
+impl<'a> Binding<'a> {
+    fn of(run: &'a Running, login: Option<&'a accounts::LoginMark>) -> Self {
+        Self {
+            runtime: run.runtime,
+            account: run.account.as_ref(),
+            login,
+        }
+    }
+
+    fn share_recovery(
+        &self,
+        peer: Binding<'_>,
+        groups: &[WaitGroup],
+        releases: &mut Vec<WaitGroup>,
+    ) {
+        if self.runtime != peer.runtime {
+            return;
+        }
+        // A response proves reachability of this provider, never the quota or login of a different credential.
+        for &group in groups {
+            if (group == WaitGroup::NETWORK || *self == peer) && !releases.contains(&group) {
+                releases.push(group);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Retry {
+    index: usize,
+    generation: u64,
+    written: u64,
+    sent: bool,
+}
+
+/// The bindings borrow the running processes. Only the batches leave the lock.
+#[derive(Default)]
+struct Probes<'a> {
+    bindings: Vec<Binding<'a>>,
+    batches: Vec<Vec<WaitingTurn<Retry>>>,
+}
+
+impl<'a> Probes<'a> {
+    fn add(&mut self, binding: Binding<'a>, turn: WaitingTurn<Retry>) {
+        if let Some(index) = self.bindings.iter().position(|key| *key == binding) {
+            self.batches[index].push(turn);
+        } else {
+            self.bindings.push(binding);
+            self.batches.push(vec![turn]);
+        }
+    }
+}
+
+fn retry_turn(runtime: Runtime, reason: WaitReason) -> &'static str {
+    match runtime {
+        Runtime::Claude => rerun_turn(reason),
+        Runtime::Omp => match reason {
+            WaitReason::Network => {
+                "Retry the assigned review. The previous turn could not reach OpenAI."
+            }
+            WaitReason::Login => "Retry the assigned review. OpenAI refused the previous login.",
+            WaitReason::UsageLimit => {
+                "Retry the assigned review. The previous turn reached an OpenAI usage limit."
+            }
+        },
+    }
 }
 
 /// A new process can inherit a wait, but never the old process's proof of recovery or its queued input. The generation also distinguishes two attempts at the same clock instant.
@@ -149,7 +239,7 @@ impl Supervisor {
         self.wake_owed(&mut owed);
     }
 
-    /// Network recovery is shared. A quota or login probe proves recovery only for processes on the same credential, not an earlier or later token with the same name. The first turn after a switch answers the old wait without proving anything about other waits on the new account.
+    /// The first turn after a switch answers the old wait without proving anything about the new account's login or quota.
     pub(super) fn turn_answered(
         &self,
         process: &Process,
@@ -175,21 +265,18 @@ impl Supervisor {
             self.wake_owed(&mut owed);
             return;
         }
+        let binding = Binding::of(source, login.as_ref());
         for run in running.values() {
             if run.generation == source.generation || !idle(run) {
                 continue;
             }
             let state = owed.processes.entry(run.generation).or_default();
-            if state.sent {
-                continue;
-            }
-            for &group in &released {
-                if (group == WaitGroup::NETWORK
-                    || (run.account == source.account && state.login == login))
-                    && !state.released.contains(&group)
-                {
-                    state.released.push(group);
-                }
+            if !state.sent {
+                binding.share_recovery(
+                    Binding::of(run, state.login.as_ref()),
+                    &released,
+                    &mut state.released,
+                );
             }
         }
         self.wake_owed(&mut owed);
@@ -207,10 +294,13 @@ impl Supervisor {
         else {
             return Ok(None);
         };
-        let Ok(current) = self.current_account().await else {
+        let runtime = row.planned_runtime;
+        let Ok(current) = self.current_account(runtime).await else {
             return Ok(None);
         };
         let changed = match agents::routes::waiting(self.inner.store.read(), row.id).await? {
+            // An explicit handoff can change runtimes even with identical labels and timestamps.
+            Some(route) if route.runtime != runtime => true,
             Some(route) => match current {
                 Some(stamp) => {
                     stamp.name != route.account || Some(stamp.added_at) != route.account_added_at
@@ -220,14 +310,11 @@ impl Supervisor {
             // Rows created before launch history only identify refused logins.
             None => wait.reason == WaitReason::Login,
         };
-        Ok(changed.then(|| rerun_turn(wait.reason).to_owned()))
+        Ok(changed.then(|| retry_turn(runtime, wait.reason).to_owned()))
     }
 
     /// Only a live, idle generation on the selected binding is eligible. A sent probe keeps its place in the plan until the result, so the next worker does not probe beside it.
-    async fn serve_owed_turns(
-        &self,
-        login: Option<&accounts::LoginMark>,
-    ) -> Result<Option<Schedule>, AgentError> {
+    async fn serve_owed_turns(&self) -> Result<Option<Schedule>, AgentError> {
         let rows = self.worker_rows().await?;
         let waiting = rows
             .iter()
@@ -238,25 +325,53 @@ impl Supervisor {
         if self.is_paused().await? {
             return Ok(Some(Schedule::default()));
         }
-        let Ok(current) = self.current_account().await else {
-            return Ok(Some(Schedule::RECHECK));
-        };
         let held = self.retry_switch_turns();
+        let mut schedule = Schedule {
+            recheck_binding: held,
+            ..Schedule::default()
+        };
         if !waiting {
-            return Ok(held.then_some(Schedule::RECHECK));
+            return Ok(held.then_some(schedule));
+        }
+        // An unavailable selection blocks only that provider. Observe its index before reading
+        // the selection so a replacement racing this pass cannot be missed.
+        let mut selected = Vec::new();
+        for runtime in [Runtime::Claude, Runtime::Omp] {
+            if !rows
+                .iter()
+                .any(|row| row.wait.is_some() && row.planned_runtime == runtime)
+            {
+                continue;
+            }
+            if let Some(dir) = self.accounts_dir() {
+                let index = match runtime {
+                    Runtime::Claude => accounts::index_path(&dir),
+                    Runtime::Omp => accounts::openai::index_path(&dir),
+                };
+                let seen = index_mark(&index).await;
+                schedule.indexes.push((index, seen));
+            }
+            let Ok(current) = self.current_account(runtime).await else {
+                schedule.recheck_binding = true;
+                continue;
+            };
+            if runtime == Runtime::Claude && current.is_none() {
+                schedule.login = self.login_mark().await;
+            }
+            selected.push((runtime, current));
         }
         let now = self.inner.clock.now();
-        let mut turns = Vec::new();
         let mut due = Vec::new();
-        let mut next = None;
-        {
+        let batches = {
             let notices = held.then(|| lock(&self.inner.switch_turns));
             let refreshing = lock(&self.inner.refreshing);
             let running = lock(&self.inner.running);
-            let mut owed = lock(&self.inner.owed);
+            let owed = lock(&self.inner.owed);
             if owed.changed {
                 return Ok(Some(Schedule::default()));
             }
+            let unseen = ProcessWait::default();
+            let mut probes = Probes::default();
             for (index, row) in rows.iter().enumerate() {
                 let Some(wait) = &row.wait else { continue };
                 let Some(run) = running.get(&row.agent) else {
@@ -266,15 +381,21 @@ impl Supervisor {
                     || notices
                         .as_ref()
                         .is_some_and(|turns| turns.contains_key(&row.agent))
+                    || row.planned_runtime != run.runtime
                     || row.pid != run.pid.map(i64::from)
                     || run.detached.load(Ordering::SeqCst)
                     || run.reaped.load(Ordering::SeqCst)
                 {
                     continue;
                 }
-                let state = owed.processes.entry(run.generation).or_default();
+                let Some((_, current)) =
+                    selected.iter().find(|(runtime, _)| *runtime == run.runtime)
+                else {
+                    continue;
+                };
+                let state = owed.processes.get(&run.generation).unwrap_or(&unseen);
                 let ready = row.state == WorkerState::Idle && idle(run) && !state.sent;
-                if run.account != current {
+                if &run.account != current {
                     if ready {
                         self.switch_soon(&row.agent);
                     }
@@ -284,51 +405,66 @@ impl Supervisor {
                     continue;
                 }
                 if ready
+                    && run.runtime == Runtime::Claude
                     && current.is_none()
                     && wait.reason == WaitReason::Login
-                    && state.login.as_ref() != login
+                    && state.login != schedule.login
                 {
                     if relogin_due(state.relogin, wait.tries, now) {
                         self.restart_soon(&row.agent, run.generation);
                         continue;
                     }
                     if let Some(at) = relogin_at(state.relogin, wait.tries) {
-                        next = Some(next.map_or(at, |old: Timestamp| old.min(at)));
+                        schedule.wake_at(at);
                     }
                 }
-                let key = (index, run.generation, state.written);
+                let key = Retry {
+                    index,
+                    generation: run.generation,
+                    written: state.written,
+                    sent: state.sent,
+                };
                 if ready && state.released.contains(&wait.group()) {
                     due.push(key);
                 }
-                turns.push(WaitingTurn {
+                let turn = WaitingTurn {
                     key,
                     group: wait.group(),
                     since: wait.since,
                     tried_at: wait.tried_at,
                     tries: wait.tries,
                     resets_at: wait.resets_at,
-                });
+                };
+                probes.add(Binding::of(run, state.login.as_ref()), turn);
             }
+            probes.batches
+        };
+        for mut batch in batches {
+            // Keep a probe in flight first even when an older worker has just become idle.
+            batch.sort_unstable_by_key(|turn| {
+                (!turn.key.sent, turn.since, &rows[turn.key.index].agent)
+            });
+            let plan = rerun_plan(now, &batch, &[]);
+            if let Some(at) = plan.next_at {
+                schedule.wake_at(at);
+            }
+            due.extend(plan.due.into_iter().filter(|retry| !retry.sent));
         }
-        turns.sort_by_key(|turn| (turn.since, &rows[turn.key.0].agent));
-        let plan = rerun_plan(now, &turns, &[]);
-        if let Some(at) = plan.next_at {
-            next = Some(next.map_or(at, |old| old.min(at)));
-        }
-        for (index, generation, written) in due.into_iter().chain(plan.due) {
-            let row = &rows[index];
+        for retry in due {
+            let generation = retry.generation;
+            let row = &rows[retry.index];
             let Some(wait) = &row.wait else { continue };
             if lock(&self.inner.owed)
                 .processes
                 .get(&generation)
-                .is_none_or(|state| state.sent)
+                .is_some_and(|state| state.sent)
             {
                 continue;
             }
             let text = self
                 .with_catch_up(
                     row,
-                    Some(rerun_turn(wait.reason).to_owned()),
+                    Some(retry_turn(row.planned_runtime, wait.reason).to_owned()),
                     &BTreeSet::new(),
                 )
                 .await
@@ -341,10 +477,8 @@ impl Supervisor {
                 continue;
             };
             let mut owed = lock(&self.inner.owed);
-            let Some(state) = owed.processes.get_mut(&generation) else {
-                continue;
-            };
-            if state.written != written || state.sent {
+            let state = owed.processes.entry(generation).or_default();
+            if state.written != retry.written || state.sent {
                 continue;
             }
             if run.input.send(Input::Turn(text)).is_ok() {
@@ -356,10 +490,7 @@ impl Supervisor {
                 tracing::info!(agent = %row.agent, reason = wait.reason.as_str(), "fold runs a worker's waiting turn again");
             }
         }
-        Ok(Some(Schedule {
-            due: next,
-            recheck_binding: held,
-        }))
+        Ok(Some(schedule))
     }
 
     async fn worker_rows(&self) -> Result<Vec<WorkerProcessRow>, AgentError> {
@@ -388,12 +519,7 @@ async fn run_owed_turns(inner: Weak<Inner>, wake: Arc<Notify>) {
         };
         let supervisor = Supervisor { inner: strong };
         lock(&supervisor.inner.owed).changed = false;
-        let index = supervisor
-            .accounts_dir()
-            .map(|dir| accounts::index_path(&dir));
-        let seen = index_mark(index.as_deref()).await;
-        let login = supervisor.login_mark().await;
-        let next = match supervisor.serve_owed_turns(login.as_ref()).await {
+        let next = match supervisor.serve_owed_turns().await {
             Ok(Some(next)) => next,
             Ok(None) => {
                 let mut owed = lock(&supervisor.inner.owed);
@@ -415,6 +541,7 @@ async fn run_owed_turns(inner: Weak<Inner>, wake: Arc<Notify>) {
                         .now()
                         .checked_add(fold_core::turn_waits::NETWORK_FIRST_WAIT),
                     recheck_binding: !lock(&supervisor.inner.switch_turns).is_empty(),
+                    ..Schedule::default()
                 }
             }
         };
@@ -434,24 +561,139 @@ async fn run_owed_turns(inner: Weak<Inner>, wake: Arc<Notify>) {
             {
                 break;
             }
-            // Neither the host's account index nor Claude Code's own login changes through the project bus.
-            if index_mark(index.as_deref()).await != seen {
+            // Host registration changes and Claude Code's own login bypass the project bus.
+            if next.index_changed().await {
                 break;
             }
-            let Some(strong) = inner.upgrade() else {
-                return;
-            };
-            let supervisor = Supervisor { inner: strong };
-            if supervisor.login_mark().await != login {
-                break;
+            if next.login.is_some() {
+                let Some(strong) = inner.upgrade() else {
+                    return;
+                };
+                let supervisor = Supervisor { inner: strong };
+                if supervisor.login_mark().await != next.login {
+                    break;
+                }
             }
         }
     }
 }
 
 /// Every edit renames a fresh index into place.
-async fn index_mark(index: Option<&Path>) -> Option<(u64, SystemTime)> {
+async fn index_mark(index: &Path) -> Option<IndexMark> {
     use std::os::unix::fs::MetadataExt as _;
-    let meta = tokio::fs::metadata(index?).await.ok()?;
+    let meta = tokio::fs::metadata(index).await.ok()?;
     Some((meta.ino(), meta.modified().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use fold_core::accounts::AccountName;
+    use fold_core::turn_waits::{LOGIN_FIRST_WAIT, LimitKind};
+
+    use super::*;
+
+    #[test]
+    fn only_network_recovery_can_reach_another_login_of_the_same_provider() {
+        let old = AccountStamp {
+            name: AccountName::parse("team").unwrap(),
+            added_at: Timestamp::EPOCH,
+        };
+        let current = AccountStamp {
+            added_at: old.added_at.checked_add(Duration::from_secs(1)).unwrap(),
+            ..old.clone()
+        };
+        let source = Binding {
+            runtime: Runtime::Omp,
+            account: Some(&current),
+            login: None,
+        };
+        for group in [WaitGroup::LOGIN, WaitGroup::limit(LimitKind::Usage)] {
+            let recovery = released_by(true, Some(group));
+            let mut releases = Vec::new();
+            for (runtime, account) in [(Runtime::Claude, &current), (Runtime::Omp, &old)] {
+                source.share_recovery(
+                    Binding {
+                        runtime,
+                        account: Some(account),
+                        login: None,
+                    },
+                    &recovery,
+                    &mut releases,
+                );
+                if runtime == Runtime::Claude {
+                    assert!(releases.is_empty());
+                } else {
+                    assert_eq!(releases, [WaitGroup::NETWORK]);
+                }
+            }
+            source.share_recovery(
+                Binding {
+                    runtime: Runtime::Omp,
+                    account: Some(&current),
+                    login: None,
+                },
+                &recovery,
+                &mut releases,
+            );
+            assert_eq!(releases, [WaitGroup::NETWORK, group]);
+        }
+    }
+
+    #[test]
+    fn one_probe_per_credential_even_with_matching_labels_and_registration_times() {
+        let start = Timestamp::EPOCH;
+        let stamp = AccountStamp {
+            name: AccountName::parse("team").unwrap(),
+            added_at: start,
+        };
+        let newer = AccountStamp {
+            added_at: start.checked_add(Duration::from_secs(1)).unwrap(),
+            ..stamp.clone()
+        };
+        let now = start.checked_add(LOGIN_FIRST_WAIT).unwrap();
+        for group in [
+            WaitGroup::NETWORK,
+            WaitGroup::LOGIN,
+            WaitGroup::limit(LimitKind::Usage),
+        ] {
+            let mut probes = Probes::default();
+            for (index, (runtime, account)) in [
+                (Runtime::Claude, &stamp),
+                (Runtime::Omp, &stamp),
+                (Runtime::Omp, &stamp),
+                (Runtime::Omp, &newer),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                probes.add(
+                    Binding {
+                        runtime,
+                        account: Some(account),
+                        login: None,
+                    },
+                    WaitingTurn {
+                        key: Retry {
+                            index,
+                            generation: 1,
+                            written: 0,
+                            sent: false,
+                        },
+                        group,
+                        since: start,
+                        tried_at: start,
+                        tries: 0,
+                        resets_at: None,
+                    },
+                );
+            }
+            let due: Vec<_> = probes
+                .batches
+                .iter()
+                .flat_map(|batch| rerun_plan(now, batch, &[]).due)
+                .map(|retry| retry.index)
+                .collect();
+            assert_eq!(due, [0, 1, 3], "{group:?}");
+        }
+    }
 }

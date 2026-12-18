@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use fold_core::accounts::AccountName;
+use fold_core::config::Runtime;
 use fold_core::roles::AreaProfile;
 use fold_core::turn_waits::{LimitKind, TurnWait, WaitGroup, WaitReason};
 use fold_core::{
@@ -38,6 +39,9 @@ pub struct WorkerProcessRow {
     pub model: Option<String>,
     /// The model that the latest `start_worker` call asked for, written only by [`set_requested_model`]. `None` follows the task, area, role and default model.
     pub requested_model: Option<String>,
+    /// The role selection pinned for this assignment, independent of the last launch.
+    pub planned_runtime: Runtime,
+    pub planned_model: Option<String>,
     pub session_id: String,
     pub pid: Option<i64>,
     pub state: WorkerState,
@@ -121,10 +125,18 @@ pub struct NewWorkerProcess<'a> {
     pub now: Timestamp,
 }
 
-/// The totals one stdout line of a worker adds. `reported_micro_usd` is the running total of the row's session that Claude Code reported; the token counts are the turn's own.
+/// A runtime's cumulative session equivalent and the turn's own token counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TurnTotals {
     pub reported_micro_usd: u64,
+    /// An authenticated session total immediately before this turn. It can include
+    /// unmeasured earlier work that must not be charged to this assignment.
+    pub baseline_micro_usd: Option<u64>,
+    /// Presence of the runtime's equivalent and complete usage counters, including explicit zero.
+    pub cost_reported: bool,
+    pub tokens_reported: bool,
+    pub advisor: Option<super::HelperUsage>,
+    pub subagent: Option<super::HelperUsage>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
@@ -437,6 +449,8 @@ struct RawProcess {
     area: Option<String>,
     model: Option<String>,
     requested_model: Option<String>,
+    planned_runtime: String,
+    planned_model: Option<String>,
     session_id: String,
     pid: Option<i64>,
     state: String,
@@ -519,6 +533,11 @@ impl RawProcess {
                 .transpose()?,
             model: self.model,
             requested_model: self.requested_model,
+            planned_runtime: self
+                .planned_runtime
+                .parse()
+                .map_err(|_| StoreError::Corrupt("worker_processes.planned_runtime"))?,
+            planned_model: self.planned_model,
             session_id: self.session_id,
             pid: self.pid,
             state: WorkerState::parse(&self.state)
@@ -564,7 +583,8 @@ macro_rules! select_processes {
         sqlx::query_as!(
             RawProcess,
             r#"SELECT w.id AS "id!: i64", w.agent_id, g.name AS agent, w.role, w.area_id, a.name AS "area?: String",
-                      w.model, w.requested_model, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
+                      w.model, w.requested_model, w.planned_runtime, w.planned_model,
+                      w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
                       w.idle_since, w.turns, w.cost_micro_usd, w.cache_read_tokens, w.cache_write_tokens,
                       w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,
                       w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,
@@ -1229,6 +1249,28 @@ pub async fn record_turn(
     totals: TurnTotals,
     now: Timestamp,
 ) -> Result<(), StoreError> {
+    settle_turn(tx, id, totals, now, false).await
+}
+
+/// A detached process can settle a paid request after a pause. Its caller
+/// verifies the launch in this transaction. Keep the receipt and advance the
+/// session baseline without touching the worker's state, waits or turn counts.
+pub async fn record_interruption(
+    tx: &mut WriteTx,
+    id: i64,
+    totals: TurnTotals,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    settle_turn(tx, id, totals, now, true).await
+}
+
+async fn settle_turn(
+    tx: &mut WriteTx,
+    id: i64,
+    totals: TurnTotals,
+    now: Timestamp,
+    interrupted: bool,
+) -> Result<(), StoreError> {
     let before = sqlx::query!(
         r#"SELECT cost_micro_usd AS "cost!: i64", session_cost_micro_usd AS "session!: i64"
            FROM worker_processes WHERE id = ?"#,
@@ -1239,15 +1281,33 @@ pub async fn record_turn(
     let Some(before) = before else {
         return Ok(());
     };
-    let (added, session) = fold_core::cost::session_turn(
-        totals.reported_micro_usd,
-        count(before.session, "worker_processes.session_cost_micro_usd")?,
-    );
-    super::turns::insert_turn(tx, id, added, &totals, now).await?;
+    let previous = count::<u64>(before.session, "worker_processes.session_cost_micro_usd")?;
+    let (added, session) = match totals.baseline_micro_usd {
+        // Native totals are monotonic within the authenticated session. Neither
+        // a missed report nor a late settlement can belong to the next turn.
+        Some(observed) => {
+            let baseline = observed.max(previous);
+            let session = totals.reported_micro_usd.max(baseline);
+            (session - baseline, session)
+        }
+        None => fold_core::cost::session_turn(totals.reported_micro_usd, previous),
+    };
+    super::turns::insert_turn(tx, id, added, &totals, now, interrupted).await?;
     let cost = db_count(
         count::<u64>(before.cost, "worker_processes.cost_micro_usd")?.saturating_add(added),
     );
     let session = db_count(session);
+    if interrupted {
+        sqlx::query!(
+            "UPDATE worker_processes SET cost_micro_usd = ?, session_cost_micro_usd = ? WHERE id = ?",
+            cost,
+            session,
+            id
+        )
+        .execute(tx.conn())
+        .await?;
+        return Ok(());
+    }
     let read = db_count(totals.cache_read_tokens);
     let write = db_count(totals.cache_write_tokens);
     let counted = i64::from(!totals.waited);

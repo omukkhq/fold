@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fold_core::ProposalId;
 use fold_core::accounts::{AccountName, AccountStamp};
+use fold_core::config::Runtime;
 use fold_core::roles::session_fingerprint;
 use fold_core::transcript::claude_config_dir;
 use fold_core::{AgentName, Clock, ProjectPaths, Role};
@@ -39,6 +41,7 @@ mod launch;
 mod lines;
 mod main;
 mod message;
+mod omp;
 mod own_work;
 mod permission_waits;
 mod project_claude;
@@ -208,6 +211,8 @@ enum Input {
 #[derive(Clone)]
 struct Running {
     generation: u64,
+    runtime: Runtime,
+    review: Option<Arc<Mutex<omp::ReviewPin>>>,
     input: mpsc::UnboundedSender<Input>,
     exited: tokio::sync::watch::Receiver<bool>,
     pid: Option<u32>,
@@ -322,6 +327,10 @@ impl Drop for Inner {
 #[derive(Clone)]
 struct Process {
     id: i64,
+    runtime: Runtime,
+    /// The launch's resolved model. An omp process that reports another one never registers.
+    model: Option<String>,
+    review: Option<Arc<Mutex<omp::ReviewPin>>>,
     agent: AgentName,
     generation: u64,
     /// The process id that the row records while this process runs.
@@ -334,6 +343,7 @@ struct Process {
     session_id: String,
     /// Native provider diagnostics can contain the private profile path or its registration key.
     native: bool,
+    lost_after_ready: tokio::sync::watch::Sender<bool>,
     stderr: stderr::StderrTail,
     /// Shared with [`Running::open_turns`].
     open_turns: Arc<AtomicU64>,
@@ -502,6 +512,7 @@ impl Supervisor {
             .iter()
             .map(|row| {
                 let home = match routes.get(&row.session_id) {
+                    Some(route) if route.runtime != Runtime::Claude => return None,
                     Some(route) if route.native && native_paths => TranscriptHome::Native {
                         name: route.account.clone(),
                         key: route.native_key.clone()?,
@@ -603,6 +614,20 @@ impl Supervisor {
                     && !*run.exited.borrow()
             })
             .map(|run| run.generation)
+    }
+
+    pub(crate) fn omp_review(&self, agent: &AgentName, pid: u32) -> Option<(ProposalId, u32, i64)> {
+        let running = lock(&self.inner.running);
+        let run = running.get(agent)?;
+        if run.pid != Some(pid)
+            || run.detached.load(Ordering::SeqCst)
+            || run.reaped.load(Ordering::SeqCst)
+            || *run.exited.borrow()
+        {
+            return None;
+        }
+        let pin = *lock(run.review.as_ref()?);
+        Some((pin.proposal, pin.version, pin.claim))
     }
 
     pub fn is_running(&self, agent: &AgentName) -> bool {

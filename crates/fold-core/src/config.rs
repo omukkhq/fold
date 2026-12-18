@@ -82,8 +82,11 @@ impl WorkersConfig {
     }
 }
 
-/// The subscription model of the supervised omp reviewer. An API model is not interchangeable with it.
+/// The model that `fld account` checks a registered OpenAI login with, and a role's example omp model. It is not the only model an omp role accepts.
 pub const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+
+/// The providers whose models omp may reach. Only these have a registered login that fold binds and verifies before each omp launch; an API-key provider such as `openai` is not interchangeable with a subscription login.
+pub const OMP_PROVIDERS: &[&str] = &["openai-codex"];
 
 crate::tasks::define_names!(
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,8 +117,22 @@ impl Runtime {
     /// The model's form, not proof of access. The daemon requires its development launcher for the seed model.
     pub fn accepts_model(self, model: &str) -> bool {
         match self {
-            Self::Omp => model == ASTRA,
+            Self::Omp => omp_model(model),
             Self::Claude => claude_model(model),
+        }
+    }
+
+    /// Whether a launch may run `model`. A Claude Code worker keeps the custom gateway aliases that a legacy role, a task or a request can name, but never a model that names another provider.
+    pub fn admits_model(self, model: &str) -> bool {
+        match self {
+            Self::Omp => omp_model(model),
+            Self::Claude => {
+                claude_model(model)
+                    || (plain_word(model)
+                        && !model.contains('/')
+                        && !model.eq_ignore_ascii_case("astra")
+                        && !model.eq_ignore_ascii_case("gpt-6.3-astra"))
+            }
         }
     }
 
@@ -126,6 +143,26 @@ impl Runtime {
         model: Option<&str>,
         overrides: impl IntoIterator<Item = Option<&'a str>>,
     ) -> Result<(), FoldError> {
+        self.check_with(role, model, overrides, Self::accepts_model)
+    }
+
+    /// [`Self::check_models`] for a start or launch, by [`Self::admits_model`]: a stored selection that the project could name before stays usable, while a model of another provider is still refused.
+    pub fn check_launch_models<'a>(
+        self,
+        role: Role,
+        model: Option<&str>,
+        overrides: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Result<(), FoldError> {
+        self.check_with(role, model, overrides, Self::admits_model)
+    }
+
+    fn check_with<'a>(
+        self,
+        role: Role,
+        model: Option<&str>,
+        overrides: impl IntoIterator<Item = Option<&'a str>>,
+        allowed: fn(Self, &str) -> bool,
+    ) -> Result<(), FoldError> {
         if self == Self::Omp && role != Role::Reviewer {
             return Err(refused(
                 &format!("roles.{role}.runtime"),
@@ -134,15 +171,17 @@ impl Runtime {
         }
         let problem = match self {
             Self::Claude => "must be a Claude Code model name or alias such as sonnet",
-            Self::Omp => "must be \"openai-codex/gpt-6.3-astra\" for omp",
+            Self::Omp => {
+                "must be an openai-codex model such as \"openai-codex/gpt-6.3-astra\" for omp"
+            }
         };
-        if !model.map_or(self == Self::Claude, |name| self.accepts_model(name)) {
+        if !model.map_or(self == Self::Claude, |name| allowed(self, name)) {
             return Err(refused(&format!("roles.{role}.model"), problem));
         }
         if overrides
             .into_iter()
             .flatten()
-            .any(|name| !self.accepts_model(name))
+            .any(|name| !allowed(self, name))
         {
             return Err(FoldError::new(
                 codes::INVALID_REQUEST,
@@ -152,6 +191,18 @@ impl Runtime {
         }
         Ok(())
     }
+}
+
+/// A `provider/id` model whose provider has an approved login for omp. A model of another provider would send the review to a destination no selected account covers.
+fn omp_model(model: &str) -> bool {
+    plain_word(model)
+        && model.split_once('/').is_some_and(|(provider, id)| {
+            OMP_PROVIDERS.contains(&provider)
+                && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b':'))
+        })
 }
 
 fn claude_model(model: &str) -> bool {
@@ -191,7 +242,7 @@ fn claude_model(model: &str) -> bool {
 pub struct RoleConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<Runtime>,
-    /// The Claude Code model name or alias, or the exact provider-qualified model for omp.
+    /// The Claude Code model name or alias, or for omp a provider-qualified model of a provider in [`OMP_PROVIDERS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The advisor model, a model name like `model`.
@@ -1201,6 +1252,76 @@ mod tests {
                 )
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn a_launch_keeps_claude_gateway_aliases_but_never_another_provider() {
+        for alias in [
+            "corp-gateway-sonnet",
+            "my_alias",
+            "sonnet",
+            "claude-opus-5-5",
+        ] {
+            assert!(Runtime::Claude.admits_model(alias), "{alias}");
+            Runtime::Claude
+                .check_launch_models(Role::TaskWorker, Some(alias), [Some(alias)])
+                .unwrap();
+        }
+        assert!(!Runtime::Claude.accepts_model("corp-gateway-sonnet"));
+        for foreign in [ASTRA, "openai/gpt-6.4", "gpt-6.3-astra", "Astra", "a b", ""] {
+            assert!(!Runtime::Claude.admits_model(foreign), "{foreign}");
+            assert!(
+                Runtime::Claude
+                    .check_launch_models(Role::TaskWorker, None, [Some(foreign)])
+                    .is_err()
+            );
+        }
+        assert!(Runtime::Claude.admits_model(
+            "arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-sonnet-5-5"
+        ));
+        for model in ["corp-gateway-sonnet", "anthropic/claude-sonnet-5-5"] {
+            assert!(!Runtime::Omp.admits_model(model));
+            assert!(
+                Runtime::Omp
+                    .check_launch_models(Role::Reviewer, Some(ASTRA), [Some(model)])
+                    .is_err()
+            );
+        }
+        assert!(
+            Runtime::Omp
+                .check_launch_models(Role::TaskWorker, Some(ASTRA), [])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn omp_accepts_any_model_of_an_approved_provider_and_no_other_destination() {
+        for model in [
+            ASTRA,
+            "openai-codex/gpt-6.4",
+            "openai-codex/gpt-6.3-codex-mini",
+        ] {
+            assert!(Runtime::Omp.accepts_model(model), "{model}");
+            ProjectConfig::from_toml(&format!(
+                "[roles.reviewer]\nruntime = 'omp'\nmodel = '{model}'\nmcp = ['fold']"
+            ))
+            .unwrap();
+        }
+        for model in [
+            "anthropic/claude-sonnet-5-5",
+            "claude-sonnet-5-5",
+            "sonnet",
+            "openai/gpt-6.3-astra",
+            "gpt-6.3-astra",
+            "openai-codex/",
+            "openai-codex/-x",
+            "openai-codex/gpt 6",
+            "openai-codex/gpt/6",
+            "/gpt-6",
+        ] {
+            assert!(!Runtime::Omp.accepts_model(model), "{model}");
+        }
+        assert!(!Runtime::Claude.accepts_model("openai-codex/gpt-6.4"));
     }
 
     #[test]

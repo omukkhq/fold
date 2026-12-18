@@ -715,6 +715,10 @@ impl Harness {
             .unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        // A 204 answer has no body to parse.
+        if bytes.is_empty() {
+            return (status, Value::Null);
+        }
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 

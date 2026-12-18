@@ -1,0 +1,576 @@
+#![cfg(test)]
+
+// Only the leads and author use `fld dev stub`. The real review adapter runs against a test-only native RPC executable.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use fold_cli::daemon_client::{ClientConfig, DaemonClient};
+use fold_store::testing::eventually;
+use hyper::Method;
+use rustix::process::{Pid, Signal, kill_process};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::common::Session;
+
+const WAIT: Duration = Duration::from_secs(30);
+// Not the model `fld account` checks a login with, so a pinned or substituted model fails the review.
+const MODEL: &str = "openai-codex/gpt-review-test";
+
+// The only Claude invocation besides --version is `account add` checking
+// its synthetic stdin token. A worker routed here instead of omp must fail.
+const CLAUDE: &str = r#"#!/bin/sh
+case "$*" in
+  --version) echo '2.1.348 (Claude Code)' ;;
+  '-p --output-format json --model haiku '*--no-session-persistence*)
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  *) exit 1 ;;
+esac
+"#;
+
+// Native side of the RPC exchange. Do not talk to fold directly. Even the
+// invalid calls go through the agent message, tool and host request frames.
+const OMP: &str = r#"#!/usr/bin/python3 -IS
+import json, os, re, sys, time
+from pathlib import Path
+
+home = Path.home()
+sys.stderr = (home / 'rpc.errors').open('a')
+assert sys.argv[1:3] == ['--profile', 'review']
+assert not any(k.startswith(('FOLD_', 'CLAUDE_', 'ANTHROPIC_', 'OPENAI_')) for k in os.environ)
+args = sys.argv[3:]
+provider = 'openai-codex'
+model = 'gpt-review-test'
+if args == ['usage', 'accounts', '--json', '--provider', provider, '--no-extensions']:
+    print(json.dumps({'accounts': [{'provider': provider, 'identityKey': 'account:review'}]}))
+    sys.exit()
+if args == ['--version']:
+    print('omp/19.7.1')
+    sys.exit()
+
+def option(name):
+    return args[args.index(name) + 1]
+
+assert option('--mode') == 'rpc'
+assert not Path.cwd().is_relative_to(home / 'app')
+if '--no-session' not in args:
+    assert option('--model') == provider + '/' + model
+    assert option('--models') == option('--model')
+    assert {'--no-tools', '--no-extensions', '--no-context-files'} <= set(args)
+    assert Path.cwd().is_relative_to(home / 'data/fold/accounts')
+
+def send(kind, **fields):
+    print(json.dumps(dict(type=kind, **fields)), flush=True)
+
+def respond(req, **data):
+    send('response', id=req['id'], command=req['type'], success=True, data=data)
+
+def receive():
+    for line in sys.stdin:
+        req = json.loads(line)
+        if req['type'] != 'get_logout_accounts':
+            return req
+        assert req['providerId'] == provider
+        respond(req, accounts=[dict(provider=provider, type='oauth', credentialId=1,
+                                    label='review', detail='oauth #1')])
+    sys.exit()
+
+def usage(n):
+    return dict(input=2*n, output=n, cacheRead=0, cacheWrite=0)
+
+def assistant(reason, block):
+    global count
+    count += 1
+    send('message_end', message=dict(role='assistant', provider=provider, model=model,
+         usage=usage(1), stopReason=reason, content=[block]))
+
+def tool(name, arguments, denied=False):
+    call = 'call-' + str(count)
+    request = 'req-' + str(count)
+    raw = dict(arguments, comments=None) if name == 'submit_review' else arguments
+    assistant('toolUse', dict(type='toolCall', id=call, name=name, arguments=raw))
+    send('tool_execution_start', toolCallId=call, toolName=name)
+    send('host_tool_call', id=request, toolCallId=call, toolName=name, arguments=arguments)
+    reply = receive()
+    assert reply['type'] == 'host_tool_result' and reply['id'] == request, reply
+    body = json.loads(reply['result']['content'][0]['text'])
+    assert reply['isError'] is denied, body
+    if denied:
+        assert body['error']['code'] == 'invalid_request', body
+    else:
+        assert body['reviewer_bound'] is True, body
+        assert session not in json.dumps(body)
+    send('tool_execution_end', toolCallId=call, toolName=name, isError=denied)
+    return body
+
+def review(message):
+    proposal, number = re.match(r'fold review: (P-\d+) version ([12])\.', message).groups()
+    target = dict(id=proposal, version=int(number))
+    decision = dict(target, verdict='approve', body='Greeting matches the task.')
+    if number == '1':
+        tool('submit_review', decision, denied=True)  # No inspection yet.
+        decision.update(verdict='request_changes', body='greeting.txt:1: name fold, not world.')
+    detail = tool('get_proposal', target)
+    assert detail['claim']['holder'] == 'inspector' and not detail['claim']['stale']
+    assert detail['version'] == detail['current_version'] == 'v' + number
+    diff = tool('get_proposal_diff', dict(target, path='greeting.txt'))
+    expected = 'Hello, world!' if number == '1' else 'Hello, fold!'
+    assert expected in json.dumps(diff['hunks']), diff
+    if number == '2':
+        tool('submit_review', dict(decision, version=1), denied=True)
+    # Let the test inspect the live claim and try the same UUID as a non-peer.
+    aborted = home / 'aborted'
+    interrupt = number == '1' and not aborted.exists()
+    ready = home / ('ready-interrupt' if interrupt else 'ready-' + number)
+    ready.with_suffix('.tmp').write_text(session)
+    ready.with_suffix('.tmp').rename(ready)
+    if interrupt:
+        stop = receive()
+        assert stop['type'] == 'abort'
+        respond(stop)
+        aborted.write_text(session)
+        return 'aborted'
+    assert resumed and saved.exists() and int(saved.read_text()) > 0
+    deadline = time.monotonic() + 30
+    while not (home / ('go-' + number)).exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    result = tool('submit_review', decision)
+    assert result['verdict'] == decision['verdict'] and result['version'] == 'v' + number
+    tool('submit_review', decision, denied=True)
+    assistant('stop', dict(type='text', text='Submitted.'))
+    return 'completed'
+
+send('ready', protocolVersion=1, supportedProtocolVersions=[1, 2],
+     maxFrameBytes=1 << 20, maxReassembledFrameBytes=64 << 20)
+while True:
+    req = receive()
+    cmd = req['type']
+    if cmd == 'negotiate_protocol':
+        respond(req, protocolVersion=req['protocolVersion'])
+    elif cmd == 'open_session':
+        session = req['sessionId']
+        assert session and req['sessionDir'] == option('--session-dir')
+        saved = Path(req['sessionDir']) / ('fixture-' + session)
+        resumed = saved.exists()
+        # The native runtime cancels a resume in another working directory.
+        location = saved.with_suffix('.location')
+        if resumed:
+            assert location.read_text() == str(Path.cwd())
+        else:
+            location.write_text(str(Path.cwd()))
+        count = int(saved.read_text()) if resumed else 0
+        respond(req, cancelled=False, sessionId=session, resumed=resumed)
+    elif cmd == 'set_event_filter':
+        respond(req, events=req['events'])
+    elif cmd == 'set_host_tools':
+        tools = req['tools']
+        names = [t['name'] for t in tools]
+        assert set(names) == {'get_proposal', 'get_proposal_diff', 'submit_review',
+                              'get_inbox', 'send_message', 'acknowledge_message'}
+        assert all('reviewer_session' not in t['parameters']['properties'] for t in tools)
+        respond(req, toolNames=names)
+    elif cmd == 'get_state':
+        respond(req, sessionId=session, dumpTools=tools, isSettled=True,
+                hasPendingAsyncWork=False, queuedMessageCount=0, autoCompactionEnabled=False,
+                model=dict(provider=provider, id=model, api='openai-codex-responses',
+                           baseUrl='https://chatgpt.com/backend-api'))
+    elif cmd == 'get_session_stats':
+        saved.write_text(str(count))
+        respond(req, sessionId=session, tokens=usage(count), cost=count/1000)
+    elif cmd == 'prompt':
+        respond(req, agentInvoked=True)
+        status = review(req['message'])
+        send('prompt_result', id=req['id'], agentInvoked=True, status=status)
+        send('session_settled')
+    else:
+        raise AssertionError(cmd)
+"#;
+
+const CONFIG: &str = r#"
+account = "writer"
+openai_account = "checker"
+[roles.area_lead]
+model = "fold-dev-stub"
+[roles.review_lead]
+model = "fold-dev-stub"
+[roles.task_worker]
+model = "fold-dev-stub"
+[roles.reviewer]
+runtime = "omp"
+model = "openai-codex/gpt-review-test"
+advisor_enabled = false
+"#;
+
+const CHECKS: &str = r#"[[check]]
+name = "greeting"
+stage = "proposal"
+run = "test -s greeting.txt"
+
+[[check]]
+name = "recipient"
+stage = "integration"
+run = '''read -r line < greeting.txt && [ "$line" = 'Hello, fold!' ]'''
+"#;
+
+fn fld(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fld"));
+    // Never append the invoking PATH. Do not let a login shell replace this
+    // PATH or HOME, even if a fixture executable is missing or fails.
+    cmd.current_dir(home)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", std::env::join_paths([home.join("bin")]).unwrap())
+        .env("SHELL", "/bin/false")
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("FOLD_HUMAN", "dev")
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|value| ("LLVM_PROFILE_FILE", value)))
+        .stdin(Stdio::null());
+    cmd
+}
+
+struct Daemon(Child);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if let Some(pid) = Pid::from_raw(self.0.id().try_into().unwrap()) {
+            let _ = kill_process(pid, Signal::TERM);
+        }
+        let _ = self.0.wait();
+    }
+}
+
+async fn get(api: &DaemonClient, path: &str) -> Value {
+    let response = api
+        .request(Method::GET, &format!("/api/v1/projects/app{path}"), None)
+        .await
+        .unwrap();
+    assert!(response.is_success(), "{path}: {response:?}");
+    response.body
+}
+
+fn script(root: &Path, name: &str, turns: &Value) {
+    let path = root.join(".fold/dev-stub").join(format!("{name}.json"));
+    fs::write(path, json!({"turns": turns}).to_string()).unwrap();
+}
+
+fn author(root: &Path, task: &str) {
+    let intent = |recipient: &str| {
+        json!({"summary": format!("Greet {recipient}."), "parts": [{
+            "name": "Greeting", "does": format!("Say hello to {recipient}."), "files": ["greeting.txt"]
+        }]})
+    };
+    script(
+        root,
+        "builder",
+        &json!([
+            {"steps": [
+                {"call": {"tool": "create_workspace", "arguments": {"task": task}, "save": {"ws": "/workspace", "dir": "/path"}}},
+                {"write": {"path": "${dir}/greeting.txt", "text": "Hello, world!\n"}},
+                {"call": {"tool": "record_changes", "arguments": {"ws": "${ws}", "message": "Greet world"}}},
+                {"call": {"tool": "create_proposal", "arguments": {"task": task, "title": "Add greeting", "intent": intent("world"), "evidence": "Greeting file added."}}}
+            ]},
+            {"when": "changes requested", "steps": [
+                {"call": {"tool": "get_task", "arguments": {"id": task}, "save": {"proposal": "/proposal/id"}}},
+                {"write": {"path": "${dir}/greeting.txt", "text": "Hello, fold!\n"}},
+                {"call": {"tool": "record_changes", "arguments": {"ws": "${ws}", "message": "Greet fold"}}},
+                {"call": {"tool": "update_proposal", "arguments": {"id": "${proposal}", "intent": intent("fold"), "evidence": "Corrected the recipient."}}}
+            ]}
+        ]),
+    );
+}
+
+fn worker<'a>(view: &'a Value, name: &str) -> &'a Value {
+    view["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == name)
+        .unwrap_or_else(|| panic!("missing {name}: {view}"))
+}
+
+#[tokio::test]
+async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_version_integrates() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    for path in ["bin", "app", "run", "config/fold"] {
+        fs::create_dir_all(home.join(path)).unwrap();
+    }
+    fs::write(
+        home.join("config/fold/daemon.toml"),
+        "listen = '127.0.0.1:0'\n",
+    )
+    .unwrap();
+    for (name, body) in [("omp", OMP), ("claude", CLAUDE)] {
+        let path = home.join("bin").join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut add = fld(&home)
+        .args(["account", "add", "writer"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    add.stdin
+        .take()
+        .unwrap()
+        .write_all(b"sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
+        .unwrap();
+    assert!(add.wait().unwrap().success());
+    let linked = fld(&home)
+        .args([
+            "account",
+            "link",
+            "checker",
+            "--provider",
+            "openai",
+            "--profile",
+            "review",
+        ])
+        .output()
+        .unwrap();
+    assert!(linked.status.success(), "{linked:?}");
+
+    let socket = home.join("run/fold/fold.sock");
+    let _daemon = Daemon(
+        fld(&home)
+            .arg("serve")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    eventually(WAIT, async || {
+        tokio::net::UnixStream::connect(&socket).await.map(drop)
+    })
+    .await;
+    let root = home.join("app");
+    fs::write(root.join("fold-checks.toml"), CHECKS).unwrap();
+    let init = fld(&home).current_dir(&root).arg("init").output().unwrap();
+    assert!(init.status.success(), "{init:?}");
+    fs::write(root.join(".fold/config.toml"), CONFIG).unwrap();
+    fs::create_dir(root.join(".fold/dev-stub")).unwrap();
+    let main = Session::connect_main(&socket, &root, "main").await;
+    let api = DaemonClient::new(ClientConfig::running(socket), Some("dev".to_owned()));
+    main.ok("create_label", json!({"name": "web", "color": "slate"}))
+        .await;
+    main.ok("define_area", json!({"name": "web", "label": "web"}))
+        .await;
+    let task = main.ok("create_task", json!({"title": "Greet fold", "description": "Write Hello, fold! to greeting.txt.", "labels": ["web"]})).await;
+    let task = task["id"].as_str().unwrap();
+    author(&root, task);
+    script(
+        &root,
+        "build-lead",
+        &json!([{"steps": [{"call": {"tool": "start_worker", "arguments": {
+            "role": "task_worker", "name": "builder", "tasks": [task]
+        }}}]}]),
+    );
+    main.ok(
+        "start_worker",
+        json!({"role": "area_lead", "area": "web", "name": "build-lead"}),
+    )
+    .await;
+    let proposal = eventually(WAIT, async || {
+        let current = get(&api, &format!("/tasks/{task}")).await;
+        current["proposal"]["id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(current)
+    })
+    .await;
+    let path = format!("/proposals/{proposal}");
+    let initial = get(&api, &path).await;
+    assert_eq!(initial["summary"]["author"], "builder");
+    assert!(initial["review_claim"].is_null());
+    script(
+        &root,
+        "review-lead",
+        &json!([{"steps": [{"call": {"tool": "start_worker", "arguments": {
+            "role": "reviewer", "name": "inspector", "proposals": [proposal]
+        }}}]}]),
+    );
+    main.ok(
+        "start_worker",
+        json!({"role": "review_lead", "name": "review-lead"}),
+    )
+    .await;
+
+    let mut first_assignment = None;
+    for (version, step) in [(1, "interrupt"), (1, "1"), (2, "2")] {
+        // No second dispatch: fold must return the updated proposal to the
+        // holder of the original claim and rebind its private MCP authority.
+        let ready = home.join(format!("ready-{step}"));
+        let session = eventually(WAIT, async || {
+            let errors = fs::read_to_string(home.join("rpc.errors")).unwrap();
+            assert!(errors.is_empty(), "{errors}");
+            if let Ok(session) = fs::read_to_string(&ready) {
+                return Ok(session);
+            }
+            let view = get(&api, "/workers").await;
+            assert!(
+                !view["workers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|w| w["state"] == "failed"),
+                "{view}"
+            );
+            Err(view)
+        })
+        .await;
+        let view = get(&api, "/workers").await;
+        let writer = worker(&view, "builder");
+        assert_eq!(writer["route"]["runtime"], "claude");
+        assert_eq!(writer["route"]["account"], "writer");
+        assert_eq!(writer["tasks"], json!([task]));
+        let reviewer = worker(&view, "inspector");
+        assert_eq!(reviewer["role"], "reviewer");
+        assert_eq!(reviewer["started_by"], "review-lead");
+        assert_eq!(reviewer["proposals"], json!([proposal]));
+        assert_eq!(reviewer["session_id"], session);
+        assert_eq!(reviewer["route"]["running"], true);
+        assert_eq!(reviewer["route"]["runtime"], "omp");
+        assert_eq!(reviewer["route"]["account"], "checker");
+        assert_eq!(reviewer["route"]["model"], MODEL);
+        assert!(reviewer["route"]["advisor"].is_null());
+        let pending = get(&api, &path).await;
+        assert_eq!(pending["summary"]["state"], "open");
+        assert_eq!(pending["summary"]["current_version"], version);
+        assert_eq!(pending["review_claim"]["holder"], "inspector");
+        assert_eq!(pending["review_claim"]["stale"], false);
+        let assignment = (&session, &pending["review_claim"]["claimed_at"]);
+        if let Some((original, claimed_at)) = &first_assignment {
+            assert_eq!(assignment, (original, claimed_at));
+        } else {
+            first_assignment = Some((
+                session.clone(),
+                pending["review_claim"]["claimed_at"].clone(),
+            ));
+        }
+        assert_eq!(pending["reviews"].as_array().unwrap().len(), version - 1);
+        assert!(
+            pending["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|run| run["stage"] == "proposal" && run["state"] == "passed")
+        );
+        let (failed, refusal) = main
+            .call(
+                "submit_review",
+                json!({
+                    "id": proposal, "version": version, "reviewer_session": session,
+                    "verdict": "approve", "body": "Not the worker's own connection."
+                }),
+            )
+            .await;
+        assert!(failed, "{refusal}");
+        assert_eq!(refusal["error"]["code"], "worker_peer_refused");
+        if step == "interrupt" {
+            // The first worker is waiting inside its native prompt, after a
+            // successful read. Pause must abort it without deciding the review.
+            main.ok("pause_project", json!({})).await;
+            assert_eq!(fs::read_to_string(home.join("aborted")).unwrap(), session);
+            let paused = get(&api, "/workers").await;
+            assert_eq!(worker(&paused, "inspector")["route"]["running"], false);
+            assert_eq!(get(&api, &path).await["reviews"], json!([]));
+            let paused_cost = get(&api, "/cost").await;
+            assert!(
+                paused_cost["measurements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| {
+                        row["worker"] == "inspector"
+                            && row["proposal_version"] == 1
+                            && row["turns"] == 0
+                            && row["interrupted"] == 1
+                            && row["cost_reports"] == 1
+                            && row["cost_micro_usd"] == 3000
+                    }),
+                "{paused_cost}"
+            );
+            main.ok("resume_project", json!({})).await;
+        } else {
+            fs::write(home.join(format!("go-{version}")), []).unwrap();
+        }
+    }
+
+    let detail = eventually(WAIT, async || {
+        let detail = get(&api, &path).await;
+        if detail["summary"]["state"] == "integrated" {
+            Ok(detail)
+        } else {
+            Err(detail)
+        }
+    })
+    .await;
+    assert_eq!(detail["task_status"], "done");
+    assert_eq!(detail["summary"]["current_version"], 2);
+    assert_eq!(detail["versions"][1]["created_by"], "builder");
+    let reviews = detail["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 2);
+    assert!(
+        reviews
+            .iter()
+            .all(|r| r["reviewer"] == "inspector" && r["kept_from"].is_null())
+    );
+    assert_eq!(reviews[0]["version"], 1);
+    assert_eq!(reviews[0]["verdict"], "request_changes");
+    assert_eq!(reviews[0]["body"], "greeting.txt:1: name fold, not world.");
+    assert_eq!(reviews[1]["version"], 2);
+    assert_eq!(reviews[1]["verdict"], "approve");
+    assert_eq!(reviews[1]["body"], "Greeting matches the task.");
+    assert!(
+        detail["checks"].as_array().unwrap().iter().any(|run| {
+            run["stage"] == "integration"
+                && run["version"] == 2
+                && run["state"] == "passed"
+                && run["results"][0]["name"] == "recipient"
+                && run["results"][0]["outcome"] == "passed"
+        }),
+        "{detail}"
+    );
+    // A verdict commits before the RPC turn settles. Wait for the duplicate
+    // rejection and the real supervisor's version-specific accounting too.
+    eventually(WAIT, async || {
+        let view = get(&api, "/workers").await;
+        let reviewer = worker(&view, "inspector");
+        if reviewer["state"] == "stopped" && reviewer["turns"] == 2 {
+            Ok(())
+        } else {
+            Err(view)
+        }
+    })
+    .await;
+    let errors = fs::read_to_string(home.join("rpc.errors")).unwrap();
+    assert!(errors.is_empty(), "{errors}");
+    let cost = get(&api, "/cost").await;
+    // Each native assistant message costs a synthetic $0.001: three
+    // interrupted on v1 and six more for each completed review. A resumed
+    // cumulative total must not count the same prompt again.
+    for (version, interrupted, micro_usd) in [(1, 1, 9000), (2, 0, 6000)] {
+        assert!(
+            cost["measurements"].as_array().unwrap().iter().any(|row| {
+                row["worker"] == "inspector"
+                    && row["runtime"] == "omp"
+                    && row["phase"] == "review"
+                    && row["proposal"] == proposal
+                    && row["proposal_version"] == version
+                    && row["turns"] == 1
+                    && row["interrupted"] == interrupted
+                    && row["token_reports"] == 1
+                    && row["cost_reports"] == 1 + interrupted
+                    && row["cost_micro_usd"] == micro_usd
+            }),
+            "{cost}"
+        );
+    }
+}

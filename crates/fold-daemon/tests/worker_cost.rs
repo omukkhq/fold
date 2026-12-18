@@ -3,12 +3,14 @@
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use fold_core::{Actor, AgentName, Clock, HumanName, WorkerState};
-use fold_store::agents::WorkerProcessRow;
+use fold_core::cost::Tokens;
+use fold_core::{Actor, AgentName, Clock, HumanName, Role, WorkerState};
+use fold_store::agents::{self, HelperUsage, TurnTotals, WorkerProcessRow};
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
 use crate::common::acceptance::{Harness, SLUG, WAIT};
+use crate::common::roles::give_role;
 use crate::workers_support::FakeClaude;
 
 const MAIN: &str = "frontend";
@@ -125,6 +127,27 @@ async fn a_stopped_and_resumed_task_worker_keeps_every_turn_in_the_project_and_t
     let total = lead + second.cost_micro_usd;
     assert_eq!(all["total"]["cost_micro_usd"], total);
     assert_eq!(all["total"]["workers"], 2);
+    let measurements = all["measurements"].as_array().unwrap();
+    assert_eq!(
+        measurements
+            .iter()
+            .map(|m| m["cost_micro_usd"].as_u64().unwrap())
+            .sum::<u64>(),
+        total
+    );
+    let build = measurements.iter().find(|m| m["task"] == "T-1").unwrap();
+    assert_eq!(build["runtime"], "claude");
+    assert_eq!(build["phase"], "build");
+    assert_eq!(build["part"], "build");
+    assert_eq!(build["area"], "web");
+    assert_eq!(build["cost_reports"], build["turns"]);
+    assert_eq!(build["token_reports"], build["turns"]);
+    assert!(build["goal"].is_null());
+    assert_eq!(build["advisor"]["calls"], 0);
+    // Only one of these two captured turns has a complete iteration report.
+    assert_eq!(build["advisor"]["reports"], 1);
+    assert_eq!(build["turns"], 2);
+    assert!(build["subagent"].is_null());
     assert_eq!(amount(&all["by_role"], "role", "area_lead"), lead);
     assert_eq!(
         amount(&all["by_role"], "role", "task_worker"),
@@ -184,6 +207,7 @@ async fn a_stopped_and_resumed_task_worker_keeps_every_turn_in_the_project_and_t
     assert_eq!(of_task["build_micro_usd"], second.cost_micro_usd);
     assert_eq!(of_task["review_micro_usd"], 0);
     assert_eq!(of_task["total_micro_usd"], second.cost_micro_usd);
+    assert_eq!(&of_task["measurements"][0], build);
     assert_eq!(
         of_task["workers"],
         json!([{
@@ -268,6 +292,59 @@ async fn a_stopped_and_resumed_task_worker_keeps_every_turn_in_the_project_and_t
     assert_eq!(refused["error"]["code"], "invalid_request");
 }
 
+#[tokio::test]
+async fn missing_reports_are_not_measured_zero_and_helper_usage_is_not_added_twice() {
+    let harness = Harness::start_without_roles().await;
+    let now = harness.project.now();
+    let store = &harness.handle.store;
+    give_role(store, "review-lead", Role::ReviewLead, None).await;
+    let id = worker(&harness, "review-lead").await.id;
+    store
+        .write(async |tx| agents::record_turn(tx, id, TurnTotals::default(), now).await)
+        .await
+        .unwrap();
+    let path = format!("/api/v1/projects/{SLUG}/cost");
+    let missing = get(&harness, &path).await;
+    let row = &missing["measurements"][0];
+    assert_eq!(row["phase"], "shared");
+    assert!(row["runtime"].is_null());
+    assert!(row["cost_micro_usd"].is_null());
+    assert_eq!(row["cost_reports"], 0);
+    assert_eq!(row["token_reports"], 0);
+
+    let measured = TurnTotals {
+        cost_reported: true,
+        tokens_reported: true,
+        input_tokens: 10,
+        output_tokens: 6,
+        advisor: Some(HelperUsage {
+            calls: 1,
+            tokens: Tokens {
+                input: 3,
+                output: 1,
+                ..Tokens::default()
+            },
+        }),
+        subagent: Some(HelperUsage::default()),
+        ..TurnTotals::default()
+    };
+    store
+        .write(async |tx| agents::record_turn(tx, id, measured, now).await)
+        .await
+        .unwrap();
+    let partial = get(&harness, &path).await;
+    let row = &partial["measurements"][0];
+    assert_eq!(row["turns"], 2);
+    assert_eq!(row["cost_micro_usd"], 0);
+    assert_eq!(row["cost_reports"], 1);
+    assert_eq!(row["token_reports"], 1);
+    assert_eq!(row["advisor"]["calls"], 1);
+    assert_eq!(row["advisor"]["tokens"]["total"], 4);
+    assert_eq!(row["subagent"]["reports"], 1);
+    assert_eq!(row["subagent"]["calls"], 0);
+    assert_eq!(partial["total"]["tokens"]["total"], 16);
+}
+
 /// Claude Code's `--resume` goes on from the session's running total: the recorded session ends its interrupted turn at $0.00613623 and its resumed turn at $0.00651414, so the resumed turn cost only what the total grew by.
 #[tokio::test]
 async fn a_resumed_session_counts_only_what_its_running_total_grew_by() {
@@ -318,6 +395,7 @@ async fn a_resumed_session_counts_only_what_its_running_total_grew_by() {
     )
     .await;
     assert_eq!(amount(&recent["workers"], "name", "web-worker"), 378);
+    assert_eq!(amount(&recent["measurements"], "worker", "web-worker"), 378);
     let of_task = get(&harness, &format!("/api/v1/projects/{SLUG}/cost/tasks/T-1")).await;
     assert_eq!(of_task["build_micro_usd"], 6514);
     // The resumed turn's own usage, not the session's running `modelUsage` of 321934 cache reads.

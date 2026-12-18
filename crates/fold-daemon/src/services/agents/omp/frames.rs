@@ -5,7 +5,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt};
 
 use super::Error;
 
-pub(super) const FRAME: usize = 1 << 20;
+pub const FRAME: usize = 1 << 20;
 // The v2 peer advertises 64 MiB. A read-only review does not need that allowance.
 const LOGICAL: usize = 4 * FRAME;
 
@@ -27,13 +27,13 @@ fn decode(bytes: &[u8]) -> Result<Value, Error> {
     Ok(value)
 }
 
-pub(super) struct Frames<R> {
+pub struct Frames<R> {
     reader: R,
     line: Vec<u8>,
 }
 
 impl<R: AsyncBufRead + Unpin> Frames<R> {
-    pub(super) fn new(reader: R) -> Self {
+    pub fn new(reader: R) -> Self {
         Self {
             reader,
             line: Vec::new(),
@@ -55,7 +55,7 @@ impl<R: AsyncBufRead + Unpin> Frames<R> {
         decode(&self.line).map(Some)
     }
 
-    pub(super) async fn next(&mut self) -> Result<Option<Value>, Error> {
+    pub async fn next(&mut self) -> Result<Option<Value>, Error> {
         let Some(mut part) = self.physical().await? else {
             return Ok(None);
         };

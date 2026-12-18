@@ -751,36 +751,56 @@ impl AgentService {
         ))
     }
 
-    /// Gives each usage-limit item and the refused-login item one switch to every account other than the project's, by name, after its pause: `default` first when the project runs on another account and Claude Code has its own login on the host. An account whose login a turn found refused is never offered, and the refused-login fix names a switch only when there is one (see [`AgentService::refused_accounts`]). A usage-limit item also gets the project's account; the refused-login item keeps the refused account it names, which a pause or a switch does not change.
+    /// A switch is scoped to the provider that failed. Claude's refusal history does not
+    /// apply to OpenAI, even when both registrations use the same local name.
     async fn offer_account_switches(&self, items: &mut [crate::services::agents::NeedsYouItem]) {
         use crate::services::agents::{NeedsYouAction, NeedsYouKind};
-        let switched = |kind: NeedsYouKind| {
-            matches!(kind, NeedsYouKind::UsageLimit | NeedsYouKind::LoginRefused)
-        };
-        if !items.iter().any(|item| switched(item.kind)) {
+        use fold_core::config::Runtime;
+
+        let switchable =
+            |kind| matches!(kind, NeedsYouKind::UsageLimit | NeedsYouKind::LoginRefused);
+        if !items.iter().any(|item| switchable(item.kind)) {
             return;
         }
-        let view = self.project_account().await;
-        let refused = self.refused_accounts().await;
-        let others: Vec<NeedsYouAction> = view
-            .accounts
-            .into_iter()
-            .filter(|name| name != &view.account && !refused.contains(name))
-            .map(NeedsYouAction::SwitchAccount)
-            .collect();
-        for item in items.iter_mut().filter(|item| switched(item.kind)) {
-            match item.kind {
-                NeedsYouKind::UsageLimit => item.account = Some(view.account.clone()),
-                // The fix names a switch only when the item offers one.
-                NeedsYouKind::LoginRefused => {
-                    item.reason = Some(fold_core::turn_waits::login_wait_hint(
-                        item.account.as_ref(),
-                        !others.is_empty(),
-                    ));
-                }
-                _ => {}
+        let config = self.worker_config().await;
+        for runtime in [Runtime::Claude, Runtime::Omp] {
+            let applies = |item: &crate::services::agents::NeedsYouItem| {
+                item.runtime == Some(runtime) && switchable(item.kind)
+            };
+            if !items.iter().any(applies) {
+                continue;
             }
-            item.actions.extend(others.iter().cloned());
+            let (selected, mut accounts, refused) = match runtime {
+                Runtime::Claude => {
+                    let view = self.project_account_for(config.as_ref()).await;
+                    (
+                        Some(view.account),
+                        view.accounts,
+                        self.refused_accounts().await,
+                    )
+                }
+                Runtime::Omp => {
+                    let (selected, accounts) = self.project_openai_account(config.as_ref()).await;
+                    let refused = items
+                        .iter()
+                        .filter(|item| applies(item) && item.kind == NeedsYouKind::LoginRefused)
+                        .filter_map(|item| item.account.clone())
+                        .collect();
+                    (selected, accounts, refused)
+                }
+            };
+            accounts.retain(|name| Some(name) != selected.as_ref() && !refused.contains(name));
+            for item in items.iter_mut().filter(|item| applies(item)) {
+                item.selected_account.clone_from(&selected);
+                if item.kind == NeedsYouKind::LoginRefused {
+                    item.reason = Some(item.login_hint(!accounts.is_empty()));
+                } else if item.account.is_none() {
+                    // Legacy waits can predate durable launch routes.
+                    item.account.clone_from(&selected);
+                }
+                item.actions
+                    .extend(accounts.iter().cloned().map(NeedsYouAction::SwitchAccount));
+            }
         }
     }
 

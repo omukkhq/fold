@@ -16,6 +16,7 @@ use super::integrate::checks_failed_refusal;
 use super::proposals::{ProposalSummary, Retirement, require_open, retire_proposal};
 use super::scopes::{SuggestedScope, scope_record_in_tx};
 use super::{ReviewError, ReviewService};
+use crate::services::agents::reviewer::{ReviewGuard, wrong_session};
 use crate::services::events::EventBuffer;
 use crate::services::tasks::{recompute, task_in_main_area, worker_row};
 
@@ -41,6 +42,27 @@ impl ReviewService {
         body: &str,
         comments: Vec<CommentInput>,
     ) -> Result<SubmittedReview, ReviewError> {
+        self.submit_authorized_review((actor, None), proposal, version, verdict, body, comments)
+            .await
+    }
+
+    pub(crate) async fn submit_authorized_review(
+        &self,
+        (actor, guard): (&Actor, Option<&ReviewGuard>),
+        proposal: ProposalId,
+        version: u32,
+        verdict: Verdict,
+        body: &str,
+        comments: Vec<CommentInput>,
+    ) -> Result<SubmittedReview, ReviewError> {
+        if guard.is_some() && !matches!(verdict, Verdict::Approve | Verdict::RequestChanges) {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "a pinned review must decide its assigned version",
+            )
+            .with_hint("use approve or request_changes")
+            .into());
+        }
         let body = check_body(verdict, body, comments.len())?;
         for (index, comment) in comments.iter().enumerate() {
             check_shape(index, comment)?;
@@ -78,6 +100,15 @@ impl ReviewService {
                     .await?
                     .ok_or(StoreError::Corrupt("proposal_versions.version"))?;
                 require_version(proposal, version, current.version)?;
+                if let Some(guard) = guard {
+                    guard
+                        .check_decision(tx.conn(), actor, proposal, version)
+                        .await?;
+                } else if let Actor::Agent(agent) = actor
+                    && agents::routes::is_omp(tx.conn(), &agent.agent).await?
+                {
+                    return Err(wrong_session().into());
+                }
                 let by = actor.event_actor();
                 // A comment gives no verdict, so the member stays for the batch's review.
                 let released_from = if verdict == Verdict::Comment {
@@ -99,6 +130,9 @@ impl ReviewService {
                 };
                 let ids = record_review(tx, &mut buffer, actor, &record, now).await?;
                 buffer.extend(recompute(tx, &[row.task], now).await?.events);
+                if let Some(guard) = guard {
+                    guard.check_live()?;
+                }
                 Ok::<_, ReviewError>((row.task, ids))
             })
             .await?;

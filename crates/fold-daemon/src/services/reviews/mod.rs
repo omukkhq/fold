@@ -179,6 +179,10 @@ impl std::fmt::Debug for ReviewService {
 }
 
 impl ReviewService {
+    pub(crate) fn workspace_service(&self) -> &WorkspaceService {
+        &self.workspaces
+    }
+
     pub(crate) fn registry(&self) -> Option<&Store> {
         self.registry.as_ref()
     }
