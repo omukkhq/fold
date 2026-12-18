@@ -225,7 +225,7 @@ const FOLD_TOOLS: [&str; 127] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 238] = [
+const FOLD_ERROR_CODES: [&str; 239] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -404,6 +404,7 @@ const FOLD_ERROR_CODES: [&str; 238] = [
     "file_not_editable",
     "checks_file_invalid",
     "checks_running",
+    "checks_repeated_failure",
     "check_run_not_found",
     "check_cancel_denied",
     "check_run_ended",
@@ -2209,7 +2210,8 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 44] = [
+const REFERENCE_NAMES: [&str; 45] = [
+    "repeated_failure",
     "draft_digest",
     "dry_run",
     "expected_plan_revision",

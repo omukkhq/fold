@@ -38,6 +38,7 @@ mod overview;
 pub mod peers;
 mod presence;
 mod push;
+mod repeats;
 pub(crate) mod reviewer;
 mod takeover;
 pub(crate) mod workers;
@@ -62,6 +63,7 @@ pub use overview::{
     ProcessSummary, ProposalSummary, SessionSummary, WorkerOverview, WorkspaceSummary, waits_for,
 };
 pub use presence::SeenPresence;
+pub use repeats::RepeatedCall;
 pub use takeover::{
     LOST_WINDOW_KEEP, LOST_WINDOWS_KEPT, MainConnection, MainLink, MainSessions, taken_over_notice,
 };

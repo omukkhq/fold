@@ -1265,6 +1265,71 @@ pub async fn flaky_checks(
     Ok(found)
 }
 
+/// One ended run of a task's tree on one base, as the rule against repeated failures reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeRun {
+    pub run: CheckRunId,
+    pub state: RunState,
+    pub reason: Option<RunReason>,
+    /// The results of the run's checks, each with its check name, whether it is required and its outcome, in run order; the setup is left out.
+    pub results: Vec<(String, bool, Outcome)>,
+}
+
+/// The ended runs of the task workspace of `task` on the base `base` with the tree `tree`, newest first: the runs of `run_checks` and of the proposal commands, never a reviewer's fix in its own checkout. The lookup goes through the tree's index.
+pub async fn ended_tree_runs(
+    executor: impl SqliteExecutor<'_>,
+    task: TaskId,
+    base: RevisionId,
+    tree: ObjectHash,
+) -> Result<Vec<TreeRun>, StoreError> {
+    let (task, base, tree) = (task.to_db(), base.to_db(), tree.to_string());
+    let raw = sqlx::query!(
+        r#"SELECT c.number AS "run!: i64", c.state, c.reason,
+                  s.name AS "name?: String", s.required AS "required?: bool",
+                  s.outcome AS "outcome?: String"
+           FROM check_runs c
+           JOIN tasks t ON t.id = c.task_id
+           JOIN revisions r ON r.id = c.base_revision_id
+           LEFT JOIN check_results s ON s.run_id = c.id AND s.kind = 'check'
+           WHERE c.tree_hash = ?3 AND t.number = ?1 AND r.number = ?2
+             AND c.stage = 'proposal' AND c.purpose <> 'review_fix' AND c.state <> 'running'
+           ORDER BY c.number DESC, s.position"#,
+        task,
+        base,
+        tree
+    )
+    .fetch_all(executor)
+    .await?;
+    let mut found: Vec<TreeRun> = Vec::new();
+    for row in raw {
+        let run =
+            CheckRunId::try_from_db(row.run).ok_or(StoreError::Corrupt("check_runs.number"))?;
+        if found.last().is_none_or(|last| last.run != run) {
+            found.push(TreeRun {
+                run,
+                state: RunState::parse(&row.state)
+                    .ok_or(StoreError::Corrupt("check_runs.state"))?,
+                reason: row
+                    .reason
+                    .as_deref()
+                    .map(|reason| {
+                        RunReason::parse(reason).ok_or(StoreError::Corrupt("check_runs.reason"))
+                    })
+                    .transpose()?,
+                results: Vec::new(),
+            });
+        }
+        if let (Some(name), Some(required), Some(outcome), Some(last)) =
+            (row.name, row.required, row.outcome, found.last_mut())
+        {
+            let outcome =
+                Outcome::parse(&outcome).ok_or(StoreError::Corrupt("check_results.outcome"))?;
+            last.results.push((name, required, outcome));
+        }
+    }
+    Ok(found)
+}
+
 /// One integration that waits in a project's queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntegrationRequestRow {

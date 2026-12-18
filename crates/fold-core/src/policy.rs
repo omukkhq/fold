@@ -12,6 +12,7 @@ mod human_review;
 mod integrate;
 mod projects;
 mod questions;
+mod repeats;
 mod requests;
 mod sessions;
 mod shared;
@@ -38,6 +39,10 @@ pub use projects::{
 };
 pub use questions::{
     can_answer_ask, can_answer_worker_permission, can_close_ask, can_list_open_asks, can_reopen_ask,
+};
+pub use repeats::{
+    CHECK_FAILURE_BOUND, Escalation, REFUSAL_BOUND, RefusalStreak, RepeatFinding, RunOutcome,
+    call_key, can_run_checks_again, failure_signature, repeat_escalation_hint, repeated,
 };
 pub use requests::{
     RequesterStanding, can_claim_request, can_create_request, can_decide_on_request,

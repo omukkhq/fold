@@ -515,6 +515,44 @@ fn process_facts(row: agents::WorkerProcessRow) -> (AgentName, ProcessFacts) {
     (row.agent, facts)
 }
 
+/// [`stall_receivers`] of `agent` as the store holds them now: the agent that started its worker process while that agent exists, or else the agents with the `main` tag, never `agent` itself. fold tells them of a worker that repeats a failure as it tells them of a stall.
+pub(crate) async fn stall_receivers_in(
+    conn: &mut fold_store::SqliteConnection,
+    agent: &AgentName,
+) -> Result<Vec<AgentName>, StoreError> {
+    let started_by = agents::find_worker_process(&mut *conn, agent)
+        .await?
+        .and_then(|process| starter_agent(&process.started_by));
+    let starter = match started_by {
+        Some(starter) if agents::find_agent(&mut *conn, &starter).await?.is_some() => Some(starter),
+        _ => None,
+    };
+    let tagged: HashSet<i64> = agents::all_tags(&mut *conn)
+        .await?
+        .into_iter()
+        .filter(|(_, tag)| tag.is_main())
+        .map(|(agent, _)| agent)
+        .collect();
+    let main_agents = agents::list_agents(&mut *conn)
+        .await?
+        .into_iter()
+        .filter(|row| tagged.contains(&row.id))
+        .map(|row| row.name)
+        .collect();
+    Ok(stall_receivers(agent, starter.as_ref(), &main_agents))
+}
+
+/// The main worker of each agent of `agents`, addressed as that agent, for a message from fold to the agents [`stall_receivers_in`] names.
+pub(crate) fn told_recipients(agents: &[AgentName]) -> Vec<fold_core::Recipient> {
+    agents
+        .iter()
+        .map(|agent| fold_core::Recipient {
+            target: fold_core::Target::Worker(WorkerName::main(agent)),
+            addressed_as: fold_core::AddressedAs::Agent,
+        })
+        .collect()
+}
+
 /// The pause, the holder of each unreleased implementation claim by task, the turn of each open proposal by task, the proposal-stage check runs by workspace, and what each worker waits for and when it was last given the turn, read in one read transaction.
 async fn stall_inputs(
     store: &Store,

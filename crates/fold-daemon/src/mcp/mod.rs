@@ -14,7 +14,8 @@ pub mod workspaces;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, OnceLock};
 
-use fold_core::{FoldError, ProposalId, codes};
+use fold_core::policy::RefusalStreak;
+use fold_core::{AgentName, FoldError, ProposalId, codes, policy};
 use fold_store::agents::WorkerRow;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -27,7 +28,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::services::agents::reviewer::{ReviewGuard, ReviewPeer, wrong_session};
-use crate::services::agents::{AgentService, SessionContext};
+use crate::services::agents::{AgentService, RepeatedCall, SessionContext};
 use crate::services::events::EventService;
 use crate::services::messages::MessageService;
 use crate::services::reviews::ReviewService;
@@ -58,6 +59,8 @@ pub struct FoldServer {
     /// Never rebind an old socket to a resumed process with the same agent or session.
     review_peer: Option<ReviewPeer>,
     footer: Vec<Arc<dyn FooterSource>>,
+    /// The refused calls in a row of each agent the session acted as. Live state only: it holds key hashes, never arguments, and goes with the session.
+    repeats: std::sync::Mutex<HashMap<(AgentName, i64), RefusalStreak>>,
 }
 
 impl std::fmt::Debug for FoldServer {
@@ -98,6 +101,7 @@ impl FoldServer {
             notify: None,
             session: Mutex::new(session),
             footer: vec![unread, new_events, near_stale],
+            repeats: std::sync::Mutex::default(),
         }
     }
 
@@ -398,6 +402,57 @@ impl FoldServer {
             .map_err(from_agent)
     }
 
+    /// The streak key of the session's agent, or `None` before the session is bound to an agent.
+    async fn streak_key(&self) -> Option<((AgentName, i64), SessionContext)> {
+        let session = self.session().await;
+        let agent = session.agent.clone()?;
+        Some(((agent, session.session_id), session))
+    }
+
+    /// An answered call ends the session's run of refusals.
+    async fn answered(&self) {
+        if let Some((key, _)) = self.streak_key().await
+            && let Some(streak) = crate::support::lock(&self.repeats).get_mut(&key)
+        {
+            streak.answered();
+        }
+    }
+
+    /// `error` as the agent gets it: once it repeated the same refused call [`policy::REFUSAL_BOUND`] times in a row, with the escalation hint of its standing instead of the usual hint. A fault of fold, such as a locked database, is no refusal of the call and counts toward nothing.
+    async fn refused(&self, request: &CallToolRequestParams, error: FoldError) -> FoldError {
+        if OUTAGE_CODES.contains(&error.code()) {
+            return error;
+        }
+        let Some((key, session)) = self.streak_key().await else {
+            return error;
+        };
+        let arguments = Value::Object(request.arguments.clone().unwrap_or_default());
+        let call = policy::call_key(&request.name, error.code(), &arguments);
+        let escalation = crate::support::lock(&self.repeats)
+            .entry(key)
+            .or_default()
+            .refused(call);
+        let Some(escalation) = escalation else {
+            return error;
+        };
+        let repeated = RepeatedCall {
+            tool: &request.name,
+            code: error.code(),
+            escalation,
+        };
+        match self.agents.repeated_call(&session, repeated).await {
+            Ok(Some(hint)) => error.with_hint(hint),
+            Ok(None) => error,
+            Err(failed) => {
+                tracing::warn!(
+                    code = from_agent(failed).code(),
+                    "could not escalate a repeated refused call"
+                );
+                error
+            }
+        }
+    }
+
     /// Adds to `counts` the sources taken before the call when `before_call` is true, the others when it is false.
     async fn counts(&self, before_call: bool, mut counts: FooterCounts) -> FooterCounts {
         let session = self.session().await;
@@ -411,6 +466,14 @@ impl FoldServer {
         counts
     }
 }
+
+/// The codes of a fault of fold or of its project, which say nothing of the call, so a repeat of them is never escalated.
+const OUTAGE_CODES: [&str; 4] = [
+    codes::INTERNAL_ERROR,
+    codes::DATABASE_LOCKED,
+    codes::DAEMON_RESTARTING,
+    codes::PROJECT_UNAVAILABLE,
+];
 
 /// What a tool answers: its compact JSON result, then any content that JSON cannot carry, such as an image. The footer follows both.
 pub(crate) struct Reply {
@@ -663,7 +726,10 @@ impl ServerHandler for FoldServer {
     ) -> Result<CallToolResponse, ErrorData> {
         let arrived = self.counts(true, FooterCounts::default()).await;
         let mut result = match self.run(&request, &context).await {
-            Ok(Some(reply)) => CallToolResult::success(reply.into_content()),
+            Ok(Some(reply)) => {
+                self.answered().await;
+                CallToolResult::success(reply.into_content())
+            }
             // The specification answers an unknown tool with a JSON-RPC error; its data carries the hint a tool error would.
             Ok(None) => {
                 return Err(ErrorData::invalid_params(
@@ -673,7 +739,7 @@ impl ServerHandler for FoldServer {
                     })),
                 ));
             }
-            Err(error) => tool_error(&error),
+            Err(error) => tool_error(&self.refused(&request, error).await),
         };
         if let Some(line) = footer(&self.counts(false, arrived).await) {
             result.content.push(ContentBlock::text(line));

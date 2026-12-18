@@ -139,6 +139,7 @@ mod checks;
 mod checks_failpoints;
 mod checks_gate;
 mod checks_integration;
+mod checks_repeats;
 mod claims_service;
 mod claude_probe;
 #[cfg(feature = "failpoints")]
@@ -240,6 +241,7 @@ mod mcp_footer;
 mod mcp_handshake;
 mod mcp_identity;
 mod mcp_messages;
+mod mcp_repeats;
 mod mcp_requests;
 mod mcp_review_batches;
 mod mcp_reviews;

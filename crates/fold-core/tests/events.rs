@@ -184,6 +184,8 @@ fn all_equals_the_plans_event_types() {
         "goal.regression_reported",
         "milestone.verified",
         "goal.verification_needed",
+        "checks.repeated_failure",
+        "worker.repeating",
     ]);
     assert_eq!(declared, expected);
 }

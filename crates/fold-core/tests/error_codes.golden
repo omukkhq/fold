@@ -250,3 +250,4 @@ goal_evidence_stale
 goal_evidence_blocked
 main_message_conflict
 main_unavailable
+checks_repeated_failure

@@ -38,6 +38,7 @@ mod integration;
 mod list;
 mod logs;
 pub mod memory;
+mod repeats;
 mod runner;
 mod setup;
 
@@ -196,12 +197,26 @@ pub(super) enum GateDecision {
 }
 
 impl ReviewService {
-    /// Starts a run of the proposal checks in the actor's own task workspace of `task`, by the worker that owns it: the workspace's recorded files are snapshotted, and that tree on the workspace's base is what is checked. The call returns at once; fold runs the setup and the checks in the workspace and sends the result to the worker as a message from fold. A tree without `fold-checks.toml`, or whose change no proposal check runs for, starts nothing. An invalid file is refused with `checks_file_invalid`, and a second run while one goes in the workspace with `checks_running`.
+    /// Starts a run of the proposal checks in the actor's own task workspace of `task`, by the worker that owns it: the workspace's recorded files are snapshotted, and that tree on the workspace's base is what is checked. The call returns at once; fold runs the setup and the checks in the workspace and sends the result to the worker as a message from fold. A tree without `fold-checks.toml`, or whose change no proposal check runs for, starts nothing. An invalid file is refused with `checks_file_invalid`, a second run while one goes in the workspace with `checks_running`, and a run of files whose last runs on the same base failed the same way twice with `checks_repeated_failure`.
     pub async fn run_checks(&self, actor: &Actor, task: TaskId) -> Result<Started, ReviewError> {
         let workspace = self.checks_workspace(actor, task).await?;
         let snapshot = self.workspaces.snapshot_for_proposal(&workspace).await?;
         let tree = snapshot.tree;
         drop(snapshot);
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        repeats::refuse_repeated_failure(
+            &mut conn,
+            actor,
+            (task, workspace.base, tree),
+            self.clock.now(),
+        )
+        .await?;
+        drop(conn);
         let folder = FolderEnv::of(&workspace, FolderKind::Check);
         let (job, _) = self.proposal_checks(workspace.base, tree, &folder).await?;
         let Some(job) = job else {
@@ -1199,6 +1214,7 @@ pub(super) async fn end_run_with_in_tx(
     }
     let event = event.data(data)?;
     buffer.append(tx, &event, now).await?;
+    repeats::tell_repeated_failure(tx, buffer, run, verdict, now).await?;
     Ok(true)
 }
 

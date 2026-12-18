@@ -534,6 +534,19 @@ describe("eventLine", () => {
         told: ["web-lead"],
       }),
     ).toBe("saw web-worker failed without a report and told web-lead");
+    expect(
+      line("worker.repeating", {
+        agent: "web-worker",
+        tool: "get_task",
+        code: "task_not_found",
+        count: 3,
+      }),
+    ).toBe(
+      "saw web-worker repeat a refused get_task call 3 times and told its lead",
+    );
+    expect(line("worker.repeating", {})).toBe(
+      "saw a worker repeat a refused call and told its lead",
+    );
     expect(line("worker.refreshed", { agent: "web-lead", handoff: true })).toBe(
       "gave web-lead a fresh context with its hand-off note",
     );
@@ -943,6 +956,14 @@ describe("eventLine", () => {
     );
     expect(eventLine(event("checks.flaky")).text).toBe(
       "marked failed checks of T-12 as flaky",
+    );
+    expect(
+      eventLine(event("checks.repeated_failure", { data: { count: 2 } })).text,
+    ).toBe(
+      "saw the checks of T-12 fail the same way 2 times and refuses another run of the same files",
+    );
+    expect(eventLine(event("checks.repeated_failure")).text).toBe(
+      "saw the checks of T-12 fail the same way again and refuses another run of the same files",
     );
   });
 

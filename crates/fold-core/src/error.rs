@@ -266,6 +266,7 @@ define_codes! {
     GOAL_EVIDENCE_BLOCKED = "goal_evidence_blocked",
     MAIN_MESSAGE_CONFLICT = "main_message_conflict",
     MAIN_UNAVAILABLE = "main_unavailable",
+    CHECKS_REPEATED_FAILURE = "checks_repeated_failure",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

@@ -1174,6 +1174,14 @@ const SPECS: Record<EventType, Spec> = {
     icon: ListChecks,
     text: (e) => `marked failed checks of ${taskOf(e)} as flaky`,
   },
+  "checks.repeated_failure": {
+    icon: TriangleAlert,
+    text: (e) => {
+      const times = count(e.data.count);
+      const repeat = times === null ? "again" : `${String(times)} times`;
+      return `saw the checks of ${taskOf(e)} fail the same way ${repeat} and refuses another run of the same files`;
+    },
+  },
   "integration.queued": {
     icon: ListChecks,
     text: (e) => `queued the integration of ${queuedOf(e)}`,
@@ -1218,6 +1226,16 @@ const SPECS: Record<EventType, Spec> = {
     text: (e) => `${workerOf(e)} cannot reach the model`,
   },
   "worker.stalled": { icon: Hand, text: stalledText },
+  "worker.repeating": {
+    icon: Hand,
+    text: (e) => {
+      const tool = text(e.data.tool);
+      const call = tool === null ? "a refused call" : `a refused ${tool} call`;
+      const times = count(e.data.count);
+      const repeat = times === null ? "" : ` ${String(times)} times`;
+      return `saw ${workerOf(e)} repeat ${call}${repeat} and told its lead`;
+    },
+  },
   "claim.needs_person": {
     icon: TriangleAlert,
     text: (e) =>

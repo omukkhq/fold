@@ -201,9 +201,10 @@ fn status_of(code: &str) -> Option<StatusCode> {
         codes::CHECK_RUN_ENDED => Some(StatusCode::CONFLICT),
         codes::CHECK_CANCEL_DENIED => Some(StatusCode::FORBIDDEN),
         codes::CHECKS_FILE_INVALID => Some(StatusCode::UNPROCESSABLE_ENTITY),
-        codes::CHECKS_RUNNING | codes::PROJECT_WORKERS_RUNNING | codes::UPDATE_CHECKS_RUNNING => {
-            Some(StatusCode::CONFLICT)
-        }
+        codes::CHECKS_RUNNING
+        | codes::CHECKS_REPEATED_FAILURE
+        | codes::PROJECT_WORKERS_RUNNING
+        | codes::UPDATE_CHECKS_RUNNING => Some(StatusCode::CONFLICT),
         codes::ASK_NOT_OPEN => Some(StatusCode::CONFLICT),
         codes::ASK_CLOSE_DENIED => Some(StatusCode::FORBIDDEN),
         codes::ASK_REOPEN_DENIED => Some(StatusCode::FORBIDDEN),
@@ -404,6 +405,7 @@ mod tests {
             (codes::NOTIFY_SETTINGS_IO, StatusCode::INTERNAL_SERVER_ERROR),
             (codes::CHECKS_FILE_INVALID, StatusCode::UNPROCESSABLE_ENTITY),
             (codes::CHECKS_RUNNING, StatusCode::CONFLICT),
+            (codes::CHECKS_REPEATED_FAILURE, StatusCode::CONFLICT),
             (codes::UPDATE_CHECKS_RUNNING, StatusCode::CONFLICT),
             (codes::INVALID_TASK_KIND, StatusCode::BAD_REQUEST),
             (codes::TASK_REOPEN_REASON_MISSING, StatusCode::BAD_REQUEST),
