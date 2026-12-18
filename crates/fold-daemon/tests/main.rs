@@ -6,6 +6,8 @@ pub mod common;
 #[cfg(test)]
 pub mod daemon_support;
 #[cfg(test)]
+pub mod delegation_support;
+#[cfg(test)]
 pub mod git_support;
 #[cfg(test)]
 pub mod proposal_tools_support;
@@ -20,6 +22,9 @@ mod acceptance_100_main_conversations;
 #[cfg(target_os = "linux")]
 mod acceptance_101_native_accounts;
 mod acceptance_102_approve_goal_and_delegation;
+mod acceptance_103_a_permitted_replan_succeeds_and_an_out_of_bounds_replan_creates_no_work;
+mod acceptance_104_delegation_stops_at_its_limits;
+mod acceptance_105_corrective_work_after_a_failed_criterion;
 mod acceptance_10_requests;
 mod acceptance_11_main_agent;
 mod acceptance_12_main_direct_change;
