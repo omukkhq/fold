@@ -316,6 +316,7 @@ mod tests {
                     needs: vec![],
                 },
             ],
+            delegation: None,
         }
     }
 

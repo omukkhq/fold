@@ -270,6 +270,11 @@ define_codes! {
     MAIN_MESSAGE_CONFLICT = "main_message_conflict",
     MAIN_UNAVAILABLE = "main_unavailable",
     CHECKS_REPEATED_FAILURE = "checks_repeated_failure",
+    DELEGATION_EXCEEDED = "delegation_exceeded",
+    DELEGATION_INACTIVE = "delegation_inactive",
+    RETRY_LIMIT_REACHED = "retry_limit_reached",
+    AMENDMENT_TARGET_STARTED = "amendment_target_started",
+    ADOPTION_CONFLICT = "adoption_conflict",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

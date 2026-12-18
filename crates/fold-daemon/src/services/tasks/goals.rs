@@ -59,6 +59,14 @@ impl TaskService {
                 if let Some(id) = goal {
                     require_latest(tx.conn(), id, expected_goal_version).await?;
                 }
+                if let Some(terms) = &draft.delegation {
+                    let areas: Vec<_> = fold_store::agents::list_areas(tx.conn())
+                        .await?
+                        .into_iter()
+                        .map(|area| area.name)
+                        .collect();
+                    terms.validate(&areas, now)?;
+                }
                 let version = expected_goal_version.checked_add(1).ok_or_else(|| {
                     FoldError::new(codes::INVALID_REQUEST, "goal version limit reached")
                         .with_hint("start a new goal for the next outcome")

@@ -43,6 +43,7 @@ fn outline(outcome: &str) -> GoalDraft {
             criteria: vec!["C1".into()],
             needs: vec![],
         }],
+        delegation: None,
     }
 }
 

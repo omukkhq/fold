@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_delegation_review_areas (goal_id, version, area) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "113368dbeebbde1db3b8b961056d80bf2dba494619ebc723cf7676d721749ad8"
+}

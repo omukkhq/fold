@@ -483,6 +483,14 @@ const SPECS: Record<EventType, Spec> = {
         ? { icon: Check, emphasis: true }
         : { icon: ClipboardCheck, emphasis: false },
   },
+  "goal.delegation_granted": {
+    icon: Check,
+    text: (e) => `granted the delegation of ${subjectOf(e, "goal")}`,
+  },
+  "goal.delegation_revoked": {
+    icon: X,
+    text: (e) => `withdrew the delegation of ${subjectOf(e, "goal")}`,
+  },
   "goal.verification_needed": {
     icon: ClipboardCheck,
     text: (e) => `requested verification for ${subjectOf(e, "goal")}`,

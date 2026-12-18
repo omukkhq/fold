@@ -18,6 +18,7 @@ fn outline(outcome: &str) -> GoalDraft {
         exclusions: Vec::new(),
         criteria: Vec::new(),
         milestones: Vec::new(),
+        delegation: None,
     }
 }
 
@@ -70,6 +71,7 @@ fn full() -> GoalDraft {
                 needs: Vec::new(),
             },
         ],
+        delegation: None,
     }
 }
 

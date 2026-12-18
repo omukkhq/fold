@@ -72,13 +72,23 @@ INSERT INTO goal_criteria (goal_id, version, key, position, required, proof, exp
 INSERT INTO milestone_versions (goal_id, version, key, position, outcome) VALUES (1, 1, 'start', 1, 'start'), (1, 1, 'finish', 2, 'finish');
 INSERT INTO milestone_criteria (goal_id, version, milestone_key, position, criterion_key) VALUES (1, 1, 'finish', 1, 'C1');
 INSERT INTO milestone_needs (goal_id, version, milestone_key, position, needs_key) VALUES (1, 1, 'finish', 1, 'start');
+INSERT INTO goal_delegations VALUES (1, 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 1, 0, 0, 1, 0, 5, 3, 2, NULL);
+INSERT INTO goal_delegation_areas VALUES (1, 1, 'backend');
+INSERT INTO goal_delegation_kinds VALUES (1, 1, 'proposal');
+INSERT INTO goal_delegation_models VALUES (1, 1, 'opus');
+INSERT INTO goal_delegation_review_areas VALUES (1, 1, 'backend');
 INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key) VALUES (1, 1, 'works offline', '', 'human:ana', 0, 'first');
 INSERT INTO goal_submissions VALUES (1, 1, 'main', 0);
 INSERT INTO goal_decisions VALUES (1, 1, 'approve', 'human:ana', 0, NULL);
 INSERT INTO goal_review_receipts VALUES ('main', 'submit', 1, 1, NULL, 0), ('human:ana', 'approve', 1, 1, 'approve', 0);
+INSERT INTO goal_delegation_grants (goal_id, version, digest, granted_by, created_at) VALUES (1, 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'human:ana', 0);
+INSERT INTO goal_delegation_revocations VALUES (1, 1, 'human:ana', 'stop', 0);
 INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key) VALUES ('sample',1,'s','frontend',0,'[{\"key\":\"one\"}]',0,'sample');
 INSERT INTO plan_candidate_tasks(name,version,position,key,task_number) VALUES ('sample',1,1,'one',1);
 INSERT INTO plan_decisions(name,version,action,actor,created_at) VALUES ('sample',1,'approve_and_publish','human:ana',0);
+INSERT INTO plan_operations(name,version,position,op,task_number,needs_number) VALUES ('fix',1,1,'order',1,2);
+INSERT INTO plan_candidate_criteria VALUES ('fix',1,'C1');
+INSERT INTO plan_candidates(name,version,summary,author,created_at,goal_id,goal_version,milestone_key,expected_plan_revision,command,review_all,request_key,kind,reason) VALUES ('fix',1,'s','main',0,1,1,'start',0,'[]',0,'fix','amendment','reorder');
 INSERT INTO goal_verification_notices VALUES (1,1,'C1','scope',0);
 INSERT INTO criterion_evidence(goal_id,version,criterion_key,number,actor,created_at,passed,revision_number,note,scope,request_key) VALUES (1,1,'C1',1,'human:ana',0,1,1,'verified','scope','proof');
 INSERT INTO milestone_verifications VALUES (1,1,'finish','scope',0);
@@ -90,7 +100,16 @@ INSERT INTO message_recipients (message_id,worker_id,addressed_as) VALUES (13,1,
 INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('ana','send-1',13);
 ";
 
-const APPEND_ONLY: [&str; 58] = [
+const APPEND_ONLY: [&str; 67] = [
+    "goal_delegations",
+    "goal_delegation_areas",
+    "goal_delegation_kinds",
+    "goal_delegation_models",
+    "goal_delegation_review_areas",
+    "goal_delegation_grants",
+    "goal_delegation_revocations",
+    "plan_operations",
+    "plan_candidate_criteria",
     "worker_session_routes",
     "goal_verification_notices",
     "flow_test_captures",
@@ -152,7 +171,14 @@ const APPEND_ONLY: [&str; 58] = [
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
-const WITHOUT_CREATED_AT: [&str; 23] = [
+const WITHOUT_CREATED_AT: [&str; 30] = [
+    "goal_delegations",
+    "goal_delegation_areas",
+    "goal_delegation_kinds",
+    "goal_delegation_models",
+    "goal_delegation_review_areas",
+    "plan_operations",
+    "plan_candidate_criteria",
     "worker_session_routes",
     "flow_test_captures",
     "flow_test_origins",
@@ -241,6 +267,13 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "goal_boundaries",
         "goal_criteria",
         "goal_decisions",
+        "goal_delegation_areas",
+        "goal_delegation_grants",
+        "goal_delegation_kinds",
+        "goal_delegation_models",
+        "goal_delegation_review_areas",
+        "goal_delegation_revocations",
+        "goal_delegations",
         "goal_outcome_proof",
         "goal_outcomes",
         "goal_review_receipts",
@@ -277,9 +310,11 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "notify_sends",
         "notify_state",
         "pending_review_fixes",
+        "plan_candidate_criteria",
         "plan_candidate_tasks",
         "plan_candidates",
         "plan_decisions",
+        "plan_operations",
         "project_pause",
         "proposal_intent_entries",
         "proposal_intent_files",

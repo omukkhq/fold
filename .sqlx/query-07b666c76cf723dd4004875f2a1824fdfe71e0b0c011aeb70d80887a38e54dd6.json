@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_delegation_kinds (goal_id, version, kind) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "07b666c76cf723dd4004875f2a1824fdfe71e0b0c011aeb70d80887a38e54dd6"
+}

@@ -1,0 +1,146 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT digest, op_publish AS \"op_publish: bool\", op_split AS \"op_split: bool\",\n                  op_order AS \"op_order: bool\", op_add_prerequisite AS \"op_add_prerequisite: bool\",\n                  op_retry AS \"op_retry: bool\", allow_main_approves AS \"allow_main_approves: bool\",\n                  max_tasks_per_revision, max_revisions, max_retries, expires_at\n           FROM goal_delegations WHERE goal_id = ? AND version = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "digest",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "digest"
+          }
+        }
+      },
+      {
+        "name": "op_publish: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "op_publish"
+          }
+        }
+      },
+      {
+        "name": "op_split: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "op_split"
+          }
+        }
+      },
+      {
+        "name": "op_order: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "op_order"
+          }
+        }
+      },
+      {
+        "name": "op_add_prerequisite: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "op_add_prerequisite"
+          }
+        }
+      },
+      {
+        "name": "op_retry: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "op_retry"
+          }
+        }
+      },
+      {
+        "name": "allow_main_approves: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "allow_main_approves"
+          }
+        }
+      },
+      {
+        "name": "max_tasks_per_revision",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "max_tasks_per_revision"
+          }
+        }
+      },
+      {
+        "name": "max_revisions",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "max_revisions"
+          }
+        }
+      },
+      {
+        "name": "max_retries",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "max_retries"
+          }
+        }
+      },
+      {
+        "name": "expires_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "194eef0dcad11a14efdd1270a4e373fe19ba74685eacd0de7a637b819b2f98c7"
+}

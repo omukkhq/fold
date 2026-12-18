@@ -346,6 +346,18 @@ fn change_item(event: &Event) -> Option<String> {
         let action = event.data.get("action")?.as_str()?;
         return Some(format!("{subject} version {version}: {action}"));
     }
+    if event.event_type == types::GOAL_DELEGATION_GRANTED
+        || event.event_type == types::GOAL_DELEGATION_REVOKED
+    {
+        let goal = event.data.get("goal")?.as_str()?;
+        let version = event.data.get("version")?.as_u64()?;
+        let change = if event.event_type == types::GOAL_DELEGATION_GRANTED {
+            "delegation granted"
+        } else {
+            "delegation withdrawn"
+        };
+        return Some(format!("{goal} version {version}: {change}"));
+    }
     if let Some(task) = event.task {
         return Some(task.to_string());
     }

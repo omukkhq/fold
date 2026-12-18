@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.digest AS \"grant_digest?: String\", g.granted_by AS \"granted_by?: String\",\n                  g.created_at AS \"granted_at?: i64\", r.revoked_by AS \"revoked_by?: String\",\n                  r.reason AS \"reason?: String\", r.created_at AS \"revoked_at?: i64\"\n           FROM goal_delegations d\n           LEFT JOIN goal_delegation_grants g ON g.goal_id = d.goal_id AND g.version = d.version\n           LEFT JOIN goal_delegation_revocations r ON r.goal_id = d.goal_id AND r.version = d.version\n           WHERE d.goal_id = ? AND d.version = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "grant_digest?: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_delegation_grants",
+            "name": "digest"
+          }
+        }
+      },
+      {
+        "name": "granted_by?: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_delegation_grants",
+            "name": "granted_by"
+          }
+        }
+      },
+      {
+        "name": "granted_at?: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegation_grants",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "revoked_by?: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_delegation_revocations",
+            "name": "revoked_by"
+          }
+        }
+      },
+      {
+        "name": "reason?: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_delegation_revocations",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "revoked_at?: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegation_revocations",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "c58eca07a0c3b9926bb08e89a16234a9e6e5d822ffbd3c25e433fe30d1ad852f"
+}

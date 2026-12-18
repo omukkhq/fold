@@ -67,6 +67,7 @@ fn draft() -> GoalDraft {
             criteria: vec![],
             needs: vec![],
         }],
+        delegation: None,
     }
 }
 

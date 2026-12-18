@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use fold_core::tasks::PlanRef;
+use fold_core::tasks::amendments::{CandidateKind, Failure, Operation, RetrySubject};
 use fold_core::{GoalId, MessageId, MilestoneId, TaskId, Timestamp};
 use sqlx::SqliteConnection;
 
@@ -37,6 +39,12 @@ pub struct PlanCandidate {
     pub thread: Option<MessageId>,
     /// An automatically created thread is not part of the caller's request.
     pub supplied_thread: bool,
+    pub kind: CandidateKind,
+    /// Why the revision changes the milestone's work; required for an amendment and an adoption.
+    pub reason: Option<String>,
+    /// The criteria of the goal version the revision serves, in key order.
+    pub criteria: Vec<String>,
+    pub operations: Vec<Operation>,
     pub decision: Option<PlanDecision>,
     pub latest_version: u32,
 }
@@ -47,8 +55,10 @@ pub struct PlanDecision {
     pub actor: String,
     pub at: Timestamp,
     pub reason: Option<String>,
-    /// Original command order, including numbers of tasks subsequently deleted.
+    /// Original command order, including numbers of tasks subsequently deleted. An adoption maps each adopted task at the position of its operation.
     pub tasks: Vec<(String, TaskId)>,
+    /// The digest of the granted terms a delegated decision publishes under.
+    pub delegation_digest: Option<String>,
 }
 
 struct RawCandidate {
@@ -67,11 +77,16 @@ struct RawCandidate {
     request_key: String,
     thread: Option<i64>,
     supplied_thread: bool,
+    kind: String,
+    candidate_reason: Option<String>,
+    criteria: String,
+    operations: String,
     action: Option<String>,
     actor: Option<String>,
     decided_at: Option<i64>,
     reason: Option<String>,
     tasks: Option<String>,
+    delegation_digest: Option<String>,
     latest_version: i64,
 }
 
@@ -85,9 +100,19 @@ macro_rules! select_candidates {
                       g.number AS "goal?: i64", c.goal_version, m.number AS "milestone?: i64",
                       c.expected_plan_revision, c.command, c.review_all AS "review_all!: bool",
                       c.request_key, c.thread, c.supplied_thread AS "supplied_thread!: bool",
+                      c.kind, c.reason AS candidate_reason,
+                      (SELECT json_group_array(criterion_key) FROM (
+                          SELECT criterion_key FROM plan_candidate_criteria
+                          WHERE name = c.name AND version = c.version ORDER BY criterion_key
+                      )) AS "criteria!: String",
+                      (SELECT json_group_array(json_array(op, task_number, needs_number, new_key,
+                                                          criterion_key, evidence_number, flow_task_number))
+                       FROM (SELECT * FROM plan_operations WHERE name = c.name AND version = c.version ORDER BY position)
+                      ) AS "operations!: String",
                       d.action AS "action?: String", d.actor AS "actor?: String",
                       d.created_at AS "decided_at?: i64", d.reason AS "reason?: String",
-                      CASE WHEN d.action IN ('approve_and_publish', 'terminal_consent') THEN (
+                      d.delegation_digest AS "delegation_digest?: String",
+                      CASE WHEN d.action IN ('approve_and_publish', 'terminal_consent', 'delegated') THEN (
                           SELECT json_group_array(json_array(t.key, ? || t.task_number))
                           FROM (SELECT key, task_number FROM plan_candidate_tasks
                                 WHERE name = c.name AND version = c.version ORDER BY position) t
@@ -134,9 +159,12 @@ fn candidate(row: RawCandidate) -> Result<PlanCandidate, StoreError> {
                     .map_err(|_| StoreError::Corrupt("plan_candidate_tasks"))?,
                 None => Vec::new(),
             },
+            delegation_digest: row.delegation_digest,
         }),
         _ => return Err(StoreError::Corrupt("plan_decisions")),
     };
+    let criteria = serde_json::from_str(&row.criteria)
+        .map_err(|_| StoreError::Corrupt("plan_candidate_criteria"))?;
     Ok(PlanCandidate {
         name: row.name,
         version: count(row.version, "plan_candidates.version")?,
@@ -155,8 +183,160 @@ fn candidate(row: RawCandidate) -> Result<PlanCandidate, StoreError> {
                 MessageId::try_from_db(number).ok_or(StoreError::Corrupt("plan_candidates.thread"))
             })
             .transpose()?,
+        kind: CandidateKind::parse(&row.kind).ok_or(StoreError::Corrupt("plan_candidates.kind"))?,
+        reason: row.candidate_reason,
+        criteria,
+        operations: read_operations(&row.operations)?,
         decision,
         latest_version: count(row.latest_version, "plan_candidates.version")?,
+    })
+}
+
+/// One `plan_operations` row as the candidate read aggregates it.
+type OperationRow = (
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+);
+
+/// A split is stored as one row per new child; consecutive rows of one source make one operation again.
+fn read_operations(json: &str) -> Result<Vec<Operation>, StoreError> {
+    let corrupt = || StoreError::Corrupt("plan_operations");
+    let task = |number: Option<i64>| number.and_then(TaskId::try_from_db).ok_or_else(corrupt);
+    let rows: Vec<OperationRow> = serde_json::from_str(json).map_err(|_| corrupt())?;
+    let mut operations: Vec<Operation> = Vec::with_capacity(rows.len());
+    for (op, subject, needs, new_key, criterion, evidence, flow) in rows {
+        let operation = match op.as_str() {
+            "split" => {
+                let source = task(subject)?;
+                let child = new_key.ok_or_else(corrupt)?;
+                if let Some(Operation::Split { task, into }) = operations.last_mut()
+                    && *task == source
+                {
+                    into.push(child);
+                    continue;
+                }
+                Operation::Split {
+                    task: source,
+                    into: vec![child],
+                }
+            }
+            "order" => Operation::Order {
+                task: task(subject)?,
+                after: task(needs)?,
+            },
+            "add_prerequisite" => Operation::AddPrerequisite {
+                task: task(subject)?,
+                needs: match (needs, new_key) {
+                    (Some(number), None) => PlanRef::Existing(task(Some(number))?),
+                    (None, Some(key)) => PlanRef::Key(key),
+                    _ => return Err(corrupt()),
+                },
+            },
+            "retry" => Operation::Retry {
+                failure: match (criterion, evidence, flow) {
+                    (Some(key), Some(number), None) => Failure::Criterion {
+                        key,
+                        evidence: count(number, "plan_operations.evidence_number")?,
+                    },
+                    (None, None, Some(feature)) => Failure::Flow {
+                        feature: task(Some(feature))?,
+                    },
+                    _ => return Err(corrupt()),
+                },
+                task: new_key.ok_or_else(corrupt)?,
+            },
+            "adopt" => Operation::Adopt {
+                task: task(subject)?,
+            },
+            _ => return Err(corrupt()),
+        };
+        operations.push(operation);
+    }
+    Ok(operations)
+}
+
+/// The columns of one stored row: op, task, needs, new key, criterion, evidence and flow feature.
+type OperationColumns<'a> = (
+    &'static str,
+    Option<i64>,
+    Option<i64>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<i64>,
+    Option<i64>,
+);
+
+fn operation_rows(operation: &Operation) -> Result<Vec<OperationColumns<'_>>, StoreError> {
+    Ok(match operation {
+        Operation::Split { task, into } => {
+            if into.is_empty() {
+                return Err(StoreError::Invalid("a split names at least one child"));
+            }
+            into.iter()
+                .map(|child| {
+                    (
+                        "split",
+                        Some(task.to_db()),
+                        None,
+                        Some(child.as_str()),
+                        None,
+                        None,
+                        None,
+                    )
+                })
+                .collect()
+        }
+        Operation::Order { task, after } => {
+            vec![(
+                "order",
+                Some(task.to_db()),
+                Some(after.to_db()),
+                None,
+                None,
+                None,
+                None,
+            )]
+        }
+        Operation::AddPrerequisite { task, needs } => {
+            let (number, key) = match needs {
+                PlanRef::Existing(id) => (Some(id.to_db()), None),
+                PlanRef::Key(key) => (None, Some(key.as_str())),
+            };
+            vec![(
+                "add_prerequisite",
+                Some(task.to_db()),
+                number,
+                key,
+                None,
+                None,
+                None,
+            )]
+        }
+        Operation::Retry { failure, task } => {
+            let (criterion, evidence, flow) = match failure {
+                Failure::Criterion { key, evidence } => {
+                    (Some(key.as_str()), Some(i64::from(*evidence)), None)
+                }
+                Failure::Flow { feature } => (None, None, Some(feature.to_db())),
+            };
+            vec![(
+                "retry",
+                None,
+                None,
+                Some(task.as_str()),
+                criterion,
+                evidence,
+                flow,
+            )]
+        }
+        Operation::Adopt { task } => {
+            vec![("adopt", Some(task.to_db()), None, None, None, None, None)]
+        }
     })
 }
 
@@ -341,16 +521,43 @@ pub async fn insert(tx: &mut WriteTx, candidate: &PlanCandidate) -> Result<(), S
     let milestone = candidate.scope.map(|s| s.milestone.to_db());
     let revision = candidate.scope.map(|s| i64::from(s.expected_plan_revision));
     let thread = candidate.thread.map(MessageId::to_db);
+    let mut position = 0_i64;
+    for operation in &candidate.operations {
+        for (op, task, needs, new_key, criterion, evidence, flow) in operation_rows(operation)? {
+            position += 1;
+            sqlx::query!(
+                "INSERT INTO plan_operations
+                     (name, version, position, op, task_number, needs_number, new_key, criterion_key, evidence_number, flow_task_number)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                candidate.name, version, position, op, task, needs, new_key, criterion, evidence, flow
+            )
+            .execute(tx.conn())
+            .await?;
+        }
+    }
+    for criterion in &candidate.criteria {
+        sqlx::query!(
+            "INSERT INTO plan_candidate_criteria (name, version, criterion_key) VALUES (?, ?, ?)",
+            candidate.name,
+            version,
+            criterion
+        )
+        .execute(tx.conn())
+        .await?;
+    }
+    let kind = candidate.kind.as_str();
     sqlx::query!(
         "INSERT INTO plan_candidates
              (name, version, summary, author, created_at, source_draft, goal_id, goal_version,
-              milestone_key, expected_plan_revision, command, review_all, request_key, thread, supplied_thread)
+              milestone_key, expected_plan_revision, command, review_all, request_key, thread, supplied_thread,
+              kind, reason)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT id FROM goals WHERE number = ?7), ?8,
                  (SELECT m.key FROM milestones m JOIN goals g ON g.id = m.goal_id WHERE g.number = ?7 AND m.number = ?9),
-                 ?10, ?11, ?12, ?13, ?14, ?15)",
+                 ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         candidate.name, version, candidate.summary, candidate.author, created_at,
         candidate.source_draft, goal, goal_version, milestone, revision, candidate.command,
-        candidate.review_all, candidate.request_key, thread, candidate.supplied_thread
+        candidate.review_all, candidate.request_key, thread, candidate.supplied_thread,
+        kind, candidate.reason
     )
     .execute(tx.conn())
     .await?;
@@ -381,11 +588,59 @@ pub async fn decide(
     let revision = scope.map(|s| i64::from(s.expected_plan_revision));
     let at = decision.at.as_millis();
     sqlx::query!(
-        "INSERT INTO plan_decisions (name, version, action, actor, created_at, reason, milestone_number, expected_plan_revision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        candidate.name, version, decision.action, decision.actor, at, decision.reason, milestone, revision
+        "INSERT INTO plan_decisions (name, version, action, actor, created_at, reason, milestone_number, expected_plan_revision, delegation_digest)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        candidate.name, version, decision.action, decision.actor, at, decision.reason, milestone, revision,
+        decision.delegation_digest
     )
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// The delegated revisions of one goal version and, for each failure subject, the retries they published.
+pub async fn delegation_usage(
+    conn: &mut SqliteConnection,
+    goal: GoalId,
+    version: u32,
+) -> Result<(u32, Vec<(RetrySubject, u32)>), StoreError> {
+    let number = goal.to_db();
+    let version = i64::from(version);
+    let revisions = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "count!: i64" FROM plan_decisions d
+           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
+           JOIN goals g ON g.id = c.goal_id
+           WHERE d.action = 'delegated' AND g.number = ? AND c.goal_version = ?"#,
+        number,
+        version
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let retries = sqlx::query!(
+        r#"SELECT o.criterion_key, o.flow_task_number, COUNT(*) AS "count!: i64" FROM plan_operations o
+           JOIN plan_decisions d ON d.name = o.name AND d.version = o.version
+           JOIN plan_candidates c ON c.name = o.name AND c.version = o.version
+           JOIN goals g ON g.id = c.goal_id
+           WHERE o.op = 'retry' AND d.action = 'delegated' AND g.number = ? AND c.goal_version = ?
+           GROUP BY o.criterion_key, o.flow_task_number
+           ORDER BY o.criterion_key, o.flow_task_number"#,
+        number,
+        version
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|row| {
+        let subject = match (row.criterion_key, row.flow_task_number) {
+            (Some(key), None) => RetrySubject::Criterion(key),
+            (None, Some(feature)) => RetrySubject::Flow(
+                TaskId::try_from_db(feature)
+                    .ok_or(StoreError::Corrupt("plan_operations.flow_task_number"))?,
+            ),
+            _ => return Err(StoreError::Corrupt("plan_operations")),
+        };
+        Ok((subject, count(row.count, "plan_operations")?))
+    })
+    .collect::<Result<_, StoreError>>()?;
+    Ok((count(revisions, "plan_decisions")?, retries))
 }

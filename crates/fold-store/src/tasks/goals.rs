@@ -9,7 +9,9 @@ use crate::counters;
 use crate::error::StoreError;
 use crate::store::WriteTx;
 
+mod delegation;
 mod review;
+pub use delegation::{DelegationRecord, Grant, Revocation, delegation, grant, revoke};
 pub use review::{
     GoalCommand, GoalReview, active_version, decide, receipt, record_receipt, submit,
 };
@@ -246,8 +248,11 @@ pub async fn get(
         });
     }
     if !milestones.is_empty() {
-        read_links(conn, id, version, &mut milestones).await?;
+        read_links(&mut *conn, id, version, &mut milestones).await?;
     }
+    let delegation = delegation::read_terms(conn, id, version)
+        .await?
+        .map(|(terms, _)| terms);
     Ok(Some(GoalVersion {
         summary,
         draft: GoalDraft {
@@ -257,6 +262,7 @@ pub async fn get(
             exclusions,
             criteria,
             milestones,
+            delegation,
         },
         milestone_ids,
     }))
@@ -432,6 +438,9 @@ pub async fn insert(tx: &mut WriteTx, new: NewVersion<'_>) -> Result<GoalVersion
             .execute(tx.conn())
             .await?;
         }
+    }
+    if let Some(terms) = &draft.delegation {
+        delegation::insert_terms(tx, id, goal, new.version, terms).await?;
     }
     sqlx::query!(
         "INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key)

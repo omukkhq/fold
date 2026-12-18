@@ -599,7 +599,7 @@ pub fn can_clean_check_dir(starter: &Starter) -> Result<(), PolicyDenied> {
 }
 
 /// The step of a task worker or a reviewer for a call only the main agent makes: it never messages the main agent, so its lead passes the request on.
-const THROUGH_YOUR_LEAD: &str = "call send_message to ask your area lead, or the review lead if you are a reviewer, to pass the request to the main agent";
+pub(super) const THROUGH_YOUR_LEAD: &str = "call send_message to ask your area lead, or the review lead if you are a reviewer, to pass the request to the main agent";
 
 const ASK_FOR_MAIN_COPIES: &str = "ask the main agent, which makes and removes the copies of main";
 

@@ -13,6 +13,7 @@ fn draft() -> GoalDraft {
         exclusions: vec![],
         criteria: vec![],
         milestones: vec![],
+        delegation: None,
     }
 }
 

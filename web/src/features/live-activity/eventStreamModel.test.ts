@@ -81,6 +81,7 @@ describe("eventRows", () => {
           type: "goal.decided",
           data: { ...goal, action: "approve" },
         }),
+        event(6, { type: "goal.delegation_granted", data: goal }),
         event(3, { type: "plan.staged", data: plan }),
         event(4, {
           type: "plan.decided",
@@ -99,6 +100,7 @@ describe("eventRows", () => {
       NOW,
     );
     expect(rows.map(({ subject, text }) => [subject, text])).toEqual([
+      [goal, "granted the delegation of G-2 v3"],
       [plan, "published sync v7 for MS-2"],
       [plan, "requested changes to sync v7"],
       [plan, "submitted sync v7 for plan review"],

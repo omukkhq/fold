@@ -4,6 +4,7 @@ use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
+use super::delegation::Delegation;
 use super::plan_keys::is_key_byte;
 use crate::{FoldError, codes};
 
@@ -33,6 +34,12 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
+fn optional_object<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(Option::<Object<T>>::deserialize(d)?.map(|object| object.0))
+}
+
 fn objects<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Vec<T>, D::Error> {
     let objects = Vec::<Object<T>>::deserialize(d)?;
     Ok(objects.into_iter().map(|object| object.0).collect())
@@ -50,6 +57,13 @@ pub struct GoalDraft {
     pub criteria: Vec<CriterionDraft>,
     #[serde(deserialize_with = "objects")]
     pub milestones: Vec<MilestoneDraft>,
+    /// The bounded planning this version proposes; without it the version is planned plan by plan. A draft saved before delegation existed reads back with `None` and serializes as it did.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_object"
+    )]
+    pub delegation: Option<Delegation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +224,9 @@ impl GoalDraft {
                 )
                 .with_detail("position", json!(index + 1)));
             }
+        }
+        if let Some(delegation) = &self.delegation {
+            delegation.check_terms()?;
         }
         self.check_links("milestones.criteria", &criteria, |m| &m.criteria)?;
         self.check_links("milestones.needs", &milestones, |m| &m.needs)?;

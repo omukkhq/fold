@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fold_core::events::types;
 use fold_core::policy::Starter;
 use fold_core::roles::{Role, check_model};
+use fold_core::tasks::amendments::CandidateKind;
 use fold_core::tasks::goals::check_request_key;
 use fold_core::tasks::{PlannedTask, check_draft_plan, check_task_plan};
 use fold_core::{
@@ -342,7 +343,8 @@ impl TaskService {
                 name: options.name, version, latest_version: version, summary: options.summary,
                 author: author.to_string(), created_at: context.now, source_draft, scope: options.scope,
                 command, review_all, request_key: options.request_key, thread: options.thread,
-                supplied_thread: options.thread.is_some(), decision: None,
+                supplied_thread: options.thread.is_some(), kind: CandidateKind::Plan, reason: None,
+                criteria: Vec::new(), operations: Vec::new(), decision: None,
             };
             notices::stage(tx, &mut buffer, &mut candidate, &context.humans, supervised).await?;
             store::insert(tx, &candidate).await?;
@@ -351,7 +353,7 @@ impl TaskService {
             if let Some(approval) = terminal {
                 let decision = PlanDecision {
                     action: "terminal_consent".into(), actor: candidate.author.clone(), at: context.now,
-                    reason: Some(approval.to_owned()), tasks: vec![],
+                    reason: Some(approval.to_owned()), tasks: vec![], delegation_digest: None,
                 };
                 candidate.decision = Some(publish(tx, &mut buffer, actor, &candidate, (plan, models), context.review_all, decision).await?);
             }
@@ -409,6 +411,7 @@ impl TaskService {
                     at: context.now,
                     reason: reason.map(str::to_owned),
                     tasks: vec![],
+                    delegation_digest: None,
                 };
                 let decision = if approve {
                     let publisher = publisher(tx, &candidate).await?;

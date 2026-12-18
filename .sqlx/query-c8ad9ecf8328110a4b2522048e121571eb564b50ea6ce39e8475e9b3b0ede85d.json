@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_candidate_criteria (name, version, criterion_key) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "c8ad9ecf8328110a4b2522048e121571eb564b50ea6ce39e8475e9b3b0ede85d"
+}

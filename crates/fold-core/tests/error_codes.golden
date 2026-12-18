@@ -254,3 +254,8 @@ checks_repeated_failure
 account_runtime_mismatch
 omp_model_not_listed
 omp_route_changed
+delegation_exceeded
+delegation_inactive
+retry_limit_reached
+amendment_target_started
+adoption_conflict

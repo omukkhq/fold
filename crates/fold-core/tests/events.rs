@@ -186,6 +186,8 @@ fn all_equals_the_plans_event_types() {
         "goal.verification_needed",
         "checks.repeated_failure",
         "worker.repeating",
+        "goal.delegation_granted",
+        "goal.delegation_revoked",
     ]);
     assert_eq!(declared, expected);
 }

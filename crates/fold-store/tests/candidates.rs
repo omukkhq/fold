@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use fold_core::tasks::amendments::CandidateKind;
 use fold_core::{GoalId, MessageId, MilestoneId, ProjectPaths, TaskId, Timestamp};
 use fold_store::tasks::candidates::{self, MilestoneScope, PlanCandidate, PlanDecision};
 use fold_store::tasks::plans;
@@ -27,6 +28,10 @@ fn plan(name: &str, version: u32) -> PlanCandidate {
         request_key: format!("stage-{name}-{version}"),
         thread: None,
         supplied_thread: false,
+        kind: CandidateKind::Plan,
+        reason: None,
+        criteria: Vec::new(),
+        operations: Vec::new(),
         decision: None,
         latest_version: version,
     }
@@ -43,6 +48,7 @@ fn approve(number: u32) -> PlanDecision {
         at: Timestamp::from_millis(20).unwrap(),
         reason: None,
         tasks: vec![("save".into(), task(number))],
+        delegation_digest: None,
     }
 }
 
@@ -53,6 +59,7 @@ fn changes() -> PlanDecision {
         at: Timestamp::from_millis(20).unwrap(),
         reason: Some("Show recovery after failure".into()),
         tasks: Vec::new(),
+        delegation_digest: None,
     }
 }
 

@@ -92,6 +92,17 @@ describe("eventLine", () => {
     expect(line("unknown").text).toBe("reviewed sync v2");
   });
 
+  it("names the goal version whose delegation a person granted or withdrew", () => {
+    const line = (type: string) =>
+      eventLine(event(type, { data: { goal: "G-7", version: 1 } })).text;
+    expect(line("goal.delegation_granted")).toBe(
+      "granted the delegation of G-7 v1",
+    );
+    expect(line("goal.delegation_revoked")).toBe(
+      "withdrew the delegation of G-7 v1",
+    );
+  });
+
   it("reads review verdicts with the version they reviewed", () => {
     const line = (verdict: unknown) =>
       eventLine(event("review.submitted", { data: { verdict, version: 2 } }));
