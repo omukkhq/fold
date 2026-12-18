@@ -39,13 +39,21 @@ const OMP: &str = r#"#!/usr/bin/python3 -IS
 import json, os, re, sys, time
 from pathlib import Path
 
-home = Path.home()
-sys.stderr = (home / 'rpc.errors').open('a')
-# omp's own login is its folder's store, whose text here is the credential number a new `omp login` writes.
-store = home / '.omp/agent/agent.db'
 own = sys.argv[1:3] != ['--profile', 'review']
+# fold runs omp on its own settings alone: HOME is a folder of fold whose config.yml is empty, and the
+# data folder, where omp keeps its logins, links to the login's own agent folder.
+agent = Path(os.readlink(Path(os.environ['XDG_DATA_HOME']) / ('omp' if own else 'omp/profiles/review')))
+home = agent.parents[1] if own else agent.parents[3]
+sys.stderr = (home / 'rpc.errors').open('a')
+assert agent == home / ('.omp/agent' if own else '.omp/profiles/review/agent'), agent
+settings = Path.home() / ('.omp/agent' if own else '.omp/profiles/review/agent') / 'config.yml'
+assert settings.read_text() == '{}\n' and Path.home().is_relative_to(home / 'data/fold/accounts/omp-settings')
+assert os.environ['PI_NATIVES_DIR'] == str(home / '.omp/natives')
+# Python itself may add LC_CTYPE when it starts in the C locale.
+assert set(os.environ) - {'LC_CTYPE'} == {'HOME', 'PATH', 'XDG_DATA_HOME', 'PI_NATIVES_DIR'}, sorted(os.environ)
+# omp's own login is its folder's store, whose text here is the credential number a new `omp login` writes.
+store = agent / 'agent.db'
 assert not own or store.exists(), sys.argv
-assert not any(k.startswith(('FOLD_', 'CLAUDE_', 'ANTHROPIC_', 'OPENAI_')) for k in os.environ)
 args = sys.argv[1:] if own else sys.argv[3:]
 provider = 'openai-codex'
 model = 'gpt-review-test'
@@ -469,6 +477,8 @@ fn omp_login(home: &Path, credential: &str) {
         fs::create_dir_all(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     }
+    // The person's own settings beside the login, which the fake omp must never be pointed at.
+    fs::write(agent.join("config.yml"), "retry:\n  maxRetries: 7\n").unwrap();
     let fresh = agent.join("agent.db.new");
     fs::write(&fresh, credential).unwrap();
     fs::set_permissions(&fresh, fs::Permissions::from_mode(0o600)).unwrap();

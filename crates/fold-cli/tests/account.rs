@@ -121,6 +121,7 @@ fi
         // The Claude fixture uses these two programs, never an ambient provider CLI.
         std::os::unix::fs::symlink("/bin/cat", self.path("bin/cat")).unwrap();
         std::os::unix::fs::symlink("/usr/bin/tr", self.path("bin/tr")).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/readlink", self.path("bin/readlink")).unwrap();
         fs::create_dir_all(self.path("home")).unwrap();
         fs::set_permissions(self.path("home"), fs::Permissions::from_mode(0o700)).unwrap();
         let program = self.path("bin/omp");
@@ -128,10 +129,25 @@ fi
             &program,
             r#"#!/bin/sh
 case "$*" in *"--mode rpc"*|*"models --json"*) [ -f offline.yml ] || exit 1 ;; *) [ "$PWD" = / ] || exit 1 ;; esac
-[ -z "$OPENAI_API_KEY$OPENAI_BASE_URL$OMP_PROFILE$OMP_AUTH_BROKER_TOKEN$OMP_AUTH_BROKER_URL$OMP_AUTH_GATEWAY_URL$PI_CODING_AGENT_DIR$XDG_DATA_HOME$FOLD_HUMAN" ] || exit 2
+[ -z "$OPENAI_API_KEY$OPENAI_BASE_URL$OMP_PROFILE$OMP_AUTH_BROKER_TOKEN$OMP_AUTH_BROKER_URL$OMP_AUTH_GATEWAY_URL$PI_CODING_AGENT_DIR$FOLD_HUMAN" ] || exit 2
 if [ "$1" = --profile ]; then
   profile=$2
   shift 2
+fi
+if [ "$1" = login ]; then
+  [ -z "$XDG_DATA_HOME$PI_NATIVES_DIR" ] || exit 2
+else
+  # Every other command runs on fold's settings alone: HOME is fold's folder with an empty config.yml,
+  # and omp's data folder links to the login's own agent folder in the person's home.
+  real=${0%/bin/omp}/home
+  agent=$real/.omp/agent link=$XDG_DATA_HOME/omp settings=$HOME/.omp/agent/config.yml
+  if [ -n "$profile" ]; then
+    agent=$real/.omp/profiles/$profile/agent link=$link/profiles/$profile settings=$HOME/.omp/profiles/$profile/agent/config.yml
+  fi
+  [ "$(readlink "$link")" = "$agent" ] && [ "$(cat "$settings")" = '{}' ] || exit 12
+  [ "$PI_NATIVES_DIR" = "$real/.omp/natives" ] || exit 12
+  case "$HOME" in "${real%/home}/data/fold/accounts/omp-settings/"*) ;; *) exit 12 ;; esac
+  HOME=$real
 fi
 echo "$profile:$1" >> "$HOME/omp-runs"
 case "$*" in
@@ -153,12 +169,6 @@ case "$*" in
     [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ "$profile" = fold-work ] || exit 3
     echo operator@example.invalid
     echo 'authorized' > "$HOME/.omp/profiles/fold-work/native-login" ;;
-  "config get auth.broker.url --json")
-    if [ -f "$HOME/broker" ]; then
-      echo '{"key":"auth.broker.url","type":"string","value":"https://operator@example.invalid"}'
-    else
-      echo '{"key":"auth.broker.url","type":"string","description":""}'
-    fi ;;
   "usage accounts --json --provider openai-codex --no-extensions")
     if [ -t 0 ]; then exit 4; fi
     echo 'operator@example.invalid' >&2
@@ -497,9 +507,12 @@ fn omp_login_uses_a_fresh_private_profile_and_unlinks_without_removing_native_st
     assert!(!stdout(&listed).contains("fold-work"));
     assert!(stdout(&host.fold(&["account", "list"])).is_empty());
     assert!(!login().status.success());
+    let settings = host.accounts().join("omp-settings/profile-fold-work");
+    assert_eq!(mode(&settings), 0o700);
     let detached = host.fold(&["account", "remove", "work", "--provider", "openai-codex"]);
     assert!(detached.status.success(), "{}", stderr(&detached));
     assert!(profile.join("native-login").exists());
+    assert!(!settings.exists());
     assert!(
         !login().status.success(),
         "an existing native profile must not be overwritten"
@@ -511,7 +524,8 @@ fn omp_login_uses_a_fresh_private_profile_and_unlinks_without_removing_native_st
 }
 
 #[test]
-fn omp_link_rejects_ambiguous_mismatched_and_overridden_logins_without_exposing_identity() {
+fn omp_link_rejects_ambiguous_and_mismatched_logins_and_ignores_personal_settings_without_exposing_identity()
+ {
     let mut host = Sandbox::new();
     host.fake_omp();
     let args = [
@@ -561,6 +575,7 @@ fn omp_link_rejects_ambiguous_mismatched_and_overridden_logins_without_exposing_
     ] {
         fs::set_permissions(host.path(dir), fs::Permissions::from_mode(0o700)).unwrap();
     }
+    // The person's own settings, overrides and dotenv files beside the login never reach fold's omp, so they refuse nothing.
     for file in [
         "home/.env",
         "home/.omp/profiles/office/.env",
@@ -568,13 +583,12 @@ fn omp_link_rejects_ambiguous_mismatched_and_overridden_logins_without_exposing_
         "home/.omp/profiles/office/agent/models.yaml",
     ] {
         fs::write(host.path(file), TOKEN_B).unwrap();
-        rejected();
-        fs::remove_file(host.path(file)).unwrap();
     }
-    fs::write(host.path("home/.omp/profiles/office/agent/config.yml"), "").unwrap();
-    fs::write(host.path("home/broker"), "").unwrap();
-    rejected();
-    fs::remove_file(host.path("home/broker")).unwrap();
+    fs::write(
+        host.path("home/.omp/profiles/office/agent/config.yml"),
+        "auth:\n  broker:\n    url: https://example.invalid\n",
+    )
+    .unwrap();
     fs::write(host.path("home/api-key"), "").unwrap();
     rejected();
     fs::remove_file(host.path("home/api-key")).unwrap();

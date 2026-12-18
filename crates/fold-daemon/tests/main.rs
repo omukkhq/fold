@@ -261,6 +261,7 @@ mod milestone_plans;
 mod needs_you_clock;
 mod no_proposal_tasks;
 mod notifications;
+mod omp_settings_probe;
 mod one_area;
 mod openapi;
 mod owed_conflicts;

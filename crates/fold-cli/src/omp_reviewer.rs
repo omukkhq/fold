@@ -225,6 +225,7 @@ fn configure(cwd: &Path, config: &serde_json::Value) -> Result<()> {
 
 async fn check_version(binding: &Binding, cwd: &Path) -> Result<()> {
     let mut child = omp::command(binding)
+        .await
         .map_err(|_| Failure::Protocol)?
         .current_dir(cwd)
         .arg("--version")
@@ -306,6 +307,7 @@ impl Native {
             .map_err(|_| Failure::Protocol)??;
         let priced = listed(&binding, &model).await?;
         let mut child = omp::command(&binding)
+            .await
             .map_err(|_| Failure::Protocol)?
             .current_dir(&cwd)
             .args([

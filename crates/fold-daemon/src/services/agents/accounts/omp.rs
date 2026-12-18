@@ -290,7 +290,7 @@ fn available(
 
 fn unsafe_source() -> FoldError {
     FoldError::new(codes::ACCOUNTS_IO, "cannot isolate the omp login")
-        .with_hint("use omp's own login or a private omp profile without a broker, dotenv files or models.yml overrides")
+        .with_hint("make your home folder, ~/.omp and the login's agent folder your own and not writable by others, and agent.db readable only by you")
 }
 
 fn unavailable(provider: &str) -> FoldError {
@@ -308,9 +308,8 @@ fn home() -> Result<PathBuf, FoldError> {
         .ok_or_else(unsafe_source)
 }
 
-/// Native status and the RPC child use the very same HOME, profile and executable search.
-/// Never inherit a key, broker, gateway, provider override, agent directory or XDG redirect.
-fn native(profile: Option<&str>) -> Result<Command, FoldError> {
+/// The program that every omp command of fold runs, with only the variables the caller adds and PATH: never a key, broker, gateway, provider override, agent directory or XDG redirect of the person.
+fn bare(profile: Option<&str>) -> Result<Command, FoldError> {
     let path = std::env::var_os("PATH").ok_or_else(|| {
         FoldError::new(codes::ACCOUNTS_IO, "omp needs a host PATH")
             .with_hint("start fold with a PATH that holds omp")
@@ -322,7 +321,6 @@ fn native(profile: Option<&str>) -> Result<Command, FoldError> {
     let mut command = Command::new("omp");
     command
         .env_clear()
-        .env("HOME", home()?)
         .env("PATH", path)
         .current_dir("/")
         .kill_on_drop(true);
@@ -333,12 +331,123 @@ fn native(profile: Option<&str>) -> Result<Command, FoldError> {
     Ok(command)
 }
 
-pub fn command(binding: &Binding) -> Result<Command, FoldError> {
-    native(binding.profile.as_deref())
+/// Native status and the RPC child use the very same settings, login and executable search: fold's [`Isolation`] of the login.
+async fn native(profile: Option<&str>) -> Result<Command, FoldError> {
+    let selected = profile.map(str::to_owned);
+    let isolation = on_host(move || isolate(selected.as_deref())).await?;
+    let mut command = bare(profile)?;
+    command
+        .env("HOME", isolation.home)
+        .env("XDG_DATA_HOME", isolation.data)
+        .env("PI_NATIVES_DIR", isolation.natives);
+    Ok(command)
 }
 
-/// omp reads these dotenv files even with an empty environment. Its models file can
-/// override both the endpoint and credentials. Inspect only file metadata, never keys.
+pub async fn command(binding: &Binding) -> Result<Command, FoldError> {
+    native(binding.profile.as_deref()).await
+}
+
+/// The folder below the host's accounts that holds fold's own omp settings, one folder for each login.
+const SETTINGS_DIR: &str = "omp-settings";
+
+/// The whole `config.yml` of fold's omp settings. Each command adds what it needs with `--config`.
+const SETTINGS: &[u8] = b"{}\n";
+
+/// Where an omp process of fold reads its settings and its login. omp reads `config.yml`, `models.yml` and dotenv files from HOME and the agent folder below it, but its logins from `agent.db` in its data folder, which is `$XDG_DATA_HOME/omp`, or `$XDG_DATA_HOME/omp/profiles/P` for a profile, whenever that folder exists. So HOME is a folder of fold whose `config.yml` is empty, and the data folder is a link to the login's own agent folder: the login's credentials apply, and the person's settings, overrides and dotenv files do not. The native add-ons stay in omp's own folder, so no second copy is unpacked.
+struct Isolation {
+    home: PathBuf,
+    data: PathBuf,
+    natives: PathBuf,
+}
+
+fn isolation_root(profile: Option<&str>) -> Result<PathBuf, FoldError> {
+    let home = home()?;
+    let host = HostPaths::new(
+        std::env::var("XDG_DATA_HOME").ok().as_deref(),
+        home.to_str(),
+    )
+    .map_err(|_| unsafe_source())?;
+    let folder = match profile {
+        None => "own".to_owned(),
+        Some(profile) => {
+            check_profile(profile)?;
+            format!("profile-{profile}")
+        }
+    };
+    Ok(host.accounts_dir().join(SETTINGS_DIR).join(folder))
+}
+
+/// Blocking.
+fn isolate(profile: Option<&str>) -> Result<Isolation, FoldError> {
+    let real = home()?;
+    let root = isolation_root(profile)?;
+    let home = root.join("home");
+    let data = root.join("data");
+    let (agent, link, target) = match profile {
+        None => (
+            home.join(".omp").join("agent"),
+            data.join("omp"),
+            real.join(".omp").join("agent"),
+        ),
+        Some(profile) => (
+            home.join(".omp")
+                .join("profiles")
+                .join(profile)
+                .join("agent"),
+            data.join("omp").join("profiles").join(profile),
+            real.join(".omp")
+                .join("profiles")
+                .join(profile)
+                .join("agent"),
+        ),
+    };
+    for folder in [&agent, link.parent().ok_or_else(unsafe_source)?] {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)
+            .map_err(|e| io_error(&e))?;
+    }
+    for folder in [&root, &home, &data] {
+        if !metadata(folder)?.is_some_and(|m| owned(&m) && m.is_dir() && m.mode() & 0o077 == 0) {
+            return Err(unsafe_source());
+        }
+    }
+    let config = agent.join("config.yml");
+    if fs::read(&config).ok().as_deref() != Some(SETTINGS) {
+        fold_vcs::atomic::write_atomic_private(&config, SETTINGS).map_err(|e| io_error(&e))?;
+    }
+    link_to(&link, &target)?;
+    Ok(Isolation {
+        home,
+        data,
+        natives: real.join(".omp").join("natives"),
+    })
+}
+
+/// Makes `link` a symbolic link to `target`. A link to a missing login folder is kept: omp then finds no login there.
+fn link_to(link: &Path, target: &Path) -> Result<(), FoldError> {
+    loop {
+        match fs::read_link(link) {
+            Ok(found) if found == target => return Ok(()),
+            Ok(_) => match fs::remove_file(link) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(io_error(&error)),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(_) => return Err(unsafe_source()),
+        }
+        match std::os::unix::fs::symlink(target, link) {
+            Ok(()) => return Ok(()),
+            // Another omp command of the same login made it meanwhile.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(io_error(&error)),
+        }
+    }
+}
+
+/// The folders that omp's own login and a profile keep their logins in must be the person's own, as omp itself does not check that.
 fn check_sources(profile: Option<&str>) -> Result<PathBuf, FoldError> {
     let home = home()?;
     let base = home.join(".omp");
@@ -361,17 +470,6 @@ fn check_sources(profile: Option<&str>) -> Result<PathBuf, FoldError> {
     let agent = root.join("agent");
     if metadata(&agent)?.is_some_and(|m| !owned(&m) || !m.is_dir() || m.mode() & 0o022 != 0) {
         return Err(unsafe_source());
-    }
-    for path in [
-        home.join(".env"),
-        root.join(".env"),
-        agent.join(".env"),
-        agent.join("models.yml"),
-        agent.join("models.yaml"),
-    ] {
-        if metadata(&path)?.is_some() {
-            return Err(unsafe_source());
-        }
     }
     if metadata(&agent.join("agent.db"))?.is_some_and(|m| !private_file(&m)) {
         return Err(unsafe_source());
@@ -411,7 +509,9 @@ pub fn login_command(
     available(dir, &read_index(dir)?, provider, name)?;
     let profile = login_profile(name);
     let agent = check_sources(Some(&profile))?;
-    let mut command = native(Some(&profile))?;
+    // The sign-in writes the new login into the profile's own folder, where omp's own settings apply as at any terminal.
+    let mut command = bare(Some(&profile))?;
+    command.env("HOME", home()?);
     let root = agent.parent().ok_or_else(unsafe_source)?;
     let parent = root.parent().ok_or_else(unsafe_source)?;
     fs::DirBuilder::new()
@@ -518,37 +618,12 @@ async fn offline_folder() -> Result<tempfile::TempDir, FoldError> {
     .await
 }
 
-async fn check_broker(profile: Option<&str>, provider: &str) -> Result<(), FoldError> {
-    let selected = profile.map(str::to_owned);
-    let configured = on_host(move || {
-        let agent = check_sources(selected.as_deref())?;
-        Ok(metadata(&agent.join("config.yml"))?.is_some()
-            || metadata(&agent.join("config.yaml"))?.is_some())
-    })
-    .await?;
-    if configured {
-        // Unlike gateway status, reading this one setting never contacts the broker.
-        const KEY: &str = "auth.broker.url";
-        let bytes = status(
-            native(profile)?.args(["config", "get", KEY, "--json"]),
-            None,
-            64 * 1024,
-            || unavailable(provider),
-        )
-        .await?;
-        let setting: Value = serde_json::from_slice(&bytes).map_err(|_| unsafe_source())?;
-        if setting["key"] != KEY || setting["type"] != "string" || setting.get("value").is_some() {
-            return Err(unsafe_source());
-        }
-    }
-    Ok(())
-}
-
 /// The OAuth identity omp holds for `provider`, `None` when it holds no OAuth account for it: a provider reached with an API key has no account, and the RPC check alone binds its credential. More than one account is refused, because omp could switch between them.
 async fn identity(profile: Option<&str>, provider: &str) -> Result<Option<String>, FoldError> {
-    check_broker(profile, provider).await?;
+    let selected = profile.map(str::to_owned);
+    on_host(move || check_sources(selected.as_deref()).map(drop)).await?;
     let bytes = status(
-        native(profile)?.args([
+        native(profile).await?.args([
             "usage",
             "accounts",
             "--json",
@@ -643,7 +718,7 @@ async fn preflight(
     );
     let cwd = offline_folder().await?;
     let bytes = status(
-        native(profile)?.current_dir(cwd.path()).args([
+        native(profile).await?.current_dir(cwd.path()).args([
             "--mode",
             "rpc",
             "--model",
@@ -781,7 +856,7 @@ pub async fn catalog(profile: Option<&str>) -> Result<Vec<CatalogModel>, FoldErr
     on_host(move || check_sources(selected.as_deref()).map(drop)).await?;
     let cwd = offline_folder().await?;
     let bytes = status(
-        native(profile)?.current_dir(cwd.path()).args([
+        native(profile).await?.current_dir(cwd.path()).args([
             "models",
             "--json",
             "--no-extensions",
@@ -939,10 +1014,15 @@ pub async fn remove_on_host(host: &HostPaths, name: &AccountName) -> Result<(), 
         return Err(FoldError::new(codes::ACCOUNT_IN_USE, format!("a registered project still selects this omp login for {provider}"))
             .with_hint(format!("choose another login for {provider} in the project's Settings, or run `fld account use NAME --provider {provider}` there first")));
     }
-    index.accounts.remove(at);
+    let removed = index.accounts.remove(at);
     on_host(move || {
         let _lock = guard;
-        write_index(&dir, &index)
+        write_index(&dir, &index)?;
+        // Only fold's settings and the link to the login are there; the login itself stays with omp.
+        match fs::remove_dir_all(isolation_root(Some(&removed.profile))?) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_error(&error)),
+            _ => Ok(()),
+        }
     })
     .await
 }
