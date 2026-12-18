@@ -249,4 +249,35 @@ mod tests {
         assert_eq!(turns[2].input_tokens, 4);
         assert_eq!(turns[2].models[0].tokens.input, 12);
     }
+
+    #[test]
+    fn a_resumed_process_counts_each_model_from_its_own_previous_result() {
+        let [resumed] = ended("advisor_resume").try_into().unwrap();
+        assert_eq!(
+            resumed.models,
+            [TurnModel {
+                model: "claude-haiku-5-5".to_owned(),
+                cost_micro_usd: 352,
+                tokens: Tokens {
+                    input: 2,
+                    output: 5,
+                    cache_read: 30_471,
+                    cache_write: 222,
+                },
+                thinking_tokens: Some(0),
+            }]
+        );
+        // The session's running total grew from the interrupted turn's $0.13371898 of the process before.
+        let (added, _) = fold_core::cost::session_turn(resumed.reported_micro_usd, 133_719);
+        assert!(fold_core::cost::models_reconcile(&resumed.models, added));
+        assert_eq!(resumed.advisor, Some(HelperUsage::default()));
+    }
+
+    #[test]
+    fn a_launch_without_the_advisor_tool_reports_no_advisor_rows() {
+        let [off] = ended("advisor_off").try_into().unwrap();
+        assert_eq!(off.advisor, None);
+        assert!(off.advisor_models.is_empty());
+        assert_eq!(off.models.len(), 1);
+    }
 }
