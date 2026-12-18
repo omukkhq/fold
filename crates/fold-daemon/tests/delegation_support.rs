@@ -60,7 +60,7 @@ pub(crate) async fn submit(h: &Harness, agent: &str, version: u32, draft: Value)
     .await;
 }
 
-/// A person approves version `version` of G-1 in Goals.
+/// A person approves version `version` of G-1, which proposes no delegation terms, in Goals.
 pub(crate) async fn approve(h: &Harness, version: u32) {
     let (status, goal) = h
         .http(
@@ -88,18 +88,23 @@ fn goal() -> GoalId {
     "G-1".parse().unwrap()
 }
 
-/// A person approves version `version` of G-1 and grants the exact terms it proposes, at the clock's time; gives the digest.
+/// A person approves version `version` of G-1 in Goals with the exact terms it proposes, which grants them; gives the digest.
 pub(crate) async fn approve_and_grant(h: &Harness, version: u32) -> String {
-    approve(h, version).await;
     let digest = digest(h, version).await;
-    let now = h.project.now();
-    h.handle
-        .store
-        .write(async |tx| {
-            fold_store::tasks::goals::grant(tx, goal(), version, &digest, "human:ana", now).await
-        })
-        .await
-        .unwrap_or_else(|error: fold_store::StoreError| panic!("{error}"));
+    let (status, goal) = h
+        .http(
+            Method::POST,
+            &format!("{GOAL}/versions/{version}/decision"),
+            Some(&json!({
+                "action": "approve_with_delegation", "delegation_digest": digest,
+                "request_key": format!("approve-{version}")
+            })),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{goal}");
+    assert_eq!(goal["summary"]["review"]["active_version"], version);
+    assert_eq!(goal["delegation"]["standing"], "granted", "{goal}");
     digest
 }
 

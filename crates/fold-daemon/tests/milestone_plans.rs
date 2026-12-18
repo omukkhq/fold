@@ -1,12 +1,21 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
+use fold_core::policy::PlanRoute;
+use fold_core::tasks::amendments::Operation;
 use fold_core::tasks::goals::GoalDecision;
-use fold_daemon::services::tasks::{BoardFilter, TaskError};
+use fold_daemon::services::tasks::{BoardFilter, ReplanInput, TaskError};
+use fold_store::tasks::candidates::MilestoneScope;
 use serde_json::{Value, json};
+use sqlx::Connection;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
 use crate::common::acceptance::{HUMAN, Harness};
 use crate::common::invariants::assert_consistent;
+use crate::delegation_support as delegation;
 use crate::supervised_main::{connect_main, main_worker, supervised};
 use crate::workers_support::FakeClaude;
 
@@ -556,5 +565,83 @@ async fn personal_main_keeps_its_own_rules_for_active_goal_work() {
     .await;
     h.call(PERSONAL, "delete_task", json!({"id": "T-2"})).await;
     h.call(PERSONAL, "archive_task", json!({"id": "T-1"})).await;
+    assert_consistent(&h.project).await;
+}
+
+/// A delegated change is routed at the time of its write: one that waited for the writer past the delegation's expiry waits for a person, though the delegation was live when the call arrived.
+#[tokio::test]
+async fn a_change_that_waits_for_the_writer_past_the_expiry_waits_for_a_person() {
+    let fake = FakeClaude::new("result");
+    let h = delegation::supervised_with_areas(&fake).await;
+    let mut expiring = delegation::terms();
+    expiring["expires_at"] = json!(delegation::hours_from_now(&h, 1));
+    delegation::submit(&h, MAIN, 1, delegation::outline(expiring)).await;
+    delegation::approve_and_grant(&h, 1).await;
+    delegation::first_plan(&h).await;
+    let before = delegation::graph(&h, MAIN).await;
+    let actor = h
+        .handle
+        .agents()
+        .actor_of(&main_worker(&h).await)
+        .await
+        .unwrap();
+    let order = ReplanInput {
+        scope: MilestoneScope {
+            goal: "G-1".parse().unwrap(),
+            goal_version: 1,
+            milestone: "MS-1".parse().unwrap(),
+            expected_plan_revision: 1,
+        },
+        name: "order-api".into(),
+        expected_version: 0,
+        request_key: "order-api".into(),
+        summary: "Order the API after the store".into(),
+        reason: "The API reads the store.".into(),
+        criteria: Vec::new(),
+        operations: vec![Operation::Order {
+            task: "T-3".parse().unwrap(),
+            after: "T-1".parse().unwrap(),
+        }],
+        tasks: Vec::new(),
+        models: BTreeMap::new(),
+        thread: None,
+        dry_run: false,
+        approval: None,
+    };
+    let options = SqliteConnectOptions::new()
+        .filename(h.project.paths().db())
+        .busy_timeout(Duration::from_secs(30));
+    let mut holder = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let change = h.handle.tasks.propose_replan(&actor, order, None);
+    let expire = async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !h.handle.store.writer_in_use() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the change reaches its write");
+        h.project
+            .clock()
+            .advance(Duration::from_secs(2 * 3600))
+            .unwrap();
+        sqlx::query("COMMIT").execute(&mut holder).await.unwrap();
+    };
+    let (staged, ()) = tokio::join!(change, expire);
+    let staged = staged.unwrap();
+    assert_eq!(
+        staged.route,
+        Some(PlanRoute::Human {
+            escalations: Vec::new()
+        })
+    );
+    assert!(staged.candidate.unwrap().decision.is_none());
+    assert_eq!(delegation::graph(&h, MAIN).await, before);
+    assert_eq!(delegation::revision(&h).await, 1);
+    holder.close().await.unwrap();
     assert_consistent(&h.project).await;
 }

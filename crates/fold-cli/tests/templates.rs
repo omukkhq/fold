@@ -481,7 +481,7 @@ const FOLD_ERROR_CODES: [&str; 248] = [
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 34] = [
+const INVALID_REQUEST_REASONS: [&str; 55] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -516,6 +516,27 @@ const INVALID_REQUEST_REASONS: [&str; 34] = [
     "fields_for_human_task",
     "evidence_empty",
     "evidence_too_long",
+    "unknown_criterion",
+    "retry_failure",
+    "no_operations",
+    "unknown_key",
+    "key_in_several_operations",
+    "unclassified",
+    "duplicate_split",
+    "empty_split",
+    "unticked_steps",
+    "child_parent",
+    "child_area",
+    "child_kind",
+    "child_marks",
+    "child_needs",
+    "self_order",
+    "target_outside_milestone",
+    "criterion_outside_milestone",
+    "criterion_not_served",
+    "corrective_placement",
+    "operation_not_for_kind",
+    "adoption_shape",
 ];
 
 const NON_TOOL_NAMES: [&str; 158] = [

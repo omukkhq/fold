@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fold_core::policy::PlanRoute;
 use fold_core::tasks::amendments::{CandidateKind, Operation};
-use fold_core::tasks::goals::{GoalDecision, GoalDraft};
+use fold_core::tasks::goals::{GoalDecisionAction, GoalDraft};
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedTask};
 use fold_core::{
     Actor, AgentActor, AgentName, GoalId, HumanName, ManualClock, Role, Tag, TaskDescription,
@@ -311,21 +311,23 @@ async fn showing_a_delegated_split_names_its_route_and_operations() {
         .await
         .unwrap();
     let ana = Actor::human(HumanName::parse("ana").unwrap());
+    let mut conn = project.store.read().acquire().await.unwrap();
+    let digest = goals::delegation(&mut conn, goal, 1)
+        .await
+        .unwrap()
+        .expect("the version proposes terms")
+        .digest;
+    drop(conn);
     project
         .tasks
-        .decide_goal(&ana, goal, 1, "approve", GoalDecision::Approve, None)
-        .await
-        .unwrap();
-    let now = project.clock.now();
-    project
-        .store
-        .write(async |tx| {
-            let digest = goals::delegation(tx.conn(), goal, 1)
-                .await?
-                .expect("the version proposes terms")
-                .digest;
-            goals::grant(tx, goal, 1, &digest, "human:ana", now).await
-        })
+        .decide_goal(
+            &ana,
+            goal,
+            1,
+            "approve",
+            GoalDecisionAction::ApproveWithDelegation { digest },
+            None,
+        )
         .await
         .unwrap();
     let registry = Some(&daemon.state().registry);

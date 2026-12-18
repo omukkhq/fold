@@ -367,6 +367,8 @@ impl TaskService {
         let context = Context::read(self, registry).await?;
         let mut buffer = EventBuffer::new();
         let preview = self.store.write(async |tx| {
+            // Read inside the write, so a publish that waited for the writer past a delegation's expiry routes as expired.
+            let now = self.clock.now();
             let starter = starter_of(tx, actor).await?;
             policy::can_prepare_plan(&starter).map_err(FoldError::from)?;
             let supervised = self.supervised_in(tx.conn(), actor).await?;
@@ -423,7 +425,7 @@ impl TaskService {
                     operations: &options.operations, criteria: &options.criteria,
                 };
                 let facts = route::facts(tx.conn(), &change, &areas).await?;
-                let terms = route::terms(tx.conn(), scope, context.now).await?;
+                let terms = route::terms(tx.conn(), scope, now).await?;
                 let shape: Vec<FoldError> = if options.dry_run {
                     check_amendment(&facts).into_iter().map(|e| with_actor_hint(e, &starter)).collect()
                 } else {
@@ -460,7 +462,7 @@ impl TaskService {
             if problems.is_empty() && (options.dry_run || matches!(outcome, Outcome::Stage)) {
                 let result = tx.preview(async |preview| {
                     let mut discarded = EventBuffer::new();
-                    insert_change(preview, &mut discarded, actor, &starter, &plan, &options.operations, context.review_all, context.now).await
+                    insert_change(preview, &mut discarded, actor, &starter, &plan, &options.operations, context.review_all, now).await
                 }).await;
                 match result {
                     Ok(_) => {}
@@ -493,7 +495,7 @@ impl TaskService {
             let version = base.checked_add(1).ok_or_else(|| invalid("choose a new plan name"))?;
             let mut candidate = PlanCandidate {
                 name: options.name.clone(), version, latest_version: version, summary: options.summary.clone(),
-                author: author.to_string(), created_at: context.now, source_draft, scope: options.scope,
+                author: author.to_string(), created_at: now, source_draft, scope: options.scope,
                 command, review_all, request_key: options.request_key.clone(), thread: options.thread,
                 supplied_thread: options.thread.is_some(), kind: options.kind, reason: options.reason.clone(),
                 criteria: options.criteria.clone(), operations: options.operations.clone(), decision: None,
@@ -502,15 +504,15 @@ impl TaskService {
             notices::stage(tx, &mut buffer, &mut candidate, &context.humans, notify).await?;
             store::insert(tx, &candidate).await?;
             let event = NewEvent::new(types::PLAN_STAGED, author)?.data(json!({"plan":candidate.name,"version":version}))?;
-            buffer.append(tx, &event, context.now).await?;
+            buffer.append(tx, &event, now).await?;
             let decision = match outcome {
                 Outcome::Stage => None,
                 Outcome::Terminal(approval) => Some(PlanDecision {
-                    action: "terminal_consent".into(), actor: candidate.author.clone(), at: context.now,
+                    action: "terminal_consent".into(), actor: candidate.author.clone(), at: now,
                     reason: Some(approval), tasks: vec![], delegation_digest: None,
                 }),
                 Outcome::Delegated { digest, reason } => Some(PlanDecision {
-                    action: "delegated".into(), actor: candidate.author.clone(), at: context.now,
+                    action: "delegated".into(), actor: candidate.author.clone(), at: now,
                     reason: Some(reason), tasks: vec![], delegation_digest: Some(digest),
                 }),
             };
@@ -587,6 +589,7 @@ impl TaskService {
         let result = self
             .store
             .write(async |tx| {
+                let now = self.clock.now();
                 let mut candidate = store::get(tx.conn(), name, Some(version))
                     .await?
                     .ok_or_else(missing)?;
@@ -602,7 +605,7 @@ impl TaskService {
                 let decision = PlanDecision {
                     action: action.into(),
                     actor: actor.event_actor().to_string(),
-                    at: context.now,
+                    at: now,
                     reason: reason.map(str::to_owned),
                     tasks: vec![],
                     delegation_digest: None,
@@ -663,7 +666,6 @@ impl TaskService {
 }
 
 struct Context {
-    now: Timestamp,
     review_all: ReviewAll,
     humans: BTreeSet<HumanName>,
 }
@@ -680,7 +682,6 @@ impl Context {
         Ok(Self {
             humans,
             review_all: service.human_review_all().await,
-            now: service.clock.now(),
         })
     }
 
