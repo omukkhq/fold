@@ -1,5 +1,8 @@
 use fold_core::config::Runtime;
-use fold_core::cost::{HelperReports, HelperUsage, Tokens, TurnCoverage, TurnGroup, TurnPhase};
+use fold_core::cost::{
+    HelperModel, HelperReports, HelperStatus, HelperUsage, Tokens, TurnCoverage, TurnGroup,
+    TurnPhase, helper_total, models_reconcile,
+};
 use fold_core::{
     AgentName, AreaName, GoalId, MilestoneId, ProposalId, Role, TaskId, Timestamp, WorkerState,
 };
@@ -31,13 +34,16 @@ pub(super) async fn insert_turn(
     let cost_reported = totals.cost_reported || totals.reported_micro_usd > 0;
     let advisor = totals.advisor;
     let subagent = totals.subagent;
-    sqlx::query!(
+    let thinking = totals.thinking_tokens.map(db_count);
+    // The cause is copied only on the CASE branch that makes the phase `rework`, which the column's constraint requires.
+    let turn = sqlx::query_scalar!(
         r#"INSERT INTO worker_turns (
                worker_process_id, role, area_id, task_id, proposal_id, model, cost_micro_usd,
                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, failed, interrupted,
                created_at, launch_id, owner_task_number, version_id, phase, cost_reported, tokens_reported,
                advisor_calls, advisor_input, advisor_output, advisor_read, advisor_write,
-               subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write
+               subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write,
+               thinking_tokens, rework_cause
            )
            SELECT w.id, w.role, w.area_id, w.turn_task_id, b.proposal_id, w.model, ?2, ?3, ?4, ?5, ?6, ?7,
                   ?21 OR (?7 AND w.state NOT IN ('starting', 'working', 'idle')), ?8,
@@ -50,7 +56,9 @@ pub(super) async fn insert_turn(
                        WHEN w.turn_task_id IS NULL THEN 'shared'
                        WHEN v.id IS NOT NULL THEN 'rework'
                        ELSE 'build' END,
-                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20
+                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22,
+                  CASE WHEN b.proposal_id IS NOT NULL OR w.turn_task_id IS NULL THEN NULL
+                       WHEN v.id IS NOT NULL THEN w.turn_rework_cause END
            FROM worker_processes w
            JOIN worker_turn_subjects b ON b.id = w.id
            LEFT JOIN proposals p ON p.id = b.proposal_id
@@ -58,7 +66,8 @@ pub(super) async fn insert_turn(
            LEFT JOIN plan_candidate_tasks receipt ON receipt.task_number = t.number
            LEFT JOIN proposal_versions v ON v.id = w.turn_version_id
              AND (v.proposal_id = b.proposal_id OR w.turn_task_id IS NOT NULL)
-           WHERE w.id = ?1"#,
+           WHERE w.id = ?1
+           RETURNING id AS "id!: i64""#,
         id,
         cost,
         input,
@@ -79,10 +88,93 @@ pub(super) async fn insert_turn(
         subagent.map(|h| db_count(h.tokens.output)),
         subagent.map(|h| db_count(h.tokens.cache_read)),
         subagent.map(|h| db_count(h.tokens.cache_write)),
-        interrupted
+        interrupted,
+        thinking
     )
-    .execute(tx.conn())
+    .fetch_optional(tx.conn())
     .await?;
+    let Some(turn) = turn else {
+        return Ok(());
+    };
+    if helpers_add_up(&totals.advisor_models, advisor) {
+        insert_helper_models(tx, turn, "advisor", &totals.advisor_models).await?;
+    }
+    if helpers_add_up(&totals.subagent_models, subagent) {
+        insert_helper_models(tx, turn, "subagent", &totals.subagent_models).await?;
+    }
+    if models_reconcile(&totals.models, cost_micro_usd) {
+        for row in &totals.models {
+            let cost = db_count(row.cost_micro_usd);
+            let input = db_count(row.tokens.input);
+            let output = db_count(row.tokens.output);
+            let read = db_count(row.tokens.cache_read);
+            let write = db_count(row.tokens.cache_write);
+            let thinking = row.thinking_tokens.map(db_count);
+            sqlx::query!(
+                "INSERT INTO worker_turn_models (
+                     turn_id, model, cost_micro_usd, input_tokens, output_tokens,
+                     cache_read_tokens, cache_write_tokens, thinking_tokens
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                turn,
+                row.model,
+                cost,
+                input,
+                output,
+                read,
+                write,
+                thinking
+            )
+            .execute(tx.conn())
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether per-model helper rows may be stored beside the turn's helper columns: the rows with tokens must add up to those columns exactly, and rows without tokens leave the columns unmeasured. Repeated models would break the one row per model.
+fn helpers_add_up(models: &[HelperModel], measured: Option<HelperUsage>) -> bool {
+    let mut names: Vec<Option<&str>> = models.iter().map(|row| row.model.as_deref()).collect();
+    names.sort_unstable();
+    names.dedup();
+    if models.is_empty() || names.len() != models.len() {
+        return false;
+    }
+    match (helper_total(models), measured) {
+        (Some(sum), Some(measured)) => sum == measured,
+        (None, None) => models.iter().all(|row| row.tokens.is_none()),
+        _ => false,
+    }
+}
+
+async fn insert_helper_models(
+    tx: &mut WriteTx,
+    turn: i64,
+    kind: &str,
+    models: &[HelperModel],
+) -> Result<(), StoreError> {
+    for row in models {
+        let calls = db_count(row.calls);
+        let tokens = row.tokens;
+        let input = tokens.map(|t| db_count(t.input));
+        let output = tokens.map(|t| db_count(t.output));
+        let read = tokens.map(|t| db_count(t.cache_read));
+        let write = tokens.map(|t| db_count(t.cache_write));
+        sqlx::query!(
+            "INSERT INTO worker_turn_helper_models (
+                 turn_id, kind, model, calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            turn,
+            kind,
+            row.model,
+            calls,
+            input,
+            output,
+            read,
+            write
+        )
+        .execute(tx.conn())
+        .await?;
+    }
     Ok(())
 }
 
@@ -137,6 +229,7 @@ pub async fn cost_groups(
                   SUM(IFNULL(x.advisor_output, 0) * (1 - x.interrupted)) AS "advisor_output!: i64",
                   SUM(IFNULL(x.advisor_read, 0) * (1 - x.interrupted)) AS "advisor_read!: i64",
                   SUM(IFNULL(x.advisor_write, 0) * (1 - x.interrupted)) AS "advisor_write!: i64",
+                  SUM(IFNULL(r.advisor_disabled, 0) * (1 - x.interrupted)) AS "advisor_off!: i64",
                   COUNT(x.subagent_calls) FILTER (WHERE NOT x.interrupted) AS "subagents!: i64",
                   SUM(IFNULL(x.subagent_calls, 0) * (1 - x.interrupted)) AS "subagent_calls!: i64",
                   SUM(IFNULL(x.subagent_input, 0) * (1 - x.interrupted)) AS "subagent_input!: i64",
@@ -178,6 +271,16 @@ pub async fn cost_groups(
     .await?;
     rows.into_iter()
         .map(|row| {
+            let runtime = row
+                .runtime
+                .as_deref()
+                .map(|name| {
+                    Runtime::parse(name).ok_or(StoreError::Corrupt("worker_session_routes.runtime"))
+                })
+                .transpose()?;
+            // omp runs no advisor and no subagent tool; a group whose every turn ran on a launch that turned the advisor off has none either.
+            let helpers = runtime != Some(Runtime::Omp);
+            let advisor_off = row.turns > 0 && row.advisor_off == row.turns;
             let task_of = |number: i64| {
                 TaskId::try_from_db(number).ok_or(StoreError::Corrupt("tasks.number"))
             };
@@ -217,14 +320,7 @@ pub async fn cost_groups(
                 first_at: time(row.first_at, "worker_turns.created_at")?,
                 last_at: time(row.last_at, "worker_turns.created_at")?,
                 coverage: TurnCoverage {
-                    runtime: row
-                        .runtime
-                        .as_deref()
-                        .map(|name| {
-                            Runtime::parse(name)
-                                .ok_or(StoreError::Corrupt("worker_session_routes.runtime"))
-                        })
-                        .transpose()?,
+                    runtime,
                     phase: match row.phase.as_deref() {
                         Some("build") => TurnPhase::Build,
                         Some("rework") => TurnPhase::Rework,
@@ -255,22 +351,28 @@ pub async fn cost_groups(
                     interrupted: count(row.interrupted, "worker_turns.interrupted")?,
                     cost_reports: count(row.cost_reports, "worker_turns.cost_reported")?,
                     token_reports: count(row.token_reports, "worker_turns.tokens_reported")?,
-                    advisor: helper_reports(
-                        row.advisors,
-                        row.advisor_calls,
-                        row.advisor_input,
-                        row.advisor_output,
-                        row.advisor_read,
-                        row.advisor_write,
-                    )?,
-                    subagent: helper_reports(
-                        row.subagents,
-                        row.subagent_calls,
-                        row.subagent_input,
-                        row.subagent_output,
-                        row.subagent_read,
-                        row.subagent_write,
-                    )?,
+                    advisor: HelperStatus::of(
+                        helper_reports(
+                            row.advisors,
+                            row.advisor_calls,
+                            row.advisor_input,
+                            row.advisor_output,
+                            row.advisor_read,
+                            row.advisor_write,
+                        )?,
+                        helpers && !advisor_off,
+                    ),
+                    subagent: HelperStatus::of(
+                        helper_reports(
+                            row.subagents,
+                            row.subagent_calls,
+                            row.subagent_input,
+                            row.subagent_output,
+                            row.subagent_read,
+                            row.subagent_write,
+                        )?,
+                        helpers,
+                    ),
                 },
             })
         })

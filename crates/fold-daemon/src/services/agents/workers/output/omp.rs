@@ -104,8 +104,7 @@ pub(in crate::services::agents::workers) fn decode(
                 cache_write_tokens: cache_write,
                 failed: error.is_some(),
                 waited: error.as_ref().is_some_and(|err| err.wait.is_some()),
-                advisor: None,
-                subagent: None,
+                ..TurnTotals::default()
             };
             LineEffect {
                 activity: Activity::Settled,
@@ -115,7 +114,7 @@ pub(in crate::services::agents::workers) fn decode(
                     "result"
                 }),
                 change: RowChange::TurnEnded {
-                    totals,
+                    totals: Box::new(totals),
                     error: error.map(Box::new),
                     windows: Vec::new(),
                 },

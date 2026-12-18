@@ -1,4 +1,6 @@
 use super::super::resume::session_signal;
+use fold_core::cost::helper_total;
+
 use crate::services::agents::claude::{ClaudeMessage, measurement::TurnUsage};
 use crate::services::agents::workers::output::{LineEffect, RowChange, effect_of};
 
@@ -15,14 +17,18 @@ pub(super) fn decode(
     if session == Some(false) {
         output.change = RowChange::None;
     } else if let RowChange::TurnEnded { totals, .. } = &mut output.change {
-        totals.advisor = helpers.advisor;
-        totals.subagent = helpers.subagent;
+        totals.advisor = helpers.advisor.as_deref().and_then(helper_total);
+        totals.advisor_models = helpers.advisor.unwrap_or_default();
+        // Subagent tokens cannot be attributed to the turn; only its requests by model are kept.
+        totals.subagent = None;
+        totals.subagent_models = helpers.subagent;
     }
     Ok((session, output))
 }
 
 #[cfg(test)]
 mod tests {
+    use fold_core::cost::{HelperModel, HelperUsage, Tokens, TurnModel};
     use fold_core::stall::CallKind;
     use fold_core::turn_waits::TurnWait;
     use fold_store::agents::TurnTotals;
@@ -51,7 +57,7 @@ mod tests {
             panic!("the interrupted turn must end");
         };
         assert_eq!(
-            totals,
+            *totals,
             TurnTotals {
                 reported_micro_usd: 6130,
                 cost_reported: true,
@@ -70,7 +76,7 @@ mod tests {
         };
         assert_eq!(error.unwrap().wait, Some(TurnWait::Network));
         assert_eq!(
-            totals,
+            *totals,
             TurnTotals {
                 reported_micro_usd: 2970,
                 cost_reported: true,
@@ -151,5 +157,96 @@ mod tests {
                 ],
             }
         );
+    }
+
+    /// The totals of each turn a recorded fixture ends, in order.
+    fn ended(fixture: &str) -> Vec<TurnTotals> {
+        let path = format!(
+            "{}/tests/fixtures/claude/{fixture}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut usage = TurnUsage::default();
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(
+                |line| match decode(line, false, &mut usage).unwrap().1.change {
+                    RowChange::TurnEnded { totals, .. } => Some(*totals),
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
+    #[test]
+    fn a_recorded_consultation_splits_the_turn_by_model_and_names_the_advisor() {
+        let [consult, interrupted] = ended("advisor_consult").try_into().unwrap();
+        let opus = |cost, input, output, thinking| TurnModel {
+            model: "claude-opus-5-5".to_owned(),
+            cost_micro_usd: cost,
+            tokens: Tokens {
+                input,
+                output,
+                ..Tokens::default()
+            },
+            thinking_tokens: thinking,
+        };
+        let advisor = Tokens {
+            input: 31_914,
+            output: 94,
+            ..Tokens::default()
+        };
+        assert_eq!(
+            consult.advisor,
+            Some(HelperUsage {
+                calls: 1,
+                tokens: advisor,
+            })
+        );
+        assert_eq!(
+            consult.advisor_models,
+            [HelperModel {
+                model: Some("claude-opus-5-5".to_owned()),
+                calls: 1,
+                tokens: Some(advisor),
+            }]
+        );
+        // The caller's own tokens leave the advisor's out; the per-model counts hold both.
+        assert_eq!(consult.input_tokens, 4);
+        assert_eq!(consult.thinking_tokens, Some(0));
+        assert_eq!(consult.models.len(), 2);
+        assert_eq!(consult.models[0].model, "claude-haiku-5-5");
+        assert_eq!(consult.models[0].cost_micro_usd, 3_840);
+        assert_eq!(consult.models[1], opus(129_536, 31_914, 94, Some(0)));
+        assert!(fold_core::cost::models_reconcile(
+            &consult.models,
+            consult.reported_micro_usd
+        ));
+        // An interrupt measures no advisor, but its per-model counts still cover the turn's cost.
+        assert_eq!(interrupted.advisor, None);
+        assert!(interrupted.advisor_models.is_empty());
+        assert_eq!(interrupted.models.len(), 1);
+        assert_eq!(
+            interrupted.models[0].cost_micro_usd,
+            interrupted.reported_micro_usd - consult.reported_micro_usd
+        );
+    }
+
+    #[test]
+    fn a_background_subagent_is_seen_by_model_without_tokens() {
+        let turns = ended("subagent_background");
+        assert_eq!(turns.len(), 3);
+        assert!(turns.iter().all(|totals| totals.subagent.is_none()));
+        assert_eq!(
+            turns[1].subagent_models,
+            [HelperModel {
+                model: Some("claude-haiku-5-5".to_owned()),
+                calls: 1,
+                tokens: None,
+            }]
+        );
+        // The hand-back turn's window holds the subagent's requests: its per-model input is the caller's 4 and the subagent's 8.
+        assert_eq!(turns[2].input_tokens, 4);
+        assert_eq!(turns[2].models[0].tokens.input, 12);
     }
 }

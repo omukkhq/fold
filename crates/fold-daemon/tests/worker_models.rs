@@ -6,7 +6,7 @@ use axum::http::{Method, StatusCode};
 use fold_core::roles::{DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL};
 use fold_core::{AgentName, WorkerState, codes};
 use fold_daemon::services::agents::claude::ClaudeVersion;
-use fold_store::agents::WorkerProcessRow;
+use fold_store::agents::{WorkerProcessRow, routes};
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
@@ -425,6 +425,19 @@ async fn an_advisor_opt_out_overrides_inherited_settings_only_for_its_own_role()
     assert_eq!(worker.flag("--model"), Some("sonnet"));
     assert_eq!(std::env::var_os(DISABLE_ADVISOR), parent);
     assert_eq!(std::fs::read_to_string(settings).unwrap(), inherited);
+    // Each launch records whether it turned the advisor off, which a missing advisor alone cannot tell.
+    for (agent, disabled, advisor) in [(LEAD, true, None), (name, false, Some("fable"))] {
+        let row = until_state(&h, agent, WorkerState::Idle).await;
+        let route = routes::latest(h.handle.store.read(), row.id, &row.session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (route.advisor_disabled, route.advisor.as_deref()),
+            (disabled, advisor),
+            "{agent}"
+        );
+    }
 }
 
 #[tokio::test]

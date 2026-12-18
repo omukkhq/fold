@@ -25,7 +25,7 @@ mod turns;
 mod workers;
 
 pub use activity::agent_activity;
-pub use fold_core::cost::HelperUsage;
+pub use fold_core::cost::{HelperModel, HelperUsage, TurnModel};
 pub use handoffs::{
     AreaTaskState, HandoffRow, OpenProposalRow, OpenTaskRow, area_task_states, handoff_asked,
     insert_handoff, latest_handoff, latest_handoffs, open_area_proposals, open_area_tasks,

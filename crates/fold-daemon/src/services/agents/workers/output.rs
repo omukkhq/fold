@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use fold_core::agent_changes::may_write_files;
+use fold_core::cost::{Tokens, TurnModel};
 use fold_core::layout::MCP_SERVER_NAME;
 use fold_core::stall::CallKind;
 use fold_core::turn_errors;
@@ -6,8 +9,8 @@ use fold_core::turn_waits::{TurnWait, is_refused_login, turn_wait};
 use fold_store::agents::TurnTotals;
 
 use crate::services::agents::claude::{
-    CanUseTool, ClaudeMessage, ContentBlock, ControlRequest, IncomingRequest, ResultMessage,
-    SystemMessage, Usage, UserContent,
+    CanUseTool, ClaudeMessage, ContentBlock, ControlRequest, IncomingRequest, ModelUsage,
+    ResultMessage, SystemMessage, Usage, UserContent,
 };
 
 mod events;
@@ -162,14 +165,19 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                 cost_reported: result.total_cost_usd.is_some_and(|cost| cost >= 0.0),
                 baseline_micro_usd: None,
                 tokens_reported: result.usage.reported,
-                advisor: None,
-                subagent: None,
+                models: result
+                    .model_usage_since_last_result
+                    .as_ref()
+                    .and_then(turn_models)
+                    .unwrap_or_default(),
+                thinking_tokens: result.usage.thinking_tokens,
                 input_tokens: result.usage.input_tokens,
                 output_tokens: result.usage.output_tokens,
                 cache_read_tokens: result.usage.cache_read_input_tokens,
                 cache_write_tokens: result.usage.cache_creation_input_tokens,
                 failed: error.is_some(),
                 waited: error.as_ref().is_some_and(|error| error.wait.is_some()),
+                ..TurnTotals::default()
             };
             LineEffect {
                 step: Step {
@@ -183,7 +191,7 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                 },
                 activity: Activity::Settled,
                 change: RowChange::TurnEnded {
-                    totals,
+                    totals: Box::new(totals),
                     windows: result
                         .model_usage
                         .into_iter()
@@ -260,6 +268,30 @@ fn context(usage: &Usage) -> u64 {
 }
 
 /// Dollars as whole millionths, the unit of `worker_processes.cost_micro_usd`.
+/// Each real model's own counts and dollars since the process's previous result; `None` when any entry lacks one of them, so a partial split is never stored.
+fn turn_models(since: &BTreeMap<String, ModelUsage>) -> Option<Vec<TurnModel>> {
+    since
+        .iter()
+        .filter(|(model, _)| real_model(model).is_some())
+        .map(|(model, usage)| {
+            let cost = usage
+                .cost_usd
+                .filter(|cost| cost.is_finite() && *cost >= 0.0)?;
+            Some(TurnModel {
+                model: model.clone(),
+                cost_micro_usd: micro_usd(cost),
+                tokens: Tokens {
+                    input: usage.input_tokens?,
+                    output: usage.output_tokens?,
+                    cache_read: usage.cache_read_input_tokens?,
+                    cache_write: usage.cache_creation_input_tokens?,
+                },
+                thinking_tokens: usage.thinking_tokens,
+            })
+        })
+        .collect()
+}
+
 fn micro_usd(dollars: f64) -> u64 {
     let micro = (dollars * 1_000_000.0).round();
     if micro.is_finite() && micro > 0.0 {
@@ -340,7 +372,7 @@ mod tests {
         assert_eq!(text.step.text_length, Some("ok heron".len()));
         let end = all
             .iter()
-            .find_map(|effect| match effect.change {
+            .find_map(|effect| match &effect.change {
                 RowChange::TurnEnded { totals, .. } => Some(totals),
                 _ => None,
             })

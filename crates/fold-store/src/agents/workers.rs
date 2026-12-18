@@ -130,7 +130,7 @@ pub struct NewWorkerProcess<'a> {
 }
 
 /// A runtime's cumulative session equivalent and the turn's own token counts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TurnTotals {
     pub reported_micro_usd: u64,
     /// An authenticated session total immediately before this turn. It can include
@@ -141,6 +141,13 @@ pub struct TurnTotals {
     pub tokens_reported: bool,
     pub advisor: Option<super::HelperUsage>,
     pub subagent: Option<super::HelperUsage>,
+    /// The advisor's calls by model; stored only when they add up to `advisor`.
+    pub advisor_models: Vec<super::HelperModel>,
+    /// The subagents' calls by model; rows with tokens are stored only when they add up to `subagent`.
+    pub subagent_models: Vec<super::HelperModel>,
+    /// The runtime's per-model counts since its previous result; stored only when their dollars reconcile with the turn's cost.
+    pub models: Vec<super::TurnModel>,
+    pub thinking_tokens: Option<u64>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,

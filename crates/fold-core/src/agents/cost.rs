@@ -70,7 +70,7 @@ pub enum TurnPhase {
     Unknown,
 }
 
-/// Measured helper usage is already part of the parent turn.
+/// Measured helper usage. Its dollars are part of the parent turn's cost; its tokens are not part of the turn's own token counts, which Claude Code reports for the caller's requests alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HelperUsage {
     pub calls: u64,
@@ -81,6 +81,80 @@ pub struct HelperUsage {
 pub struct HelperReports {
     pub reports: u64,
     pub usage: HelperUsage,
+}
+
+/// What a group's turns tell about one kind of helper. A helper the runtime or the launch rules out is not applicable, which is not the same as a measurement that is missing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HelperStatus {
+    Measured(HelperReports),
+    #[default]
+    Unavailable,
+    NotApplicable,
+}
+
+impl HelperStatus {
+    /// Measured reports win; without one, a helper that no turn of the group could use is not applicable, and any other is unavailable.
+    pub fn of(reports: Option<HelperReports>, applicable: bool) -> Self {
+        match reports {
+            Some(reports) => Self::Measured(reports),
+            None if applicable => Self::Unavailable,
+            None => Self::NotApplicable,
+        }
+    }
+
+    pub fn measured(self) -> Option<HelperReports> {
+        match self {
+            Self::Measured(reports) => Some(reports),
+            Self::Unavailable | Self::NotApplicable => None,
+        }
+    }
+}
+
+/// One model's share of a helper's calls in one turn. `model` is `None` when the runtime did not name it; `tokens` is `None` when the calls were seen but their tokens cannot be attributed to the turn, such as the requests of a subagent, whose frames carry preliminary output counts and whose cost can land in a later result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperModel {
+    pub model: Option<String>,
+    pub calls: u64,
+    pub tokens: Option<Tokens>,
+}
+
+/// The sum of per-model helper rows: `None` unless every row has its tokens.
+pub fn helper_total(models: &[HelperModel]) -> Option<HelperUsage> {
+    models.iter().try_fold(HelperUsage::default(), |sum, row| {
+        Some(HelperUsage {
+            calls: sum.calls.checked_add(row.calls)?,
+            tokens: Tokens {
+                input: sum.tokens.input.checked_add(row.tokens?.input)?,
+                output: sum.tokens.output.checked_add(row.tokens?.output)?,
+                cache_read: sum.tokens.cache_read.checked_add(row.tokens?.cache_read)?,
+                cache_write: sum
+                    .tokens
+                    .cache_write
+                    .checked_add(row.tokens?.cache_write)?,
+            },
+        })
+    })
+}
+
+/// What one model did in one turn: the runtime's own per-model delta since its previous result, with its reported dollars. The advisor and subagents are in it when they use their own model; when they share the caller's model, their usage is merged into the caller's row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnModel {
+    pub model: String,
+    pub cost_micro_usd: u64,
+    pub tokens: Tokens,
+    pub thinking_tokens: Option<u64>,
+}
+
+/// Whether per-model dollars account for a turn's cost: their sum may differ from `turn_micro_usd` only by the rounding of each model's dollars to micro-dollars. A turn with no model rows is not reconciled.
+pub fn models_reconcile(models: &[TurnModel], turn_micro_usd: u64) -> bool {
+    let Some(sum) = models
+        .iter()
+        .try_fold(0_u64, |sum, row| sum.checked_add(row.cost_micro_usd))
+    else {
+        return false;
+    };
+    let slack = u64::try_from(models.len()).unwrap_or(u64::MAX);
+    !models.is_empty() && sum.abs_diff(turn_micro_usd) <= slack
 }
 
 /// Coverage of a group. A reported equivalent may include an interrupted turn;
@@ -94,8 +168,8 @@ pub struct TurnCoverage {
     pub interrupted: u64,
     pub cost_reports: u64,
     pub token_reports: u64,
-    pub advisor: Option<HelperReports>,
-    pub subagent: Option<HelperReports>,
+    pub advisor: HelperStatus,
+    pub subagent: HelperStatus,
 }
 
 /// The tokens of turns, each turn's own from the usage Claude Code reported for it, so a resumed session counts none twice. A stop's interrupt adds none, as it adds no turn.
@@ -783,5 +857,85 @@ mod tests {
             ]
         );
         assert_eq!(task_report(&[]), TaskCostReport::default());
+    }
+
+    fn counts(input: u64, output: u64, cache_read: u64, cache_write: u64) -> Tokens {
+        Tokens {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        }
+    }
+
+    #[test]
+    fn a_helper_is_measured_unavailable_or_not_applicable() {
+        let reports = HelperReports {
+            reports: 2,
+            usage: HelperUsage::default(),
+        };
+        assert_eq!(
+            HelperStatus::of(Some(reports), false),
+            HelperStatus::Measured(reports),
+            "a measurement wins over a launch that ruled the helper out"
+        );
+        assert_eq!(HelperStatus::of(None, true), HelperStatus::Unavailable);
+        assert_eq!(HelperStatus::of(None, false), HelperStatus::NotApplicable);
+        assert_eq!(HelperStatus::Measured(reports).measured(), Some(reports));
+        assert_eq!(HelperStatus::NotApplicable.measured(), None);
+        assert_eq!(HelperStatus::default(), HelperStatus::Unavailable);
+    }
+
+    #[test]
+    fn helper_rows_add_up_only_when_every_row_has_tokens() {
+        let opus = HelperModel {
+            model: Some("claude-opus-5-5".to_owned()),
+            calls: 2,
+            tokens: Some(counts(31_201, 311, 0, 0)),
+        };
+        let unnamed = HelperModel {
+            model: None,
+            calls: 1,
+            tokens: Some(counts(1, 2, 3, 4)),
+        };
+        assert_eq!(
+            helper_total(&[opus.clone(), unnamed]),
+            Some(HelperUsage {
+                calls: 3,
+                tokens: counts(31_202, 313, 3, 4),
+            })
+        );
+        assert_eq!(helper_total(&[]), Some(HelperUsage::default()));
+        let seen = HelperModel {
+            model: Some("claude-haiku-5-5".to_owned()),
+            calls: 4,
+            tokens: None,
+        };
+        assert_eq!(helper_total(&[opus, seen]), None);
+    }
+
+    #[test]
+    fn per_model_dollars_reconcile_within_their_rounding() {
+        let row = |model: &str, cost: u64| TurnModel {
+            model: model.to_owned(),
+            cost_micro_usd: cost,
+            tokens: Tokens::default(),
+            thinking_tokens: None,
+        };
+        // The probe's advisor turn: $0.00384047 for the caller and $0.129536 for the advisor, $0.13337647 in all.
+        let models = [
+            row("claude-haiku-5-5", 3840),
+            row("claude-opus-5-5", 129_536),
+        ];
+        assert!(models_reconcile(&models, 133_376));
+        assert!(models_reconcile(&models, 133_378));
+        assert!(!models_reconcile(&models, 133_379));
+        assert!(!models_reconcile(&models, 0));
+        assert!(!models_reconcile(&[], 0), "no rows is no split");
+        assert!(models_reconcile(&[row("claude-haiku-5-5", 0)], 0));
+        assert!(!models_reconcile(
+            &[row("a", u64::MAX), row("b", 1)],
+            u64::MAX
+        ));
     }
 }

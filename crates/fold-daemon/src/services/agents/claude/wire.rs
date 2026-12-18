@@ -247,16 +247,50 @@ pub struct ResultMessage {
     /// The type of that API error, such as `authentication_error`.
     #[serde(default)]
     pub api_error_type: Option<String>,
-    /// Each model the process used, by name, with its context window.
+    /// Each model the session used, by name, with its context window and its counts for the whole session, also across `--resume`.
     #[serde(default, rename = "modelUsage")]
     pub model_usage: std::collections::BTreeMap<String, ModelUsage>,
+    /// Each model's counts since the process's previous result, so the first result after `--resume` counts that turn alone. Unlike `usage`, it includes the advisor's and the subagents' requests, also those of a background subagent that ended after an earlier result. Claude Code 2.1.352 sends it; 2.1.301 did not.
+    #[serde(default)]
+    pub model_usage_since_last_result: Option<std::collections::BTreeMap<String, ModelUsage>>,
+    /// The subagent counters. The probe on 2.1.352 found them cumulative for the session: `spawned` stayed 1 over three turns while `completed` went from 0 to 1.
+    #[serde(default)]
+    pub subagent_stats: Option<SubagentStats>,
 }
 
-/// What a result reports for one model. The probe saw `contextWindow` 1000000 for Haiku.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+/// What a result reports for one model. The probe saw `contextWindow` 1000000 for Haiku. When the advisor is the caller's own model, its requests are merged into the caller's entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 pub struct ModelUsage {
     #[serde(default, rename = "contextWindow")]
     pub context_window: u64,
+    #[serde(default, rename = "inputTokens")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, rename = "outputTokens")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, rename = "cacheReadInputTokens")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default, rename = "cacheCreationInputTokens")]
+    pub cache_creation_input_tokens: Option<u64>,
+    #[serde(default, rename = "thinkingTokens")]
+    pub thinking_tokens: Option<u64>,
+    /// The model's equivalent in dollars; the entries add up to `total_cost_usd`.
+    #[serde(default, rename = "costUSD")]
+    pub cost_usd: Option<f64>,
+}
+
+/// The subagent counters of a result. Decoded, not stored: they count for the session, and a background subagent can start in one turn and end in another.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct SubagentStats {
+    #[serde(default)]
+    pub spawned: u64,
+    #[serde(default)]
+    pub started_in_background: u64,
+    #[serde(default)]
+    pub completed: u64,
+    #[serde(default)]
+    pub failed: u64,
+    #[serde(default)]
+    pub max_depth: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -278,7 +312,7 @@ pub struct PermissionDenial {
 }
 
 /// Token counts of a request or a turn. `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` puts the written cache in `cache_creation.ephemeral_1h_input_tokens` and `5m` in `ephemeral_5m_input_tokens`; the probe saw both on Haiku.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(from = "UsageFields")]
 pub struct Usage {
     pub input_tokens: u64,
@@ -288,6 +322,8 @@ pub struct Usage {
     pub cache_creation: Option<CacheCreation>,
     /// Partial usage still contributes to context but is not a measured total.
     pub reported: bool,
+    /// The part of `output_tokens` the model spent thinking.
+    pub thinking_tokens: Option<u64>,
     pub(super) iterations: Option<super::measurement::Iterations>,
 }
 
@@ -300,6 +336,7 @@ struct UsageFields {
     cache_creation: Option<CacheCreation>,
     // Optional telemetry must not make an otherwise valid result unreadable.
     iterations: Option<Value>,
+    output_tokens_details: Option<Value>,
 }
 
 impl From<UsageFields> for Usage {
@@ -314,6 +351,11 @@ impl From<UsageFields> for Usage {
                 && fields.output_tokens.is_some()
                 && fields.cache_creation_input_tokens.is_some()
                 && fields.cache_read_input_tokens.is_some(),
+            thinking_tokens: fields
+                .output_tokens_details
+                .as_ref()
+                .and_then(|details| details.get("thinking_tokens"))
+                .and_then(Value::as_u64),
             iterations: None,
         };
         if let Some(rows) = fields.iterations {

@@ -183,6 +183,7 @@ async fn identical_account_names_keep_provider_waits_and_switches_separate() {
             native_key: omp.then(|| key.clone()),
             model: omp.then(|| ASTRA.to_owned()),
             advisor: None,
+            advisor_disabled: false,
             session_id: row.session_id,
             started_at: now,
             pid: None,

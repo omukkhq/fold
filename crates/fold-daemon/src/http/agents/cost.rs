@@ -277,8 +277,8 @@ impl From<TurnGroup> for TurnMeasurement {
             cost_reports: coverage.cost_reports,
             tokens: group.tokens.into(),
             token_reports: coverage.token_reports,
-            advisor: coverage.advisor.map(HelperUsage::from),
-            subagent: coverage.subagent.map(HelperUsage::from),
+            advisor: coverage.advisor.measured().map(HelperUsage::from),
+            subagent: coverage.subagent.measured().map(HelperUsage::from),
         }
     }
 }

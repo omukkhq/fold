@@ -260,7 +260,7 @@ fn a_turn_ends_with_a_result_that_counts_the_one_hour_cache() {
 #[test]
 fn the_five_minute_run_streams_events_and_counts_the_five_minute_cache() {
     let messages = read("cache_5m");
-    let usage = results(&messages)[0].usage;
+    let usage = results(&messages)[0].usage.clone();
     let cache = usage.cache_creation.unwrap();
     assert!(cache.ephemeral_5m_input_tokens > 0);
     assert_eq!(cache.ephemeral_1h_input_tokens, 0);

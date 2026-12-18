@@ -178,7 +178,8 @@ impl Supervisor {
                                     && current.pid == process.pid.map(i64::from)
                             })
                         {
-                            agents::record_interruption(tx, process.id, totals, now).await?;
+                            agents::record_interruption(tx, process.id, (*totals).clone(), now)
+                                .await?;
                         }
                         Ok::<_, StoreError>(())
                     })
@@ -263,7 +264,7 @@ impl Supervisor {
                         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
                             open.checked_sub(1)
                         });
-                match self.end_turn(process, totals, error.as_deref()).await {
+                match self.end_turn(process, *totals, error.as_deref()).await {
                     Ok(true) => {
                         waits = true;
                         Ok(())
@@ -459,7 +460,7 @@ impl Supervisor {
                         buffer.append(tx, &wait_ended(agent, group)?, now).await?;
                     }
                 }
-                agents::record_turn(tx, id, totals, now).await?;
+                agents::record_turn(tx, id, totals.clone(), now).await?;
                 Ok::<_, AgentError>(cleared)
             })
             .await?;

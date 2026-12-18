@@ -1,14 +1,17 @@
 use fold_core::accounts::AccountName;
 use fold_core::config::Runtime;
-
-const ASTRA: &str = "openai-codex/gpt-6.3-astra";
-use fold_core::cost::{LONG_SLOT_MILLIS, SHORT_SLOT_MILLIS as SLOT_MILLIS, TurnPhase};
+use fold_core::cost::{
+    HelperModel, HelperStatus, HelperUsage, LONG_SLOT_MILLIS, SHORT_SLOT_MILLIS as SLOT_MILLIS,
+    Tokens, TurnModel, TurnPhase,
+};
 use fold_core::{AgentName, GoalId, MilestoneId, ProposalId, Role, TaskId, Timestamp, WorkerState};
 use fold_store::Store;
 use fold_store::agents::{self, CostSlot, CostTotals, NewWorkerProcess, TurnTotals, routes};
 use fold_store::tasks;
 
 use crate::common::{before_migration, count, exec, open};
+
+const ASTRA: &str = "openai-codex/gpt-6.3-astra";
 
 const ROWS: &str = "
 INSERT INTO agents (id, name, created_at) VALUES (1, 'web-lead', 0), (2, 'web-worker', 0), (3, 'reviewer-1', 0), (4, 'author', 0);
@@ -413,6 +416,324 @@ async fn the_approved_owner_and_revision_at_turn_start_survive_corrections_and_n
     );
     let report = fold_core::cost::task_report(&groups);
     assert_eq!((report.build_micro_usd, report.review_micro_usd), (120, 20));
+
+    // The cause is read when the turn starts: version 2 has no verdict yet, so only the failed checks remain; a new request for changes makes it both.
+    exec(
+        &store,
+        "UPDATE proposals SET checks_failed = 1 WHERE id = 1",
+    )
+    .await
+    .unwrap();
+    store
+        .write(async |tx| agents::mark_worker_working(tx, author).await)
+        .await
+        .unwrap();
+    turn(&store, author, 130, 40).await;
+    exec(
+        &store,
+        "INSERT INTO reviews(version_id,reviewer_worker_id,verdict,body,created_at)
+         VALUES(10,3,'request_changes','again',41)",
+    )
+    .await
+    .unwrap();
+    store
+        .write(async |tx| agents::mark_worker_working(tx, author).await)
+        .await
+        .unwrap();
+    exec(
+        &store,
+        "UPDATE proposals SET checks_failed = 0 WHERE id = 1",
+    )
+    .await
+    .unwrap();
+    turn(&store, author, 140, 50).await;
+    store
+        .write(async |tx| agents::mark_worker_working(tx, reviewer).await)
+        .await
+        .unwrap();
+    turn(&store, reviewer, 30, 51).await;
+    let causes = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT phase, rework_cause FROM worker_turns ORDER BY id",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    let cause = |phase: &str, cause: Option<&str>| (phase.to_owned(), cause.map(str::to_owned));
+    assert_eq!(
+        causes,
+        [
+            cause("build", None),
+            cause("review", None),
+            cause("rework", Some("changes")),
+            cause("rework", Some("checks")),
+            cause("rework", Some("both")),
+            cause("review", None),
+        ]
+    );
+    let cleared = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT turn_rework_cause FROM worker_processes WHERE id = ?",
+    )
+    .bind(author)
+    .fetch_one(store.read())
+    .await
+    .unwrap();
+    assert_eq!(cleared, None, "an idle worker holds no cause");
+    let refused = exec(
+        &store,
+        &format!(
+            "INSERT INTO worker_turns(worker_process_id,role,area_id,cost_micro_usd,input_tokens,output_tokens,
+                 cache_read_tokens,cache_write_tokens,failed,interrupted,created_at,phase,rework_cause)
+             VALUES({author},'task_worker',21,0,0,0,0,0,0,0,60,'shared','checks')"
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("worker_turns_rework_cause"),
+        "only a rework turn has a cause: {refused:?}"
+    );
+}
+
+/// The stored per-model rows of every turn of row `id`, oldest first: (model, cost, input, thinking).
+#[cfg(test)]
+async fn model_rows(store: &Store, id: i64) -> Vec<(i64, String, i64, i64, Option<i64>)> {
+    sqlx::query_as::<_, (i64, String, i64, i64, Option<i64>)>(
+        "SELECT m.turn_id, m.model, m.cost_micro_usd, m.input_tokens, m.thinking_tokens
+         FROM worker_turn_models m JOIN worker_turns x ON x.id = m.turn_id
+         WHERE x.worker_process_id = ? ORDER BY m.turn_id, m.model",
+    )
+    .bind(id)
+    .fetch_all(store.read())
+    .await
+    .unwrap()
+}
+
+#[cfg(test)]
+fn turn_model(model: &str, cost: u64, input: u64) -> TurnModel {
+    TurnModel {
+        model: model.to_owned(),
+        cost_micro_usd: cost,
+        tokens: Tokens {
+            input,
+            ..Tokens::default()
+        },
+        thinking_tokens: Some(input / 2),
+    }
+}
+
+#[tokio::test]
+async fn per_model_rows_are_kept_only_when_their_dollars_make_up_the_turn() {
+    let (_dir, store) = seeded().await;
+    let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
+    let record = async |reported: u64, models: Vec<TurnModel>, millis: i64| {
+        store
+            .write(async |tx| {
+                agents::mark_worker_working(tx, lead).await?;
+                let totals = TurnTotals {
+                    reported_micro_usd: reported,
+                    cost_reported: true,
+                    thinking_tokens: Some(7),
+                    models: models.clone(),
+                    ..TurnTotals::default()
+                };
+                agents::record_turn(tx, lead, totals, at(millis)).await
+            })
+            .await
+            .unwrap();
+    };
+    // The probe's advisor turn: $0.00384047 of Haiku and $0.129536 of Opus, $0.13337647 in all.
+    record(
+        133_376,
+        vec![
+            turn_model("claude-haiku-5-5", 3_840, 4),
+            turn_model("claude-opus-5-5", 129_536, 31_914),
+        ],
+        20,
+    )
+    .await;
+    // Rows that do not add up to the 1000 the turn added are no split.
+    record(134_376, vec![turn_model("claude-haiku-5-5", 900, 2)], 30).await;
+    // A runtime without per-model counts.
+    record(135_376, Vec::new(), 40).await;
+    // A process that counted again from nothing: the whole report is the turn's, and so is its row.
+    record(500, vec![turn_model("claude-haiku-5-5", 500, 2)], 50).await;
+    let turns = sqlx::query_as::<_, (i64, i64, Option<i64>)>(
+        "SELECT id, cost_micro_usd, thinking_tokens FROM worker_turns WHERE worker_process_id = ? ORDER BY id",
+    )
+    .bind(lead)
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    let costs: Vec<i64> = turns.iter().map(|(_, cost, _)| *cost).collect();
+    assert_eq!(costs, [133_376, 1_000, 1_000, 500]);
+    assert!(turns.iter().all(|(_, _, thinking)| *thinking == Some(7)));
+    let (first, last) = (turns[0].0, turns[3].0);
+    assert_eq!(
+        model_rows(&store, lead).await,
+        [
+            (first, "claude-haiku-5-5".to_owned(), 3_840, 4, Some(2)),
+            (
+                first,
+                "claude-opus-5-5".to_owned(),
+                129_536,
+                31_914,
+                Some(15_957)
+            ),
+            (last, "claude-haiku-5-5".to_owned(), 500, 2, Some(1)),
+        ]
+    );
+    assert!(
+        exec(&store, "DELETE FROM worker_turn_models")
+            .await
+            .is_err(),
+        "the rows are append-only"
+    );
+    assert!(
+        exec(&store, "UPDATE worker_turn_models SET cost_micro_usd = 0")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn helper_rows_by_model_add_up_to_the_turns_helper_counts_or_are_left_out() {
+    let (_dir, store) = seeded().await;
+    let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
+    let opus = |calls: u64, input: u64| HelperModel {
+        model: Some("claude-opus-5-5".to_owned()),
+        calls,
+        tokens: Some(Tokens {
+            input,
+            ..Tokens::default()
+        }),
+    };
+    let seen = |model: Option<&str>| HelperModel {
+        model: model.map(str::to_owned),
+        calls: 2,
+        tokens: None,
+    };
+    let usage = |calls: u64, input: u64| HelperUsage {
+        calls,
+        tokens: Tokens {
+            input,
+            ..Tokens::default()
+        },
+    };
+    let cases = [
+        // Rows that add up, and subagent requests seen without tokens.
+        (
+            Some(usage(2, 30)),
+            vec![
+                opus(1, 10),
+                HelperModel {
+                    model: None,
+                    ..opus(1, 20)
+                },
+            ],
+            vec![seen(Some("claude-haiku-5-5")), seen(None)],
+        ),
+        // A sum that differs from the turn's advisor counts, and a model named twice.
+        (
+            Some(usage(2, 31)),
+            vec![
+                opus(1, 10),
+                HelperModel {
+                    model: None,
+                    ..opus(1, 20)
+                },
+            ],
+            vec![seen(Some("a")), seen(Some("a"))],
+        ),
+        // Rows without a measured total.
+        (None, vec![opus(1, 10)], Vec::new()),
+    ];
+    for (index, (advisor, advisor_models, subagent_models)) in cases.into_iter().enumerate() {
+        let millis = 20 + i64::try_from(index).unwrap();
+        store
+            .write(async |tx| {
+                agents::mark_worker_working(tx, lead).await?;
+                let totals = TurnTotals {
+                    advisor,
+                    advisor_models: advisor_models.clone(),
+                    subagent_models: subagent_models.clone(),
+                    ..TurnTotals::default()
+                };
+                agents::record_turn(tx, lead, totals, at(millis)).await
+            })
+            .await
+            .unwrap();
+    }
+    let rows = sqlx::query_as::<_, (i64, String, Option<String>, i64, Option<i64>)>(
+        "SELECT turn_id, kind, model, calls, input_tokens FROM worker_turn_helper_models
+         ORDER BY turn_id, kind, model",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    let first = rows[0].0;
+    let row = |kind: &str, model: Option<&str>, calls, input| {
+        (
+            first,
+            kind.to_owned(),
+            model.map(str::to_owned),
+            calls,
+            input,
+        )
+    };
+    assert_eq!(
+        rows,
+        [
+            row("advisor", None, 1, Some(20)),
+            row("advisor", Some("claude-opus-5-5"), 1, Some(10)),
+            row("subagent", None, 2, None),
+            row("subagent", Some("claude-haiku-5-5"), 2, None),
+        ]
+    );
+    let subagent = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT subagent_calls FROM worker_turns WHERE id = ?",
+    )
+    .bind(first)
+    .fetch_one(store.read())
+    .await
+    .unwrap();
+    assert_eq!(subagent, None, "requests without tokens are no measurement");
+    assert!(
+        exec(&store, "DELETE FROM worker_turn_helper_models")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_launch_that_turned_the_advisor_off_has_no_advisor_to_measure() {
+    let (_dir, store) = seeded().await;
+    let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
+    let launch = routes::Route {
+        runtime: Runtime::Claude,
+        account: AccountName::default_account(),
+        account_added_at: None,
+        native: false,
+        native_key: None,
+        model: Some("sonnet".to_owned()),
+        advisor: None,
+        advisor_disabled: true,
+        session_id: "s-1".to_owned(),
+        started_at: at(10),
+        pid: None,
+    };
+    store
+        .write(async |tx| routes::record(tx, lead, &launch).await)
+        .await
+        .unwrap();
+    turn(&store, lead, 10, 20).await;
+    let groups = agents::cost_groups(store.read(), None, None).await.unwrap();
+    assert_eq!(groups[0].coverage.advisor, HelperStatus::NotApplicable);
+    assert_eq!(groups[0].coverage.subagent, HelperStatus::Unavailable);
+    let latest = routes::latest(store.read(), lead, "s-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(latest.advisor_disabled);
 }
 
 #[tokio::test]
@@ -427,6 +748,7 @@ async fn a_new_runtime_and_an_unreported_turn_do_not_relabel_the_previous_launch
         native_key: None,
         model: Some("sonnet".to_owned()),
         advisor: None,
+        advisor_disabled: false,
         session_id: "s-3".to_owned(),
         started_at: at(10),
         pid: None,
@@ -489,8 +811,10 @@ async fn a_new_runtime_and_an_unreported_turn_do_not_relabel_the_previous_launch
     assert_eq!(groups[1].turns, 2);
     assert_eq!(groups[1].coverage.cost_reports, 1);
     assert_eq!(groups[1].coverage.token_reports, 1);
-    assert!(groups[1].coverage.advisor.is_none());
-    assert!(groups[1].coverage.subagent.is_none());
+    // omp runs no advisor and no subagent tool: that is no missing measurement.
+    assert_eq!(groups[0].coverage.advisor, HelperStatus::Unavailable);
+    assert_eq!(groups[1].coverage.advisor, HelperStatus::NotApplicable);
+    assert_eq!(groups[1].coverage.subagent, HelperStatus::NotApplicable);
 }
 
 #[tokio::test]
@@ -694,7 +1018,7 @@ async fn a_detached_settlement_only_advances_cost_and_is_not_charged_on_resume()
         ..TurnTotals::default()
     };
     store
-        .write(async |tx| agents::record_interruption(tx, id, settlement, at(20)).await)
+        .write(async |tx| agents::record_interruption(tx, id, settlement.clone(), at(20)).await)
         .await
         .unwrap();
     expected.cost_micro_usd = 40;

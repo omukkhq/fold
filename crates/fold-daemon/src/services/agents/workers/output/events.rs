@@ -77,7 +77,7 @@ pub enum RowChange {
     },
     TurnEnded {
         /// The cost is cumulative for the session, the tokens are this turn's alone.
-        totals: TurnTotals,
+        totals: Box<TurnTotals>,
         /// The context window of each model the process used, by model name.
         windows: Vec<(String, u64)>,
         error: Option<Box<TurnError>>,

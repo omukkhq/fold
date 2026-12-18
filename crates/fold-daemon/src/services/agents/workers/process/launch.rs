@@ -339,6 +339,7 @@ impl Supervisor {
             native_key: native_key.map(str::to_owned),
             model: model.map(str::to_owned),
             advisor: advisor.map(str::to_owned),
+            advisor_disabled: runtime == Runtime::Claude && !role_settings.advisor_enabled,
             pid: pid.map(i64::from),
             started_at: row.started_at,
         };

@@ -61,6 +61,7 @@ fn launch(session: &str) -> Route {
         native_key: None,
         model: Some("sonnet".into()),
         advisor: Some("opus".into()),
+        advisor_disabled: false,
         session_id: session.into(),
         started_at: at(10),
         pid: None,
@@ -879,4 +880,59 @@ async fn upgrade_keeps_history_and_a_change_of_home_keeps_the_wait_and_assignmen
         .await,
         0
     );
+}
+
+#[tokio::test]
+async fn a_launch_that_turned_the_advisor_off_names_no_advisor() {
+    let (_dir, store) = seeded().await;
+    let off = Route {
+        advisor: None,
+        advisor_disabled: true,
+        ..launch("s1")
+    };
+    let both = Route {
+        advisor_disabled: true,
+        ..launch("s1")
+    };
+    assert!(matches!(
+        record(&store, 1, &both).await,
+        Err(StoreError::Invalid(_))
+    ));
+    let omp_off = Route {
+        advisor_disabled: true,
+        ..omp("review")
+    };
+    assert!(matches!(
+        record(&store, 3, &omp_off).await,
+        Err(StoreError::Invalid(_))
+    ));
+    record(&store, 1, &off).await.unwrap();
+    assert_eq!(
+        routes::latest(store.read(), 1, "s1").await.unwrap(),
+        Some(off)
+    );
+    // The database holds the rule too.
+    assert!(
+        exec(
+            &store,
+            "INSERT INTO worker_session_routes (worker_process_id, session_id, started_at, account, advisor, advisor_disabled)
+             VALUES (2, 's2', 10, 'default', 'opus', 1)",
+        )
+        .await
+        .is_err()
+    );
+    let effort = exec(
+        &store,
+        "INSERT INTO worker_session_routes (worker_process_id, session_id, started_at, account, effort)
+         VALUES (2, 's2', 10, 'default', 'extreme')",
+    )
+    .await;
+    assert!(effort.is_err(), "an effort is one of the runtimes' levels");
+    exec(
+        &store,
+        "INSERT INTO worker_session_routes (worker_process_id, session_id, started_at, account, effort)
+         VALUES (2, 's2', 10, 'default', 'medium')",
+    )
+    .await
+    .unwrap();
 }

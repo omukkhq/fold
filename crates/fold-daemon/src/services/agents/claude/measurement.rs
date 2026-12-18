@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use fold_core::cost::{HelperUsage, Tokens};
+use fold_core::cost::{HelperModel, Tokens};
 use serde_json::Value;
 
 use super::{AssistantMessage, ClaudeMessage, ResultMessage, ResultSubtype, SystemMessage, Usage};
@@ -16,19 +16,20 @@ impl Usage {
     }
 }
 
-/// The recorded Claude Code results can have *only the last request* in
-/// `iterations`. Even an explicit sequence is useful only if it reconciles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The rows of a result's `usage.iterations`: one `message` row per caller step of the last API request and one `advisor_message` row per consultation, which names the advisor's model. A turn of several API requests lists only the last request's rows, so the rows describe the turn only when the caller rows add up to the turn's usage.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Iterations {
     messages: usize,
-    advisor: HelperUsage,
+    /// By model, in the order the rows first name it.
+    advisor: Vec<HelperModel>,
 }
 
 impl Iterations {
     pub(super) fn read(rows: &Value, usage: &Usage) -> Option<Self> {
         let mut remaining = usage.tokens()?;
         let mut messages = 0;
-        let mut advisor = HelperUsage::default();
+        let mut advisor: Vec<HelperModel> = Vec::new();
+        let mut consulted = Tokens::default();
         for row in rows.as_array()? {
             let tokens = Tokens {
                 input: row.get("input_tokens")?.as_u64()?,
@@ -42,15 +43,29 @@ impl Iterations {
                     subtract(&mut remaining, tokens)?;
                 }
                 "advisor_message" => {
-                    advisor.calls += 1;
-                    advisor.tokens = sum_tokens(advisor.tokens, tokens)?;
+                    let model = match row.get("model") {
+                        None | Some(Value::Null) => None,
+                        Some(name) => Some(name.as_str().filter(|name| !name.is_empty())?),
+                    };
+                    consulted = sum_tokens(consulted, tokens)?;
+                    match advisor.iter_mut().find(|r| r.model.as_deref() == model) {
+                        Some(found) => {
+                            found.calls += 1;
+                            found.tokens = Some(sum_tokens(found.tokens?, tokens)?);
+                        }
+                        None => advisor.push(HelperModel {
+                            model: model.map(str::to_owned),
+                            calls: 1,
+                            tokens: Some(tokens),
+                        }),
+                    }
                 }
                 _ => return None,
             }
         }
         // The API reports caller tokens alone. Accept an inclusive runtime
         // aggregate too, but never infer a consultation from a difference.
-        let reconciled = remaining == Tokens::default() || remaining == advisor.tokens;
+        let reconciled = remaining == Tokens::default() || remaining == consulted;
         (messages != 0 && reconciled).then_some(Self { messages, advisor })
     }
 }
@@ -74,22 +89,18 @@ fn subtract(left: &mut Tokens, right: Tokens) -> Option<()> {
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(crate) struct Helpers {
-    pub(crate) advisor: Option<HelperUsage>,
-    pub(crate) subagent: Option<HelperUsage>,
+    /// The advisor's calls by model; `None` when the turn's result does not account for them, `Some` of nothing for a turn that consulted no advisor.
+    pub(crate) advisor: Option<Vec<HelperModel>>,
+    /// The subagent requests seen in the turn by model, without tokens.
+    pub(crate) subagent: Vec<HelperModel>,
 }
 
-/// Attributes only measured helper calls. Advisor tokens can sit outside top-level token counts. `modelUsage` and `total_cost_usd` are session counters, including across `--resume`; they are never adjusted for helpers.
+/// Measures the helpers of one turn. The advisor comes from the result's own iterations, never from a difference of totals. Subagent requests are counted from their frames, which carry no stop reason and only preliminary output counts; a background subagent's requests can come after the result, and their cost lands in a later result. So a subagent's model and requests are recorded, its tokens never.
 #[derive(Default)]
 pub(crate) struct TurnUsage {
-    // Only IDs and counts. A message may have a separate frame per content
-    // block, with preliminary output counts even on the last such frame.
-    requests: HashMap<String, Request>,
+    /// The nested requests by message id, with their model. Only ids and names.
+    nested: HashMap<String, Option<String>>,
     incomplete: bool,
-}
-
-struct Request {
-    nested: bool,
-    final_usage: Option<Usage>,
 }
 
 impl TurnUsage {
@@ -98,7 +109,7 @@ impl TurnUsage {
             ClaudeMessage::Assistant(assistant) => self.record(assistant),
             ClaudeMessage::System(SystemMessage::Init(_)) => self.clear(),
             ClaudeMessage::Result(result) => {
-                let helpers = self.finish(result).unwrap_or_default();
+                let helpers = self.finish(result);
                 self.clear();
                 return helpers;
             }
@@ -108,82 +119,58 @@ impl TurnUsage {
     }
 
     fn clear(&mut self) {
-        self.requests.clear();
+        self.nested.clear();
         self.incomplete = false;
     }
 
     fn record(&mut self, assistant: &AssistantMessage) {
         let message = &assistant.message;
-        if self.incomplete || message.model.as_deref().is_some_and(|m| m.starts_with('<')) {
+        let Some(parent) = assistant.parent_tool_use_id.as_deref() else {
+            return;
+        };
+        if message.model.as_deref().is_some_and(|m| m.starts_with('<')) {
             return;
         }
-        let Some(id) = message.id.as_ref().filter(|id| !id.is_empty()) else {
-            self.incomplete = true;
-            return;
-        };
-        let nested = assistant.parent_tool_use_id.is_some();
-        let request = match self.requests.get_mut(id) {
-            Some(request) => request,
-            None => self.requests.entry(id.clone()).or_insert(Request {
-                nested,
-                final_usage: None,
-            }),
-        };
-        if request.nested != nested || assistant.parent_tool_use_id.as_deref() == Some("") {
-            self.incomplete = true;
-        } else if message
-            .stop_reason
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
-        {
-            if request.final_usage.is_some() && request.final_usage != message.usage {
-                self.incomplete = true;
+        match message.id.as_ref().filter(|id| !id.is_empty()) {
+            Some(id) if !parent.is_empty() => {
+                let model = message.model.clone().filter(|m| !m.is_empty());
+                if self
+                    .nested
+                    .insert(id.clone(), model.clone())
+                    .is_some_and(|seen| seen != model)
+                {
+                    self.incomplete = true;
+                }
             }
-            request.final_usage = message.usage;
+            _ => self.incomplete = true,
         }
     }
 
-    fn finish(&self, result: &ResultMessage) -> Option<Helpers> {
-        if self.incomplete || result.is_error || result.subtype != ResultSubtype::Success {
-            return None;
-        }
-        let mut remaining = result.usage.tokens()?;
-        let parents = self.requests.values().filter(|r| !r.nested).count();
-        if parents == 0 || parents != result.num_turns as usize {
-            return None;
-        }
-        // A reconciled result alone suffices when there are no nested calls.
-        // Never add its iterations to the same requests' assistant frames.
-        if parents == self.requests.len()
-            && let Some(rows) = result.usage.iterations
-            && rows.messages >= parents
-        {
-            return Some(Helpers {
-                advisor: Some(rows.advisor),
-                subagent: None,
-            });
-        }
-        let mut advisor = Some(HelperUsage::default());
-        let mut subagent = HelperUsage::default();
-        for request in self.requests.values() {
-            let usage = request.final_usage?;
-            let tokens = usage.tokens()?;
-            subtract(&mut remaining, tokens)?;
-            if request.nested {
-                // Count the nested request's own reported tokens only.
-                subagent.calls += 1;
-                subagent.tokens = subagent.tokens.plus(tokens);
-            } else if let (Some(sum), Some(rows)) = (&mut advisor, usage.iterations) {
-                sum.calls += rows.advisor.calls;
-                sum.tokens = sum_tokens(sum.tokens, rows.advisor.tokens)?;
-            } else {
-                advisor = None;
+    fn finish(&self, result: &ResultMessage) -> Helpers {
+        let complete = !result.is_error && result.subtype == ResultSubtype::Success;
+        let advisor = result
+            .usage
+            .iterations
+            .as_ref()
+            .filter(|rows| {
+                complete && result.num_turns > 0 && rows.messages >= result.num_turns as usize
+            })
+            .map(|rows| rows.advisor.clone());
+        let mut subagent: Vec<HelperModel> = Vec::new();
+        if !self.incomplete {
+            for model in self.nested.values() {
+                match subagent.iter_mut().find(|row| &row.model == model) {
+                    Some(row) => row.calls += 1,
+                    None => subagent.push(HelperModel {
+                        model: model.clone(),
+                        calls: 1,
+                        tokens: None,
+                    }),
+                }
             }
+            subagent.sort_by(|left, right| left.model.cmp(&right.model));
         }
-        (remaining == Tokens::default()).then_some(Helpers {
-            advisor,
-            subagent: (subagent.calls != 0).then_some(subagent),
-        })
+        Helpers { advisor, subagent }
     }
 }
 
@@ -197,37 +184,118 @@ mod tests {
         turn.observe(&serde_json::from_value(line).unwrap())
     }
 
-    #[test]
-    fn partial_assistants_and_last_request_only_are_not_a_turn_breakdown() {
+    /// The helpers of each result of a recorded fixture, in order.
+    fn results(fixture: &str) -> Vec<Helpers> {
+        let path = format!(
+            "{}/tests/fixtures/claude/{fixture}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
         let mut turn = TurnUsage::default();
-        for fixture in ["result", "tool_call", "interrupt", "resumed"] {
-            let path = format!(
-                "{}/tests/fixtures/claude/{fixture}.jsonl",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            for line in std::fs::read_to_string(path).unwrap().lines() {
-                let message = ClaudeMessage::parse(line).unwrap();
-                let helpers = turn.observe(&message);
-                if matches!(message, ClaudeMessage::Result(_)) {
-                    // The single resumed request reconciles; the cumulative
-                    // model's 924 output tokens do not belong to this turn.
-                    assert_eq!(helpers.subagent, None);
-                    assert_eq!(
-                        helpers.advisor,
-                        (fixture == "resumed").then(HelperUsage::default)
-                    );
-                }
+        let mut found = Vec::new();
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let message = ClaudeMessage::parse(line).unwrap();
+            let helpers = turn.observe(&message);
+            if matches!(message, ClaudeMessage::Result(_)) {
+                found.push(helpers);
             }
         }
+        found
+    }
+
+    fn counts(input: u64, output: u64, cache_read: u64, cache_write: u64) -> Tokens {
+        Tokens {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        }
+    }
+
+    fn advisor(model: &str, calls: u64, tokens: Tokens) -> HelperModel {
+        HelperModel {
+            model: Some(model.to_owned()),
+            calls,
+            tokens: Some(tokens),
+        }
+    }
+
+    #[test]
+    fn last_request_only_iterations_are_not_a_turn_breakdown() {
+        for fixture in ["result", "tool_call", "interrupt"] {
+            for helpers in results(fixture) {
+                assert_eq!(helpers, Helpers::default(), "{fixture}");
+            }
+        }
+        // The single resumed request reconciles: it consulted no advisor.
+        assert_eq!(
+            results("resumed"),
+            vec![Helpers {
+                advisor: Some(Vec::new()),
+                subagent: Vec::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_recorded_consultation_names_the_advisor_model_and_an_interrupt_measures_nothing() {
+        let [consult, interrupted] = results("advisor_consult").try_into().unwrap();
+        assert_eq!(
+            consult.advisor,
+            Some(vec![advisor(
+                "claude-opus-5-5",
+                1,
+                counts(31_914, 94, 0, 0)
+            )])
+        );
+        assert_eq!(interrupted, Helpers::default());
+        // The advisor is the caller's own model: its tokens are still its own, though its dollars merge into the caller's modelUsage entry.
+        let [same] = results("advisor_same_model").try_into().unwrap();
+        assert_eq!(
+            same.advisor,
+            Some(vec![advisor(
+                "claude-opus-5-5",
+                1,
+                counts(31_201, 311, 0, 0)
+            )])
+        );
+    }
+
+    #[test]
+    fn a_background_subagent_counts_only_the_requests_seen_before_its_turn_ended() {
+        let [first, second, handback] = results("subagent_background").try_into().unwrap();
+        // Two requests, but the iterations list only the last one.
+        assert_eq!(first, Helpers::default());
+        assert_eq!(
+            second,
+            Helpers {
+                advisor: Some(Vec::new()),
+                subagent: vec![HelperModel {
+                    model: Some("claude-haiku-5-5".to_owned()),
+                    calls: 1,
+                    tokens: None,
+                }],
+            }
+        );
+        // The subagent's later requests came after that result; the hand-back turn's start forgets them.
+        assert_eq!(handback, Helpers::default());
     }
 
     fn usage(output: u64) -> Value {
         json!({"input_tokens":2,"output_tokens":output,"cache_read_input_tokens":8,"cache_creation_input_tokens":1})
     }
 
-    fn assistant(id: &str, parent: Option<&str>, counts: Value) -> Value {
+    fn row(kind: &str, output: u64, model: Option<&str>) -> Value {
+        let mut row = usage(output);
+        row["type"] = json!(kind);
+        if let Some(model) = model {
+            row["model"] = json!(model);
+        }
+        row
+    }
+
+    fn assistant(id: &str, parent: Option<&str>, model: &str) -> Value {
         json!({"type":"assistant","parent_tool_use_id":parent,"message":{
-            "id":id,"model":"unknown-price","usage":counts,"stop_reason":"end_turn"}})
+            "id":id,"model":model,"usage":usage(1),"stop_reason":null}})
     }
 
     fn result(counts: Value) -> Value {
@@ -235,100 +303,130 @@ mod tests {
             "is_error":false,"usage":counts,"total_cost_usd":0.4})
     }
 
-    // Controlled variations of the redacted wire shape. These explicitly
-    // exercise metadata not available in the checked-in paid recordings.
+    // Controlled variations of the recorded wire shape.
     #[test]
-    fn duplicate_frames_do_not_double_count_parent_or_nested_usage() {
+    fn advisor_rows_group_by_model_and_an_unnamed_model_stays_unnamed() {
         let mut turn = TurnUsage::default();
-        let mut parent = json!({"input_tokens":4,"output_tokens":15,"cache_read_input_tokens":16,"cache_creation_input_tokens":2});
-        let mut caller = usage(12);
-        caller["type"] = json!("message");
-        let mut consultation = usage(3);
-        consultation["type"] = json!("advisor_message");
-        parent["iterations"] = json!([caller, consultation]);
-        let frame = assistant("one", None, parent.clone());
-        let mut partial = assistant("one", None, usage(1));
-        partial["message"]["stop_reason"] = Value::Null;
-        feed(&mut turn, partial);
-        feed(&mut turn, frame.clone());
-        feed(&mut turn, frame.clone());
-        let helpers = feed(&mut turn, result(parent));
-        let advisor = helpers.advisor.unwrap();
-        assert_eq!(advisor.calls, 1);
+        let mut totals = usage(12);
+        totals["iterations"] = json!([
+            row("message", 6, None),
+            row("advisor_message", 3, Some("claude-opus-5-5")),
+            row("message", 6, None),
+            row("advisor_message", 4, Some("claude-opus-5-5")),
+            row("advisor_message", 5, None),
+        ]);
+        totals["input_tokens"] = json!(4);
+        totals["cache_read_input_tokens"] = json!(16);
+        totals["cache_creation_input_tokens"] = json!(2);
+        let helpers = feed(&mut turn, result(totals));
         assert_eq!(
-            advisor.tokens,
-            Tokens {
-                input: 2,
-                output: 3,
-                cache_read: 8,
-                cache_write: 1
-            }
+            helpers.advisor,
+            Some(vec![
+                advisor("claude-opus-5-5", 2, counts(4, 7, 16, 2)),
+                HelperModel {
+                    model: None,
+                    calls: 1,
+                    tokens: Some(counts(2, 5, 8, 1)),
+                },
+            ])
         );
-        feed(&mut turn, frame);
-        let child = assistant("two", Some("agent"), usage(7));
-        feed(&mut turn, child.clone());
-        feed(&mut turn, child);
-        let totals = json!({"input_tokens":6,"output_tokens":22,"cache_read_input_tokens":24,"cache_creation_input_tokens":3});
-        let helpers = feed(&mut turn, result(totals.clone()));
-        assert_eq!(helpers.advisor, Some(advisor));
-        let nested = helpers.subagent.unwrap();
-        assert_eq!(nested.calls, 1);
-        assert_eq!(nested.tokens.output, 7);
-        assert_eq!(feed(&mut turn, result(totals)), Helpers::default());
     }
 
     #[test]
-    fn separate_advisor_tokens_may_exceed_the_caller_total() {
+    fn an_inclusive_aggregate_reconciles_but_a_partial_one_does_not() {
         let mut turn = TurnUsage::default();
-        let mut caller = usage(6);
-        caller["type"] = json!("message");
-        let mut consultation = usage(90);
-        consultation["type"] = json!("advisor_message");
-        let mut counts = usage(6);
-        counts["iterations"] = json!([caller, consultation]);
-        let frame = assistant("one", None, counts.clone());
-        feed(&mut turn, frame.clone());
-        feed(&mut turn, frame);
+        let mut counts = usage(96);
+        counts["input_tokens"] = json!(4);
+        counts["cache_read_input_tokens"] = json!(16);
+        counts["cache_creation_input_tokens"] = json!(2);
+        counts["iterations"] = json!([
+            row("message", 6, None),
+            row("advisor_message", 90, Some("a")),
+        ]);
         let helpers = feed(&mut turn, result(counts.clone()));
-        let advisor = helpers.advisor.unwrap();
-        assert_eq!(advisor.calls, 1);
-        assert_eq!(advisor.tokens.output, 90);
-
-        // A partial aggregate covering neither boundary is not a split.
+        assert_eq!(helpers.advisor.unwrap()[0].calls, 1);
         counts["output_tokens"] = json!(7);
-        feed(&mut turn, assistant("two", None, counts.clone()));
         assert_eq!(feed(&mut turn, result(counts)), Helpers::default());
     }
 
     #[test]
-    fn missing_fields_or_conflicting_finals_leave_helpers_unknown() {
+    fn repeated_nested_frames_count_one_request_and_a_conflict_counts_none() {
+        let mut turn = TurnUsage::default();
+        let mut counts = usage(6);
+        counts["iterations"] = json!([row("message", 6, None)]);
+        feed(&mut turn, assistant("one", None, "caller"));
+        for _ in 0..3 {
+            feed(
+                &mut turn,
+                assistant("two", Some("agent"), "claude-haiku-5-5"),
+            );
+        }
+        feed(
+            &mut turn,
+            assistant("three", Some("agent"), "claude-haiku-5-5"),
+        );
+        feed(
+            &mut turn,
+            assistant("four", Some("other"), "claude-sonnet-5-5"),
+        );
+        feed(&mut turn, assistant("five", Some("other"), "<synthetic>"));
+        let helpers = feed(&mut turn, result(counts.clone()));
+        let named = |model: &str, calls| HelperModel {
+            model: Some(model.to_owned()),
+            calls,
+            tokens: None,
+        };
+        assert_eq!(
+            helpers,
+            Helpers {
+                advisor: Some(Vec::new()),
+                subagent: vec![named("claude-haiku-5-5", 2), named("claude-sonnet-5-5", 1)],
+            }
+        );
+
+        feed(
+            &mut turn,
+            assistant("two", Some("agent"), "claude-haiku-5-5"),
+        );
+        feed(
+            &mut turn,
+            assistant("two", Some("agent"), "claude-sonnet-5-5"),
+        );
+        assert_eq!(feed(&mut turn, result(counts.clone())).subagent, Vec::new());
+        let mut nameless = assistant("", Some("agent"), "claude-haiku-5-5");
+        feed(&mut turn, nameless.clone());
+        assert_eq!(feed(&mut turn, result(counts.clone())).subagent, Vec::new());
+        nameless["message"]["id"] = json!("six");
+        nameless["parent_tool_use_id"] = json!("");
+        feed(&mut turn, nameless);
+        assert_eq!(feed(&mut turn, result(counts)).subagent, Vec::new());
+    }
+
+    #[test]
+    fn missing_fields_interrupts_and_resumed_requests_leave_the_advisor_unknown() {
         let mut turn = TurnUsage::default();
         for detail in [
             json!([]),
             json!([{"type":"advisor_message"}]),
+            json!([row("message", 7, None), row("other", 0, None)]),
+            json!([row("message", 7, None), {"type":"advisor_message","model":3,
+                "input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}]),
             json!("unexpected"),
         ] {
             let mut counts = usage(7);
             counts["iterations"] = detail;
-            feed(&mut turn, assistant("one", None, counts.clone()));
             assert_eq!(feed(&mut turn, result(counts)), Helpers::default());
         }
         let mut complete = usage(6);
-        let mut row = usage(6);
-        row["type"] = json!("message");
-        complete["iterations"] = json!([row]);
-        feed(&mut turn, assistant("one", None, usage(7)));
-        feed(&mut turn, assistant("one", None, complete.clone()));
-        assert_eq!(
-            feed(&mut turn, result(complete.clone())),
-            Helpers::default()
-        );
-
-        feed(&mut turn, assistant("two", None, complete.clone()));
-        let mut interrupted = result(complete);
+        complete["iterations"] = json!([row("message", 6, None)]);
+        let mut interrupted = result(complete.clone());
         interrupted["subtype"] = json!("error_during_execution");
         interrupted["is_error"] = json!(true);
         assert_eq!(feed(&mut turn, interrupted), Helpers::default());
+        // Two requests with only the last one's rows.
+        let mut two = result(complete);
+        two["num_turns"] = json!(2);
+        assert_eq!(feed(&mut turn, two), Helpers::default());
         let ClaudeMessage::Result(partial) = ClaudeMessage::parse(r#"{"type":"result","subtype":"success","is_error":false,"session_id":"s","usage":{"output_tokens":0}}"#).unwrap() else { panic!() };
         assert!(!partial.usage.reported);
         assert_eq!(partial.total_cost_usd, None);
