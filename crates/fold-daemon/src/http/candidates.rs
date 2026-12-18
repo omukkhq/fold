@@ -515,7 +515,7 @@ struct PlanDecisionBody {
         (status = 400, description = "`invalid_request`, `invalid_name` or `invalid_draft`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
         (status = 404, description = "`not_found`, `task_not_found`, `label_not_found` or `project_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle`, `goal_not_approved` or `amendment_target_started`", body = ErrorEnvelope),
+        (status = 409, description = "`plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle`, `dependency_exists`, `goal_not_approved`, `goal_evidence_stale`, `task_closed` or `amendment_target_started`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )

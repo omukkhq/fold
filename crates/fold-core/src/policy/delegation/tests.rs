@@ -328,7 +328,15 @@ fn the_amendment_hints_depend_on_the_actor() {
                 assert_eq!(conflict, None);
             }
         }
-        assert_eq!(amendment_hint(&starter, codes::TASK_CLOSED), None);
+        let closed = amendment_hint(&starter, codes::TASK_CLOSED);
+        if starter == Starter::Human {
+            assert_eq!(
+                closed,
+                Some("request changes; the milestone's work changed after main staged this change")
+            );
+        } else {
+            assert_eq!(closed, None);
+        }
     }
     let error = with_actor_hint(
         FoldError::new(codes::ADOPTION_CONFLICT, "owned").with_hint("old"),
@@ -337,7 +345,7 @@ fn the_amendment_hints_depend_on_the_actor() {
     assert_eq!(error.hint(), Some("open a new adoption preview"));
     let kept = with_actor_hint(
         FoldError::new(codes::TASK_CLOSED, "closed").with_hint("old"),
-        &Starter::Human,
+        &Starter::MainAgent,
     );
     assert_eq!(kept.hint(), Some("old"));
 }

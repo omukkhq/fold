@@ -34,8 +34,10 @@ export function routeChip(
     case "terminal":
       return { label: "User's words in the terminal", tone: "neutral" };
     case "human":
-      return plan.decision || plan.version !== plan.latest_version
-        ? { label: "Decided by a person", tone: "neutral" }
+      if (plan.decision)
+        return { label: "Decided by a person", tone: "neutral" };
+      return plan.version !== plan.latest_version
+        ? { label: "Replaced by a newer version", tone: "neutral" }
         : { label: "Waits for a person", tone: "warn" };
   }
 }
@@ -114,6 +116,8 @@ const REASONS: Record<string, string> = {
   target_outside_milestone: "The change names a task outside this milestone",
   standalone_plan: "A delegation covers only milestone work",
   unclassified: "A new task is not named by an operation",
+  parent_not_permitted:
+    "A new task goes under an existing task that no split or retry names",
 };
 
 /** Why a person decides a staged revision, with the operation or new task at fault. */

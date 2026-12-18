@@ -53,7 +53,10 @@ describe("routeChip", () => {
       label: "Waits for a person",
       tone: "warn",
     });
-    expect(routeChip({ ...waiting, latest_version: 3 })?.tone).toBe("neutral");
+    expect(routeChip({ ...waiting, latest_version: 3 })).toEqual({
+      label: "Replaced by a newer version",
+      tone: "neutral",
+    });
     expect(
       routeChip({ ...waiting, decision: decision("approve_and_publish") }),
     ).toEqual({ label: "Decided by a person", tone: "neutral" });
@@ -172,6 +175,15 @@ describe("escalationText", () => {
         task: null,
       }),
     ).toBe("The delegation publishes only the first plan of a milestone");
+    expect(
+      escalationText({
+        reason: "parent_not_permitted",
+        operation: null,
+        task: "cache",
+      }),
+    ).toBe(
+      "A new task goes under an existing task that no split or retry names (cache)",
+    );
     expect(
       escalationText({ reason: "new_rule", operation: null, task: null }),
     ).toBe("new rule");

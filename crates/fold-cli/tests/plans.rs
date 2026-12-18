@@ -4,20 +4,24 @@ use std::collections::BTreeMap;
 use std::process::Output;
 use std::sync::Arc;
 
-use fold_core::tasks::amendments::CandidateKind;
-use fold_core::tasks::{PlannedChecklistItem, PlannedTask};
+use fold_core::policy::PlanRoute;
+use fold_core::tasks::amendments::{CandidateKind, Operation};
+use fold_core::tasks::goals::{GoalDecision, GoalDraft};
+use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedTask};
 use fold_core::{
-    Actor, AgentActor, AgentName, ManualClock, Role, Tag, TaskDescription, TaskKind, TaskTitle,
-    WorkerName,
+    Actor, AgentActor, AgentName, GoalId, HumanName, ManualClock, Role, Tag, TaskDescription,
+    TaskId, TaskKind, TaskTitle, WorkerName,
 };
 use fold_daemon::services::agents::Launcher;
 use fold_daemon::services::projects::DEFAULT_SESSION_LIFETIME;
-use fold_daemon::services::tasks::{PlanOptions, PlanSource};
+use fold_daemon::services::tasks::{PlanOptions, PlanSource, ReplanInput};
 use fold_daemon::{Daemon, DaemonConfig, RunningDaemon};
+use fold_store::tasks::candidates::MilestoneScope;
+use fold_store::tasks::goals;
 use serde_json::{Value, json};
 
 use crate::common::Host;
-use crate::roles::{give_main_tag, give_role};
+use crate::roles::{give_main_tag, give_role, lead_frontend_area, work_labels_of};
 
 async fn run(host: &Host, args: &[&str]) -> Output {
     host.fold(args, &host.root)
@@ -35,7 +39,7 @@ async fn success(host: &Host, args: &[&str]) -> String {
 
 /// The daemon serves real CLI requests. The supervised main has a stopped worker row and
 /// prepares its plans through the same service as its adapter, without launching a model.
-async fn with_plans(host: &Host) -> RunningDaemon {
+async fn with_main(host: &Host) -> (RunningDaemon, Actor) {
     let daemon = Daemon::start_with(
         DaemonConfig {
             listen: "127.0.0.1:0".parse().unwrap(),
@@ -62,6 +66,12 @@ async fn with_plans(host: &Host) -> RunningDaemon {
         agent,
         tags: vec![Tag::parse("main").unwrap()],
     });
+    (daemon, main)
+}
+
+async fn with_plans(host: &Host) -> RunningDaemon {
+    let (daemon, main) = with_main(host).await;
+    let project = daemon.state().projects.handles().pop().unwrap();
     for name in ["sync", "offline"] {
         let task = PlannedTask {
             key: "save".to_owned(),
@@ -228,4 +238,152 @@ async fn deciding_requires_an_exact_version_and_returning_requires_a_reason() {
         assert!(rejected.stdout.is_empty());
     }
     assert!(!host.default_socket().exists());
+}
+
+fn frontend_task(key: &str, parent: Option<TaskId>) -> PlannedTask {
+    PlannedTask {
+        key: key.to_owned(),
+        title: TaskTitle::parse(&format!("Build {key}")).unwrap(),
+        description: TaskDescription::new(format!("Implement the {key} part.")),
+        labels: work_labels_of("frontend"),
+        kind: TaskKind::Proposal,
+        needs: Vec::new(),
+        parent: parent.map(PlanRef::Existing),
+        human_review: None,
+        hold: None,
+        checklist: Vec::new(),
+        main_approves: false,
+        feature: false,
+    }
+}
+
+fn milestone_options(name: &str, revision: u32) -> PlanOptions {
+    PlanOptions {
+        name: name.to_owned(),
+        expected_version: 0,
+        request_key: name.to_owned(),
+        draft_digest: None,
+        summary: format!("Work on {name}"),
+        scope: Some(MilestoneScope {
+            goal: "G-1".parse().unwrap(),
+            goal_version: 1,
+            milestone: "MS-1".parse().unwrap(),
+            expected_plan_revision: revision,
+        }),
+        thread: None,
+        dry_run: false,
+        approval: None,
+        kind: CandidateKind::Plan,
+        reason: None,
+        criteria: Vec::new(),
+        operations: Vec::new(),
+    }
+}
+
+/// `fld plan show` of a split that supervised main published under the goal's delegation names its kind, route, reason, served criteria and operation, and no person as the approver.
+#[tokio::test]
+async fn showing_a_delegated_split_names_its_route_and_operations() {
+    let host = Host::new().await;
+    let (daemon, main) = with_main(&host).await;
+    let project = daemon.state().projects.handles().pop().unwrap();
+    lead_frontend_area(&project.store).await;
+    let draft: GoalDraft = serde_json::from_value(json!({
+        "outcome": "Keep an offline edit",
+        "rationale": "Work through network outages.", "constraints": [], "exclusions": [],
+        "criteria": [{"key": "saved", "required": true, "proof": "human", "expect": "The edit survives a restart", "target": "editor"}],
+        "milestones": [{"key": "local", "outcome": "Save offline", "criteria": ["saved"], "needs": []}],
+        "delegation": {
+            "operations": ["publish", "split"], "areas": ["frontend-work"], "kinds": ["proposal"],
+            "human_review_areas": [], "allow_main_approves": false,
+            "limits": {"max_tasks_per_revision": 4, "max_revisions": 10, "max_retries": 1}
+        }
+    }))
+    .unwrap();
+    let goal: GoalId = "G-1".parse().unwrap();
+    project
+        .tasks
+        .draft_goal(&main, None, 0, "draft", &draft)
+        .await
+        .unwrap();
+    project
+        .tasks
+        .submit_goal(&main, goal, 1, "submit")
+        .await
+        .unwrap();
+    let ana = Actor::human(HumanName::parse("ana").unwrap());
+    project
+        .tasks
+        .decide_goal(&ana, goal, 1, "approve", GoalDecision::Approve, None)
+        .await
+        .unwrap();
+    let now = project.clock.now();
+    project
+        .store
+        .write(async |tx| {
+            let digest = goals::delegation(tx.conn(), goal, 1)
+                .await?
+                .expect("the version proposes terms")
+                .digest;
+            goals::grant(tx, goal, 1, &digest, "human:ana", now).await
+        })
+        .await
+        .unwrap();
+    let registry = Some(&daemon.state().registry);
+    let first = project
+        .tasks
+        .prepare_plan(
+            &main,
+            PlanSource::Direct(vec![frontend_task("store", None)], BTreeMap::new()),
+            milestone_options("offline", 0),
+            registry,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.route, Some(PlanRoute::Delegated));
+    let store: TaskId = "T-1".parse().unwrap();
+    let split = project
+        .tasks
+        .propose_replan(
+            &main,
+            ReplanInput {
+                scope: milestone_options("split", 1).scope.unwrap(),
+                name: "split".to_owned(),
+                expected_version: 0,
+                request_key: "split".to_owned(),
+                summary: "Split the store".to_owned(),
+                reason: "The store has two parts.".to_owned(),
+                criteria: vec!["saved".to_owned()],
+                operations: vec![Operation::Split {
+                    task: store,
+                    into: vec!["disk".to_owned()],
+                }],
+                tasks: vec![frontend_task("disk", Some(store))],
+                models: BTreeMap::new(),
+                thread: None,
+                dry_run: false,
+                approval: None,
+            },
+            registry,
+        )
+        .await
+        .unwrap();
+    assert_eq!(split.route, Some(PlanRoute::Delegated));
+
+    let show = success(&host, &["plan", "show", "split", "--version", "1"]).await;
+    for text in [
+        "split v1  published under the goal's delegation",
+        "G-1 v1 · MS-1 · based on plan revision 1",
+        "amendment · route: delegated under G-1 v1",
+        "why: The store has two parts.",
+        "serves: saved",
+        "1. split T-1 into disk",
+        "published under the delegation by @main",
+        "reason: The delegation of G-1 v1 covers an amendment of MS-1 (split).",
+        "disk → T-2",
+    ] {
+        assert!(show.contains(text), "{text}: {show}");
+    }
+    assert!(!show.contains("beyond the delegation"), "{show}");
+    assert!(!show.contains("@ana"), "{show}");
+    daemon.shutdown().await;
 }

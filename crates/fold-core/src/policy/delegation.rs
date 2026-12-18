@@ -149,7 +149,7 @@ pub fn with_actor_hint(error: FoldError, starter: &Starter) -> FoldError {
     }
 }
 
-/// The step after an amendment refusal, for the actors that reach it: main prepares a change and a person decides it.
+/// The step after an amendment refusal, for the actors that reach it: main prepares a change and a person decides it. A person reaches every other refusal of a staged change only when the work changed after staging, and their step is then always to return it.
 pub fn amendment_hint(starter: &Starter, code: &str) -> Option<&'static str> {
     let human = matches!(starter, Starter::Human);
     let main = matches!(starter, Starter::MainAgent);
@@ -162,6 +162,9 @@ pub fn amendment_hint(starter: &Starter, code: &str) -> Option<&'static str> {
         }
         codes::ADOPTION_CONFLICT if main => Some("call get_adoption_preview again"),
         codes::ADOPTION_CONFLICT if human => Some("open a new adoption preview"),
+        _ if human => {
+            Some("request changes; the milestone's work changed after main staged this change")
+        }
         _ => None,
     }
 }
@@ -276,6 +279,9 @@ pub fn escalation_hint(
             }
             R::StandalonePlan => main_hint!("a delegation covers only milestone work"),
             R::Unclassified => main_hint!("name each new task in one operation"),
+            R::ParentNotPermitted => main_hint!(
+                "a new task goes under an existing task only as a child of the split source or the failed feature"
+            ),
         },
         Starter::Human => {
             "approve the exact change or request changes; the delegation does not cover it"

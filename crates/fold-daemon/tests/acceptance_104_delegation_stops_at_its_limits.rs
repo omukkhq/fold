@@ -84,6 +84,76 @@ async fn acceptance_104_the_retry_limit_stages_the_next_retry() {
     assert_eq!(reasons(&second), ["retry_limit"]);
     assert_eq!(graph(&h, MAIN).await, before);
     assert_eq!(revision(&h).await, 2);
+
+    // Newer evidence arrives before the person decides, so the staged retry no longer answers the latest failure.
+    attest(&h, MAIN, "saved", false, "lost-3").await;
+    let error = decide(&h, "fix-again").await;
+    assert_eq!(error["code"], "goal_evidence_stale", "{error}");
+    assert_eq!(error["details"]["hint"], RETURN);
+    assert_eq!(graph(&h, MAIN).await, before);
+    assert_eq!(revision(&h).await, 2);
+    assert_consistent(&h.project).await;
+}
+
+/// The step a person gets when the work a staged change names changed after main staged it.
+const RETURN: &str = "request changes; the milestone's work changed after main staged this change";
+
+/// A person approves version 1 of the staged change `name`, which is refused with 409; gives the error.
+async fn decide(h: &Harness, name: &str) -> Value {
+    let (status, error) = h
+        .http(
+            Method::POST,
+            &format!("{BASE}/main/plans/{name}/versions/1/decision"),
+            Some(&json!({"action": "approve_and_publish", "expected_human": HUMAN})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    error["error"].clone()
+}
+
+/// An order that serves a criterion of the next milestone, so it waits for a person.
+fn staged_order(name: &str, task: &str, after: &str) -> Value {
+    let mut order = replan(
+        name,
+        1,
+        json!([{"op": "order", "task": task, "after": after}]),
+        json!([]),
+    );
+    order["criteria"] = json!(["synced"]);
+    order
+}
+
+/// A staged change whose target was archived, or whose edge someone added, after staging is refused when a person approves it, with the person's step.
+#[tokio::test]
+async fn acceptance_104_a_change_of_work_after_staging_refuses_the_approval() {
+    let fake = FakeClaude::new("result");
+    let h = bounded(&fake).await;
+    first_plan(&h).await;
+    for (name, task, after) in [("archived", "T-3", "T-2"), ("existing", "T-3", "T-1")] {
+        let staged = h
+            .call(MAIN, "propose_replan", staged_order(name, task, after))
+            .await;
+        assert_eq!(staged["state"], "awaiting_approval", "{staged}");
+        assert_eq!(reasons(&staged), ["criterion_outside_milestone"]);
+    }
+    h.call("frontend", "archive_task", json!({"id": "T-2"}))
+        .await;
+    h.call(
+        "backend",
+        "add_dependency",
+        json!({"task": "T-3", "needs": "T-1"}),
+    )
+    .await;
+    let before = graph(&h, MAIN).await;
+    let archived = decide(&h, "archived").await;
+    assert_eq!(archived["code"], "task_closed", "{archived}");
+    assert_eq!(archived["details"]["hint"], RETURN);
+    let existing = decide(&h, "existing").await;
+    assert_eq!(existing["code"], "dependency_exists", "{existing}");
+    assert_eq!(existing["details"]["hint"], RETURN);
+    assert_eq!(graph(&h, MAIN).await, before);
+    assert_eq!(revision(&h).await, 1);
     assert_consistent(&h.project).await;
 }
 

@@ -132,6 +132,8 @@ async fn acceptance_103_each_out_of_bounds_change_waits_for_a_person_and_creates
     main_approves["labels"] = json!(["main"]);
     main_approves["main_approves"] = json!(true);
     let unreviewed = task("schema", "backend");
+    let mut under_store = task("cache", "frontend");
+    under_store["parent"] = json!("T-1");
     for (name, new, reason) in [
         ("outside-areas", no_area, "area_not_permitted"),
         ("new-model", model, "model_not_permitted"),
@@ -141,6 +143,7 @@ async fn acceptance_103_each_out_of_bounds_change_waits_for_a_person_and_creates
             "main_approves_not_permitted",
         ),
         ("unreviewed", unreviewed, "review_obligation_missing"),
+        ("under-store", under_store, "parent_not_permitted"),
     ] {
         let key = new["key"].clone();
         let change = replan(
@@ -305,5 +308,58 @@ async fn acceptance_103_personal_main_needs_the_users_words_beyond_the_delegatio
     assert_eq!(published["route"], "terminal");
     assert_eq!(published["decision"]["action"], "terminal_consent");
     assert_eq!(revision(&h).await, 2);
+    assert_consistent(&h.project).await;
+}
+
+/// The source of a delegated split is a container: it is Done by the container rule once its children are done, with no proposal of its own.
+#[tokio::test]
+async fn acceptance_103_a_split_source_completes_when_its_children_are_done() {
+    let mut h = Harness::start().await;
+    h.connect_tagged(MAIN, &["main"]).await;
+    let mut wide = terms();
+    wide["kinds"] = json!(["proposal", "no_proposal", "human"]);
+    submit(&h, MAIN, 1, outline(wide)).await;
+    approve_and_grant(&h, 1).await;
+    let part = |key: &str| {
+        let mut part = task(key, "frontend");
+        part["kind"] = json!("no_proposal");
+        part
+    };
+    let first = h
+        .call(
+            MAIN,
+            "create_task_plan",
+            plan("offline", 0, json!([part("store")])),
+        )
+        .await;
+    assert_eq!(first["route"], "delegated", "{first}");
+    let mut disk = part("disk");
+    disk["parent"] = json!("T-1");
+    let mut index = part("index");
+    index["parent"] = json!("T-1");
+    let split = replan(
+        "split-store",
+        1,
+        json!([{"op": "split", "task": "T-1", "into": ["disk", "index"]}]),
+        json!([disk, index]),
+    );
+    let answer = h.call(MAIN, "propose_replan", split).await;
+    assert_eq!(answer["route"], "delegated", "{answer}");
+    let status =
+        async |id: &str| h.call(MAIN, "get_task", json!({"id": id})).await["status"].clone();
+    let finish = async |id: &str| {
+        h.call("frontend", "claim_task", json!({"id": id})).await;
+        h.call(
+            "frontend",
+            "report_task",
+            json!({"id": id, "note": "Done."}),
+        )
+        .await;
+        h.call(MAIN, "complete_task", json!({"id": id})).await;
+    };
+    finish("T-2").await;
+    assert_ne!(status("T-1").await, "done");
+    finish("T-3").await;
+    assert_eq!(status("T-1").await, "done");
     assert_consistent(&h.project).await;
 }

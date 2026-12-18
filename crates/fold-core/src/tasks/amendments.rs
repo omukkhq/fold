@@ -170,6 +170,7 @@ super::define_names!(
         TargetOutsideMilestone = "target_outside_milestone",
         StandalonePlan = "standalone_plan",
         Unclassified = "unclassified",
+        ParentNotPermitted = "parent_not_permitted",
     }
 );
 
@@ -550,6 +551,7 @@ pub fn covered(d: &Delegation, change: &ChangeFacts, usage: &DelegationUsage) ->
     }
     let mut retries: BTreeMap<RetrySubject, u32> = BTreeMap::new();
     let mut named = BTreeSet::new();
+    let placed = placed_parents(change);
     for (index, operation) in change.operations.iter().enumerate() {
         let position = index + 1;
         named.extend(operation.new_keys());
@@ -606,6 +608,11 @@ pub fn covered(d: &Delegation, change: &ChangeFacts, usage: &DelegationUsage) ->
         if change.kind == CandidateKind::Amendment && !named.contains(key) {
             out.push(Escalation::of(R::Unclassified, key));
         }
+        if let Some(PlanRef::Existing(parent)) = &task.parent
+            && placed.get(key) != Some(parent)
+        {
+            out.push(Escalation::of(R::ParentNotPermitted, key));
+        }
     }
     if change.plan.len() > d.limits.max_tasks_per_revision as usize {
         out.push(Escalation::whole(R::TaskLimit));
@@ -624,6 +631,36 @@ pub fn covered(d: &Delegation, change: &ChangeFacts, usage: &DelegationUsage) ->
         out.push(Escalation::whole(R::OperationNotPermitted));
     }
     out
+}
+
+/// The existing task each new task may go under without a person: the source of the split that names it, or the feature of the failure its retry answers. A linked child makes its parent wait for it, so any other existing parent would change published work that no operation names.
+fn placed_parents(change: &ChangeFacts) -> BTreeMap<&str, TaskId> {
+    let mut placed = BTreeMap::new();
+    for operation in &change.operations {
+        match operation {
+            Operation::Split { task, into } => {
+                for key in into {
+                    placed.insert(key.as_str(), *task);
+                }
+            }
+            Operation::Retry { failure, task } => {
+                let feature = match failure {
+                    Failure::Flow { feature } => Some(*feature),
+                    Failure::Criterion { .. } => change
+                        .failures
+                        .get(failure)
+                        .and_then(|facts| facts.work)
+                        .and_then(|work| change.subjects.get(&work))
+                        .and_then(|work| work.parent_feature),
+                };
+                if let Some(feature) = feature {
+                    placed.insert(task.as_str(), feature);
+                }
+            }
+            _ => {}
+        }
+    }
+    placed
 }
 
 #[cfg(test)]

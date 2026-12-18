@@ -631,6 +631,7 @@ impl TaskService {
                             return Err(with_actor_hint(problem, &Starter::Human).into());
                         }
                     }
+                    // An edge of an operation that someone added or made impossible after staging refuses here, and the person's step is to return the change.
                     publish(
                         tx,
                         &mut buffer,
@@ -640,7 +641,13 @@ impl TaskService {
                         context.review_all,
                         decision,
                     )
-                    .await?
+                    .await
+                    .map_err(|error| match error {
+                        TaskError::Fold(error) if candidate.kind != CandidateKind::Plan => {
+                            TaskError::Fold(with_actor_hint(error, &Starter::Human))
+                        }
+                        other => other,
+                    })?
                 } else {
                     record_decision(tx, &mut buffer, &candidate, &decision).await?;
                     decision

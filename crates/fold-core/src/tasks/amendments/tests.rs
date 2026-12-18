@@ -499,6 +499,9 @@ fn wide_terms_cover_each_delegable_operation() {
     first.kind = CandidateKind::Plan;
     first.operations.clear();
     first.expected_revision = 0;
+    for task in &mut first.plan {
+        task.parent = None;
+    }
     assert_eq!(escalations(&wide_terms(), &first, &usage), vec![]);
     assert_eq!(
         escalations(&wide_terms(), &criterion_retry(None), &usage),
@@ -525,6 +528,17 @@ fn each_way_beyond_the_terms_escalates() {
     let mut later_plan = split_of_one();
     later_plan.kind = CandidateKind::Plan;
     later_plan.operations.clear();
+    let mut under_existing = later_plan.clone();
+    under_existing.expected_revision = 0;
+    check(
+        &terms,
+        &under_existing,
+        &usage,
+        vec![R::ParentNotPermitted, R::ParentNotPermitted],
+    );
+    for task in &mut later_plan.plan {
+        task.parent = None;
+    }
     check(&terms, &later_plan, &usage, vec![R::AdditionalPlan]);
     let mut no_publish = terms.clone();
     no_publish.operations.remove(&DelegatedOp::Publish);
@@ -609,6 +623,34 @@ fn each_way_beyond_the_terms_escalates() {
     loose.plan.push(task("loose"));
     loose.areas_of_new.push(Some(area("backend")));
     check(&terms, &loose, &usage, vec![R::Unclassified]);
+    let mut prerequisite_under = change(
+        vec![Operation::AddPrerequisite {
+            task: t(1),
+            needs: PlanRef::Key("first".to_owned()),
+        }],
+        vec![child("first", 2)],
+        vec![subject(1), subject(2)],
+    );
+    check(
+        &terms,
+        &prerequisite_under,
+        &usage,
+        vec![R::ParentNotPermitted],
+    );
+    prerequisite_under.plan[0].parent = Some(PlanRef::Existing(t(1)));
+    check(
+        &terms,
+        &prerequisite_under,
+        &usage,
+        vec![R::ParentNotPermitted],
+    );
+    let mut feature = subject(4);
+    feature.parent_feature = Some(t(7));
+    let mut under_feature = criterion_retry(Some(feature));
+    under_feature.plan[0].parent = Some(PlanRef::Existing(t(7)));
+    check(&terms, &under_feature, &usage, vec![]);
+    under_feature.plan[0].parent = Some(PlanRef::Existing(t(4)));
+    check(&terms, &under_feature, &usage, vec![R::ParentNotPermitted]);
     let mut adoption = change(vec![Operation::Adopt { task: t(9) }], vec![], vec![]);
     adoption.kind = CandidateKind::Adoption;
     check(&terms, &adoption, &usage, vec![R::OperationNotPermitted]);
