@@ -979,7 +979,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// What a worker whose session is gone is told in its new session: a task worker to check its claims and proposals, a reviewer to check its verdicts, a lead to read its latest hand-off note, then the starter's instructions.
+    /// What a worker whose session is gone is told in its new session: that it is gone, then what [`Supervisor::fresh_instructions`] tells a new session of its role, with the starter's instructions.
     async fn lost_instructions(
         &self,
         agent: &AgentName,
@@ -995,23 +995,12 @@ impl Supervisor {
         let row = agents::find_worker_process(&mut conn, agent)
             .await?
             .ok_or_else(|| not_supervised(agent))?;
-        let mut text = match row.role {
-            Role::TaskWorker => RESTART_LOST.to_owned(),
-            Role::Reviewer => REVIEWER_LOST.to_owned(),
-            Role::AreaLead | Role::ReviewLead | Role::Main => {
-                match agents::latest_handoff(&mut *conn, row.agent_id).await? {
-                    Some(note) => format!(
-                        "{LEAD_LOST} Your latest hand-off note:\n\n{}",
-                        note.body.trim()
-                    ),
-                    None => LEAD_LOST.to_owned(),
-                }
-            }
+        drop(conn);
+        let reason = match row.role {
+            Role::TaskWorker => RESTART_LOST,
+            Role::Reviewer | Role::AreaLead | Role::ReviewLead | Role::Main => SESSION_LOST,
         };
-        if let Some(extra) = instructions.map(str::trim).filter(|text| !text.is_empty()) {
-            let _ = write!(text, "\n\n{extra}");
-        }
-        Ok(text)
+        self.fresh_instructions(&row, reason, instructions).await
     }
 
     pub(super) async fn load(&self, item: ResumeItem) -> Result<Found, AgentError> {
@@ -1252,14 +1241,12 @@ fn fresh_instructions(parts: &str) -> String {
 
 const STOP_LINE: &str = "fold stops you once each of these proposals has its new version.";
 
-/// What a task worker whose session a daemon start could not resume is told.
-const RESTART_LOST: &str = "fold restarted and your earlier session is gone, so fold started you in a new one. Check your claims, your task workspaces and the proposals you already sent before you go on. Send a new version of an open proposal with update_proposal; do not open a second one.";
+/// What a task worker whose session a daemon start could not resume is told first.
+const RESTART_LOST: &str =
+    "fold restarted and your earlier session is gone, so fold started you in a new one.";
 
-/// What a lead whose session could not be resumed is told before its note.
-const LEAD_LOST: &str = "Your earlier session is gone, so fold started you in a new one. Read your area with get_task_graph and your workers with list_workers before you go on.";
-
-/// What a reviewer whose session could not be resumed is told.
-const REVIEWER_LOST: &str = "Your earlier session is gone, so fold started you in a new one. Read each of your proposals with get_proposal and give a verdict only to those that have none from you.";
+/// What a reviewer or a lead whose session could not be resumed is told first.
+const SESSION_LOST: &str = "Your earlier session is gone, so fold started you in a new one.";
 
 fn section_text(found: &Found) -> String {
     let ResumeItem {

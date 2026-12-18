@@ -15,8 +15,8 @@ use super::dormant::IDLE_LEAD_HANDOFF_TOKENS;
 use super::launch::hands_off_on_update;
 use super::stop::stopped_event;
 use super::{Input, Supervisor, lock};
-use crate::services::agents::AgentError;
 use crate::services::agents::workers::new_session;
+use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, assignment_text};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
@@ -290,12 +290,19 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The first turn of the fresh session: the note and the open tasks and proposals of the lead's area (every one for the review lead), with its unread count.
+    /// The first turn of the fresh session: the lead's assignment summary, the note, and the open tasks and proposals of the lead's area (every one for the review lead), with its unread count.
     async fn refresh_turn(
         &self,
         row: &WorkerProcessRow,
         note: Option<&str>,
     ) -> Result<String, AgentError> {
+        let summary = assignment_text(
+            &self.inner.store,
+            row,
+            self.inner.clock.now(),
+            TURN_SUMMARY_CHARS,
+        )
+        .await;
         let mut conn = self
             .inner
             .store
@@ -333,6 +340,7 @@ impl Supervisor {
             role: row.role,
             name: &row.agent,
             area: area.as_ref().map(|area| (&area.name, &area.label)),
+            summary: summary.as_deref(),
             note,
             tasks: &tasks,
             task_count,

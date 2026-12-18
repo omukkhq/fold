@@ -62,6 +62,7 @@ pub use drafts::{
     DraftPart, MAX_PLAN_NAME_CHARS, PlanContent, PlanDetail, PlanSummary, PublishMode, Published,
     problem_json,
 };
+pub(crate) use evidence::open_milestones;
 pub use evidence::{
     CriterionProgress, EvidenceSource, GoalEvidenceView, GoalProgress, LinkEvidence,
     MilestoneProgress,

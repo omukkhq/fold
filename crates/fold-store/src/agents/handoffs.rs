@@ -178,6 +178,46 @@ pub async fn refresh_session(
     Ok(())
 }
 
+/// Where one open task of a lead stands for its assignment summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AreaTaskState {
+    pub id: TaskId,
+    /// A Todo task that no claim holds, that is not blocked or on hold and that an agent can take: what the ready order chooses from.
+    pub ready: bool,
+    pub blocked: bool,
+}
+
+/// Every task that is neither done nor archived, in number order, with whether it is ready or blocked; with `label_id`, only the tasks with that label.
+pub async fn area_task_states(
+    executor: impl SqliteExecutor<'_>,
+    label_id: Option<i64>,
+) -> Result<Vec<AreaTaskState>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT t.number AS "number!: i64", t.blocked AS "blocked!: bool",
+                  (t.status = 'todo' AND NOT t.blocked AND t.kind <> 'human' AND t.hold_reason IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM claims c
+                       WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL
+                   )) AS "ready!: bool"
+           FROM tasks t
+           WHERE t.status <> 'done' AND t.archived_at IS NULL
+             AND (?1 IS NULL OR EXISTS (SELECT 1 FROM task_labels l WHERE l.task_id = t.id AND l.label_id = ?1))
+           ORDER BY t.number"#,
+        label_id
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(AreaTaskState {
+                id: TaskId::try_from_db(row.number).ok_or(StoreError::Corrupt("tasks.number"))?,
+                ready: row.ready,
+                blocked: row.blocked,
+            })
+        })
+        .collect()
+}
+
 /// The first `limit` tasks that are neither done nor archived, in number order, with how many there are in all; with `label_id`, only the tasks with that label. The count and the list are read in one transaction, so they agree.
 pub async fn open_area_tasks(
     conn: &mut sqlx::SqliteConnection,

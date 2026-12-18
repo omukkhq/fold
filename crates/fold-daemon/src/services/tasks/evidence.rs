@@ -375,6 +375,41 @@ impl LinkEvidence {
     }
 }
 
+/// How many goals one read of [`open_milestones`] takes at a time.
+const GOAL_PAGE: u32 = 100;
+
+/// The milestones of the active version of every approved goal that are not verified yet, in id order, all read on `conn`.
+pub(crate) async fn open_milestones(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<(fold_core::MilestoneId, Stage)>, TaskError> {
+    let mut open = Vec::new();
+    let mut after = None;
+    loop {
+        let page = saved::list(conn, after, GOAL_PAGE).await?;
+        for summary in &page.goals {
+            let Some(active) = summary.review.active_version else {
+                continue;
+            };
+            let subject = goals::load(conn, summary.goal, Some(active)).await?;
+            let assessed = assessment(conn, &subject).await?;
+            open.extend(
+                assessed
+                    .progress
+                    .milestones
+                    .into_iter()
+                    .filter(|(_, milestone)| milestone.stage != Stage::Verified)
+                    .map(|(id, milestone)| (id, milestone.stage)),
+            );
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    open.sort_by_key(|(id, _)| *id);
+    Ok(open)
+}
+
 pub(super) async fn assessment(
     conn: &mut SqliteConnection,
     subject: &GoalVersion,

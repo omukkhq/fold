@@ -224,6 +224,13 @@ async fn a_lead_past_its_threshold_hands_off_to_a_fresh_session() {
     let first_turn = &fresh.stdin[1];
     assert!(first_turn.contains("fold started you again as web-lead"));
     assert!(first_turn.contains(note), "{first_turn}");
+    let summary = first_turn
+        .find("Area web, from fold records:")
+        .unwrap_or_else(|| panic!("no assignment summary in {first_turn}"));
+    assert!(
+        summary < first_turn.find(note).unwrap(),
+        "the summary comes before the note: {first_turn}"
+    );
     assert!(first_turn.contains("Open tasks of your area (1):"));
     assert!(first_turn.contains("T-1 todo Draw the page"));
     assert!(!first_turn.contains("Serve the page"));

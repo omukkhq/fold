@@ -22,6 +22,8 @@ use crate::services::workspaces::WorkspaceLocks;
 
 /// Claude Code's headless stream-json protocol as fold reads and writes it, the oldest Claude Code fold drives, and the sign-in answer of `claude auth status`. It is public because `fld doctor` checks the installed Claude Code with the same version and sign-in types.
 pub mod accounts;
+mod assignment;
+pub(crate) use assignment::{TURN_SUMMARY_CHARS, assignment_text};
 pub mod claude;
 mod context;
 mod cost;

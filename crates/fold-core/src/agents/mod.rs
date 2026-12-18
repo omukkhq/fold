@@ -5,6 +5,7 @@ use thiserror::Error;
 use crate::error::{FoldError, codes};
 
 pub mod accounts;
+pub mod assignment;
 pub mod carry;
 pub mod cost;
 pub mod presence;

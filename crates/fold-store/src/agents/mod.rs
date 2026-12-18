@@ -27,9 +27,9 @@ mod workers;
 pub use activity::agent_activity;
 pub use fold_core::cost::HelperUsage;
 pub use handoffs::{
-    HandoffRow, OpenProposalRow, OpenTaskRow, handoff_asked, insert_handoff, latest_handoff,
-    latest_handoffs, open_area_proposals, open_area_tasks, refresh_session, session_handoff,
-    set_handoff_asked,
+    AreaTaskState, HandoffRow, OpenProposalRow, OpenTaskRow, area_task_states, handoff_asked,
+    insert_handoff, latest_handoff, latest_handoffs, open_area_proposals, open_area_tasks,
+    refresh_session, session_handoff, set_handoff_asked,
 };
 pub use pause::{PauseRow, pause_state, set_paused, set_resumed};
 pub use previous_sessions::{

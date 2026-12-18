@@ -615,6 +615,7 @@ fn the_context_is_capped_at_1500_characters_and_counts_the_claims_it_leaves_out(
             .map(|number| (t(number), "é".repeat(400)))
             .collect(),
         note: None,
+        assignment: None,
     };
     let text = render_session_context(&facts);
     assert_eq!(text.chars().count(), MAX_SESSION_CONTEXT);
@@ -647,6 +648,7 @@ fn the_context_is_capped_at_1500_characters_and_counts_the_claims_it_leaves_out(
         claims: Vec::new(),
         ready: Vec::new(),
         note: None,
+        assignment: None,
     };
     assert_eq!(
         render_session_context(&orchestrator(Vec::new())),
@@ -659,6 +661,68 @@ fn the_context_is_capped_at_1500_characters_and_counts_the_claims_it_leaves_out(
         ),
         "{many}"
     );
+}
+
+#[test]
+fn a_supervised_task_workers_summary_takes_the_place_of_its_claims_and_leaves_the_ready_tasks_room()
+{
+    use fold_core::assignment::{AssignedTask, AssignmentFacts, DecisionFact};
+    let tasks = (1..=30)
+        .map(|number| AssignedTask {
+            id: t(number),
+            title: "é".repeat(200),
+            kind: fold_core::TaskKind::NoProposal,
+            claim_minutes: Some(5),
+            workspace: None,
+            proposal: None,
+            failed_runs: Vec::new(),
+            decisions: vec![DecisionFact {
+                date: "2026-12-01".to_owned(),
+                text: "d".repeat(120),
+            }],
+        })
+        .collect();
+    let facts = SessionFacts {
+        project: "demo".to_owned(),
+        agent: name("web-worker"),
+        registered: true,
+        unread: 0,
+        requests: None,
+        claims: vec![ContextClaim {
+            task: t(1),
+            kind: ClaimKind::Implementation,
+            minutes_left: 20,
+        }],
+        ready: (40..45)
+            .map(|number| (t(number), "r".repeat(100)))
+            .collect(),
+        note: None,
+        assignment: Some(AssignmentFacts::TaskWorker(tasks)),
+    };
+    let text = render_session_context(&facts);
+    assert!(text.chars().count() <= MAX_SESSION_CONTEXT, "{text}");
+    assert!(!text.contains("Claims"), "{text}");
+    assert!(
+        text.contains("Unread messages: 0.\nYour tasks, from fold records:\nT-1 "),
+        "{text}"
+    );
+    let more = text
+        .lines()
+        .find(|line| line.starts_with("- and "))
+        .unwrap_or_else(|| panic!("no count of the lines left out: {text}"));
+    assert!(more.ends_with(" more"), "{more}");
+    assert!(
+        text.ends_with(&format!(
+            "Ready tasks:\n- T-40 {}\n- T-41 {}\n- T-42 {}\n- T-43 {}\n- T-44 {}",
+            "r".repeat(100),
+            "r".repeat(100),
+            "r".repeat(100),
+            "r".repeat(100),
+            "r".repeat(100)
+        )),
+        "the ready tasks keep their room: {text}"
+    );
+    assert!(!text.ends_with('…'), "no line is cut: {text}");
 }
 
 #[tokio::test]

@@ -156,6 +156,8 @@ pub struct RefreshFacts<'a> {
     pub role: Role,
     pub name: &'a AgentName,
     pub area: Option<(&'a AreaName, &'a LabelName)>,
+    /// The lead's assignment summary from fold records, shown before the note so the note adds what the records do not hold.
+    pub summary: Option<&'a str>,
     pub note: Option<&'a str>,
     /// The open tasks of the lead's area, every open task for the review lead, at most [`SUMMARY_ITEMS`].
     pub tasks: &'a [SummaryTask],
@@ -167,7 +169,7 @@ pub struct RefreshFacts<'a> {
     pub unread: u64,
 }
 
-/// The first user turn of a lead's fresh session: who it is, its own hand-off note, then a compact fold summary of its open tasks, open proposals and unread messages.
+/// The first user turn of a lead's fresh session: who it is, its assignment summary, its own hand-off note, then a compact fold summary of its open tasks, open proposals and unread messages.
 pub fn refresh_turn(facts: &RefreshFacts<'_>) -> String {
     let mut text = String::new();
     let name = facts.name;
@@ -183,6 +185,9 @@ pub fn refresh_turn(facts: &RefreshFacts<'_>) -> String {
         text,
         "fold started you again as {name}, {who}, with a fresh context. The state below comes from fold; read more with the fold tools."
     );
+    if let Some(summary) = facts.summary.map(str::trim).filter(|text| !text.is_empty()) {
+        let _ = writeln!(text, "\n{summary}");
+    }
     match facts.note.map(str::trim).filter(|note| !note.is_empty()) {
         Some(note) => {
             let _ = write!(
@@ -414,6 +419,7 @@ mod tests {
             role: Role::AreaLead,
             name: &name,
             area: Some((&area, &label)),
+            summary: Some("Area web, from fold records:\nReady tasks (1): T-4"),
             note: Some("  Next: split T-3.  "),
             tasks: &tasks,
             task_count: 4,
@@ -423,6 +429,10 @@ mod tests {
         });
         assert!(turn.starts_with("fold started you again as web-lead, the area lead of area web"));
         assert!(turn.contains("hand-off note from your last session:\nNext: split T-3.\n"));
+        let summary = turn
+            .find("\nArea web, from fold records:\nReady tasks (1): T-4\n")
+            .unwrap();
+        assert!(summary < turn.find("hand-off note from your last session").unwrap());
         assert!(turn.contains("Open tasks of your area (4):\n- T-3 in_progress Draw "));
         assert!(turn.contains("…\n- and 3 more\n"));
         assert!(turn.contains("Open proposals (1):\n- P-2 for T-3 Draw the page\n"));
@@ -433,6 +443,7 @@ mod tests {
             role: Role::ReviewLead,
             name: &review,
             area: None,
+            summary: None,
             note: None,
             tasks: &[],
             task_count: 0,
@@ -452,6 +463,7 @@ mod tests {
                 role: Role::TaskWorker,
                 name: &review,
                 area: None,
+                summary: None,
                 note: None,
                 tasks: &[],
                 task_count: 0,
@@ -472,6 +484,7 @@ mod tests {
             role: Role::Main,
             name: &main,
             area: None,
+            summary: None,
             note: Some("Waiting for the OK to the plan in m-4."),
             tasks: &[],
             task_count: 0,

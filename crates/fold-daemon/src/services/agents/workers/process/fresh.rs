@@ -11,9 +11,9 @@ use serde_json::json;
 use super::own_work::OwnWork;
 use super::stop::stopped_event;
 use super::{Supervisor, lock, resume, reviewer_batch};
-use crate::services::agents::AgentError;
 use crate::services::agents::workers::limits::{Turn, check_running};
 use crate::services::agents::workers::{new_session, not_supervised, refuse_while_paused};
+use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, assignment_text};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
@@ -21,14 +21,23 @@ use crate::services::tasks::notify_ended_requester_in_tx;
 /// What every worker that a human or the main agent started again in a new session is told first.
 const FRESH_START: &str = "A human, the main agent or your lead asked fold to start you again in a new session, so you do not remember your earlier session. You keep your name, your claims and your workers.";
 
-/// What a task worker is told after [`FRESH_START`].
-const FRESH_TASK_WORKER: &str = "Check your claims, your task workspaces and the proposals you already sent before you go on. Send a new version of an open proposal with update_proposal; do not open a second one.";
+/// What a task worker is told after [`FRESH_START`], before its assignment summary.
+const FRESH_TASK_WORKER: &str = "Your claims, task workspaces and proposals from fold records are below. Send a new version of an open proposal with update_proposal; do not open a second one.";
 
-/// What a reviewer is told after [`FRESH_START`].
-const FRESH_REVIEWER: &str = "Read each of your proposals with get_proposal and give a verdict only to those that have none from you.";
+/// What a reviewer is told after [`FRESH_START`], before its assignment summary.
+const FRESH_REVIEWER: &str = "Your proposals from fold records are below; give a verdict only to those that have none from you.";
 
-/// What a lead is told after [`FRESH_START`], before its latest hand-off note.
-const FRESH_LEAD: &str =
+/// What a lead is told after [`FRESH_START`], before its assignment summary and its latest hand-off note.
+const FRESH_LEAD: &str = "Your work from fold records is below; read more with get_task_graph and list_workers when you need it.";
+
+/// What a task worker is told after [`FRESH_START`] when fold could not read its assignment summary.
+const LOOK_TASK_WORKER: &str = "Check your claims, your task workspaces and the proposals you already sent before you go on. Send a new version of an open proposal with update_proposal; do not open a second one.";
+
+/// What a reviewer is told after [`FRESH_START`] when fold could not read its assignment summary.
+const LOOK_REVIEWER: &str = "Read each of your proposals with get_proposal and give a verdict only to those that have none from you.";
+
+/// What a lead is told after [`FRESH_START`] when fold could not read its assignment summary.
+const LOOK_LEAD: &str =
     "Read your area with get_task_graph and your workers with list_workers before you go on.";
 
 /// The tool a caller retries a restart with.
@@ -307,29 +316,41 @@ impl Supervisor {
         }))
     }
 
-    /// What the new session is told after its role's start line: that it starts again, what to check for its role, a lead's latest hand-off note, then the instructions of whoever asked for the new session.
+    /// What the new session is told after its role's start line: that it starts again, the one rule its role needs, the assignment summary from fold records, a lead's latest hand-off note, then the instructions of whoever asked for the new session.
     pub(super) async fn fresh_instructions(
         &self,
         row: &WorkerProcessRow,
         reason: &str,
         instructions: Option<&str>,
     ) -> Result<String, AgentError> {
-        let mut text = reason.to_owned();
-        match row.role {
-            Role::TaskWorker => {
-                let _ = write!(text, " {FRESH_TASK_WORKER}");
-            }
-            Role::Reviewer => {
-                let _ = write!(text, " {FRESH_REVIEWER}");
-            }
-            Role::AreaLead | Role::ReviewLead | Role::Main => {
-                let _ = write!(text, " {FRESH_LEAD}");
-                if let Some(note) =
-                    agents::latest_handoff(self.inner.store.read(), row.agent_id).await?
-                {
-                    let _ = write!(text, " Your latest hand-off note:\n\n{}", note.body.trim());
-                }
-            }
+        let summary = assignment_text(
+            &self.inner.store,
+            row,
+            self.inner.clock.now(),
+            TURN_SUMMARY_CHARS,
+        )
+        .await;
+        let rule = match (row.role, summary.is_some()) {
+            (Role::TaskWorker, true) => FRESH_TASK_WORKER,
+            (Role::TaskWorker, false) => LOOK_TASK_WORKER,
+            (Role::Reviewer, true) => FRESH_REVIEWER,
+            (Role::Reviewer, false) => LOOK_REVIEWER,
+            (Role::AreaLead | Role::ReviewLead | Role::Main, true) => FRESH_LEAD,
+            (Role::AreaLead | Role::ReviewLead | Role::Main, false) => LOOK_LEAD,
+        };
+        let mut text = format!("{reason} {rule}");
+        if let Some(summary) = summary {
+            let _ = write!(text, "\n\n{summary}");
+        }
+        if row.role.is_long_lived()
+            && let Some(note) =
+                agents::latest_handoff(self.inner.store.read(), row.agent_id).await?
+        {
+            let _ = write!(
+                text,
+                "\n\nYour latest hand-off note:\n\n{}",
+                note.body.trim()
+            );
         }
         if let Some(extra) = instructions.map(str::trim).filter(|text| !text.is_empty()) {
             let _ = write!(text, "\n\n{extra}");

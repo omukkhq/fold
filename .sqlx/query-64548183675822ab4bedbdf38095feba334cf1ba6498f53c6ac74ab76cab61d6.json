@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.number AS \"number!: i64\", t.blocked AS \"blocked!: bool\",\n                  (t.status = 'todo' AND NOT t.blocked AND t.kind <> 'human' AND t.hold_reason IS NULL\n                   AND NOT EXISTS (\n                       SELECT 1 FROM claims c\n                       WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL\n                   )) AS \"ready!: bool\"\n           FROM tasks t\n           WHERE t.status <> 'done' AND t.archived_at IS NULL\n             AND (?1 IS NULL OR EXISTS (SELECT 1 FROM task_labels l WHERE l.task_id = t.id AND l.label_id = ?1))\n           ORDER BY t.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "blocked!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "blocked"
+          }
+        }
+      },
+      {
+        "name": "ready!: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "64548183675822ab4bedbdf38095feba334cf1ba6498f53c6ac74ab76cab61d6"
+}
