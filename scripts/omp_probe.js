@@ -7,7 +7,7 @@ const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 const review = process.env.FOLD_REVIEW_STDIO === "1";
 
 function reviewBlock(context, last, text) {
-    // omp 19.7.0 injects report_issue even with an empty builtin selection.
+    // omp 19.7.0 and later inject report_issue even with an empty builtin selection.
     // It is denied by the launch policy and tool_call guard, never a choice.
     const tools = context.tools.filter(tool => tool.name !== "report_issue");
     if (tools.length !== 1 || tools[0].name !== "inspect_proposal") {
@@ -85,7 +85,7 @@ function streamSimple(model, context) {
 
 export default function (pi) {
     pi.registerProvider("fold-probe", {
-        // 19.7.0 rejects auth: none in registerProvider. Required metadata only:
+        // omp 19.7.0 and later reject auth: none in registerProvider. Required metadata only:
         // streamSimple takes no credentials and never creates a client.
         apiKey: "unused-by-extension",
         api: "fold-probe-stream", baseUrl: "https://probe.invalid/", streamSimple,

@@ -362,7 +362,7 @@ fn role_entries(config: &ProjectConfig) -> Vec<RoleEntry> {
                 .and_then(|section| section.runtime)
                 .unwrap_or_default();
             let model = section.and_then(|section| section.model.as_deref());
-            let model_unavailable = model.is_some_and(|model| !runtime.accepts_model(model));
+            let model_unavailable = model.is_some_and(|model| !runtime.admits_model(model));
             let cache_ttl = section
                 .and_then(|section| section.cache_ttl)
                 .unwrap_or_else(|| role.default_cache_ttl());
@@ -772,7 +772,7 @@ impl WorkerEntry {
             planned_runtime: row.planned_runtime.into(),
             planned_model: row
                 .planned_model
-                .filter(|name| row.planned_runtime.accepts_model(name)),
+                .filter(|name| row.planned_runtime.admits_model(name)),
             model: row.model,
             requested_model: row.requested_model,
             tasks: row.tasks.iter().map(ToString::to_string).collect(),

@@ -172,7 +172,7 @@ fn prepare(
         "compaction":{"enabled":false,"idleEnabled":false,"midTurnEnabled":false},
         "providers":{"cacheWarming":"off","openaiExternalWebAccess":false},
         "telemetry":{"otlpExportEnabled":false},
-        "tools":{"approval":approval,"commands":false,"intentTracing":false}
+        "tools":{"approval":approval,"commands":false,"intentTracing":false,"textToolCalls":false}
     });
     fold_vcs::atomic::write_atomic_private(&cwd.join("review.yml"), config.to_string().as_bytes())?;
     Ok((cwd, sessions))
@@ -196,12 +196,30 @@ async fn version(binding: &Binding, cwd: &Path) -> Result<()> {
         .take(32)
         .read_to_end(&mut bytes)
         .await?;
-    if !matches!(bytes.as_slice(), b"omp/19.7.0\n" | b"omp/19.7.1\n")
+    if !parse_version(&bytes).is_some_and(|found| found >= MIN_OMP)
         || !child.wait().await?.success()
     {
         return Err(Failure::Protocol);
     }
     Ok(())
+}
+
+/// The oldest omp whose RPC contract the reviewer was checked against. A later release is accepted, because the reviewer checks every frame it relies on.
+const MIN_OMP: (u32, u32, u32) = (19, 7, 0);
+
+/// The version that `omp --version` prints, `omp/MAJOR.MINOR.PATCH` and a newline, and nothing else: a pre-release suffix or any other byte is refused.
+fn parse_version(bytes: &[u8]) -> Option<(u32, u32, u32)> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut parts = text.strip_prefix("omp/")?.strip_suffix('\n')?.split('.');
+    let mut number = || {
+        parts
+            .next()
+            .filter(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))?
+            .parse()
+            .ok()
+    };
+    let version = (number()?, number()?, number()?);
+    parts.next().is_none().then_some(version)
 }
 
 struct Native {
@@ -534,5 +552,37 @@ mod tests {
         read_input(&stream[..], &tx).unwrap();
         assert!(matches!(rx.try_recv(), Ok(Input::Init)));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn accepts_the_minimum_omp_and_every_later_release_only() {
+        let accepted = |text: &[u8]| parse_version(text).is_some_and(|found| found >= MIN_OMP);
+        for later in [
+            &b"omp/19.7.0\n"[..],
+            b"omp/19.7.1\n",
+            b"omp/19.8.2\n",
+            b"omp/19.10.0\n",
+            b"omp/20.0.0\n",
+        ] {
+            assert!(accepted(later), "{}", String::from_utf8_lossy(later));
+        }
+        for refused in [
+            &b"omp/19.6.9\n"[..],
+            b"omp/18.99.99\n",
+            b"omp/19.7.0",
+            b"omp/19.7.0\n\n",
+            b"omp/19.7.0-beta.1\n",
+            b"omp/19.7\n",
+            b"omp/19.7.0.1\n",
+            b"omp/19..0\n",
+            b"omp/+19.7.0\n",
+            b"omp/ 19.7.0\n",
+            b"omp 19.7.0\n",
+            b"19.7.0\n",
+            b"omp/19.7.99999999999\n",
+            b"",
+        ] {
+            assert!(!accepted(refused), "{}", String::from_utf8_lossy(refused));
+        }
     }
 }

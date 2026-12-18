@@ -85,7 +85,7 @@ describe("numbers", () => {
     expect(costText(5_870_000)).toBe("$5.87");
     expect(costText(0)).toBe("$0.00");
     expect(workerCost({ turns: 0, cost_micro_usd: 0 })).toBe("$0.00");
-    expect(workerCost({ turns: 3, cost_micro_usd: 0 })).toBe("Not reported");
+    expect(workerCost({ turns: 3, cost_micro_usd: 0 })).toBe("Unavailable");
     expect(workerCost({ turns: 3, cost_micro_usd: 10_000 })).toBe("$0.01");
     expect(contextText(164_000)).toBe("164k");
     expect(contextText(640)).toBe("640");

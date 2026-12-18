@@ -330,7 +330,7 @@ describe("AgentsScreen", () => {
     expect(line).toContain("Selected gpt-2");
     expect(line).not.toContain("work-b");
     expect(line).toContain("Runtime omp");
-    expect(line).toContain("Not reported");
+    expect(line).toContain("Unavailable");
     expect(
       within(await openRow("review-1")).queryByText("Transcript"),
     ).toBeNull();

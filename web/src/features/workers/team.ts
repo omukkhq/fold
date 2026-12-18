@@ -312,7 +312,7 @@ export function workerCost(
   worker: Pick<WorkerProcess, "turns" | "cost_micro_usd">,
 ): string {
   return worker.turns > 0 && worker.cost_micro_usd === 0
-    ? "Not reported"
+    ? "Unavailable"
     : costText(worker.cost_micro_usd);
 }
 

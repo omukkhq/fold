@@ -1,6 +1,6 @@
 # Check an omp installation offline
 
-This diagnostic tests the standalone **omp 19.7.0 or 19.7.1** binary, not a fold worker. It neither enables omp in fold nor changes the default runtime. From the checkout on Linux x86-64, run:
+This diagnostic tests a standalone **omp 19.7.0 or later** binary, not a fold worker. It neither enables omp in fold nor changes the default runtime. From the checkout on Linux x86-64, run:
 
 ```sh
 scripts/build-gate.sh python3 -I scripts/omp_probe.py
@@ -37,12 +37,13 @@ Only the two dispatch leads use scripts to assign the work. Claude Code writes t
 
 A review session has a stable private directory. omp checks the working directory when it reopens the session, even when the session ID matches. Removing the directory or changing the native login can require a new conversation. fold retains the assignment and earlier decisions.
 
-## Observed on 19.7.0
+## Observed on 19.7.0 and 19.8.2
 
 - RPC advertised a 1 MiB JSONL frame limit and a 64 MiB reassembly limit. Negotiation from v1 to v2 and recovery after a malformed line worked. **Live history is not durable history:** a 1,120,000-character reply arrived intact in ordered chunks, but only 500,000 characters, including a truncation notice, returned after restarting.
 - `ready` preceded extension UI traffic. After `set_host_tools`, an actual host call arrived before its tool-start event. A queued `followUp` ran in transcript order, but its `prompt_result` arrived **before** the first prompt's result. Match by ID, not position. Both completed before `session_settled`; `get_state` distinguished busy from settled. `/session` completed locally in its acknowledgement. Per-message usage added up to the session totals.
 - `abort` cancelled an outstanding host call before and after a private marker write. Both host cancellation and tool termination preceded settlement. A late reply did not replace the error, and cancellation did not undo the write.
 - `open_session` resumed the requested conversation across processes. User messages and tool results, including both cancellations, survived. Two empty assistant interruption records and transient error IDs did not. An unknown ID succeeded with `resumed: false` and empty history.
 - An extension could deny an ordinary write and could not answer again. Cancelling an RPC approval denied the write. Restricted-folder requests were not answerable by the extension even with UI enabled. With `--no-ui`, the write was refused without a dialog. In every case the decision was `approved: false` and a writable control file stayed unchanged. Closing stdin still required draining stdout before clean exit.
+- 19.8.2 adds fields that fold ignores: `supportsBashExcludeFromContext` in `ready`, `messageUpdates` in the `set_event_filter` reply, and `reasoning` and `total` in the session token totals. An empty built-in tool selection still injects `report_issue`.
 
 A pass does **not** establish fold identity, permissions or claim renewal through host tools or private MCP. Human approval routing, background work after a prompt yields, detached job and service cleanup outside isolation, provider authentication and billing, and supervised recovery still need separate evidence. Do not use this probe to authorize production work.

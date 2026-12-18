@@ -1582,7 +1582,7 @@ fn project_config(paths: &ProjectPaths) -> Result<ProjectConfig, FoldError> {
     }
 }
 
-/// Only Claude Code roles use Claude model names. The project config already checks the exact model for omp.
+/// Only Claude Code roles use Claude model names. The project config checks only the `provider/id` form of an omp model; Settings checks it against the models omp lists when a person saves the role.
 fn models_check(config: &ProjectConfig, facts: &DatabaseFacts) -> Check {
     let roles = config.roles.iter().filter(|(_, settings)| {
         settings.runtime.unwrap_or_default() == fold_core::config::Runtime::Claude

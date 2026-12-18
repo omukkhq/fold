@@ -147,7 +147,7 @@ fn edit_roles(
         let section = config.roles.get(row.role.as_str());
         let runtime = section.and_then(|s| s.runtime).unwrap_or_default();
         let model = section.and_then(|s| s.model.as_deref());
-        if model.is_some_and(|model| !runtime.accepts_model(model)) {
+        if model.is_some_and(|model| !runtime.admits_model(model)) {
             return Err(
                 FoldError::new(codes::INVALID_CONFIG, "the role has an unsupported model")
                     .with_hint("correct the model in .fold/config.toml before changing this role"),

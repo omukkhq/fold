@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import pwd
+import re
 import shutil
 import signal
 import subprocess
@@ -46,10 +47,26 @@ ulimit -f 1048576
 ulimit -t 15
 # Check the same read-only bind mount that will serve the RPC session.
 if [ "${FOLD_REVIEW_STDIO:-}" = 1 ]; then
-    case "$(chroot . /omp --version </dev/null)" in
-        omp/19.7.0|omp/19.7.1) ;;
+    version=$(chroot . /omp --version </dev/null) || exit 1
+    case "$version" in
+        omp/*.*.*) ;;
         *) exit 1 ;;
     esac
+    numbers=${version#omp/}
+    major=${numbers%%.*}
+    rest=${numbers#*.}
+    minor=${rest%%.*}
+    patch=${rest#*.}
+    for part in "$major" "$minor" "$patch"; do
+        case "$part" in
+            ''|*[!0-9]*) exit 1 ;;
+        esac
+        [ ${#part} -le 9 ] || exit 1
+    done
+    # The oldest supported omp is 19.7.0.
+    if [ "$major" -lt 19 ] || { [ "$major" -eq 19 ] && [ "$minor" -lt 7 ]; }; then
+        exit 1
+    fi
 fi
 exec chroot . /omp "$@"
 """
@@ -245,7 +262,7 @@ class Rpc:
         require(frame["toolName"] == name and frame["toolCallId"] == marker, "tool start mismatch")
 
     def host(self, marker):
-        # The host request can arrive before tool_execution_start in 19.7.0.
+        # In omp 19.7.0 and later the host request can arrive before tool_execution_start.
         call = self.event("host_tool_call")
         self.start_tool("probe_echo", marker)
         require(call["toolName"] == "probe_echo" and call["toolCallId"] == marker
@@ -351,7 +368,7 @@ def permission(rpc, home, marker):
 
 
 def check_history(live, saved):
-    # 19.7.0 drops the two empty assistant interruption records and transient
+    # omp 19.7.0 and later drop the two empty assistant interruption records and transient
     # error IDs. Keep every other field, including both cancelled tool results.
     expected = []
     for message in live:
@@ -369,11 +386,20 @@ def check_history(live, saved):
     require(saved == expected, "resumed transcript differs from observed persistence limits")
 
 
+MIN_OMP = (19, 7, 0)
+
+
+def supported(version):
+    """Whether `omp --version` printed exactly omp/MAJOR.MINOR.PATCH at or above MIN_OMP."""
+    match = re.fullmatch(rb"omp/([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})", version)
+    return match is not None and tuple(int(part) for part in match.groups()) >= MIN_OMP
+
+
 def probe(home):
     with child(home, "--version") as proc:
         version = proc.stdout.readline(128).strip()
-        require(version in (b"omp/19.7.0", b"omp/19.7.1"),
-                "requires standalone omp 19.7.0 or 19.7.1 and Linux namespaces")
+        require(supported(version),
+                "requires standalone omp 19.7.0 or later and Linux namespaces")
     print(f"{version.decode()}: isolated, no network")
     (home / "probe.yml").write_text(
         "tools:\n  restrictedFolders: [/home/restricted]\n  approval:\n    probe_echo: allow\n    write: prompt\n"
@@ -419,7 +445,7 @@ def review_stdio(home):
     (home / "probe.yml").write_text(
         "tools:\n  approval:\n    inspect_proposal: allow\n    report_issue: deny\n"
     )
-    # --no-tools also disables the scripted provider in 19.7.0. An empty
+    # --no-tools also disables the scripted provider in omp 19.7.0 and later. An empty
     # comma-separated selection leaves only the forced report_issue, blocked
     # by policy and the extension. The parent owns both pipes and drains EOF.
     with child(home, *RPC_FLAGS, "--no-extensions", "--no-ui", "--no-session",
