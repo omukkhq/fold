@@ -698,6 +698,27 @@ async fn a_delegation_approved_plan_by_plan_is_granted_later_and_ends_with_a_new
         refusal(tasks.decide_goal(&ana, goal, 1, "yes", with, None).await).0,
         codes::GOAL_REQUEST_CONFLICT
     );
+    let Err(TaskError::Fold(late)) = tasks
+        .decide_goal(
+            &bob,
+            goal,
+            1,
+            "late",
+            ApproveWithDelegation {
+                digest: digest.clone(),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("an approval that grants after an approval plan by plan is refused");
+    };
+    assert_eq!(late.code(), codes::GOAL_NOT_PENDING);
+    assert!(
+        late.hint()
+            .is_some_and(|hint| hint.contains("fld goal delegation grant")),
+        "{late:?}"
+    );
     let (code, details) = refusal(tasks.revoke_delegation(&ana, goal, 1, "Stop").await);
     assert_eq!(
         (code.as_str(), &details["reason"]),
@@ -731,6 +752,28 @@ async fn a_delegation_approved_plan_by_plan_is_granted_later_and_ends_with_a_new
             .unwrap(),
         granted,
         "the grant came after the approval, which granted nothing"
+    );
+    let Err(TaskError::Fold(granted_late)) = tasks
+        .decide_goal(
+            &ana,
+            goal,
+            1,
+            "late-again",
+            ApproveWithDelegation {
+                digest: digest.clone(),
+            },
+            None,
+        )
+        .await
+    else {
+        panic!("the approval plan by plan stays as it was decided");
+    };
+    assert_eq!(granted_late.code(), codes::GOAL_NOT_PENDING);
+    assert!(
+        granted_late
+            .hint()
+            .is_some_and(|hint| !hint.contains("delegation grant")),
+        "a granted delegation takes no second grant: {granted_late:?}"
     );
 
     tasks

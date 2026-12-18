@@ -91,8 +91,12 @@ function Terms({ value }: { value: GoalVersion }) {
           <dd className="wrap-anywhere">{line.value}</dd>
         </div>
       ))}
-      <dt className="text-text-2">Digest</dt>
-      <dd className="tabular-nums wrap-anywhere">{value.delegation.digest}</dd>
+      <div className="contents">
+        <dt className="text-text-2">Digest</dt>
+        <dd className="tabular-nums wrap-anywhere">
+          {value.delegation.digest}
+        </dd>
+      </div>
     </dl>
   );
 }

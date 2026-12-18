@@ -359,6 +359,46 @@ async fn a_human_name_from_a_workers_process_tree_is_refused_over_the_socket() {
 }
 
 #[tokio::test]
+async fn a_delegation_is_never_granted_or_withdrawn_from_a_workers_process_tree() {
+    let host = Host::start().await;
+    let version = "/api/v1/projects/app/goals/G-1/versions/1";
+    let digest = "a".repeat(64);
+    let writes = [
+        (
+            format!("{version}/decision"),
+            json!({"request_key": "grant", "action": "approve_with_delegation", "delegation_digest": digest}).to_string(),
+        ),
+        (
+            format!("{version}/delegation"),
+            json!({"action": "grant", "delegation_digest": digest}).to_string(),
+        ),
+        (
+            format!("{version}/delegation"),
+            json!({"action": "revoke", "reason": "Plan by plan again"}).to_string(),
+        ),
+    ];
+    for (path, body) in &writes {
+        let (status, code) = socket_http(&host, "POST", path, "ana", body).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (404, "not_found"),
+            "the user's terminal gets past the human check: {path}"
+        );
+    }
+
+    host.record_worker("main", std::process::id()).await;
+    for (path, body) in &writes {
+        let (status, code) = socket_http(&host, "POST", path, "ana", body).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (403, "worker_peer_refused"),
+            "{path}"
+        );
+    }
+    host.daemon.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_token_or_a_sign_in_link_from_a_workers_process_tree_is_refused() {
     let host = Host::start().await;
     let token = r#"{"human":"ana"}"#;

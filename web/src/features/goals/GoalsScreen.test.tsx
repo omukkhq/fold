@@ -1044,6 +1044,19 @@ describe("goal delegation", () => {
     await click("Approve goal and delegation");
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(digest)).toBeTruthy();
+    const pairs = within(dialog).getByText(digest).closest("dl")?.children;
+    expect(
+      Array.from(pairs ?? []).map((pair) => [
+        pair.tagName,
+        pair.querySelector("dt")?.textContent,
+      ]),
+    ).toContainEqual(["DIV", "Digest"]);
+    expect(
+      Array.from(pairs ?? []).every((pair) => pair.tagName === "DIV"),
+    ).toBe(true);
+    expect(within(dialog).getAllByRole("term")).toHaveLength(
+      within(dialog).getAllByRole("definition").length,
+    );
     expect(within(dialog).getByText("web")).toBeTruthy();
     await userEvent.click(
       within(dialog).getByRole("button", {

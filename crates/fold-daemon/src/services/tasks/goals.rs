@@ -1,4 +1,5 @@
 use fold_core::events::types;
+use fold_core::tasks::delegation::DelegationStanding;
 use fold_core::tasks::goals::{GoalDecision, GoalDecisionAction, GoalDraft, check_request_key};
 use fold_core::{
     Actor, AddressedAs, FoldError, GoalId, MessageBody, MilestoneId, NewEvent, Recipient, Target,
@@ -203,6 +204,18 @@ impl TaskService {
                             .into());
                         }
                         if let Some(previous) = review.decision {
+                            if previous == GoalDecision::Approve
+                                && matches!(action, GoalDecisionAction::ApproveWithDelegation { .. })
+                                && DelegationView::of(&saved, now)
+                                    .is_some_and(|view| view.standing == DelegationStanding::Proposed)
+                            {
+                                return Err(not_pending(
+                                    goal,
+                                    version,
+                                    "the version was approved plan by plan; grant its delegation with fld goal delegation grant",
+                                )
+                                .into());
+                            }
                             if previous != action.decision()
                                 || review.reason.as_deref() != *reason
                                 || !same_grant(action, &saved)
