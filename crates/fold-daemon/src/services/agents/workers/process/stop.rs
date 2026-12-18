@@ -182,13 +182,20 @@ impl Supervisor {
 
     /// Stops `agent` in a task of its own, as a worker whose work is done, once its turn has settled (see [`Supervisor::until_turn_settled`]).
     ///
-    /// A worker that kept working meanwhile is stopped only while it is still done by the rule of [`Supervisor::stop_done_workers`] and no user turn waits in its stdin, since a requested change or a message can have given it work again. An omp reviewer holds every turn that comes while it finishes instead: it is stopped unless it holds one and is still done, a version added meanwhile is owed to it after the stop, whose turn takes the held ones, and a stop that leaves it running gives them to its process. While the stop waits, the worker's `wait_for_events` returns at once.
+    /// A worker that kept working meanwhile is stopped only while it is still done by the rule of [`Supervisor::stop_done_workers`] and no user turn waits in its stdin, since a requested change or a message can have given it work again. An omp reviewer's process instead holds every turn that comes while it finishes (see [`super::omp::FinishingTurns`]) and stops: one whose proposal has its verdict can take no turn, and a version added meanwhile is owed to it after the stop. The review that the stop owes it takes the held turns; without one they are dropped, as a notice to a stopped worker is, and a message they were about is served as any message to a stopped reviewer is. A stop that leaves it running gives them to its process. While the stop waits, the worker's `wait_for_events` returns at once.
     ///
     /// The worker is marked finishing before the task runs, so a handoff that the next event of the bus gives it, such as the conflict of the integration its approval started, sees the stop and waits for it (see [`Supervisor::until_stop_settled`]).
     pub(super) fn spawn_stop(&self, agent: AgentName) {
         self.inner.finishing.send_modify(|set| {
             set.insert(agent.clone());
         });
+        let omp = lock(&self.inner.running)
+            .get(&agent)
+            .filter(|run| run.runtime == Runtime::Omp)
+            .map(|run| run.generation);
+        if let Some(generation) = omp {
+            lock(&self.inner.finishing_turns).begin(&agent, generation);
+        }
         let supervisor = self.clone();
         tokio::spawn(async move {
             // A worker that answers beyond the limits stops by the rule of its answer, whatever its owed work waits for.
@@ -208,18 +215,16 @@ impl Supervisor {
                 tracing::warn!(%agent, code = code_of(&error), "could not stop a finished worker");
                 false
             });
+            // The hold ends before the finishing mark, so a turn that comes after the hold reaches the process as it would without a stop.
+            let held = lock(&supervisor.inner.finishing_turns).end(&agent);
             supervisor.inner.finishing.send_modify(|set| {
                 set.remove(&agent);
             });
-            let held = lock(&supervisor.inner.finishing_turns).remove(&agent);
-            if let Some(held) = held {
-                if stopped {
-                    lock(&supervisor.inner.finishing_turns).insert(agent.clone(), held);
-                } else if let Some(run) = lock(&supervisor.inner.running).get(&agent) {
-                    for text in held {
-                        let _ = run.input.send(Input::Turn(text));
-                    }
-                }
+            let Some(held) = held else { return };
+            if stopped {
+                supervisor.resume_owed_review_with(&agent, &held).await;
+            } else if let Some(run) = lock(&supervisor.inner.running).get(&agent) {
+                let _ = run.input.send(Input::Turn(held));
             }
         });
     }
@@ -331,19 +336,14 @@ impl Supervisor {
             lock(&self.inner.kept_waiting).insert(agent.clone());
             return false;
         }
-        // An omp reviewer takes no turn while fold finishes it. Without a held turn it stops, and a version that came meanwhile waits for the owed review after the stop. A held turn keeps a reviewer that is still done, so its process serves the turn, and goes with the owed review of a new version.
-        let omp = lock(&self.inner.running)
+        // An omp reviewer takes no turn while fold finishes it, and its review pin refuses every turn once its proposal has a verdict: it stops, and a version that came meanwhile waits for the owed review after the stop.
+        if lock(&self.inner.running)
             .get(agent)
-            .is_some_and(|run| run.runtime == Runtime::Omp);
-        if omp
-            && lock(&self.inner.finishing_turns)
-                .get(agent)
-                .is_none_or(Vec::is_empty)
+            .is_some_and(|run| run.runtime == Runtime::Omp)
         {
             return true;
         }
         match self.done_among(Some(agent)).await {
-            Ok(done) if omp => !done.contains(agent),
             Ok(done) => done.contains(agent),
             Err(error) => {
                 tracing::warn!(%agent, code = error.code().unwrap_or(codes::INTERNAL_ERROR), "could not check whether a worker is still done");

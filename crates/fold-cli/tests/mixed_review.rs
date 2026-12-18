@@ -14,6 +14,8 @@ use fold_store::testing::eventually;
 use hyper::Method;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Connection};
 use tempfile::TempDir;
 
 use crate::common::Session;
@@ -770,9 +772,56 @@ async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_versio
             );
             main.ok("resume_project", json!({})).await;
         } else {
+            if version == 2 {
+                // The fake omp settles v2's turn only once the test has sent the reviewer a message, so the message can reach fold while it stops the reviewer after its last verdict.
+                fs::write(home.join("settle-after-2"), []).unwrap();
+            }
             fs::write(home.join(format!("go-{version}")), []).unwrap();
         }
     }
+
+    // A message that reaches the reviewer while fold stops it after its last verdict, with no version owed to it, neither keeps it running nor stays unserved.
+    eventually(WAIT, async || {
+        let detail = get(&api, &path).await;
+        if detail["reviews"].as_array().unwrap().len() == 2 {
+            Ok(())
+        } else {
+            Err(detail)
+        }
+    })
+    .await;
+    main.ok(
+        "send_message",
+        json!({"to": ["inspector"], "body": "Is the greeting final?"}),
+    )
+    .await;
+    fs::write(home.join("added-3"), []).unwrap();
+    eventually(WAIT, async || {
+        let mut conn = SqliteConnectOptions::new()
+            .filename(home.join("app/.fold/fold.db"))
+            .read_only(true)
+            .connect()
+            .await
+            .unwrap();
+        let served: Vec<bool> = sqlx::query_scalar(
+            "SELECT r.delivered_at IS NOT NULL OR r.acked_at IS NOT NULL OR r.forwarded_at IS NOT NULL
+             FROM message_recipients r JOIN messages m ON m.id = r.message_id
+             JOIN workers w ON w.id = r.worker_id
+             WHERE w.name = 'inspector' AND m.body = 'Is the greeting final?'",
+        )
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+        let view = get(&api, "/workers").await;
+        let stopped = worker(&view, "inspector")["state"] == "stopped";
+        if stopped && served == [true] {
+            Ok(())
+        } else {
+            Err((served, view))
+        }
+    })
+    .await;
 
     let detail = eventually(WAIT, async || {
         let detail = get(&api, &path).await;

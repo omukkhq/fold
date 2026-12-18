@@ -314,8 +314,8 @@ struct Inner {
     switching: Mutex<HashSet<AgentName>>,
     /// The turns that came for idle processes that run with another account than the project's, by worker, which the switch gives the new process, or the old one when no switch happens.
     switch_turns: Mutex<HashMap<AgentName, Vec<String>>>,
-    /// The turns that reached an omp reviewer while fold finished it (see [`Supervisor::spawn_stop`]): served by the process when the stop keeps it, else by the owed review that starts the reviewer again.
-    finishing_turns: Mutex<HashMap<AgentName, Vec<String>>>,
+    /// The turns that reached an omp reviewer's process while fold finished it (see [`Supervisor::spawn_stop`]).
+    finishing_turns: Mutex<omp::FinishingTurns>,
     /// The turns fold owes workers whose last turn ended for a cause outside them.
     owed: Mutex<waits::OwedTurns>,
     /// The context window of each model, as the last result that named it reported it. A wait inside a turn has no result of its own to size the context by.

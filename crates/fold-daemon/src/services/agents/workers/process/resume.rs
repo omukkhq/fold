@@ -480,9 +480,36 @@ impl Supervisor {
                 .push((review.proposal, review.version));
         }
         for (agent, versions) in by_reviewer {
-            if let Err(error) = self.resume_reviewer(&agent, &versions).await {
+            if let Err(error) = self.resume_reviewer(&agent, &versions, None).await {
                 tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not resume a reviewer for a new version");
             }
+        }
+    }
+
+    /// Resumes the omp reviewer `agent`, which fold stopped after its verdict, for the review owed to it now, with `held`, the turns that reached its process while fold finished it (see [`Supervisor::spawn_stop`]), after the review's turn. A process of the reviewer that a start ran first, such as the owed review of the stop's own event, takes `held` as its next turn. Otherwise `held` is dropped, when no review is owed or the start is refused: the review stays owed, and a message its notices were about is served as any message to a stopped reviewer is.
+    pub(super) async fn resume_owed_review_with(&self, agent: &AgentName, held: &str) {
+        let owed = match agents::reviews_owed_to_reviewers(self.inner.store.read(), &ENDED, None)
+            .await
+        {
+            Ok(owed) => owed,
+            Err(error) => {
+                tracing::warn!(%agent, code = error.log_code(), "could not read the reviews owed to a stopped reviewer");
+                return;
+            }
+        };
+        let versions: Vec<(ProposalId, u32)> = owed
+            .into_iter()
+            .filter(|review| review.agent == *agent)
+            .map(|review| (review.proposal, review.version))
+            .collect();
+        if versions.is_empty() {
+            if let Some(run) = lock(&self.inner.running).get(agent) {
+                let _ = run.input.send(Input::Turn(held.to_owned()));
+            }
+            return;
+        }
+        if let Err(error) = self.resume_reviewer(agent, &versions, Some(held)).await {
+            tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not resume a reviewer for a new version");
         }
     }
 
@@ -490,6 +517,7 @@ impl Supervisor {
         &self,
         agent: &AgentName,
         versions: &[(ProposalId, u32)],
+        held: Option<&str>,
     ) -> Result<(), AgentError> {
         if !self.start_ticket().await {
             return Ok(());
@@ -506,40 +534,41 @@ impl Supervisor {
         let Some(worker) = agents::find_worker_process(&mut conn, agent).await? else {
             return Ok(());
         };
+        if worker.state.is_running()
+            && let Some(held) = held
+            && let Some(run) = lock(&self.inner.running).get(agent)
+        {
+            let _ = run.input.send(Input::Turn(held.to_owned()));
+        }
         if worker.role != Role::Reviewer
             || worker.state.is_running()
             || self.held_by_park(&worker).await?
         {
             return Ok(());
         }
-        let mut held = Vec::with_capacity(versions.len());
+        let mut current = Vec::with_capacity(versions.len());
         for (proposal, version) in versions {
             let holds = reviews::unreleased_review_claim(&mut *conn, *proposal)
                 .await?
                 .is_some_and(|claim| claim.worker.agent() == *agent);
-            let current = reviews::get_proposal(&mut *conn, *proposal)
+            let open = reviews::get_proposal(&mut *conn, *proposal)
                 .await?
                 .is_some_and(|row| {
                     row.state == ProposalState::Open && row.current_version == *version
                 });
-            if holds && current {
-                held.push((*proposal, *version));
+            if holds && open {
+                current.push((*proposal, *version));
             }
         }
         drop(conn);
-        if held.is_empty() {
+        if current.is_empty() {
             return Ok(());
         }
-        let versions = held.as_slice();
-        // An omp reviewer's turns that fold held while it stopped the reviewer after its verdict, such as a message's notice, go with this turn.
-        let finished = lock(&self.inner.finishing_turns)
-            .get(agent)
-            .cloned()
-            .unwrap_or_default();
-        let turn = std::iter::once(reviewer_turn(versions))
-            .chain(finished)
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let versions = current.as_slice();
+        let turn = match held {
+            Some(held) => format!("{}\n\n{held}", reviewer_turn(versions)),
+            None => reviewer_turn(versions),
+        };
         let told = OwnWork {
             reviews: versions.to_vec(),
             ..OwnWork::default()
@@ -553,14 +582,12 @@ impl Supervisor {
             }
             Err(AgentError::Fold(error)) if error.code() == codes::WORKER_EXISTS => {
                 if let Some(run) = lock(&self.inner.running).get(agent) {
-                    lock(&self.inner.finishing_turns).remove(agent);
                     let _ = run.input.send(Input::Turn(turn));
                 }
                 return Ok(());
             }
             Err(error) => return Err(error),
         };
-        lock(&self.inner.finishing_turns).remove(agent);
         drop(resuming);
         let outcome = match watch {
             Some(watch) => watch.outcome().await,

@@ -1,8 +1,9 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use fold_core::config::ProjectConfig;
 use fold_core::layout::AGENT_ENV;
-use fold_core::{FoldError, ProposalId, Role, codes};
+use fold_core::{AgentName, FoldError, ProposalId, Role, codes};
 use fold_store::StoreError;
 use fold_store::agents::WorkerProcessRow;
 use fold_store::reviews;
@@ -257,15 +258,11 @@ impl Supervisor {
         {
             return None;
         }
+        // A turn that fold holds while it finishes the reviewer goes to whatever follows the stop.
+        let text =
+            lock(&self.inner.finishing_turns).hold(&process.agent, process.generation, text)?;
         // A reviewer that fold stops takes no new turn, which the stop would only abort: a version that came meanwhile starts it again through its owed review after the exit.
         if active.state == fold_core::WorkerState::Stopping {
-            return None;
-        }
-        if self.inner.finishing.borrow().contains(&process.agent) {
-            lock(&self.inner.finishing_turns)
-                .entry(process.agent.clone())
-                .or_default()
-                .push(text);
             return None;
         }
         let current = self.pin(&active).await.ok()?;
@@ -291,6 +288,55 @@ impl Supervisor {
     }
 }
 
+/// The turns that reached omp reviewer processes while fold finished them after their verdict (see [`Supervisor::spawn_stop`]), by agent. A hold belongs to one process: the next process of the same agent, which an owed review can start before the stop's task has ended the hold, takes its turns as usual.
+#[derive(Default)]
+pub(super) struct FinishingTurns(HashMap<AgentName, Held>);
+
+struct Held {
+    generation: u64,
+    turns: Vec<String>,
+}
+
+impl FinishingTurns {
+    /// Holds the turns of process `generation` of `agent` from now on. A second stop of the same process keeps the turns held so far; a hold of an earlier process, whose turns no process can take now, ends.
+    pub(super) fn begin(&mut self, agent: &AgentName, generation: u64) {
+        let held = self.0.entry(agent.clone()).or_insert(Held {
+            generation,
+            turns: Vec::new(),
+        });
+        if held.generation != generation {
+            *held = Held {
+                generation,
+                turns: Vec::new(),
+            };
+        }
+    }
+
+    /// Keeps `text` when it is a turn of the process whose hold runs, else gives it back.
+    pub(super) fn hold(
+        &mut self,
+        agent: &AgentName,
+        generation: u64,
+        text: String,
+    ) -> Option<String> {
+        match self.0.get_mut(agent) {
+            Some(held) if held.generation == generation => {
+                held.turns.push(text);
+                None
+            }
+            _ => Some(text),
+        }
+    }
+
+    /// Ends the hold of `agent` and returns its turns as one turn, each text once, or `None` when none came.
+    pub(super) fn end(&mut self, agent: &AgentName) -> Option<String> {
+        let mut turns = self.0.remove(agent)?.turns;
+        let mut seen = HashSet::new();
+        turns.retain(|text| seen.insert(text.clone()));
+        (!turns.is_empty()).then(|| turns.join("\n\n"))
+    }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request<'a> {
@@ -312,4 +358,58 @@ pub(super) fn control(command: Control) -> Result<String, serde_json::Error> {
         Control::Interrupt(_) => Request::Abort,
         Control::Permission { .. } | Control::Unsupported(_) => Request::Close,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent() -> AgentName {
+        AgentName::parse("inspector").unwrap()
+    }
+
+    #[test]
+    fn a_hold_keeps_only_the_turns_of_the_process_fold_finishes() {
+        let mut turns = FinishingTurns::default();
+        assert_eq!(
+            turns.hold(&agent(), 3, "before".into()),
+            Some("before".into())
+        );
+        turns.begin(&agent(), 3);
+        assert_eq!(turns.hold(&agent(), 3, "message".into()), None);
+        // The owed review can start the next process before the stop's task ends the hold: that process takes its turn.
+        assert_eq!(
+            turns.hold(&agent(), 4, "review".into()),
+            Some("review".into())
+        );
+        let other = AgentName::parse("checker").unwrap();
+        assert_eq!(turns.hold(&other, 3, "other".into()), Some("other".into()));
+        assert_eq!(turns.end(&agent()).as_deref(), Some("message"));
+        assert_eq!(
+            turns.hold(&agent(), 3, "after".into()),
+            Some("after".into())
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_hold_gives_each_turn_once_and_keeps_nothing() {
+        let mut turns = FinishingTurns::default();
+        turns.begin(&agent(), 1);
+        assert_eq!(turns.end(&agent()), None);
+        assert_eq!(turns.end(&agent()), None);
+        turns.begin(&agent(), 1);
+        for text in ["wake", "notice", "wake"] {
+            assert_eq!(turns.hold(&agent(), 1, text.into()), None);
+        }
+        // A second stop of the same process keeps what came.
+        turns.begin(&agent(), 1);
+        assert_eq!(turns.end(&agent()).as_deref(), Some("wake\n\nnotice"));
+        assert!(turns.0.is_empty());
+        // A hold of a process that has ended gives way to the next process's hold.
+        turns.begin(&agent(), 1);
+        assert_eq!(turns.hold(&agent(), 1, "stale".into()), None);
+        turns.begin(&agent(), 2);
+        assert_eq!(turns.end(&agent()), None);
+        assert!(turns.0.is_empty());
+    }
 }
