@@ -511,6 +511,34 @@ async fn only_an_explicit_native_astra_reviewer_can_launch_omp() {
 }
 
 #[tokio::test]
+async fn omps_own_login_keeps_its_session_key_and_claude_codes_own_login_has_none() {
+    let (_dir, store) = seeded().await;
+    let own = Route {
+        account: AccountName::default_account(),
+        account_added_at: None,
+        ..omp("review")
+    };
+    store
+        .write(async |tx| {
+            routes::plan(tx, 3, Runtime::Omp, Some(ASTRA)).await?;
+            routes::record(tx, 3, &own).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        routes::latest(store.read(), 3, "review").await.unwrap(),
+        Some(own)
+    );
+    let keyed = Route {
+        native: true,
+        native_key: Some(KEY.into()),
+        ..launch("s1")
+    };
+    let error = record(&store, 1, &keyed).await.unwrap_err();
+    assert!(error.to_string().contains("CHECK"), "{error}");
+}
+
+#[tokio::test]
 async fn an_omp_reviewer_takes_a_model_of_any_provider_but_the_schema_still_needs_one() {
     let (_dir, store) = seeded().await;
     const OTHER: &str = "anthropic/claude-sonnet-5-5";
