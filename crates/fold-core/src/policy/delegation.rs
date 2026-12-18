@@ -128,13 +128,17 @@ fn personal_refusal(standing: DelegationStanding, escalations: &[Escalation]) ->
         .with_hint(
             "the delegation is withdrawn or expired; show the plan to the user and pass their words as approval, or ask for a new goal version with delegation terms",
         ),
-        DelegationStanding::None | DelegationStanding::Proposed => FoldError::new(
-            codes::INVALID_REQUEST,
-            "the plan needs the user's approval",
-        )
-        .with_detail("reason", json!("approval_required"))
-        .with_hint("give the user's terminal approval for this exact plan"),
+        DelegationStanding::None => approval_required()
+            .with_hint("give the user's terminal approval for this exact plan"),
+        DelegationStanding::Proposed => approval_required().with_hint(
+            "give the user's terminal approval for this exact plan, or ask the user to grant the goal's delegation with Grant delegation in Goals or with fld goal delegation grant",
+        ),
     }
+}
+
+fn approval_required() -> FoldError {
+    FoldError::new(codes::INVALID_REQUEST, "the plan needs the user's approval")
+        .with_detail("reason", json!("approval_required"))
 }
 
 /// Puts the step for this actor on a refusal whose step depends on who acts.
@@ -167,7 +171,7 @@ pub fn can_grant_delegation(starter: &Starter) -> Result<(), PolicyDenied> {
     human_only(
         starter,
         "only a human can grant a delegation",
-        "ask a person to approve the delegation in Goals or with fld goal",
+        "ask a person to grant the delegation with Grant delegation in Goals or with fld goal delegation grant",
     )
 }
 

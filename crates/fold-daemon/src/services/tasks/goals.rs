@@ -212,7 +212,7 @@ impl TaskService {
                                 return Err(not_pending(
                                     goal,
                                     version,
-                                    "the version was approved plan by plan; grant its delegation with fld goal delegation grant",
+                                    "the version was approved plan by plan; grant its delegation with Grant delegation in Goals or with fld goal delegation grant",
                                 )
                                 .into());
                             }

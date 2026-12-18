@@ -1100,6 +1100,105 @@ describe("goal delegation", () => {
     });
   });
 
+  it("grants the terms of a version approved plan by plan, showing the digest and waiting for the reply", async () => {
+    let finish: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let current: GoalVersion = { ...granted, delegation: { ...state } };
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: () => ({ body: current }),
+      [`GET ${subject}/progress`]: { body: progress },
+      [`POST ${version}/delegation`]: async () => {
+        await pending;
+        current = granted;
+        return { body: granted };
+      },
+    });
+    open("goals/G-7?version=1");
+    await click("Grant delegation");
+    expect(
+      screen.queryByRole("button", { name: "Withdraw delegation" }),
+    ).toBeNull();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(digest)).toBeTruthy();
+    expect(within(dialog).getByText("web")).toBeTruthy();
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Grant delegation · v1" }),
+    );
+    expect(
+      await within(dialog).findByRole("button", { name: /Saving/ }),
+    ).toBeTruthy();
+    expect(screen.getByText(/Proposed, not granted/)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Withdraw delegation" }),
+    ).toBeNull();
+    finish?.();
+    expect(
+      await screen.findByRole("button", { name: "Withdraw delegation" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Grant delegation" }),
+    ).toBeNull();
+    const writes = calls.filter((call) => call.method !== "GET");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.path).toBe(`${version}/delegation`);
+    expect(writes[0]?.body).toEqual({
+      action: "grant",
+      delegation_digest: digest,
+      expected_human: "tanim",
+    });
+  });
+
+  it("keeps a refused grant open to retry and ends it when the terms can no longer be granted", async () => {
+    let current: GoalVersion = { ...granted, delegation: { ...state } };
+    let attempts = 0;
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: () => ({ body: current }),
+      [`GET ${subject}/progress`]: { body: progress },
+      [`POST ${version}/delegation`]: () => {
+        attempts += 1;
+        if (attempts === 1) return errorReply(400, "invalid_request");
+        current = {
+          ...current,
+          delegation: { ...state, standing: "expired" },
+        };
+        return errorReply(409, "delegation_inactive");
+      },
+    });
+    open("goals/G-7?version=1");
+    await click("Grant delegation");
+    const dialog = await screen.findByRole("dialog");
+    const confirm = within(dialog).getByRole("button", {
+      name: "Grant delegation · v1",
+    });
+    await userEvent.click(confirm);
+    expect(
+      await within(dialog).findByText("Could not save this action"),
+    ).toBeTruthy();
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Grant delegation · v1" }),
+    );
+    expect(
+      await within(dialog).findByText("These terms can no longer be granted."),
+    ).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("button", { name: "Grant delegation · v1" }),
+    ).toBeNull();
+    await click("Dismiss");
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Grant delegation" }),
+      ).toBeNull();
+    });
+    expect(screen.getByText(/Expired/)).toBeTruthy();
+    expect(attempts).toBe(2);
+  });
+
   it("approves plan by plan without naming the terms", async () => {
     let current = bounded;
     const calls = stubFetch({
@@ -1118,6 +1217,10 @@ describe("goal delegation", () => {
     expect(
       screen.queryByRole("button", { name: "Withdraw delegation" }),
     ).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: "Grant delegation" }),
+      "the terms can still be granted later",
+    ).toBeTruthy();
     const writes = calls.filter((call) => call.method !== "GET");
     expect(writes[0]?.body).toMatchObject({
       action: "approve_without_delegation",

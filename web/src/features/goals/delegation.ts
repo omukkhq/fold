@@ -1,4 +1,5 @@
 import type {
+  ChangeDelegation,
   DecideGoal,
   Delegation,
   DelegationOperation,
@@ -244,6 +245,29 @@ export function decisionBody(
     body.delegation_digest = value.delegation.digest;
   }
   return body;
+}
+
+/** Terms that a person left out of an approval plan by plan can still be granted while that version is the active one and they are still proposed: not expired, and not ended by a newer approved version. */
+export function canGrant(value: GoalVersion): boolean {
+  const { version, review } = value.summary;
+  return (
+    review.decision === "approve" &&
+    review.active_version === version &&
+    value.delegation?.standing === "proposed"
+  );
+}
+
+/** The grant names the digest of the terms on screen, so it can only be of what the person read. */
+export function grantBody(
+  value: GoalVersion,
+  expectedHuman: string,
+): ChangeDelegation {
+  if (!value.delegation) throw new Error("this version proposes no delegation");
+  return {
+    action: "grant",
+    delegation_digest: value.delegation.digest,
+    expected_human: expectedHuman,
+  };
 }
 
 /** Only a delegation that holds can be withdrawn; an ended one stays ended. */

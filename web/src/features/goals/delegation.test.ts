@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Delegation, GoalVersion } from "@/api/goals";
 import {
   STANDING,
+  canGrant,
   canWithdraw,
   decisionBody,
   decisionChoices,
@@ -10,6 +11,7 @@ import {
   delegationTerms,
   expiryInput,
   expiryMillis,
+  grantBody,
   termLines,
 } from "./delegation";
 import { changedParts, fieldsOf, submission } from "./draft";
@@ -250,6 +252,56 @@ describe("delegation decisions", () => {
     expect(() =>
       decisionBody("approve_with_delegation", version(), request, ""),
     ).toThrow();
+  });
+
+  it("grants only proposed terms of the active version approved plan by plan", () => {
+    const approved = version(terms);
+    approved.summary.review = {
+      ...approved.summary.review,
+      active_version: 1,
+      decision: "approve",
+      decided_by: "human:ana",
+      decided_at: 2,
+    };
+    expect(canGrant(approved)).toBe(true);
+    expect(grantBody(approved, "ana")).toEqual({
+      action: "grant",
+      delegation_digest: "d".repeat(64),
+      expected_human: "ana",
+    });
+    expect(canGrant(version(terms)), "not decided yet").toBe(false);
+    const delegation = approved.delegation;
+    if (!delegation) throw new Error("missing delegation");
+    for (const standing of [
+      "granted",
+      "revoked",
+      "expired",
+      "superseded",
+    ] as const) {
+      expect(
+        canGrant({ ...approved, delegation: { ...delegation, standing } }),
+      ).toBe(false);
+    }
+    const replaced = {
+      ...approved,
+      summary: {
+        ...approved.summary,
+        review: { ...approved.summary.review, active_version: 2 },
+      },
+    };
+    expect(canGrant(replaced), "a newer version is active").toBe(false);
+    const returned = {
+      ...approved,
+      summary: {
+        ...approved.summary,
+        review: { ...approved.summary.review, decision: "return" as const },
+      },
+    };
+    expect(canGrant(returned)).toBe(false);
+    const plain = version();
+    plain.summary.review = approved.summary.review;
+    expect(canGrant(plain), "no terms").toBe(false);
+    expect(() => grantBody(plain, "ana")).toThrow();
   });
 
   it("withdraws only a delegation that holds", () => {

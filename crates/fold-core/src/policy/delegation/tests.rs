@@ -245,10 +245,13 @@ fn without_a_delegation_planning_is_plan_by_plan() {
         case.mode = MainMode::Personal;
         let error = case.refused();
         assert_eq!(error.code(), codes::INVALID_REQUEST);
-        assert_eq!(
-            error.hint(),
-            Some("give the user's terminal approval for this exact plan")
-        );
+        let hint = match standing {
+            DelegationStanding::Proposed => {
+                "give the user's terminal approval for this exact plan, or ask the user to grant the goal's delegation with Grant delegation in Goals or with fld goal delegation grant"
+            }
+            _ => "give the user's terminal approval for this exact plan",
+        };
+        assert_eq!(error.hint(), Some(hint));
         case.words = true;
         assert_eq!(case.route(), Ok(PlanRoute::Terminal));
     }
@@ -345,7 +348,7 @@ fn only_a_person_grants_withdraws_or_decides_an_adoption() {
     let checks: [(Check, &str); 3] = [
         (
             can_grant_delegation,
-            "ask a person to approve the delegation in Goals or with fld goal",
+            "ask a person to grant the delegation with Grant delegation in Goals or with fld goal delegation grant",
         ),
         (
             can_revoke_delegation,

@@ -27,9 +27,11 @@ import { goalPath } from "@/routes/paths";
 import { rememberGoal } from "./cache";
 import {
   STANDING,
+  canGrant,
   canWithdraw,
   decisionBody,
   decisionChoices,
+  grantBody,
   termLines,
   type GoalChoice,
 } from "./delegation";
@@ -44,7 +46,7 @@ interface Props {
   refreshing: boolean;
 }
 
-type Action = "submit" | GoalChoice | "withdraw";
+type Action = "submit" | GoalChoice | "grant" | "withdraw";
 interface Choice {
   action: Action;
   value: GoalVersion;
@@ -56,6 +58,7 @@ const LABEL: Record<Action, string> = {
   approve_with_delegation: "Approve goal and delegation",
   approve_without_delegation: "Approve goal, plan by plan",
   return: "Return for changes",
+  grant: "Grant delegation",
   withdraw: "Withdraw delegation",
 };
 
@@ -70,6 +73,8 @@ const DESCRIPTION: Record<Action, string> = {
     "This version becomes active without its delegation. Each milestone plan still needs separate approval. No tasks will be created.",
   return:
     "Explain what needs to change. A revision will need a new decision. Any active version stays in effect.",
+  grant:
+    "You grant the terms below for this active version. Main then publishes the plans and changes they cover without asking you. Anything outside them still needs a decision. No tasks will be created now.",
   withdraw:
     "Main stops publishing under these terms, and each further plan needs a decision. Existing tasks, claims and plans stay as they are. A withdrawn delegation does not come back.",
 };
@@ -77,6 +82,7 @@ const DESCRIPTION: Record<Action, string> = {
 const STALE_CODES = new Set([
   "goal_version_stale",
   "goal_not_pending",
+  "goal_not_approved",
   "delegation_inactive",
 ]);
 
@@ -129,20 +135,27 @@ function Confirm({
     networkMode: "always",
     retry: false,
     mutationFn: (request: { request_key: string; expected_human: string }) =>
-      action === "withdraw"
-        ? changeDelegation(slug, goal, version, {
-            action: "revoke",
-            reason: reason.trim(),
-            expected_human: request.expected_human,
-          })
-        : reviewGoal(
+      action === "grant"
+        ? changeDelegation(
             slug,
             goal,
             version,
-            action === "submit"
-              ? request
-              : decisionBody(action, value, request, reason),
-          ),
+            grantBody(value, request.expected_human),
+          )
+        : action === "withdraw"
+          ? changeDelegation(slug, goal, version, {
+              action: "revoke",
+              reason: reason.trim(),
+              expected_human: request.expected_human,
+            })
+          : reviewGoal(
+              slug,
+              goal,
+              version,
+              action === "submit"
+                ? request
+                : decisionBody(action, value, request, reason),
+            ),
     onSuccess: (saved) => {
       rememberGoal(client, slug, saved);
     },
@@ -222,10 +235,10 @@ function Confirm({
       <p className="text-14 text-text-2">
         Acting as <PersonName name={humanActor(human)} />
       </p>
-      {(action === "approve_with_delegation" || action === "withdraw") && (
-        <Terms value={value} />
-      )}
-      {action !== "submit" && (
+      {(action === "approve_with_delegation" ||
+        action === "grant" ||
+        action === "withdraw") && <Terms value={value} />}
+      {action !== "submit" && action !== "grant" && (
         <Textarea
           label={
             action === "return"
@@ -248,7 +261,9 @@ function Confirm({
         <div role="alert" className="rounded-m bg-warn-soft p-12 text-14">
           {action === "withdraw"
             ? "This delegation no longer holds."
-            : "This version is no longer waiting for this action."}{" "}
+            : action === "grant"
+              ? "These terms can no longer be granted."
+              : "This version is no longer waiting for this action."}{" "}
           <HrefLink
             href={goalPath(slug, goal)}
             onClick={close}
@@ -296,6 +311,7 @@ function Actions({
   const submitted = review.submitted_at !== null;
   const complete =
     draft.milestones.length > 0 && draft.criteria.some((item) => item.required);
+  const grant = canGrant(value);
   const withdraw = canWithdraw(value);
   const choose = (action: Action) => {
     setChoice({ value, action });
@@ -363,8 +379,22 @@ function Actions({
             {STANDING[value.delegation.standing]}
             {withdraw &&
               ". Main publishes the plans and changes these terms cover without asking you."}
+            {grant &&
+              ". You approved this version plan by plan. Grant the terms to let main publish the plans and changes they cover without asking you."}
           </p>
           <Terms value={value} />
+          {grant && (
+            <Button
+              className="self-start"
+              variant="primary"
+              disabled={disabled}
+              onClick={() => {
+                choose("grant");
+              }}
+            >
+              {LABEL.grant}
+            </Button>
+          )}
           {withdraw && (
             <Button
               className="self-start"
@@ -388,9 +418,12 @@ function Actions({
           changed={
             choice.action === "withdraw"
               ? !withdraw
-              : !eligible ||
-                version !== choice.value.summary.version ||
-                submitted !== (choice.action !== "submit")
+              : choice.action === "grant"
+                ? !grant ||
+                  value.delegation?.digest !== choice.value.delegation?.digest
+                : !eligible ||
+                  version !== choice.value.summary.version ||
+                  submitted !== (choice.action !== "submit")
           }
           close={() => {
             setChoice(undefined);
