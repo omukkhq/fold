@@ -24,8 +24,8 @@ Run these commands inside your project:
 | `fld plan return offline --version 1 --reason "Split storage from sync"` | Ask the main agent for changes without publishing any tasks. |
 | `fld worker restart <name>` | Start a worker again in a new Claude Code session, for example when its session is broken. It keeps its name, claims and workers. |
 | `fld account login NAME` | Register a [separate native Claude login](accounts.md#separate-native-logins-on-linux) from a Linux host terminal. This starts no model turn. |
-| `fld account link NAME --provider PROVIDER --profile PROFILE` | Register the login that an existing [omp profile](accounts.md#omp-reviewers-on-any-provider) holds for one provider. `fld account login NAME --provider PROVIDER --runtime omp` signs in to a new profile instead. |
-| `fld account add\|list\|use\|update\|remove` | Manage the Claude subscriptions that projects run on; `default` is Claude Code's own login. |
+| `fld account link NAME --provider PROVIDER --profile PROFILE` | Register the login that an existing [omp profile](accounts.md#omp-reviewers-on-any-provider) holds for one provider as the omp login of `NAME`. An Anthropic account can hold a Claude Code login and an omp login. `fld account login NAME --provider PROVIDER --runtime omp` signs in to a new profile instead. |
+| `fld account add\|list\|use\|update\|remove` | Manage the Claude subscriptions that projects run on; `default` is Claude Code's own login. `remove --runtime claude\|omp` removes only that login of an account. |
 | `fld account preview` | Inspect each registered project's account choice and role models. Add `--plan routes.toml` to [preview host routes](#preview-host-routes) or `--json` for a report. |
 | `fld record` | Record your own changes in the project folder on main. It asks first when the change empties a tracked file, adds 10 or more empty files, or holds a worker's files; `--yes` skips the question. |
 | `fld untrack <path>...` | Stop tracking files that main records and keep them in the project folder. A directory stands for every tracked file in it. Older revisions keep the files. |

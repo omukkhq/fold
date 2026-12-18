@@ -211,16 +211,15 @@ impl Supervisor {
             .ok_or_else(|| accounts::not_found(&name))?;
         let provider = provider.to_owned();
         tokio::task::spawn_blocking(move || {
-            // Each harness uses its own login of the account; the stamp of that login alone tells a later switch whether it changed.
-            let held = accounts::parts(&dir, &provider, &name)?;
+            // Each harness uses its own login of the account; the stamp of that login alone tells a later switch whether it changed. A Claude Code role reads the omp index only to name a refusal.
             match runtime {
-                Runtime::Claude if held.claude => accounts::stamp(&dir, &name)?
-                    .ok_or_else(|| accounts::not_found(&name))
-                    .map(Some),
-                Runtime::Claude if held.omp => {
-                    Err(accounts::runtime_mismatch(runtime, &provider, &name))
-                }
-                Runtime::Claude => Err(accounts::not_found(&name)),
+                Runtime::Claude => match accounts::stamp(&dir, &name)? {
+                    Some(stamp) => Ok(Some(stamp)),
+                    None if accounts::parts(&dir, &provider, &name)?.omp => {
+                        Err(accounts::runtime_mismatch(runtime, &provider, &name))
+                    }
+                    None => Err(accounts::not_found(&name)),
+                },
                 Runtime::Omp => {
                     accounts::named_omp(&dir, &provider, &name).map(|found| found.stamp)
                 }

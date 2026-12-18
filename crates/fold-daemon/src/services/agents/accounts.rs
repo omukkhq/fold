@@ -214,10 +214,15 @@ impl Parts {
     }
 }
 
+/// Whether the account `name` has a Claude Code login or setup token. It reads the Claude Code index alone, so a broken omp index never stops a Claude Code role. Blocking.
+pub fn has_claude(dir: &Path, name: &AccountName) -> Result<bool, FoldError> {
+    Ok(lookup(dir, name)?.is_some())
+}
+
 /// The parts of the account `name` of `provider` on this host. Blocking.
 pub fn parts(dir: &Path, provider: &str, name: &AccountName) -> Result<Parts, FoldError> {
     Ok(Parts {
-        claude: provider == ANTHROPIC && lookup(dir, name)?.is_some(),
+        claude: provider == ANTHROPIC && has_claude(dir, name)?,
         omp: omp::find(dir, provider, name)?.is_some(),
     })
 }

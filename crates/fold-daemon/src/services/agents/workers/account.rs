@@ -662,15 +662,21 @@ impl AgentService {
             .accounts_dir()
             .ok_or_else(|| accounts::not_found(name))?;
         let lookup = name.clone();
-        let held = joined(
-            tokio::task::spawn_blocking(move || accounts::parts(&dir, ANTHROPIC, &lookup)).await,
+        // The omp index is read only to name a refusal, so a broken one never stops a Claude Code selection.
+        let omp_only = joined(
+            tokio::task::spawn_blocking(move || {
+                Ok(if accounts::has_claude(&dir, &lookup)? {
+                    None
+                } else {
+                    Some(accounts::parts(&dir, ANTHROPIC, &lookup)?.omp)
+                })
+            })
+            .await,
         )?;
-        if held.claude {
-            Ok(())
-        } else if held.omp {
-            Err(accounts::runtime_mismatch(Runtime::Claude, ANTHROPIC, name))
-        } else {
-            Err(accounts::not_found(name))
+        match omp_only {
+            None => Ok(()),
+            Some(true) => Err(accounts::runtime_mismatch(Runtime::Claude, ANTHROPIC, name)),
+            Some(false) => Err(accounts::not_found(name)),
         }
     }
 

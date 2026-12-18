@@ -535,3 +535,37 @@ async fn an_omp_login_added_to_the_account_leaves_its_claude_code_worker_in_its_
             .any(|line| line.contains("look at T-1"))
     );
 }
+
+#[tokio::test]
+async fn a_broken_omp_index_never_stops_a_claude_code_worker_on_a_named_account() {
+    use crate::accounts::{TOKEN_A, choose, ran_with, until_started};
+    use crate::worker_resume::{MAIN, until_state};
+
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = lead_running(&fake, WorkerState::Idle).await;
+    assert_eq!(choose(&harness, Some("work-a")).await.0, StatusCode::OK);
+    until_started(&fake, LEAD, 2).await;
+    until_state(&harness, LEAD, WorkerState::Idle).await;
+    omp_logins(&dir, clock.now(), &[("work-a", "anthropic", "fold-work-a")]);
+    // fold refuses to read an index that other users can read.
+    fs::set_permissions(omp::index_path(&dir), fs::Permissions::from_mode(0o644)).unwrap();
+    harness
+        .call(
+            MAIN,
+            "send_message",
+            json!({"to": [LEAD], "body": "look at T-1"}),
+        )
+        .await;
+    let runs = crate::turn_waits::until_turns(&fake, LEAD, "look at T-1", 1).await;
+    assert_eq!(runs.len(), 2);
+    assert!(ran_with(&runs[1], Some(TOKEN_A)));
+    // A Claude Code selection does not read the omp index either.
+    let select = json!({"provider":"anthropic", "account":"work-b", "expected_account":"work-a"});
+    let (status, body) = harness
+        .http(Method::PUT, ACCOUNT, Some(&select), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
