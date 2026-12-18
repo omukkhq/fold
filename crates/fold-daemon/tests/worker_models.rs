@@ -547,7 +547,8 @@ async fn a_worker_on_its_advisor_model_runs_without_one_and_a_weaker_worker_keep
         .unwrap()
         .unwrap();
     assert_eq!(route.model.as_deref(), Some(DEFAULT_LEAD_MODEL));
-    assert_eq!(route.advisor, None);
+    // The launch turned the advisor tool off, so its route records that and not only the missing advisor.
+    assert_eq!((route.advisor_disabled, route.advisor), (true, None));
 
     let started = h
         .call(
@@ -566,7 +567,10 @@ async fn a_worker_on_its_advisor_model_runs_without_one_and_a_weaker_worker_keep
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(route.advisor.as_deref(), Some(DEFAULT_ADVISOR));
+    assert_eq!(
+        (route.advisor_disabled, route.advisor.as_deref()),
+        (false, Some(DEFAULT_ADVISOR))
+    );
 }
 
 /// A launcher whose `claude` is a shell script with `body`.
