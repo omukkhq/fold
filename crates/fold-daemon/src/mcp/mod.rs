@@ -418,9 +418,9 @@ impl FoldServer {
         }
     }
 
-    /// `error` as the agent gets it: once it repeated the same refused call [`policy::REFUSAL_BOUND`] times in a row, with the escalation hint of its standing instead of the usual hint. A fault of fold, such as a locked database, is no refusal of the call and counts toward nothing.
+    /// `error` as the agent gets it: once it repeated the same refused call [`policy::REFUSAL_BOUND`] times in a row, with the escalation hint of its standing instead of the usual hint. A fault of fold, such as a locked database, or the user's pause is no refusal of the call ([`policy::counts_as_refusal`]) and counts toward nothing.
     async fn refused(&self, request: &CallToolRequestParams, error: FoldError) -> FoldError {
-        if OUTAGE_CODES.contains(&error.code()) {
+        if !policy::counts_as_refusal(error.code()) {
             return error;
         }
         let Some((key, session)) = self.streak_key().await else {
@@ -466,14 +466,6 @@ impl FoldServer {
         counts
     }
 }
-
-/// The codes of a fault of fold or of its project, which say nothing of the call, so a repeat of them is never escalated.
-const OUTAGE_CODES: [&str; 4] = [
-    codes::INTERNAL_ERROR,
-    codes::DATABASE_LOCKED,
-    codes::DAEMON_RESTARTING,
-    codes::PROJECT_UNAVAILABLE,
-];
 
 /// What a tool answers: its compact JSON result, then any content that JSON cannot carry, such as an image. The footer follows both.
 pub(crate) struct Reply {

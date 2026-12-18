@@ -203,20 +203,6 @@ impl ReviewService {
         let snapshot = self.workspaces.snapshot_for_proposal(&workspace).await?;
         let tree = snapshot.tree;
         drop(snapshot);
-        let mut conn = self
-            .store
-            .read()
-            .acquire()
-            .await
-            .map_err(StoreError::from)?;
-        repeats::refuse_repeated_failure(
-            &mut conn,
-            actor,
-            (task, workspace.base, tree),
-            self.clock.now(),
-        )
-        .await?;
-        drop(conn);
         let folder = FolderEnv::of(&workspace, FolderKind::Check);
         let (job, _) = self.proposal_checks(workspace.base, tree, &folder).await?;
         let Some(job) = job else {
@@ -465,7 +451,7 @@ impl ReviewService {
         Ok(checking)
     }
 
-    /// Writes the running run of `tree` in `snapped`, with `checks.started`, after the same refusals again on the writer: the task's active workspace is still `snapped` on the same base and owned by the actor's worker. `ticket` is the run's place under `[runs] max_parallel_runs`, which `checks.started` shows while the run waits for it and which is bound to the run once it is written.
+    /// Writes the running run of `tree` in `snapped`, with `checks.started`, after the same refusals again on the writer: the task's active workspace is still `snapped` on the same base and owned by the actor's worker. On the writer too, so that no run can end between the decision and the write, a run of files whose last runs on the same base failed the same way twice is refused with `checks_repeated_failure`, whichever of `run_checks`, `create_proposal` and `update_proposal` asks for it. `ticket` is the run's place under `[runs] max_parallel_runs`, which `checks.started` shows while the run waits for it and which is bound to the run once it is written.
     pub(super) async fn start_proposal_run(
         &self,
         actor: &Actor,
@@ -490,6 +476,8 @@ impl ReviewService {
                     .ok_or_else(|| no_task_workspace(task))?;
                 policy::can_run_checks(actor, live.worker.as_ref()).map_err(FoldError::from)?;
                 same_workspace(snapped, &live)?;
+                repeats::refuse_repeated_failure(tx.conn(), actor, (task, live.base, tree), now)
+                    .await?;
                 let new = NewProposalRun {
                     purpose,
                     task,

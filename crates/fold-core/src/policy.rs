@@ -42,7 +42,8 @@ pub use questions::{
 };
 pub use repeats::{
     CHECK_FAILURE_BOUND, Escalation, REFUSAL_BOUND, RefusalStreak, RepeatFinding, RunOutcome,
-    call_key, can_run_checks_again, failure_signature, repeat_escalation_hint, repeated,
+    call_key, can_run_checks_again, counts_as_refusal, failure_signature, repeat_escalation_hint,
+    repeated,
 };
 pub use requests::{
     RequesterStanding, can_claim_request, can_create_request, can_decide_on_request,

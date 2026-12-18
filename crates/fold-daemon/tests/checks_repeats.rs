@@ -1,11 +1,18 @@
 #![cfg(test)]
 
+use std::time::Duration;
+
 use fold_core::reviews::checks::{RunReason, RunState};
-use fold_core::{Actor, CheckRunId, codes};
+use fold_core::{Actor, CheckRunId, FoldError, codes};
+use fold_daemon::services::reviews::Proposed;
+use fold_store::testing::eventually;
 use serde_json::json;
 
-use crate::checks::{ended, running, workspace_with_checks};
-use crate::reviews_support::{Fixture, by, details, names, refusal, register, t};
+use crate::checks::{PASSING, ended, running, workspace_with_checks};
+use crate::common::intents::Covering as _;
+use crate::reviews_support::{Fixture, by, details, names, p, refusal, register, t};
+
+const WAIT: Duration = Duration::from_secs(30);
 
 const FAILING: &str = "[[check]]\nname = \"unit\"\nrun = \"echo broken; exit 3\"\n";
 
@@ -69,7 +76,10 @@ async fn a_second_identical_failure_tells_and_a_third_run_is_refused_until_the_f
         .iter()
         .find(|body| body.contains("failed the same way 2 times"))
         .unwrap();
-    assert!(stop.contains("fold refuses another run_checks"), "{stop}");
+    assert!(
+        stop.contains("fold refuses another run of these files by run_checks, create_proposal or update_proposal"),
+        "{stop}"
+    );
     let lead = told(&fx, "boss").await;
     assert_eq!(lead.len(), 1, "{lead:?}");
     assert!(lead[0].contains("@frontend"), "{}", lead[0]);
@@ -155,4 +165,190 @@ async fn only_the_owning_worker_reaches_the_repeat_refusal() {
     assert_eq!(human.code(), codes::NOT_WORKSPACE_OWNER);
     let system = refusal(fx.reviews.run_checks(&Actor::System, t(1)).await);
     assert_eq!(system.code(), codes::NOT_WORKSPACE_OWNER);
+}
+
+fn checking(proposed: Proposed) -> CheckRunId {
+    match proposed {
+        Proposed::Checking { run, .. } => run,
+        Proposed::Made(detail) => panic!("expected a run, got {}", detail.summary.id),
+    }
+}
+
+/// The repeat refusal of a call that started no run: it names `runs` and the failed `unit`, and the project still holds only `runs`.
+async fn assert_refused_without_a_run(fx: &Fixture, refused: &FoldError, runs: &[CheckRunId]) {
+    assert_eq!(
+        refused.code(),
+        codes::CHECKS_REPEATED_FAILURE,
+        "{refused:?}"
+    );
+    let named: Vec<String> = runs.iter().map(ToString::to_string).collect();
+    assert_eq!(details(refused)["runs"], json!(named));
+    assert_eq!(details(refused)["checks"], json!(["unit"]));
+    assert!(
+        refused.hint().unwrap().contains("start_worker"),
+        "{refused:?}"
+    );
+    let stored = fx.count("SELECT COUNT(*) FROM check_runs").await;
+    assert_eq!(stored, i64::try_from(runs.len()).unwrap());
+    let started = fx
+        .count("SELECT COUNT(*) FROM events WHERE type = 'checks.started'")
+        .await;
+    assert_eq!(started, stored);
+}
+
+#[tokio::test]
+async fn create_proposal_cannot_run_files_that_run_checks_failed_twice() {
+    let fx = Fixture::new().await;
+    workspace_with_checks(&fx, FAILING).await;
+    let (first, _, _) = run_once(&fx).await;
+    let (second, _, _) = run_once(&fx).await;
+    let refused = refusal(
+        fx.reviews
+            .create_proposal_covering(&by(&fx.frontend.worker), t(1), "Add checks", None)
+            .await,
+    );
+    assert_refused_without_a_run(&fx, &refused, &[first, second]).await;
+}
+
+#[tokio::test]
+async fn two_failed_proposal_gates_refuse_a_third_create_proposal_and_run_checks() {
+    let fx = Fixture::new().await;
+    workspace_with_checks(&fx, FAILING).await;
+    let author = by(&fx.frontend.worker);
+    let before = fx.last_seq().await;
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let run = checking(
+            fx.reviews
+                .create_proposal_covering(&author, t(1), "Add checks", None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(ended(&fx.reviews, run).await.run.state, RunState::Failed);
+        runs.push(run);
+    }
+    let events = fx.events_after(before).await;
+    let repeated: Vec<_> = events
+        .iter()
+        .filter(|event| event.event_type.as_str() == "checks.repeated_failure")
+        .collect();
+    assert_eq!(repeated.len(), 1);
+    assert_eq!(repeated[0].data["count"], 2);
+    let worker = told(&fx, "frontend").await;
+    assert!(
+        worker
+            .iter()
+            .any(|body| body.contains("failed the same way 2 times")),
+        "{worker:?}"
+    );
+
+    let refused = refusal(
+        fx.reviews
+            .create_proposal_covering(&author, t(1), "Add checks", None)
+            .await,
+    );
+    assert_refused_without_a_run(&fx, &refused, &runs).await;
+    let refused = refusal(fx.reviews.run_checks(&author, t(1)).await);
+    assert_refused_without_a_run(&fx, &refused, &runs).await;
+}
+
+#[tokio::test]
+async fn two_failed_updates_refuse_a_third_update_proposal() {
+    let fx = Fixture::new().await;
+    workspace_with_checks(&fx, &PASSING.replace("\"test\"", "\"unit\"")).await;
+    let author = by(&fx.frontend.worker);
+    let run = checking(
+        fx.reviews
+            .create_proposal_covering(&author, t(1), "Add checks", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(ended(&fx.reviews, run).await.run.state, RunState::Passed);
+    eventually(WAIT, async || {
+        fx.reviews
+            .get_proposal(p(1), None)
+            .await
+            .map(|_| ())
+            .map_err(|_| "no proposal")
+    })
+    .await;
+    std::fs::remove_file(fx.task_dir().join("src/lib.rs")).unwrap();
+    let mut runs = vec![run];
+    for _ in 0..2 {
+        let run = checking(
+            fx.reviews
+                .update_proposal_covering(&author, p(1), None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(ended(&fx.reviews, run).await.run.state, RunState::Failed);
+        runs.push(run);
+    }
+    let refused = refusal(
+        fx.reviews
+            .update_proposal_covering(&author, p(1), None)
+            .await,
+    );
+    assert_eq!(
+        refused.code(),
+        codes::CHECKS_REPEATED_FAILURE,
+        "{refused:?}"
+    );
+    assert_eq!(
+        details(&refused)["runs"],
+        json!([runs[1].to_string(), runs[2].to_string()])
+    );
+    assert_eq!(fx.count("SELECT COUNT(*) FROM check_runs").await, 3);
+    let detail = fx.reviews.get_proposal(p(1), None).await.unwrap();
+    assert_eq!(detail.summary.current_version, 1);
+}
+
+#[tokio::test]
+async fn a_chain_is_told_when_its_check_stops_counting_as_flaky_during_a_run() {
+    let fx = Fixture::new().await;
+    let gates = tempfile::tempdir().unwrap();
+    let (go, pass) = (gates.path().join("go"), gates.path().join("pass"));
+    let checks = format!(
+        "[[check]]\nname = \"unit\"\nrun = \"until [ -e '{}' ]; do sleep 0.05; done; test -e '{}'\"\n",
+        go.display(),
+        pass.display()
+    );
+    workspace_with_checks(&fx, &checks).await;
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(run_once(&fx).await.1, RunState::Failed);
+    std::fs::write(&pass, "").unwrap();
+    assert_eq!(run_once(&fx).await.1, RunState::Passed);
+    std::fs::remove_file(&pass).unwrap();
+    fx.write("src/lib.rs", "pub fn other() {}\n");
+    let before = fx.last_seq().await;
+    let (first, _, _) = run_once(&fx).await;
+    let (second, _, _) = run_once(&fx).await;
+    assert!(!names(&fx.events_after(before).await).contains(&"checks.repeated_failure"));
+
+    std::fs::remove_file(&go).unwrap();
+    let third = running(
+        fx.reviews
+            .run_checks(&by(&fx.frontend.worker), t(1))
+            .await
+            .unwrap(),
+    );
+    fx.advance(15 * 24 * 60);
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(ended(&fx.reviews, third).await.run.state, RunState::Failed);
+    let events = fx.events_after(before).await;
+    let repeated: Vec<_> = events
+        .iter()
+        .filter(|event| event.event_type.as_str() == "checks.repeated_failure")
+        .collect();
+    assert_eq!(repeated.len(), 1);
+    assert_eq!(
+        repeated[0].data,
+        json!({
+            "runs": [first.to_string(), second.to_string(), third.to_string()],
+            "checks": ["unit"],
+            "count": 3,
+        })
+    );
+    let refused = refusal(fx.reviews.run_checks(&by(&fx.frontend.worker), t(1)).await);
+    assert_eq!(refused.code(), codes::CHECKS_REPEATED_FAILURE);
 }

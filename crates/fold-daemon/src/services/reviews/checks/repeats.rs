@@ -55,7 +55,7 @@ pub(super) async fn repeated_failure(
     Ok(policy::repeated(&outcomes, &flaky, CHECK_FAILURE_BOUND))
 }
 
-/// Refuses `actor`'s `run_checks` of `tree` on `base` in the task workspace of `task` with `checks_repeated_failure` while the newest runs of those files failed the same way [`CHECK_FAILURE_BOUND`] times, with the runs and the checks in the details.
+/// Refuses `actor`'s run of `tree`, by `run_checks`, `create_proposal` or `update_proposal`, on `base` in the task workspace of `task` with `checks_repeated_failure` while the newest runs of those files failed the same way [`CHECK_FAILURE_BOUND`] times, with the runs and the checks in the details.
 pub(super) async fn refuse_repeated_failure(
     conn: &mut SqliteConnection,
     actor: &Actor,
@@ -76,7 +76,7 @@ pub(super) async fn refuse_repeated_failure(
     Ok(())
 }
 
-/// In the write that ends `run`: when the run failed on its checks and makes, with the runs before it, the first chain of identical failures that reaches the bound, appends `checks.repeated_failure` with run ids and check names only, and tells the worker that asked for the run and then the agents [`stall_receivers_in`] names. A longer chain was told already, and a reviewer's fix or an integration run is no worker's retry of its own files.
+/// In the write that ends `run`: when the run failed on its checks and ends, with the runs before it, a chain of identical failures that reaches the bound, appends `checks.repeated_failure` with run ids and check names only, and tells the worker that asked for the run and then the agents [`stall_receivers_in`] names. [`refuse_repeated_failure`] refuses to start a run while such a chain stands, so a run that ends one is the first of its chain: mostly the second, or a later one when a check of the chain stopped counting as flaky during the run. A reviewer's fix or an integration run is no worker's retry of its own files.
 pub(super) async fn tell_repeated_failure(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -96,7 +96,7 @@ pub(super) async fn tell_repeated_failure(
     let Some(finding) = repeated_failure(tx.conn(), task, run.base, run.tree, now).await? else {
         return Ok(());
     };
-    if finding.count != CHECK_FAILURE_BOUND || finding.runs.last() != Some(&run.id) {
+    if finding.runs.last() != Some(&run.id) {
         return Ok(());
     }
     let mut event = NewEvent::new(types::CHECKS_REPEATED_FAILURE, EventActor::fold())?
@@ -121,7 +121,7 @@ pub(super) async fn tell_repeated_failure(
     let runs = run_names(&finding.runs).join(", ");
     let checks = finding.checks.join(", ");
     let mut text = format!(
-        "The checks of {task} failed the same way {} times in a row on the same files and base ({runs}): {checks}. fold refuses another run_checks of these files until the tracked files change or the workspace syncs onto a new base.",
+        "The checks of {task} failed the same way {} times in a row on the same files and base ({runs}): {checks}. fold refuses another run of these files by run_checks, create_proposal or update_proposal until the tracked files change or the workspace syncs onto a new base.",
         finding.count
     );
     if let Some(next) = next {

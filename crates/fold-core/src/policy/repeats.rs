@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
 
 use serde_json::Value;
@@ -196,13 +196,28 @@ fn string(text: &str, out: &mut String) {
     let _ = write!(out, "{}", Value::String(text.to_owned()));
 }
 
+/// The codes of a fault of fold or of its project, and of a pause the user made, which say nothing of the call: a repeat of them never counts toward [`REFUSAL_BOUND`], so it never replaces their own hint and never tells a lead.
+pub fn counts_as_refusal(code: &str) -> bool {
+    ![
+        codes::INTERNAL_ERROR,
+        codes::DATABASE_LOCKED,
+        codes::DAEMON_RESTARTING,
+        codes::PROJECT_UNAVAILABLE,
+        codes::PROJECT_PAUSED,
+    ]
+    .contains(&code)
+}
+
+/// The escalated keys a session remembers as told; the oldest is forgotten first, so a session that lives for days holds a fixed amount.
+const TOLD_KEPT: usize = 64;
+
 /// The refused calls in a row of one session, as fold counts them toward [`REFUSAL_BOUND`]: any other call, answered or refused, starts the count again.
 #[derive(Debug, Clone, Default)]
 pub struct RefusalStreak {
     key: Option<[u8; 32]>,
     count: u32,
-    /// The keys whose escalation fold told already, so each key is told once.
-    told: BTreeSet<[u8; 32]>,
+    /// The last [`TOLD_KEPT`] keys whose escalation fold told, so each key is told once while it is kept.
+    told: VecDeque<[u8; 32]>,
 }
 
 /// What a refusal of a repeated call calls for.
@@ -226,9 +241,16 @@ impl RefusalStreak {
         if self.count < REFUSAL_BOUND {
             return None;
         }
+        let tell = !self.told.contains(&key);
+        if tell {
+            if self.told.len() == TOLD_KEPT {
+                self.told.pop_front();
+            }
+            self.told.push_back(key);
+        }
         Some(Escalation {
             count: self.count,
-            tell: self.told.insert(key),
+            tell,
         })
     }
 
@@ -520,6 +542,44 @@ mod tests {
                 tell: true
             })
         );
+    }
+
+    #[test]
+    fn a_session_forgets_the_oldest_told_key_past_its_bound() {
+        let mut streak = RefusalStreak::default();
+        let escalate = |streak: &mut RefusalStreak, key: [u8; 32]| {
+            streak.refused(key);
+            streak.refused(key);
+            streak.refused(key).unwrap().tell
+        };
+        for number in 0..=TOLD_KEPT {
+            let key = [u8::try_from(number).unwrap(); 32];
+            assert!(escalate(&mut streak, key), "{number}");
+        }
+        assert_eq!(streak.told.len(), TOLD_KEPT);
+        let newest = [u8::try_from(TOLD_KEPT).unwrap(); 32];
+        assert!(!escalate(&mut streak, newest));
+        assert!(escalate(&mut streak, [0; 32]));
+    }
+
+    #[test]
+    fn faults_and_a_pause_never_count_as_refusals() {
+        for code in [
+            codes::INTERNAL_ERROR,
+            codes::DATABASE_LOCKED,
+            codes::DAEMON_RESTARTING,
+            codes::PROJECT_UNAVAILABLE,
+            codes::PROJECT_PAUSED,
+        ] {
+            assert!(!counts_as_refusal(code), "{code}");
+        }
+        for code in [
+            codes::TASK_NOT_FOUND,
+            codes::CHECKS_RUNNING,
+            codes::CHECKS_REPEATED_FAILURE,
+        ] {
+            assert!(counts_as_refusal(code), "{code}");
+        }
     }
 
     fn every_starter() -> Vec<Starter> {
