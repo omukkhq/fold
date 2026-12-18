@@ -207,7 +207,10 @@ impl Supervisor {
         } else {
             None
         };
-        let resume = resume && rollover.is_none();
+        // An omp assignment that never registered, such as one whose first start found no login, has no conversation to resume.
+        let resume = resume
+            && rollover.is_none()
+            && (runtime == Runtime::Claude || row.planned_destination.is_some());
         let session_id = rollover
             .as_ref()
             .map_or(row.session_id.as_str(), |(id, _)| id.as_str());
