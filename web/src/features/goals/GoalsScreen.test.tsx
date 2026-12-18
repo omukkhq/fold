@@ -915,6 +915,11 @@ describe("goal review", () => {
       thread: null,
       review_all: true,
       decision: null,
+      kind: "plan",
+      reason: null,
+      criteria: [],
+      operations: [],
+      route: "human",
       scope: {
         goal: "G-7",
         goal_version: 1,

@@ -4412,6 +4412,18 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorBody"];
         };
+        /** @description One way a staged revision goes beyond the goal version's granted delegation, read when the plan is read. */
+        EscalationView: {
+            /**
+             * Format: int32
+             * @description The 1-based position of the operation at fault; null for the change as a whole or a new task.
+             */
+            operation: number | null;
+            /** @example area_not_permitted */
+            reason: string;
+            /** @description The key of the new task at fault; null for the change as a whole or an operation. */
+            task: string | null;
+        };
         /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of the worker start queue, a live change of Needs you, or the snapshot sent after a replay. */
         EventEnvelope: (components["schemas"]["DurableEvent"] & {
             /** @enum {string} */
@@ -6256,15 +6268,24 @@ export interface components {
              * @description UTC milliseconds.
              */
             created_at: number;
+            /** @description The keys of the goal version's criteria the revision serves. */
+            criteria: string[];
             decision: components["schemas"]["PlanDecisionView"] | null;
+            kind: components["schemas"]["PlanKindView"];
             /**
              * Format: int32
              * @description A newer version makes this one read-only.
              */
             latest_version: number;
             name: string;
+            /** @description The named changes in the order the author gave them; empty for a plan. */
+            operations: components["schemas"]["PlanOperationView"][];
+            /** @description Why the revision changes the milestone's work; required for an amendment and an adoption. */
+            reason: string | null;
             /** @description Whether the project required human review of all proposal tasks at preparation. */
             review_all: boolean;
+            /** @description How the revision reached or reaches the board: an undecided or returned revision is a person's. */
+            route: components["schemas"]["PlanRouteView"];
             scope: components["schemas"]["PlanScopeView"] | null;
             source_draft: string | null;
             summary: string;
@@ -6273,12 +6294,14 @@ export interface components {
             version: number;
         };
         PlanCandidateView: {
+            /** @description For the undecided latest version of milestone work: each way it goes beyond the goal version's granted delegation, so a person decides it. Empty when the version has no granted delegation. */
+            escalations: components["schemas"]["EscalationView"][];
             summary: components["schemas"]["PlanCandidateSummary"];
             /** @description Frozen tasks in plan order, not the current contents of a mutable draft. */
             tasks: components["schemas"]["FrozenTask"][];
         };
         /** @enum {string} */
-        PlanDecisionAction: "approve_and_publish" | "request_changes" | "terminal_consent";
+        PlanDecisionAction: "approve_and_publish" | "request_changes" | "terminal_consent" | "delegated";
         PlanDecisionBody: {
             action: components["schemas"]["PlanReviewAction"];
             /** @description If supplied, reject a changed session. This does not identify the caller. */
@@ -6294,12 +6317,69 @@ export interface components {
              * @description UTC milliseconds.
              */
             at: number;
+            /** @description The digest of the granted terms a delegated decision published under; null for every other action. */
+            delegation_digest: string | null;
+            /** @description The reason of a return, the user's words of terminal consent, or why a delegated revision fits the granted terms. */
             reason: string | null;
             /** @description The original publication receipt; empty for a return. */
             tasks: components["schemas"]["PublishedPlanTask"][];
         };
+        /**
+         * @description What a milestone revision does.
+         * @enum {string}
+         */
+        PlanKindView: "plan" | "amendment" | "adoption";
+        /** @description One named change of an amendment or adoption. New tasks are named by their key in the frozen command. */
+        PlanOperationView: {
+            /** @description The keys of the new children. */
+            into: string[];
+            /** @enum {string} */
+            op: "split";
+            /** @example T-4 */
+            task: string;
+        } | {
+            /** @example T-4 */
+            after: string;
+            /** @enum {string} */
+            op: "order";
+            /** @example T-5 */
+            task: string;
+        } | {
+            /** @description An existing task such as T-3, or the key of a new task. */
+            needs: string;
+            /** @enum {string} */
+            op: "add_prerequisite";
+            /** @example T-5 */
+            task: string;
+        } | {
+            criterion: string | null;
+            /**
+             * Format: int32
+             * @description The number of the failed evidence of `criterion`.
+             */
+            evidence: number | null;
+            /**
+             * @description The feature parent whose newest flow test failed.
+             * @example T-2
+             */
+            feature: string | null;
+            /** @enum {string} */
+            op: "retry";
+            /** @description The key of the corrective task. */
+            task: string;
+        } | {
+            /** @enum {string} */
+            op: "adopt";
+            /** @example T-9 */
+            task: string;
+        };
         /** @enum {string} */
         PlanReviewAction: "approve_and_publish" | "request_changes";
+        /**
+         * @description How a revision reaches the board.
+         * @enum {string}
+         */
+        PlanRouteView: "delegated" | "human" | "terminal";
         /** @description The exact goal and milestone plan revision this candidate was prepared against. */
         PlanScopeView: {
             /** Format: int32 */
@@ -15274,7 +15354,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle` or `goal_not_approved` */
+            /** @description `plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle`, `goal_not_approved` or `amendment_target_started` */
             409: {
                 headers: {
                     [name: string]: unknown;

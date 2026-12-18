@@ -4,8 +4,8 @@ use std::path::Path;
 
 use clap::{Args, Subcommand};
 use fold_daemon::http::candidates::{
-    PlanCandidatePage, PlanCandidateSummary, PlanCandidateView, PlanDecisionAction,
-    PlanReviewAction,
+    EscalationView, PlanCandidatePage, PlanCandidateSummary, PlanCandidateView, PlanDecisionAction,
+    PlanKindView, PlanOperationView, PlanReviewAction, PlanRouteView, PlanScopeView,
 };
 use fold_daemon::services::tasks::{FrozenTask, MAX_PLAN_NAME_CHARS};
 use serde_json::json;
@@ -167,6 +167,7 @@ fn headline(plan: &PlanCandidateSummary) -> String {
         Some(PlanDecisionAction::ApproveAndPublish) => "approved and published",
         Some(PlanDecisionAction::RequestChanges) => "changes requested",
         Some(PlanDecisionAction::TerminalConsent) => "published with terminal consent",
+        Some(PlanDecisionAction::Delegated) => "published under the goal's delegation",
         None if plan.version != plan.latest_version => "superseded",
         None => "awaiting approval",
     };
@@ -192,10 +193,37 @@ fn plan_lines(view: PlanCandidateView) -> Result<Vec<String>, RemoteError> {
             plan.latest_version
         ));
     }
-    if let Some(scope) = plan.scope {
+    if let Some(scope) = &plan.scope {
         item.detail(format_args!(
             "{} v{} · {} · based on plan revision {}",
             scope.goal, scope.goal_version, scope.milestone, scope.expected_plan_revision
+        ));
+        item.detail(format_args!(
+            "{} · route: {}",
+            kind_name(plan.kind),
+            route_name(plan.route, scope)
+        ));
+    }
+    if let Some(reason) = &plan.reason {
+        item.detail(format_args!("why: {}", escape_control(reason)));
+    }
+    if !plan.criteria.is_empty() {
+        item.detail(format_args!(
+            "serves: {}",
+            escape_control(&plan.criteria.join(", "))
+        ));
+    }
+    for (position, operation) in plan.operations.iter().enumerate() {
+        item.detail(format_args!(
+            "{}. {}",
+            position + 1,
+            operation_line(operation)
+        ));
+    }
+    for escalation in &view.escalations {
+        item.detail(format_args!(
+            "beyond the delegation: {}",
+            escalation_line(escalation)
         ));
     }
     if let Some(draft) = plan.source_draft {
@@ -210,6 +238,7 @@ fn plan_lines(view: PlanCandidateView) -> Result<Vec<String>, RemoteError> {
     if let Some(decision) = plan.decision {
         let who = match decision.action {
             PlanDecisionAction::TerminalConsent => "terminal consent recorded by",
+            PlanDecisionAction::Delegated => "published under the delegation by",
             _ => "decision by",
         };
         item.detail(format_args!(
@@ -232,6 +261,63 @@ fn plan_lines(view: PlanCandidateView) -> Result<Vec<String>, RemoteError> {
             .map(|task| task_item(task, plan.review_all)),
     );
     Ok(output::items(items))
+}
+
+fn kind_name(kind: PlanKindView) -> &'static str {
+    match kind {
+        PlanKindView::Plan => "plan",
+        PlanKindView::Amendment => "amendment",
+        PlanKindView::Adoption => "adoption",
+    }
+}
+
+fn route_name(route: PlanRouteView, scope: &PlanScopeView) -> String {
+    match route {
+        PlanRouteView::Delegated => {
+            format!("delegated under {} v{}", scope.goal, scope.goal_version)
+        }
+        PlanRouteView::Human => "a person decides".to_owned(),
+        PlanRouteView::Terminal => "the user's words in the terminal".to_owned(),
+    }
+}
+
+fn operation_line(operation: &PlanOperationView) -> String {
+    match operation {
+        PlanOperationView::Split { task, into } => {
+            format!("split {task} into {}", escape_control(&into.join(", ")))
+        }
+        PlanOperationView::Order { task, after } => format!("order {task} after {after}"),
+        PlanOperationView::AddPrerequisite { task, needs } => {
+            format!("{task} needs {}", escape_control(needs))
+        }
+        PlanOperationView::Retry {
+            task,
+            criterion,
+            evidence,
+            feature,
+        } => {
+            let failure = match (criterion, evidence, feature) {
+                (Some(criterion), Some(evidence), _) => {
+                    format!("evidence {evidence} of {}", escape_control(criterion))
+                }
+                (_, _, Some(feature)) => format!("the flow test of {feature}"),
+                _ => "a failure".to_owned(),
+            };
+            format!("retry {failure} with {}", escape_control(task))
+        }
+        PlanOperationView::Adopt { task } => format!("adopt {task}"),
+    }
+}
+
+fn escalation_line(escalation: &EscalationView) -> String {
+    let mut line = escape_control(&escalation.reason);
+    if let Some(position) = escalation.operation {
+        line.push_str(&format!(" (operation {position})"));
+    }
+    if let Some(task) = &escalation.task {
+        line.push_str(&format!(" ({})", escape_control(task)));
+    }
+    line
 }
 
 fn task_item(task: &FrozenTask, review_all: bool) -> Item {

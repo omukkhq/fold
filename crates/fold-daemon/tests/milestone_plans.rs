@@ -318,7 +318,7 @@ async fn only_the_active_goal_and_current_milestone_revision_can_publish() {
     assert_eq!(
         publications,
         [
-            json!({"plan": "queue", "version": 1, "milestone": "MS-1", "goal": "G-1", "goal_version": 1, "revision": 1})
+            json!({"plan": "queue", "version": 1, "milestone": "MS-1", "goal": "G-1", "goal_version": 1, "revision": 1, "kind": "plan", "route": "human"})
         ]
     );
     assert_consistent(&h.project).await;

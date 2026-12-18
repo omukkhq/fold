@@ -666,3 +666,68 @@ pub async fn delegation_usage(
     .collect::<Result<_, StoreError>>()?;
     Ok((count(revisions, "plan_decisions")?, retries))
 }
+
+/// What the store says about a task an amendment names, beside its task row, labels and edges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubjectRow {
+    /// The milestone whose receipt names the task.
+    pub owner: Option<MilestoneId>,
+    /// An unreleased implementation claim, stale or not: its holder may still be working.
+    pub live_claim: bool,
+    pub ever_had_workspace: bool,
+    /// A plain checklist step not yet ticked; a linked child is not a step.
+    pub plain_unticked_steps: bool,
+    /// The nearest parent-linked ancestor that is a feature parent.
+    pub parent_feature: Option<TaskId>,
+}
+
+/// `None` when the task does not exist.
+pub async fn subject(
+    conn: &mut SqliteConnection,
+    task: TaskId,
+) -> Result<Option<SubjectRow>, StoreError> {
+    let number = task.to_db();
+    let Some(row) = sqlx::query!(
+        r#"SELECT
+               (SELECT d.milestone_number FROM plan_candidate_tasks p
+                JOIN plan_decisions d ON d.name = p.name AND d.version = p.version
+                WHERE p.task_number = t.number AND d.milestone_number IS NOT NULL) AS "owner?: i64",
+               EXISTS (SELECT 1 FROM claims c
+                       WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL) AS "live_claim!: bool",
+               EXISTS (SELECT 1 FROM workspaces w WHERE w.task_id = t.id AND w.kind = 'task') AS "workspace!: bool",
+               EXISTS (SELECT 1 FROM checklist_items i JOIN checklists c ON c.id = i.checklist_id
+                       WHERE c.task_id = t.id AND i.text IS NOT NULL AND i.done_at IS NULL) AS "steps!: bool"
+           FROM tasks t WHERE t.number = ?"#,
+        number
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let parent_feature = sqlx::query_scalar!(
+        r#"WITH RECURSIVE up (id, depth) AS (
+               SELECT c.task_id, 1 FROM checklist_items i JOIN checklists c ON c.id = i.checklist_id
+               WHERE i.linked_task_id = (SELECT id FROM tasks WHERE number = ?1)
+               UNION
+               SELECT c.task_id, up.depth + 1 FROM up
+               JOIN checklist_items i ON i.linked_task_id = up.id
+               JOIN checklists c ON c.id = i.checklist_id
+               WHERE up.depth < 1000
+           )
+           SELECT t.number AS "number!: i64" FROM up JOIN tasks t ON t.id = up.id
+           WHERE t.feature = 1 ORDER BY up.depth, t.number LIMIT 1"#,
+        number
+    )
+    .fetch_optional(conn)
+    .await?
+    .map(|number| TaskId::try_from_db(number).ok_or(StoreError::Corrupt("tasks.number")))
+    .transpose()?;
+    Ok(Some(SubjectRow {
+        owner: row.owner.map(milestone_id).transpose()?,
+        live_claim: row.live_claim,
+        ever_had_workspace: row.workspace,
+        plain_unticked_steps: row.steps,
+        parent_feature,
+    }))
+}

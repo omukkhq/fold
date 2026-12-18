@@ -45,7 +45,9 @@ mod waits;
 mod watches;
 
 pub use attention::{AttentionItem, AttentionKind, PersonAction, attention, stalled_tasks};
-pub use candidates::{FrozenStep, FrozenTask, PlanOptions, PlanPreview, PlanSource};
+pub use candidates::{
+    FrozenStep, FrozenTask, PlanOptions, PlanPreview, PlanSource, ReplanInput, route_of,
+};
 pub use checklists::{
     ChecklistItemPatch, ChecklistItemView, ChecklistProgress, ChecklistView, ItemContent,
     NewChecklistItem, item_content,

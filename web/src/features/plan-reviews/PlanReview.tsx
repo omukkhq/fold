@@ -9,6 +9,7 @@ import { focusRing } from "@/lib/focus";
 import { PersonName } from "@/people/PersonName";
 import { goalPath, idHref, planReviewPath, projectPath } from "@/routes/paths";
 import { PAGE, TITLE } from "../goals/presentation";
+import { Amendment } from "./Amendment";
 import { DecisionActions } from "./DecisionActions";
 import { FrozenTasks } from "./FrozenTasks";
 import { PlanLoadState, planStatus, scopeText } from "./PlanRows";
@@ -64,14 +65,23 @@ function Receipt({
   const decision = plan.decision;
   if (!decision) return null;
   const terminal = decision.action === "terminal_consent";
+  const delegated = decision.action === "delegated";
   return (
     <section className="flex flex-col gap-8 rounded-m bg-surface p-16">
       <p role="status">
         <strong>
           {planStatus(plan)} v{plan.version}
         </strong>{" "}
-        · {terminal ? "Recorded by " : "By "}
-        <PersonName name={decision.actor} /> · {formatDateTime(decision.at)}
+        ·{" "}
+        {delegated ? (
+          "No person approved this revision"
+        ) : (
+          <>
+            {terminal ? "Recorded by " : "By "}
+            <PersonName name={decision.actor} />
+          </>
+        )}{" "}
+        · {formatDateTime(decision.at)}
       </p>
       {terminal ? (
         <p>Personal terminal consent, not a signed-in human decision.</p>
@@ -166,6 +176,7 @@ export function PlanReview({ slug, name, version, inChat }: ReviewProps) {
           inChat={inChat}
         />
       ) : null}
+      <Amendment slug={slug} plan={plan} inChat={inChat} />
       <Receipt slug={slug} plan={summary} inChat={inChat} />
       <FrozenTasks slug={slug} plan={plan} inChat={inChat} />
       {!summary.decision && !superseded ? (

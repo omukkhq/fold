@@ -1,27 +1,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fold_core::events::types;
-use fold_core::policy::{MainMode, Starter};
+use fold_core::policy::{MainMode, PlanRoute, Starter, with_actor_hint};
 use fold_core::roles::{Role, check_model};
-use fold_core::tasks::amendments::CandidateKind;
+use fold_core::tasks::amendments::{CandidateKind, Escalation, Operation, check_amendment};
 use fold_core::tasks::goals::check_request_key;
-use fold_core::tasks::{PlannedTask, check_draft_plan, check_task_plan};
+use fold_core::tasks::{PlanRef, PlannedTask, check_draft_plan, check_task_plan};
 use fold_core::{
-    Actor, AgentActor, AreaName, FoldError, HumanName, LabelName, MessageId, MilestoneId, NewEvent,
-    Timestamp, WorkerName, codes, policy,
+    Actor, AgentActor, AreaName, DependencyOrigin, FoldError, HumanName, LabelName, MessageId,
+    MilestoneId, NewEvent, TaskId, Timestamp, WorkerName, codes, policy,
 };
 use fold_store::tasks::candidates::{self as store, MilestoneScope, PlanCandidate, PlanDecision};
 use fold_store::tasks::plans::{self, Publication};
 use fold_store::{SqliteConnection, Store, StoreError, WriteTx, agents, projects, tasks};
 use serde_json::json;
 
+use super::dependencies::add_edge_in_tx;
 use super::plans::{PlanGate, insert_plan_in_tx};
-use super::{ReviewAll, TaskError, TaskService, area_labels, drafts};
+use super::{ReviewAll, TaskError, TaskService, area_labels, drafts, recompute};
 use crate::services::agents::{starter_in, starter_of};
 use crate::services::events::EventBuffer;
 
 mod frozen;
 mod notices;
+mod route;
 mod scope;
 
 pub use frozen::{FrozenStep, FrozenTask};
@@ -36,6 +38,31 @@ pub struct PlanOptions {
     pub dry_run: bool,
     pub approval: Option<String>,
     pub draft_digest: Option<String>,
+    /// Anything but a plan needs a milestone scope and a reason.
+    pub kind: CandidateKind,
+    /// Why the revision changes the milestone's work.
+    pub reason: Option<String>,
+    /// The criteria of the goal version the revision serves.
+    pub criteria: Vec<String>,
+    /// The named changes of an amendment; empty for a plan.
+    pub operations: Vec<Operation>,
+}
+
+/// A narrow change of a milestone's published work: the operations, the new tasks they name by key, and why.
+pub struct ReplanInput {
+    pub scope: MilestoneScope,
+    pub name: String,
+    pub expected_version: u32,
+    pub request_key: String,
+    pub summary: String,
+    pub reason: String,
+    pub criteria: Vec<String>,
+    pub operations: Vec<Operation>,
+    pub tasks: Vec<PlannedTask>,
+    pub models: BTreeMap<String, String>,
+    pub thread: Option<MessageId>,
+    pub dry_run: bool,
+    pub approval: Option<String>,
 }
 
 pub enum PlanSource<'a> {
@@ -49,6 +76,10 @@ pub struct PlanPreview {
     pub problems: Vec<FoldError>,
     pub tasks: usize,
     pub draft_digest: Option<String>,
+    /// How a milestone revision reaches the board; `None` for a stand-alone plan and for a replay.
+    pub route: Option<PlanRoute>,
+    /// Each way the revision goes beyond a granted delegation, with the step for the caller.
+    pub escalations: Vec<(Escalation, &'static str)>,
 }
 
 impl PlanPreview {
@@ -58,8 +89,36 @@ impl PlanPreview {
             draft_digest: None,
             problems: Vec::new(),
             tasks,
+            route: None,
+            escalations: Vec::new(),
         }
     }
+}
+
+/// What the route lets this preparation do.
+enum Outcome {
+    Stage,
+    Delegated { digest: String, reason: String },
+    Terminal(String),
+}
+
+fn check_change(options: &PlanOptions) -> Result<(), FoldError> {
+    if let Some(reason) = &options.reason
+        && (reason.trim().is_empty() || reason.contains('\0') || reason.chars().count() > 2000)
+    {
+        return Err(invalid("give a reason of 1 to 2000 characters"));
+    }
+    if options.kind != CandidateKind::Plan && options.reason.is_none() {
+        return Err(invalid("give the reason for the change"));
+    }
+    if options.scope.is_none()
+        && (options.kind != CandidateKind::Plan || !options.criteria.is_empty())
+    {
+        return Err(invalid(
+            "give the milestone scope; only milestone work changes published work or serves criteria",
+        ));
+    }
+    Ok(())
 }
 
 async fn supervised_agent(
@@ -224,6 +283,34 @@ impl TaskService {
         Ok(result)
     }
 
+    /// Each way the undecided latest version of milestone work goes beyond its goal version's granted delegation, read now; empty for any other candidate and without a granted delegation.
+    pub async fn plan_escalations(
+        &self,
+        candidate: &PlanCandidate,
+    ) -> Result<Vec<Escalation>, TaskError> {
+        let Some(scope) = candidate.scope else {
+            return Ok(Vec::new());
+        };
+        if candidate.decision.is_some() || candidate.version != candidate.latest_version {
+            return Ok(Vec::new());
+        }
+        let (plan, models) = command(candidate, None)?;
+        let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
+        let areas = area_labels(&mut tx).await?;
+        let change = route::Change {
+            kind: candidate.kind,
+            scope,
+            plan: &plan,
+            models: &models,
+            operations: &candidate.operations,
+            criteria: &candidate.criteria,
+        };
+        let facts = route::facts(&mut tx, &change, &areas).await?;
+        let terms = route::terms(&mut tx, scope, self.clock.now()).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        Ok(terms.escalations(&facts))
+    }
+
     pub async fn plan_candidates(
         &self,
         pending_only: bool,
@@ -266,7 +353,7 @@ impl TaskService {
         &self,
         actor: &Actor,
         source: PlanSource<'_>,
-        options: PlanOptions,
+        mut options: PlanOptions,
         registry: Option<&Store>,
     ) -> Result<PlanPreview, TaskError> {
         valid_name(&options.name)?;
@@ -274,12 +361,16 @@ impl TaskService {
         if options.summary.trim().is_empty() {
             return Err(invalid("give a summary of the entire plan").into());
         }
+        check_change(&options)?;
+        options.criteria.sort();
+        options.criteria.dedup();
         let context = Context::read(self, registry).await?;
         let mut buffer = EventBuffer::new();
         let preview = self.store.write(async |tx| {
             let starter = starter_of(tx, actor).await?;
             policy::can_prepare_plan(&starter).map_err(FoldError::from)?;
             let supervised = self.supervised_in(tx.conn(), actor).await?;
+            let mode = if supervised { MainMode::Supervised } else { MainMode::Personal };
             let author = actor.event_actor();
             let areas = area_labels(tx.conn()).await?;
             if !options.dry_run
@@ -318,11 +409,58 @@ impl TaskService {
                 }
             };
             let count = plan.len();
-            let mut problems = context.problems(tx, &plan, &models, &areas, options.scope).await?;
-            if problems.is_empty() && (options.dry_run || supervised) {
+            let mut problems = context.problems(tx, options.kind, &plan, &models, &areas, options.scope).await?;
+            if !problems.is_empty() && !options.dry_run {
+                return Err(drafts::draft_refused(&options.name, &problems).into());
+            }
+            let mut route = None;
+            let mut escalations = Vec::new();
+            let mut digest_of_terms = None;
+            let mut fit = None;
+            if let Some(scope) = options.scope {
+                let change = route::Change {
+                    kind: options.kind, scope, plan: &plan, models: &models,
+                    operations: &options.operations, criteria: &options.criteria,
+                };
+                let facts = route::facts(tx.conn(), &change, &areas).await?;
+                let terms = route::terms(tx.conn(), scope, context.now).await?;
+                let shape: Vec<FoldError> = if options.dry_run {
+                    check_amendment(&facts).into_iter().map(|e| with_actor_hint(e, &starter)).collect()
+                } else {
+                    Vec::new()
+                };
+                if shape.is_empty() {
+                    let words = options.dry_run || options.approval.as_deref().is_some_and(|s| !s.trim().is_empty());
+                    match route::route(&starter, mode, scope, &facts, &terms, words) {
+                        Ok(routing) => {
+                            escalations = routing.escalations.into_iter()
+                                .map(|e| { let hint = policy::escalation_hint(&starter, mode, e.reason); (e, hint) })
+                                .collect();
+                            route = Some(routing.route);
+                        }
+                        Err(error) if options.dry_run => problems.push(error),
+                        Err(error) => return Err(error.into()),
+                    }
+                } else {
+                    problems.extend(shape);
+                }
+                digest_of_terms = terms.digest;
+                fit = Some(route::fit_reason(&change));
+            }
+            let outcome = match &route {
+                Some(PlanRoute::Delegated) => Outcome::Delegated {
+                    digest: digest_of_terms.ok_or(StoreError::Corrupt("goal_delegations.digest"))?,
+                    reason: fit.unwrap_or_default(),
+                },
+                Some(PlanRoute::Terminal) => Outcome::Terminal(options.approval.clone().unwrap_or_default()),
+                Some(PlanRoute::Human { .. }) => Outcome::Stage,
+                None if supervised || options.dry_run => Outcome::Stage,
+                None => return Err(invalid("personal main uses candidate for milestone work only; publish a standalone plan without candidate").into()),
+            };
+            if problems.is_empty() && (options.dry_run || matches!(outcome, Outcome::Stage)) {
                 let result = tx.preview(async |preview| {
                     let mut discarded = EventBuffer::new();
-                    insert_plan_in_tx(preview, &mut discarded, actor, PlanGate::Publisher(&starter), &plan, context.review_all, context.now).await
+                    insert_change(preview, &mut discarded, actor, &starter, &plan, &options.operations, context.review_all, context.now).await
                 }).await;
                 match result {
                     Ok(_) => {}
@@ -332,7 +470,7 @@ impl TaskService {
             }
             if !problems.is_empty() {
                 if options.dry_run {
-                    return Ok(PlanPreview { candidate: None, problems, tasks: count, draft_digest: None });
+                    return Ok(PlanPreview { candidate: None, problems, tasks: count, draft_digest: None, route, escalations });
                 }
                 return Err(drafts::draft_refused(&options.name, &problems).into());
             }
@@ -341,47 +479,82 @@ impl TaskService {
             let review_all = context.review_all != ReviewAll::Off;
             let digest = source_draft.as_deref().map(|name| draft_digest(&command, review_all, name, &options));
             if options.dry_run {
-                return Ok(PlanPreview { candidate: None, problems, tasks: count, draft_digest: digest });
+                return Ok(PlanPreview { candidate: None, problems, tasks: count, draft_digest: digest, route, escalations });
             }
             if let Some(digest) = digest {
                 match options.draft_digest.as_deref() {
-                    None if !supervised => return Err(invalid("run publish_task_plan with candidate and dry_run true; include its draft_digest with terminal consent").into()),
+                    None if matches!(outcome, Outcome::Terminal(_)) => return Err(invalid("run publish_task_plan with candidate and dry_run true; include its draft_digest with terminal consent").into()),
                     Some(value) if value != digest => return Err(FoldError::new(codes::PLAN_VERSION_STALE, "the previewed draft changed")
                         .with_detail("reason", json!("draft_changed"))
                         .with_hint("run publish_task_plan with dry_run true and review the new draft before approving").into()),
                     _ => {}
                 }
             }
-            let terminal = if supervised {None} else {
-                if options.scope.is_none() {
-                    return Err(invalid("personal main uses candidate for milestone work only; publish a standalone plan without candidate").into());
-                }
-                Some(options.approval.as_deref().filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| invalid("give the user's terminal approval for this exact plan"))?)
-            };
             let version = base.checked_add(1).ok_or_else(|| invalid("choose a new plan name"))?;
             let mut candidate = PlanCandidate {
-                name: options.name, version, latest_version: version, summary: options.summary,
+                name: options.name.clone(), version, latest_version: version, summary: options.summary.clone(),
                 author: author.to_string(), created_at: context.now, source_draft, scope: options.scope,
-                command, review_all, request_key: options.request_key, thread: options.thread,
-                supplied_thread: options.thread.is_some(), kind: CandidateKind::Plan, reason: None,
-                criteria: Vec::new(), operations: Vec::new(), decision: None,
+                command, review_all, request_key: options.request_key.clone(), thread: options.thread,
+                supplied_thread: options.thread.is_some(), kind: options.kind, reason: options.reason.clone(),
+                criteria: options.criteria.clone(), operations: options.operations.clone(), decision: None,
             };
-            notices::stage(tx, &mut buffer, &mut candidate, &context.humans, supervised).await?;
+            let notify = supervised && matches!(outcome, Outcome::Stage);
+            notices::stage(tx, &mut buffer, &mut candidate, &context.humans, notify).await?;
             store::insert(tx, &candidate).await?;
             let event = NewEvent::new(types::PLAN_STAGED, author)?.data(json!({"plan":candidate.name,"version":version}))?;
             buffer.append(tx, &event, context.now).await?;
-            if let Some(approval) = terminal {
-                let decision = PlanDecision {
+            let decision = match outcome {
+                Outcome::Stage => None,
+                Outcome::Terminal(approval) => Some(PlanDecision {
                     action: "terminal_consent".into(), actor: candidate.author.clone(), at: context.now,
-                    reason: Some(approval.to_owned()), tasks: vec![], delegation_digest: None,
-                };
+                    reason: Some(approval), tasks: vec![], delegation_digest: None,
+                }),
+                Outcome::Delegated { digest, reason } => Some(PlanDecision {
+                    action: "delegated".into(), actor: candidate.author.clone(), at: context.now,
+                    reason: Some(reason), tasks: vec![], delegation_digest: Some(digest),
+                }),
+            };
+            if let Some(decision) = decision {
                 candidate.decision = Some(publish(tx, &mut buffer, actor, &candidate, (plan, models), context.review_all, decision).await?);
             }
-            Ok(PlanPreview::saved(candidate, count))
+            let mut saved = PlanPreview::saved(candidate, count);
+            saved.route = route;
+            saved.escalations = escalations;
+            Ok(saved)
         }).await?;
         self.bus.publish(buffer);
         Ok(preview)
+    }
+
+    /// Prepares an amendment through the same route as a plan: under a granted delegation that covers it, main publishes it; otherwise a person decides it, or personal main publishes it with the user's words.
+    pub async fn propose_replan(
+        &self,
+        actor: &Actor,
+        input: ReplanInput,
+        registry: Option<&Store>,
+    ) -> Result<PlanPreview, TaskError> {
+        let options = PlanOptions {
+            name: input.name,
+            expected_version: input.expected_version,
+            request_key: input.request_key,
+            summary: input.summary,
+            scope: Some(input.scope),
+            thread: input.thread,
+            dry_run: input.dry_run,
+            approval: input.approval,
+            draft_digest: None,
+            kind: CandidateKind::Amendment,
+            reason: Some(input.reason),
+            criteria: input.criteria,
+            operations: input.operations,
+        };
+        self.prepare_plan(
+            actor,
+            PlanSource::Direct(input.tasks, input.models),
+            options,
+            registry,
+        )
+        .await
     }
 
     pub async fn decide_plan(
@@ -439,10 +612,24 @@ impl TaskService {
                     let areas = area_labels(tx.conn()).await?;
                     let (plan, models) = restore(&candidate, &areas, context.review_all)?;
                     let problems = context
-                        .problems(tx, &plan, &models, &areas, candidate.scope)
+                        .problems(tx, candidate.kind, &plan, &models, &areas, candidate.scope)
                         .await?;
                     if !problems.is_empty() {
                         return Err(drafts::draft_refused(name, &problems).into());
+                    }
+                    if let Some(scope) = candidate.scope {
+                        let change = route::Change {
+                            kind: candidate.kind,
+                            scope,
+                            plan: &plan,
+                            models: &models,
+                            operations: &candidate.operations,
+                            criteria: &candidate.criteria,
+                        };
+                        let facts = route::facts(tx.conn(), &change, &areas).await?;
+                        if let Some(problem) = check_amendment(&facts).into_iter().next() {
+                            return Err(with_actor_hint(problem, &Starter::Human).into());
+                        }
                     }
                     publish(
                         tx,
@@ -490,16 +677,22 @@ impl Context {
         })
     }
 
+    /// An amendment may create no task, so only a plan needs at least one.
     async fn problems(
         &self,
         tx: &mut WriteTx,
+        kind: CandidateKind,
         plan: &[PlannedTask],
         models: &BTreeMap<String, String>,
         areas: &[(AreaName, LabelName)],
         scope: Option<MilestoneScope>,
     ) -> Result<Vec<FoldError>, TaskError> {
         let facts = drafts::draft_facts(tx.conn(), plan, areas.to_vec()).await?;
-        let mut problems = check_draft_plan(plan, &facts);
+        let mut problems = if plan.is_empty() && kind != CandidateKind::Plan {
+            Vec::new()
+        } else {
+            check_draft_plan(plan, &facts)
+        };
         for (index, task) in plan.iter().enumerate() {
             if let Some(name) = task.human_review.as_ref().and_then(|r| r.reviewer.as_ref())
                 && !self.humans.contains(name)
@@ -584,6 +777,10 @@ fn replay(
     });
     if !same_source
         || !same_consent
+        || previous.kind != options.kind
+        || previous.reason != options.reason
+        || previous.criteria != options.criteria
+        || previous.operations != options.operations
         || previous.name != options.name
         || Some(previous.version) != options.expected_version.checked_add(1)
         || previous.summary != options.summary
@@ -626,6 +823,14 @@ fn restore(
     if (review_all != ReviewAll::Off) != candidate.review_all {
         return Err(stale(candidate.version).into());
     }
+    command(candidate, Some(areas))
+}
+
+/// The frozen command as tasks and models. With `areas`, a task whose area changed since the plan was frozen makes the candidate stale.
+fn command(
+    candidate: &PlanCandidate,
+    areas: Option<&[(AreaName, LabelName)]>,
+) -> Result<Command, TaskError> {
     let frozen = frozen::read(&candidate.command)?;
     let mut tasks = Vec::with_capacity(frozen.len());
     let mut models = BTreeMap::new();
@@ -635,12 +840,14 @@ fn restore(
         }
         let area = item.area.take();
         let task = item.into_task()?;
-        let current = areas
-            .iter()
-            .find(|(_, label)| task.labels.contains(label))
-            .map(|(name, _)| name.as_str());
-        if area.as_deref() != current {
-            return Err(stale(candidate.version).into());
+        if let Some(areas) = areas {
+            let current = areas
+                .iter()
+                .find(|(_, label)| task.labels.contains(label))
+                .map(|(name, _)| name.as_str());
+            if area.as_deref() != current {
+                return Err(stale(candidate.version).into());
+            }
         }
         tasks.push(task);
     }
@@ -659,12 +866,13 @@ async fn publish(
     let starter = starter_of(tx, actor).await?;
     policy::can_prepare_plan(&starter).map_err(FoldError::from)?;
     let now = decision.at;
-    let created = insert_plan_in_tx(
+    let created = insert_change(
         tx,
         buffer,
         actor,
-        PlanGate::Publisher(&starter),
+        &starter,
         &plan,
+        &candidate.operations,
         review_all,
         now,
     )
@@ -708,12 +916,86 @@ async fn record_decision(
     )?;
     buffer.append(tx, &event, decision.at).await?;
     if let Some(scope) = candidate.scope
-        && !decision.tasks.is_empty()
+        && let Some(route) = route_of(&decision.action)
     {
-        let event = NewEvent::new(types::MILESTONE_PLAN_PUBLISHED,by)?.data(json!({"plan":candidate.name,"version":candidate.version,"milestone":scope.milestone,"goal":scope.goal,"goal_version":scope.goal_version,"revision":u64::from(scope.expected_plan_revision)+1}))?;
+        let event = NewEvent::new(types::MILESTONE_PLAN_PUBLISHED,by)?.data(json!({"plan":candidate.name,"version":candidate.version,"milestone":scope.milestone,"goal":scope.goal,"goal_version":scope.goal_version,"revision":u64::from(scope.expected_plan_revision)+1,"kind":candidate.kind.as_str(),"route":route}))?;
         buffer.append(tx, &event, decision.at).await?;
         super::evidence::settle_goal(tx, buffer, scope.goal, scope.goal_version, decision.at)
             .await?;
     }
     Ok(())
+}
+
+/// How a published decision reached the board; `None` for a return.
+pub fn route_of(action: &str) -> Option<&'static str> {
+    match action {
+        "delegated" => Some("delegated"),
+        "approve_and_publish" => Some("human"),
+        "terminal_consent" => Some("terminal"),
+        _ => None,
+    }
+}
+
+/// Inserts the revision's new tasks, then the edges its operations add, and recomputes the tasks they change. A split and a retry are placed by the parent links of their new tasks; an order and a prerequisite add a direct edge, through the same DAG rules as `add_dependency`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the plan insert's own inputs plus the operations"
+)]
+async fn insert_change(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    actor: &Actor,
+    starter: &Starter,
+    plan: &[PlannedTask],
+    operations: &[Operation],
+    review_all: ReviewAll,
+    now: Timestamp,
+) -> Result<Vec<(String, TaskId)>, TaskError> {
+    let created = if plan.is_empty() {
+        Vec::new()
+    } else {
+        insert_plan_in_tx(
+            tx,
+            buffer,
+            actor,
+            PlanGate::Publisher(starter),
+            plan,
+            review_all,
+            now,
+        )
+        .await?
+    };
+    let mut seeds = Vec::new();
+    for operation in operations {
+        let (task, needs) = match operation {
+            Operation::Order { task, after } => (*task, *after),
+            Operation::AddPrerequisite { task, needs } => {
+                let needs = match needs {
+                    PlanRef::Existing(id) => *id,
+                    PlanRef::Key(key) => created
+                        .iter()
+                        .find(|(created, _)| created == key)
+                        .map(|(_, id)| *id)
+                        .ok_or(StoreError::Corrupt("plan_operations.new_key"))?,
+                };
+                (*task, needs)
+            }
+            _ => continue,
+        };
+        add_edge_in_tx(
+            tx,
+            buffer,
+            task,
+            needs,
+            DependencyOrigin::Direct,
+            actor,
+            now,
+        )
+        .await?;
+        seeds.push(task);
+    }
+    if !seeds.is_empty() {
+        buffer.extend(recompute(tx, &seeds, now).await?.events);
+    }
+    Ok(created)
 }

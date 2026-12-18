@@ -47,6 +47,8 @@ export function planStatus(plan: PlanSummary) {
       return "Published";
     case "terminal_consent":
       return "Published with terminal consent";
+    case "delegated":
+      return "Published under the goal's delegation";
     case "request_changes":
       return "Changes requested";
     default:

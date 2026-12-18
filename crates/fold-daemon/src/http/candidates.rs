@@ -1,5 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
+use fold_core::tasks::PlanRef;
+use fold_core::tasks::amendments::{CandidateKind, Escalation, Failure, Operation};
 use fold_core::tasks::goals::Object;
 use fold_core::{FoldError, GoalId, MessageId, MilestoneId, TaskId, Timestamp, codes};
 use fold_store::tasks::candidates::{MilestoneScope, PlanCandidate, PlanDecision};
@@ -13,7 +15,7 @@ use super::actor::Human;
 use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::tasks::id;
 use crate::daemon::AppState;
-use crate::services::tasks::FrozenTask;
+use crate::services::tasks::{FrozenTask, route_of};
 
 pub(super) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -59,6 +61,8 @@ pub enum PlanDecisionAction {
     RequestChanges,
     /// A personal main recorded terminal consent, not an authenticated human action.
     TerminalConsent,
+    /// Main published the revision under the delegation a person granted for the goal version; no person decided this exact revision.
+    Delegated,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
@@ -68,10 +72,163 @@ pub struct PlanDecisionView {
     /// UTC milliseconds.
     #[schema(value_type = i64)]
     pub at: Timestamp,
+    /// The reason of a return, the user's words of terminal consent, or why a delegated revision fits the granted terms.
     #[schema(required = true)]
     pub reason: Option<String>,
     /// The original publication receipt; empty for a return.
     pub tasks: Vec<PublishedPlanTask>,
+    /// The digest of the granted terms a delegated decision published under; null for every other action.
+    #[schema(required = true)]
+    pub delegation_digest: Option<String>,
+}
+
+/// What a milestone revision does.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanKindView {
+    /// It creates new tasks.
+    Plan,
+    /// It changes published work of the milestone through named operations.
+    Amendment,
+    /// It makes existing tasks the milestone's own and creates none.
+    Adoption,
+}
+
+impl From<CandidateKind> for PlanKindView {
+    fn from(kind: CandidateKind) -> Self {
+        match kind {
+            CandidateKind::Plan => Self::Plan,
+            CandidateKind::Amendment => Self::Amendment,
+            CandidateKind::Adoption => Self::Adoption,
+        }
+    }
+}
+
+/// How a revision reaches the board.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanRouteView {
+    /// Main published it under the granted delegation.
+    Delegated,
+    /// A person decides it, or decided it.
+    Human,
+    /// Personal main published it with the user's words.
+    Terminal,
+}
+
+impl PlanRouteView {
+    fn of(decision: Option<&PlanDecision>) -> Self {
+        match decision.and_then(|d| route_of(&d.action)) {
+            Some("delegated") => Self::Delegated,
+            Some("terminal") => Self::Terminal,
+            _ => Self::Human,
+        }
+    }
+}
+
+/// One named change of an amendment or adoption. New tasks are named by their key in the frozen command.
+#[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PlanOperationView {
+    /// The source gets the new tasks as linked children and completes once they are done.
+    Split {
+        #[schema(value_type = String, example = "T-4")]
+        task: TaskId,
+        /// The keys of the new children.
+        into: Vec<String>,
+    },
+    /// `task` needs `after`.
+    Order {
+        #[schema(value_type = String, example = "T-5")]
+        task: TaskId,
+        #[schema(value_type = String, example = "T-4")]
+        after: TaskId,
+    },
+    AddPrerequisite {
+        #[schema(value_type = String, example = "T-5")]
+        task: TaskId,
+        /// An existing task such as T-3, or the key of a new task.
+        needs: String,
+    },
+    /// A corrective task for the latest failure of a criterion or of a feature's flow test.
+    Retry {
+        /// The key of the corrective task.
+        task: String,
+        #[schema(required = true)]
+        criterion: Option<String>,
+        /// The number of the failed evidence of `criterion`.
+        #[schema(required = true)]
+        evidence: Option<u32>,
+        /// The feature parent whose newest flow test failed.
+        #[schema(value_type = Option<String>, required = true, example = "T-2")]
+        feature: Option<TaskId>,
+    },
+    Adopt {
+        #[schema(value_type = String, example = "T-9")]
+        task: TaskId,
+    },
+}
+
+impl From<&Operation> for PlanOperationView {
+    fn from(operation: &Operation) -> Self {
+        match operation {
+            Operation::Split { task, into } => Self::Split {
+                task: *task,
+                into: into.clone(),
+            },
+            Operation::Order { task, after } => Self::Order {
+                task: *task,
+                after: *after,
+            },
+            Operation::AddPrerequisite { task, needs } => Self::AddPrerequisite {
+                task: *task,
+                needs: match needs {
+                    PlanRef::Existing(id) => id.to_string(),
+                    PlanRef::Key(key) => key.clone(),
+                },
+            },
+            Operation::Retry { failure, task } => {
+                let (criterion, evidence, feature) = match failure {
+                    Failure::Criterion { key, evidence } => {
+                        (Some(key.clone()), Some(*evidence), None)
+                    }
+                    Failure::Flow { feature } => (None, None, Some(*feature)),
+                };
+                Self::Retry {
+                    task: task.clone(),
+                    criterion,
+                    evidence,
+                    feature,
+                }
+            }
+            Operation::Adopt { task } => Self::Adopt { task: *task },
+        }
+    }
+}
+
+/// One way a staged revision goes beyond the goal version's granted delegation, read when the plan is read.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct EscalationView {
+    #[schema(value_type = String, example = "area_not_permitted")]
+    pub reason: String,
+    /// The 1-based position of the operation at fault; null for the change as a whole or a new task.
+    #[schema(required = true)]
+    pub operation: Option<u32>,
+    /// The key of the new task at fault; null for the change as a whole or an operation.
+    #[schema(required = true)]
+    pub task: Option<String>,
+}
+
+impl From<&Escalation> for EscalationView {
+    fn from(escalation: &Escalation) -> Self {
+        Self {
+            reason: escalation.reason.as_str().to_owned(),
+            operation: escalation
+                .operation
+                .and_then(|position| u32::try_from(position).ok()),
+            task: escalation.task.clone(),
+        }
+    }
 }
 
 impl TryFrom<PlanDecision> for PlanDecisionView {
@@ -82,6 +239,7 @@ impl TryFrom<PlanDecision> for PlanDecisionView {
             "approve_and_publish" => PlanDecisionAction::ApproveAndPublish,
             "request_changes" => PlanDecisionAction::RequestChanges,
             "terminal_consent" => PlanDecisionAction::TerminalConsent,
+            "delegated" => PlanDecisionAction::Delegated,
             _ => {
                 return Err(FoldError::new(
                     codes::INTERNAL_ERROR,
@@ -99,6 +257,7 @@ impl TryFrom<PlanDecision> for PlanDecisionView {
                 .into_iter()
                 .map(|(key, id)| PublishedPlanTask { key, id })
                 .collect(),
+            delegation_digest: decision.delegation_digest,
         })
     }
 }
@@ -124,6 +283,16 @@ pub struct PlanCandidateSummary {
     pub review_all: bool,
     #[schema(required = true)]
     pub decision: Option<PlanDecisionView>,
+    pub kind: PlanKindView,
+    /// Why the revision changes the milestone's work; required for an amendment and an adoption.
+    #[schema(required = true)]
+    pub reason: Option<String>,
+    /// The keys of the goal version's criteria the revision serves.
+    pub criteria: Vec<String>,
+    /// The named changes in the order the author gave them; empty for a plan.
+    pub operations: Vec<PlanOperationView>,
+    /// How the revision reached or reaches the board: an undecided or returned revision is a person's.
+    pub route: PlanRouteView,
 }
 
 impl TryFrom<PlanCandidate> for PlanCandidateSummary {
@@ -141,6 +310,11 @@ impl TryFrom<PlanCandidate> for PlanCandidateSummary {
             scope: candidate.scope.map(Into::into),
             thread: candidate.thread,
             review_all: candidate.review_all,
+            route: PlanRouteView::of(candidate.decision.as_ref()),
+            kind: candidate.kind.into(),
+            reason: candidate.reason,
+            criteria: candidate.criteria,
+            operations: candidate.operations.iter().map(Into::into).collect(),
             decision: candidate.decision.map(TryInto::try_into).transpose()?,
         })
     }
@@ -177,6 +351,8 @@ pub struct PlanCandidateView {
     pub summary: PlanCandidateSummary,
     /// Frozen tasks in plan order, not the current contents of a mutable draft.
     pub tasks: Vec<FrozenTask>,
+    /// For the undecided latest version of milestone work: each way it goes beyond the goal version's granted delegation, so a person decides it. Empty when the version has no granted delegation.
+    pub escalations: Vec<EscalationView>,
 }
 
 impl TryFrom<PlanCandidate> for PlanCandidateView {
@@ -188,7 +364,20 @@ impl TryFrom<PlanCandidate> for PlanCandidateView {
         Ok(Self {
             summary: candidate.try_into()?,
             tasks,
+            escalations: Vec::new(),
         })
+    }
+}
+
+impl PlanCandidateView {
+    /// The view with the escalations the service read for it.
+    pub fn with_escalations(
+        candidate: PlanCandidate,
+        escalations: &[Escalation],
+    ) -> Result<Self, FoldError> {
+        let mut view = Self::try_from(candidate)?;
+        view.escalations = escalations.iter().map(Into::into).collect();
+        Ok(view)
     }
 }
 
@@ -274,7 +463,11 @@ async fn get_plan_candidate(
         .tasks
         .plan_candidate(&name, Some(exact_version(&version)?))
         .await?;
-    Ok(Json(plan.try_into()?))
+    let escalations = project.tasks.plan_escalations(&plan).await?;
+    Ok(Json(PlanCandidateView::with_escalations(
+        plan,
+        &escalations,
+    )?))
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
@@ -322,7 +515,7 @@ struct PlanDecisionBody {
         (status = 400, description = "`invalid_request`, `invalid_name` or `invalid_draft`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
         (status = 404, description = "`not_found`, `task_not_found`, `label_not_found` or `project_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle` or `goal_not_approved`", body = ErrorEnvelope),
+        (status = 409, description = "`plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle`, `goal_not_approved` or `amendment_target_started`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )

@@ -42,6 +42,11 @@ const summary: PlanSummary = {
   thread: discussion,
   review_all: true,
   decision: null,
+  kind: "plan",
+  reason: null,
+  criteria: [],
+  operations: [],
+  route: "human",
 };
 const task: PlanCandidate["tasks"][number] = {
   key: "store",
@@ -83,6 +88,7 @@ const candidate: PlanCandidate = {
       checklist: [],
     },
   ],
+  escalations: [],
 };
 const published: PlanSummary = {
   ...summary,
@@ -95,6 +101,7 @@ const published: PlanSummary = {
       { key: "store", id: "T-52" },
       { key: "restore", id: "T-53" },
     ],
+    delegation_digest: null,
   },
 };
 const approve = "Approve and publish v2";
@@ -395,6 +402,7 @@ describe("plan reviews", () => {
               at: 1700000001000,
               reason: "Revise the test",
               tasks: [],
+              delegation_digest: null,
             },
           },
         };
@@ -482,6 +490,7 @@ describe("plan reviews", () => {
         at: 1700000001000,
         reason: "OK to proceed",
         tasks: [{ key: "store", id: "T-11" }],
+        delegation_digest: null,
       },
     };
     stubFetch({
@@ -493,7 +502,9 @@ describe("plan reviews", () => {
           next: null,
         },
       }),
-      [`GET ${version}`]: { body: { summary: personal, tasks: [task] } },
+      [`GET ${version}`]: {
+        body: { summary: personal, tasks: [task], escalations: [] },
+      },
     });
     open("plan-reviews");
     await screen.findByText("No plans awaiting approval");
@@ -506,6 +517,72 @@ describe("plan reviews", () => {
     await screen.findByText(/not a signed-in human decision/);
     expect(screen.getByRole("link", { name: "T-11" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: approve })).toBeNull();
+  });
+
+  it("shows a delegated split with no human approver and the old-to-new mapping", async () => {
+    const delegated: PlanSummary = {
+      ...summary,
+      kind: "amendment",
+      reason: "The editor is too large for one worker",
+      criteria: ["saved"],
+      operations: [{ op: "split", task: "T-4", into: ["store", "restore"] }],
+      route: "delegated",
+      decision: {
+        action: "delegated",
+        actor: "main",
+        at: 1700000001000,
+        reason: "The delegation of G-7 v4 covers an amendment of MS-2 (split).",
+        tasks: [
+          { key: "store", id: "T-52" },
+          { key: "restore", id: "T-53" },
+        ],
+        delegation_digest: "d".repeat(64),
+      },
+    };
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      ...scopeRoutes(),
+      [`GET ${version}`]: { body: { ...candidate, summary: delegated } },
+    });
+    open();
+    expect(await screen.findByText("Delegated under G-7 v4")).toBeTruthy();
+    expect(
+      screen.getByText("No person approved this revision", { exact: false }),
+    ).toBeTruthy();
+    expect(screen.getByText("Split T-4 into store, restore")).toBeTruthy();
+    const children = screen.getByRole("list", { name: "Children of T-4" });
+    expect(within(children).getByRole("link", { name: "T-52" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: approve })).toBeNull();
+  });
+
+  it("lists why a staged amendment waits for a person", async () => {
+    const staged: PlanSummary = {
+      ...summary,
+      kind: "amendment",
+      reason: "Add a prerequisite",
+      operations: [{ op: "add_prerequisite", task: "T-3", needs: "store" }],
+    };
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      ...scopeRoutes(),
+      [`GET ${version}`]: {
+        body: {
+          ...candidate,
+          summary: staged,
+          escalations: [
+            { reason: "model_not_permitted", operation: null, task: "store" },
+          ],
+        },
+      },
+    });
+    open();
+    expect(await screen.findByText("Waits for a person")).toBeTruthy();
+    const reasons = screen.getByRole("list", { name: "Escalations" });
+    expect(
+      within(reasons).getByText(
+        "The delegation does not permit this model (store)",
+      ),
+    ).toBeTruthy();
   });
 
   it("keeps a chat reply unsent and shows another person's receipt inside the open review after a live decision", async () => {

@@ -1,3 +1,6 @@
+use fold_core::policy::PlanRoute;
+use fold_core::tasks::PlanRef;
+use fold_core::tasks::amendments::{CandidateKind, Failure, Operation};
 use fold_core::{Actor, FoldError, MilestoneId, codes};
 use fold_store::tasks::candidates::MilestoneScope;
 use rmcp::model::JsonObject;
@@ -5,13 +8,16 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{id, plan_preview, plan_registry};
+use super::{PlannedTaskInput, id, plan_preview, plan_registry, planned_models, planned_tasks};
 use crate::http::candidates::{
-    PlanCandidatePage, PlanCandidateSummary, PlanCandidateView, PlanDecisionAction,
+    EscalationView, PlanCandidatePage, PlanCandidateSummary, PlanCandidateView, PlanDecisionAction,
+    PlanKindView,
 };
 use crate::mcp::error::from_task;
 use crate::mcp::{FoldServer, parse};
-use crate::services::tasks::{PlanOptions, PlanSource, TaskError, TaskService};
+use crate::services::tasks::{
+    PlanOptions, PlanPreview, PlanSource, ReplanInput, TaskError, TaskService,
+};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -37,6 +43,12 @@ pub struct CandidateInput {
     pub draft_digest: Option<String>,
     /// Personal main only: the user's words approving this milestone plan in the terminal. Never authorizes supervised work.
     pub approval: Option<String>,
+    /// Milestone work only: why this plan serves the milestone, 1 to 2000 characters. Leave it out when the summary says it.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// Milestone work only: the keys of the goal version's criteria this plan serves, such as ["sync"]. A criterion outside the milestone goes to a person under a delegation.
+    #[serde(default)]
+    pub criteria: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -108,6 +120,10 @@ impl CandidateInput {
             dry_run: self.dry_run,
             draft_digest: self.draft_digest,
             approval: self.approval,
+            kind: CandidateKind::Plan,
+            reason: self.reason,
+            criteria: self.criteria,
+            operations: Vec::new(),
         })
     }
 }
@@ -164,16 +180,41 @@ pub(super) async fn prepare(
         .prepare_plan(actor, source, candidate.options()?, plan_registry(server))
         .await
         .map_err(candidate_error)?;
-    match preview.candidate {
-        Some(plan) => Ok(receipt(&plan.try_into()?)),
+    answer(draft, preview)
+}
+
+fn answer(draft: Option<&str>, preview: PlanPreview) -> Result<Value, FoldError> {
+    let mut value = match preview.candidate {
+        Some(plan) => receipt(&plan.try_into()?),
         None => {
             let mut value = plan_preview(draft, preview.tasks, &preview.problems);
             if let Some(digest) = preview.draft_digest {
                 value["draft_digest"] = Value::String(digest);
             }
-            Ok(value)
+            value
         }
+    };
+    if let Some(route) = &preview.route {
+        value["route"] = json!(match route {
+            PlanRoute::Delegated => "delegated",
+            PlanRoute::Human { .. } => "human",
+            PlanRoute::Terminal => "terminal",
+        });
     }
+    if !preview.escalations.is_empty() {
+        value["escalations"] = json!(
+            preview
+                .escalations
+                .iter()
+                .map(|(escalation, hint)| {
+                    let mut item = json!(EscalationView::from(escalation));
+                    item["hint"] = json!(hint);
+                    item
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(value)
 }
 
 /// Keep publication ids distinct from the original frozen task descriptions, even on a replay.
@@ -187,6 +228,12 @@ fn receipt(plan: &PlanCandidateSummary) -> Value {
     if let Some(thread) = &plan.thread {
         value["thread"] = json!(thread);
     }
+    if plan.kind != PlanKindView::Plan {
+        value["kind"] = json!(plan.kind);
+    }
+    if plan.scope.is_some() {
+        value["route"] = json!(plan.route);
+    }
     let state = match &plan.decision {
         Some(decision) => {
             value["decision"] = json!({
@@ -197,7 +244,9 @@ fn receipt(plan: &PlanCandidateSummary) -> Value {
             });
             match decision.action {
                 PlanDecisionAction::RequestChanges => "changes_requested",
-                PlanDecisionAction::ApproveAndPublish | PlanDecisionAction::TerminalConsent => {
+                PlanDecisionAction::ApproveAndPublish
+                | PlanDecisionAction::TerminalConsent
+                | PlanDecisionAction::Delegated => {
                     value["tasks"] = json!(decision.tasks);
                     "published"
                 }
@@ -250,13 +299,30 @@ pub(super) async fn get(
                     error
                 }
             })?;
-            let plan = PlanCandidateView::try_from(candidate)?;
+            let escalations = tasks.plan_escalations(&candidate).await.map_err(candidate_error)?;
+            let plan = PlanCandidateView::with_escalations(candidate, &escalations)?;
             let mut value = receipt(&plan.summary);
             value["author"] = json!(plan.summary.author);
             value["created_at"] = json!(plan.summary.created_at);
             value["source_draft"] = json!(plan.summary.source_draft);
             value["scope"] = json!(plan.summary.scope);
             value["review_all"] = json!(plan.summary.review_all);
+            value["kind"] = json!(plan.summary.kind);
+            if let Some(reason) = &plan.summary.reason {
+                value["reason"] = json!(reason);
+            }
+            if !plan.summary.criteria.is_empty() {
+                value["criteria"] = json!(plan.summary.criteria);
+            }
+            if !plan.summary.operations.is_empty() {
+                value["operations"] = json!(plan.summary.operations);
+            }
+            if let Some(digest) = plan.summary.decision.as_ref().and_then(|d| d.delegation_digest.as_ref()) {
+                value["decision"]["delegation_digest"] = json!(digest);
+            }
+            if !plan.escalations.is_empty() {
+                value["escalations"] = json!(plan.escalations);
+            }
             value["frozen_tasks"] = json!(plan.tasks);
             Ok(value)
         }
@@ -273,4 +339,185 @@ pub(super) async fn get(
         _ => Err(FoldError::new(codes::INVALID_REQUEST, "incompatible plan candidate selectors")
             .with_hint("give name with optional version, milestone alone, or list with optional pending_only, after and limit")),
     }
+}
+
+/// One named change of published work. A new task it creates is one of tasks, named by its key.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum OperationInput {
+    /// Split an unstarted task of this milestone: the new tasks of into become its linked children, and it completes when they are done. Give each child parent set to the task, its area label and kind, at least its human review mark and hold, and all its needs.
+    Split {
+        /// The task to split, such as T-4: never claimed, never in a workspace, not done, with no plain checklist step left.
+        task: String,
+        /// The keys of the new children in tasks.
+        into: Vec<String>,
+    },
+    /// Make one unstarted task of this milestone wait for another task of it. This is how work is reordered.
+    Order {
+        /// The task that waits, such as T-5.
+        task: String,
+        /// The task it waits for, such as T-4.
+        after: String,
+    },
+    /// Give an unstarted task of this milestone a new prerequisite.
+    AddPrerequisite {
+        /// The task that waits, such as T-5.
+        task: String,
+        /// An existing task such as T-3, or the key of a new task in tasks.
+        needs: String,
+    },
+    /// Answer the latest failure of a criterion of this milestone, or the newest failed flow test of its feature parent, with one corrective task.
+    Retry {
+        /// The key of the corrective task in tasks. Under a feature parent its parent is that feature; otherwise it is in the area of the failed work.
+        task: String,
+        /// The failed criterion's key, with evidence. Leave out for a flow test.
+        #[serde(default)]
+        criterion: Option<String>,
+        /// The number of the criterion's latest failed evidence, from get_goal_progress.
+        #[serde(default)]
+        evidence: Option<u32>,
+        /// The feature parent whose newest flow test failed, such as T-2. Leave out for a criterion.
+        #[serde(default)]
+        feature: Option<String>,
+    },
+}
+
+fn task_ref(text: &str) -> Result<fold_core::TaskId, FoldError> {
+    id(text).map_err(|error| {
+        error.with_hint("call get_milestone for the milestone's tasks, such as T-4")
+    })
+}
+
+impl OperationInput {
+    fn operation(self) -> Result<Operation, FoldError> {
+        Ok(match self {
+            Self::Split { task, into } => Operation::Split {
+                task: task_ref(&task)?,
+                into,
+            },
+            Self::Order { task, after } => Operation::Order {
+                task: task_ref(&task)?,
+                after: task_ref(&after)?,
+            },
+            Self::AddPrerequisite { task, needs } => Operation::AddPrerequisite {
+                task: task_ref(&task)?,
+                needs: PlanRef::parse(&needs),
+            },
+            Self::Retry {
+                task,
+                criterion,
+                evidence,
+                feature,
+            } => {
+                let failure = match (criterion, evidence, feature) {
+                    (Some(key), Some(evidence), None) => Failure::Criterion { key, evidence },
+                    (None, None, Some(feature)) => Failure::Flow {
+                        feature: task_ref(&feature)?,
+                    },
+                    _ => {
+                        return Err(FoldError::new(
+                            codes::INVALID_REQUEST,
+                            "a retry names one failure",
+                        )
+                        .with_detail("reason", json!("retry_failure"))
+                        .with_hint("give criterion with evidence, or feature alone"));
+                    }
+                };
+                Operation::Retry { failure, task }
+            }
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProposeReplanInput {
+    /// The approved goal's id, such as G-1.
+    goal: String,
+    /// The goal's active approved version from get_goal.
+    #[serde(deserialize_with = "crate::mcp::args::version")]
+    expected_goal_version: u32,
+    /// The milestone whose published work changes, such as MS-1.
+    milestone: String,
+    /// The milestone's current published revision from get_plan_candidate with milestone. Each published change makes it one higher.
+    expected_plan_revision: u32,
+    /// A stable name for this change: 1 to 80 ASCII letters, digits, - or _.
+    name: String,
+    /// 0 for a new name, otherwise its latest version from get_plan_candidate.
+    #[serde(deserialize_with = "crate::mcp::args::version")]
+    expected_version: u32,
+    /// A unique key for this change. Reuse it only to retry the same input after a lost reply.
+    request_key: String,
+    /// What this change does, for the person who reads it.
+    summary: String,
+    /// Why the milestone's work must change, such as the failure it answers: 1 to 2000 characters.
+    reason: String,
+    /// The keys of the goal version's criteria this change serves, such as ["sync"]. A retry of a criterion lists it.
+    #[serde(default)]
+    criteria: Vec<String>,
+    /// The changes in order: split, order, add_prerequisite or retry. Each new task in tasks is named by exactly one of them.
+    operations: Vec<OperationInput>,
+    /// The new tasks the operations name by key, in the form of create_task_plan. Leave out when the change creates no task.
+    #[serde(default)]
+    tasks: Vec<PlannedTaskInput>,
+    /// The discussion's message id, such as m-41, when there is one.
+    thread: Option<String>,
+    /// Check only: get the route and each escalation without saving or changing anything. Defaults to false.
+    #[serde(default)]
+    dry_run: bool,
+    /// Personal main only: the user's words approving this exact change, for a change the delegation does not cover.
+    approval: Option<String>,
+}
+
+pub(super) async fn propose(
+    server: &FoldServer,
+    actor: &Actor,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: ProposeReplanInput = parse(arguments)?;
+    let models = planned_models(&input.tasks, false)?;
+    let tasks = planned_tasks(input.tasks)?;
+    let scope = MilestoneScope {
+        goal: id(&input.goal)
+            .map_err(|error| error.with_hint("call list_goals for a goal id such as G-1"))?,
+        goal_version: input.expected_goal_version,
+        milestone: milestone_id(&input.milestone)?,
+        expected_plan_revision: input.expected_plan_revision,
+    };
+    let operations = input
+        .operations
+        .into_iter()
+        .map(OperationInput::operation)
+        .collect::<Result<_, _>>()?;
+    let thread = input
+        .thread
+        .as_deref()
+        .map(id)
+        .transpose()
+        .map_err(|error| {
+            error.with_hint("call get_inbox for the message id of the discussion, such as m-41")
+        })?;
+    let replan = ReplanInput {
+        scope,
+        name: input.name,
+        expected_version: input.expected_version,
+        request_key: input.request_key,
+        summary: input.summary,
+        reason: input.reason,
+        criteria: input.criteria,
+        operations,
+        tasks,
+        models,
+        thread,
+        dry_run: input.dry_run,
+        approval: input.approval,
+    };
+    let preview = server
+        .tasks
+        .propose_replan(actor, replan, plan_registry(server))
+        .await
+        .map_err(candidate_error)?;
+    answer(None, preview)
 }

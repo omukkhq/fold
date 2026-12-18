@@ -89,6 +89,10 @@ describe("eventLine", () => {
       text: "published sync v2 with terminal consent",
       emphasis: false,
     });
+    expect(line("delegated")).toMatchObject({
+      text: "published sync v2 under the goal's delegation",
+      emphasis: false,
+    });
     expect(line("unknown").text).toBe("reviewed sync v2");
   });
 

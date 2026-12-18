@@ -527,6 +527,8 @@ const SPECS: Record<EventType, Spec> = {
           return `requested changes to ${plan}`;
         case "terminal_consent":
           return `published ${plan} with terminal consent`;
+        case "delegated":
+          return `published ${plan} under the goal's delegation`;
         default:
           return `reviewed ${plan}`;
       }

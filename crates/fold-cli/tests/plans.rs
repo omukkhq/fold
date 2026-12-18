@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::process::Output;
 use std::sync::Arc;
 
+use fold_core::tasks::amendments::CandidateKind;
 use fold_core::tasks::{PlannedChecklistItem, PlannedTask};
 use fold_core::{
     Actor, AgentActor, AgentName, ManualClock, Role, Tag, TaskDescription, TaskKind, TaskTitle,
@@ -97,6 +98,10 @@ async fn with_plans(host: &Host) -> RunningDaemon {
                     thread: None,
                     dry_run: false,
                     approval: None,
+                    kind: CandidateKind::Plan,
+                    reason: None,
+                    criteria: Vec::new(),
+                    operations: Vec::new(),
                 },
                 Some(&daemon.state().registry),
             )

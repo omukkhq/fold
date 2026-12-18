@@ -103,7 +103,8 @@ async fn milestone_publication_links_the_exact_frozen_plan_to_the_original_human
         &json!({
             "name":"offline", "version":1, "latest_version":1, "summary":"Save edits in offline",
             "author":"main", "created_at":summary["created_at"], "source_draft":null,
-            "scope":scope, "thread":summary["thread"], "review_all":false, "decision":null
+            "scope":scope, "thread":summary["thread"], "review_all":false, "decision":null,
+            "kind":"plan", "reason":null, "criteria":[], "operations":[], "route":"human"
         })
     );
     assert_eq!(
@@ -149,7 +150,7 @@ async fn milestone_publication_links_the_exact_frozen_plan_to_the_original_human
         receipt,
         &json!({
             "action":"approve_and_publish", "actor":"human:ana", "at":receipt["at"], "reason":null,
-            "tasks":[{"key":"disk", "id":"T-1"}]
+            "tasks":[{"key":"disk", "id":"T-1"}], "delegation_digest":null
         })
     );
     assert_eq!(published["tasks"], detail["tasks"]);

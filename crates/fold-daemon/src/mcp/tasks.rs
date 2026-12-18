@@ -47,6 +47,7 @@ pub const CREATE_TASK_PLAN: &str = "create_task_plan";
 pub const PUBLISH_TASK_PLAN: &str = "publish_task_plan";
 pub const GET_TASK_PLAN: &str = "get_task_plan";
 pub const GET_PLAN_CANDIDATE: &str = "get_plan_candidate";
+pub const PROPOSE_REPLAN: &str = "propose_replan";
 pub const DISCARD_TASK_PLAN: &str = "discard_task_plan";
 pub const UPDATE_TASK: &str = "update_task";
 pub const DELETE_TASK: &str = "delete_task";
@@ -513,6 +514,11 @@ pub fn tools() -> Vec<Tool> {
             schema_for_type::<candidates::GetPlanCandidateInput>(),
         ),
         Tool::new(
+            PROPOSE_REPLAN,
+            "Main agent only. Change a milestone's published work with named operations: split an unstarted task into linked children, order two unstarted tasks, add a prerequisite, or retry the latest failure of a criterion or a feature's flow test with a corrective task. Give the reason and the criteria served. Under a goal delegation that covers the change, fold publishes it (route delegated); otherwise it waits for a person (state awaiting_approval, with escalations), or personal main passes the user's words as approval. A started target is refused. Use dry_run true to see the route first.",
+            schema_for_type::<candidates::ProposeReplanInput>(),
+        ),
+        Tool::new(
             DISCARD_TASK_PLAN,
             "Delete a draft plan with all its tasks, which frees its name. A published plan stays.",
             schema_for_type::<DiscardTaskPlanInput>(),
@@ -857,6 +863,7 @@ async fn run(
         PUBLISH_TASK_PLAN => publish_task_plan(server, actor, arguments).await?,
         GET_TASK_PLAN => get_task_plan(server, actor, arguments).await?,
         GET_PLAN_CANDIDATE => candidates::get(&server.tasks, actor, arguments).await?,
+        PROPOSE_REPLAN => candidates::propose(server, actor, arguments).await?,
         DISCARD_TASK_PLAN => discard_task_plan(server, actor, arguments).await?,
         UPDATE_TASK => update_task(server, actor, arguments).await?,
         DELETE_TASK => delete_task(server, actor, arguments).await?,
