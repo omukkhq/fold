@@ -625,30 +625,33 @@ impl AgentService {
         };
         let config = load_config(supervisor.paths()).await?;
         let role_config = config.role(role);
-        if role_config.runtime == fold_core::config::Runtime::Omp {
-            if request.plan.is_some() || request.proposals.len() != 1 {
-                return Err(FoldError::new(
-                    codes::INVALID_REQUEST,
-                    "omp needs a single proposal, not a review plan or batch",
-                )
-                .with_hint("start one reviewer per proposal or ask a human to select Claude Code")
-                .into());
+        if role_config.runtime == fold_core::config::Runtime::Omp
+            && (request.plan.is_some() || request.proposals.len() != 1)
+        {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "omp needs a single proposal, not a review plan or batch",
+            )
+            .with_hint("start one reviewer per proposal or ask a human to select Claude Code")
+            .into());
+        }
+        // An omp role needs its login now. A Claude Code role is refused here only for an account without a Claude Code login; any other miss waits at launch for a working login.
+        if let Err(refusal) = supervisor
+            .resolve_account(&config, role_config.runtime, role_config.model.as_deref())
+            .await
+            && (role_config.runtime == fold_core::config::Runtime::Omp
+                || refusal.code() == codes::ACCOUNT_RUNTIME_MISMATCH)
+        {
+            // The fix is a choice in Settings or a login on the host, which only a person makes.
+            let starter = self.starter(actor).await?;
+            let step = refusal
+                .hint()
+                .map(|step| policy::account_step(&starter, step));
+            return Err(match step {
+                Some(step) => refusal.with_hint(step),
+                None => refusal,
             }
-            if let Err(refusal) = supervisor
-                .resolve_account(&config, role_config.runtime, role_config.model.as_deref())
-                .await
-            {
-                // The fix is a choice in Settings, which only a person makes.
-                let starter = self.starter(actor).await?;
-                let step = refusal
-                    .hint()
-                    .map(|step| policy::account_step(&starter, step));
-                return Err(match step {
-                    Some(step) => refusal.with_hint(step),
-                    None => refusal,
-                }
-                .into());
-            }
+            .into());
         }
         let session = new_session()?;
         let by = actor.event_actor();

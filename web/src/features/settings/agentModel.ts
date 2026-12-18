@@ -191,7 +191,7 @@ export function settingsFailure(error: unknown): Failure {
     case "account_runtime_mismatch":
       return {
         code,
-        text: "The provider's selected account is a login of another harness than this role's runtime. Choose default or a login of the role's harness in Accounts.",
+        text: "The provider's selected account has no login of this role's harness. Add that login to the account on the host, or choose default in Accounts.",
       };
     case "omp_model_not_listed":
       return {

@@ -215,6 +215,9 @@ describe("agentStateText of a supervised agent", () => {
     expect(agentStateText(supervised("failed", {}, "account_not_found"))).toBe(
       "failed: account not found",
     );
+    expect(
+      agentStateText(supervised("failed", {}, "account_runtime_mismatch")),
+    ).toBe("failed: no login of its harness");
     expect(agentStateText(supervised("failed", {}, "exited"))).toBe("failed");
     expect(failedText(null)).toBe("failed");
   });

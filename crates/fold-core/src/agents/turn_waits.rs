@@ -387,10 +387,10 @@ pub const NETWORK_WAIT_HINT: &str = "fold runs each waiting turn again once the 
 /// What a human knows and can do of turns that wait for a usage limit.
 pub const LIMIT_WAIT_HINT: &str = "fold runs each waiting turn again after the reset; pause the agents to start no new turns until then";
 
-/// A named account can use either a native login or a setup token.
+/// The title of a refused Claude Code login. A named account can hold a login of each harness, so the title names the harness; its Claude Code login is a native login or a setup token.
 pub fn login_refused_title(account: Option<&AccountName>) -> String {
     match account.filter(|name| !name.is_default()) {
-        Some(name) => format!("The login for {name} was refused"),
+        Some(name) => format!("The Claude Code login of {name} was refused"),
         None => "Claude Code's login was refused".to_owned(),
     }
 }
@@ -549,7 +549,7 @@ mod tests {
         );
         assert_eq!(
             login_refused_title(Some(&named)),
-            "The login for work-a was refused"
+            "The Claude Code login of work-a was refused"
         );
         assert_eq!(login_refused_title(None), "Claude Code's login was refused");
         assert_eq!(

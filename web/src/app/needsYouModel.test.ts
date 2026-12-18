@@ -925,7 +925,7 @@ describe("needsYouGroups", () => {
       person: null,
       chip: null,
       task: null,
-      text: "The login for work-a was refused",
+      text: "The Claude Code login of work-a was refused",
       title:
         "@api-lead and @web-lead wait; check `fld account list` on the host, or switch the account",
       href: "/p/demo/agents",
@@ -962,8 +962,33 @@ describe("needsYouGroups", () => {
     expect(loginRefusedText(null)).toBe("Claude Code's login was refused");
     expect(loginRefusedText(undefined)).toBe("Claude Code's login was refused");
     expect(loginRefusedText("work`b")).toBe(
-      `The login for ${codeData("work`b")} was refused`,
+      `The Claude Code login of ${codeData("work`b")} was refused`,
     );
+  });
+
+  it("names the harness whose login of a named account was refused", () => {
+    expect(loginRefusedText("work", "claude")).toBe(
+      `The Claude Code login of ${codeData("work")} was refused`,
+    );
+    expect(loginRefusedText("work", "omp")).toBe(
+      `The omp login of ${codeData("work")} was refused`,
+    );
+    expect(loginRefusedText("default", "omp")).toBe(
+      "omp's own login was refused",
+    );
+    const line = allLines(
+      needsYouGroups("demo", [
+        needsItem({
+          kind: "login_refused",
+          screen: "worker",
+          agents: ["review"],
+          provider: "anthropic",
+          runtime: "omp",
+          account: "work",
+        }),
+      ]),
+    )[0];
+    expect(line?.text).toBe(`The omp login of ${codeData("work")} was refused`);
   });
 
   it("shows a usage limit as one project line with its reset and the pause action, opening the agents, after the workers that cannot reach fold", () => {

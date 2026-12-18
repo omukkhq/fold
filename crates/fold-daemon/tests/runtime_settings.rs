@@ -569,3 +569,50 @@ async fn a_broken_omp_index_never_stops_a_claude_code_worker_on_a_named_account(
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn a_claude_code_role_never_starts_on_an_account_that_has_only_an_omp_login() {
+    use crate::worker_resume::MAIN;
+
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    omp_logins(&dir, clock.now(), &[("omp-a", "anthropic", "fold-omp-a")]);
+    // Settings would refuse this selection; a hand edit of the file bypasses it.
+    fs::write(path(&harness), "account = \"omp-a\"\n").unwrap();
+    let step = "add a Claude Code login to omp-a (`fld account login omp-a` on the host) or select default (Claude Code's own login) in Settings → Accounts";
+    // A person takes the step itself.
+    let (status, body) = harness
+        .http(
+            Method::POST,
+            WORKERS,
+            Some(&json!({"role": "review_lead", "name": "reviews"})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], codes::ACCOUNT_RUNTIME_MISMATCH);
+    assert_eq!(body["error"]["details"]["hint"], step);
+    // The main agent asks a person to take it.
+    harness.make_main(MAIN).await;
+    let refused = harness
+        .refused(
+            MAIN,
+            "start_worker",
+            json!({"role": "review_lead", "name": "reviews"}),
+        )
+        .await;
+    assert_eq!(refused["code"], codes::ACCOUNT_RUNTIME_MISMATCH);
+    assert_eq!(refused["hint"], format!("ask a human to {step}"));
+    assert!(fake.runs_of("reviews").is_empty());
+    assert!(
+        listed(&harness).await["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["name"] != "reviews"),
+        "no worker row was made"
+    );
+}

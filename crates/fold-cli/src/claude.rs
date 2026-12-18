@@ -848,13 +848,22 @@ fn command(
     command
 }
 
-/// Resolve the project's account without falling back to another subscription.
+/// Resolve the project's account without falling back to another subscription. The account's omp login is never one Claude Code can use; the omp index is read only to name that refusal.
 fn project_account(
     host: &fold_core::HostPaths,
     name: &AccountName,
 ) -> Result<(AccountName, Binding), ClaudeError> {
-    match accounts::binding(&host.accounts_dir(), name)? {
+    let dir = host.accounts_dir();
+    match accounts::binding(&dir, name)? {
         Some((_, binding)) => Ok((name.clone(), binding)),
+        None if accounts::omp::holds_anthropic(&dir, name).unwrap_or(false) => {
+            Err(accounts::runtime_mismatch(
+                fold_core::config::Runtime::Claude,
+                fold_core::config::ANTHROPIC,
+                name,
+            )
+            .into())
+        }
         None => Err(accounts::not_found(name).into()),
     }
 }
@@ -1715,6 +1724,39 @@ mod tests {
         let missing = project_account(&host, &account.0).unwrap_err();
         assert_eq!(missing.code(), Some(codes::ACCOUNT_NOT_FOUND));
         assert!(missing.hint().unwrap().contains("fld account add work-a"));
+    }
+
+    #[test]
+    fn fld_claude_never_runs_on_the_omp_login_of_its_account() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let data = tempfile::tempdir().unwrap();
+        let host = fold_core::HostPaths::new(data.path().to_str(), None).unwrap();
+        let dir = host.accounts_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let index = accounts::omp::index_path(&dir);
+        std::fs::write(
+            &index,
+            serde_json::json!({"accounts": [{
+                "name": "work-a", "provider": "anthropic", "profile": "fold-work-a", "added_at": 1,
+                "identity": "b".repeat(64), "rpc_identity": "a".repeat(64), "key": "a".repeat(32)
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let name = AccountName::parse("work-a").unwrap();
+        let refused = project_account(&host, &name).unwrap_err();
+        assert_eq!(refused.code(), Some(codes::ACCOUNT_RUNTIME_MISMATCH));
+        assert!(
+            refused
+                .hint()
+                .unwrap()
+                .starts_with("add a Claude Code login to work-a"),
+            "{:?}",
+            refused.hint()
+        );
     }
 
     #[test]

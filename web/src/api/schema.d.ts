@@ -5821,6 +5821,7 @@ export interface components {
              * @example cr-12
              */
             run?: string | null;
+            runtime?: components["schemas"]["WorkerRuntime"] | null;
             screen: components["schemas"]["NeedsYouScreen"];
             /**
              * @description The current project selection for this provider, empty if none. Sent for `usage_limit` and `login_refused`.
@@ -23580,7 +23581,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `area_has_lead`, `worker_exists`, `worker_limit_reached`, `project_paused` or `invalid_config` */
+            /** @description `area_has_lead`, `worker_exists`, `worker_limit_reached`, `project_paused`, `account_runtime_mismatch` when the project's Anthropic account has no Claude Code login, or `invalid_config` */
             409: {
                 headers: {
                     [name: string]: unknown;

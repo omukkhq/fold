@@ -704,9 +704,9 @@ describe("Inbox, Needs you", () => {
     );
     const inbox = await openInbox();
     const project = within(inbox).getByRole("region", { name: "Project" });
-    expect(within(project).getByText(/The login for/).textContent).toContain(
-      "work-a",
-    );
+    expect(
+      within(project).getByText(/The Claude Code login of/).textContent,
+    ).toContain("work-a");
     const command = within(project).getByText("fld account list");
     const title = command.closest(".basis-full");
     expect(title?.className).toContain("wrap-anywhere");

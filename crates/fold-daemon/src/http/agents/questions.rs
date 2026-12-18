@@ -356,6 +356,10 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "anthropic")]
     pub provider: Option<String>,
+    /// The harness of a worker's model failure or wait. A named Anthropic account can hold a Claude Code login and an omp login, so a `login_refused` names the harness whose login was refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "omp")]
+    pub runtime: Option<super::workers::WorkerRuntime>,
     /// The current project selection for this provider, empty if none. Sent for `usage_limit` and `login_refused`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "work-b")]
@@ -462,6 +466,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             actions: item.actions.into_iter().map(Into::into).collect(),
             action: item.action.map(crate::http::tasks::PersonAction::from),
             provider: item.provider,
+            runtime: item.runtime.map(Into::into),
             selected_account: matches!(
                 item.kind,
                 NeedsYouKind::LoginRefused | NeedsYouKind::UsageLimit

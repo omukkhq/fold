@@ -246,6 +246,9 @@ describe("agentModel", () => {
       expect(failure.code).toBe(code);
       expect(failure.text).not.toContain("the message");
     }
+    expect(
+      settingsFailure(new ApiError("account_runtime_mismatch", "")).text,
+    ).toContain("has no login of this role's harness");
     expect(settingsFailure(new ApiError("other", "")).code).toBe("other");
   });
 });

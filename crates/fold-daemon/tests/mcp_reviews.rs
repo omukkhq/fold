@@ -723,6 +723,69 @@ async fn an_omp_reviewer_never_starts_on_a_claude_code_login_a_hand_edit_selecte
 }
 
 #[tokio::test]
+async fn a_claude_code_reviewer_never_starts_on_an_account_that_has_only_an_omp_login() {
+    use fold_core::{Clock as _, ManualClock};
+
+    use crate::accounts::{accounts_with_two, host_accounts};
+
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("init");
+    host_accounts(&mut fake, &dir, true);
+    fx.handle.workers.set_launcher(fake.launcher.clone());
+    let index = fold_daemon::services::agents::accounts::omp::index_path(&dir);
+    std::fs::write(
+        &index,
+        json!({"accounts": [{
+            "name": "omp-a", "provider": "anthropic", "profile": "fold-omp-a", "added_at": clock.now(),
+            "identity": "b".repeat(64), "rpc_identity": "a".repeat(64), "key": "a".repeat(32)
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&index, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // Settings would refuse this selection; a hand edit of the file bypasses it.
+    std::fs::write(fx.handle.paths.config(), "account = \"omp-a\"\n").unwrap();
+    let lead = fx.agent("review-lead").await;
+    grant_role(&fx, "review-lead", Role::ReviewLead).await;
+    let refused = fx
+        .agents()
+        .start_worker(
+            &lead,
+            StartWorker {
+                role: Some(Role::Reviewer),
+                name: Some(AgentName::parse("review").unwrap()),
+                proposals: vec!["P-1".parse().unwrap()],
+                ..StartWorker::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    let fold_daemon::services::agents::AgentError::Fold(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.code(), "account_runtime_mismatch");
+    // Only a person adds the login or chooses another account, so the review lead asks one.
+    assert_eq!(
+        refused.hint(),
+        Some(
+            "ask a human to add a Claude Code login to omp-a (`fld account login omp-a` on the host) or select default (Claude Code's own login) in Settings → Accounts"
+        )
+    );
+    assert!(fake.runs_of("review").is_empty());
+    let mut conn = fx.handle.store.read().acquire().await.unwrap();
+    let row =
+        fold_store::agents::find_worker_process(&mut conn, &AgentName::parse("review").unwrap())
+            .await
+            .unwrap();
+    assert!(row.is_none());
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_existing_unbound_adapter_cannot_inherit_an_omp_assignment() {
     use fold_core::config::Runtime;
     const ASTRA: &str = "openai-codex/gpt-6.3-astra";

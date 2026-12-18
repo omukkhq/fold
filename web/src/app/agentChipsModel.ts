@@ -37,7 +37,7 @@ const FAILED_REASONS: Readonly<Record<string, string>> = {
   fld_missing: "fld not found",
   claude_not_found: "claude not found",
   account_not_found: "account not found",
-  account_runtime_mismatch: "login of another harness",
+  account_runtime_mismatch: "no login of its harness",
   omp_unsupported: "omp too old",
   omp_route_changed: "model destination changed",
   omp_model_not_listed: "model not listed by omp",

@@ -231,7 +231,7 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
             "the project's account is missing or its token cannot be read: run `fld account add <name>` (or `fld account update <name>`) with the token on stdin, or choose another account with `fld account use <name>` or in the project's Settings, or sign in with `claude login` and run `fld account use default`, then message the worker to resume it in its session",
         ),
         codes::ACCOUNT_RUNTIME_MISMATCH => Some(
-            "the project's account for the role's provider belongs to another harness than the role's runtime: in Settings → Accounts select default (the harness's own login) or a login of the role's harness for that provider, then message the worker to resume it",
+            "the project's account for the role's provider has no login of the role's harness: add that login to the account on the host (`fld account login <name>` for Claude Code, with `--provider <provider> --runtime omp` for omp) or select default (the harness's own login) in Settings → Accounts, then message the worker to resume it",
         ),
         codes::OMP_ROUTE_CHANGED => Some(
             "omp now sends this assignment's model to another API or address than at its first launch: check omp's login and model for the provider; when the new destination is expected, stop this reviewer so that the review lead assigns a new one, which records the new destination",
@@ -675,6 +675,11 @@ mod tests {
                 .is_some_and(|hint| hint.contains("fld restart") && hint.contains("fld doctor"))
         );
         assert_eq!(restart_hint("exited"), None);
+        assert!(
+            restart_hint(codes::ACCOUNT_RUNTIME_MISMATCH).is_some_and(|hint| hint.starts_with(
+                "the project's account for the role's provider has no login of the role's harness"
+            ))
+        );
         for reason in [codes::ACCOUNT_NOT_FOUND, codes::ACCOUNTS_IO] {
             assert!(!needs_restart(reason), "{reason}");
             assert!(

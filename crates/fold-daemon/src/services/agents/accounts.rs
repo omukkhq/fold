@@ -770,14 +770,15 @@ pub async fn remove_on_host(
     let (dir, provider, name) = (host.accounts_dir(), provider.to_owned(), name.clone());
     on_host(move || {
         let _lock = guard;
+        // The omp part goes first: its settings folder is the step that can fail, and a failure then leaves both logins for another try.
+        if targets.omp {
+            omp::remove_locked(&dir, &provider, &name)?;
+        }
         let claude = if targets.claude {
             Some(remove_locked(&dir, &name)?.is_some())
         } else {
             None
         };
-        if targets.omp {
-            omp::remove_locked(&dir, &provider, &name)?;
-        }
         Ok(Removed {
             claude,
             omp: targets.omp,

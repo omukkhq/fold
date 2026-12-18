@@ -1057,7 +1057,7 @@ pub async fn list_workers(
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 403, description = "`worker_start_denied`: a human starts only leads; `main_area`: the area main has no lead", body = ErrorEnvelope),
         (status = 404, description = "`area_not_found` or `project_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`area_has_lead`, `worker_exists`, `worker_limit_reached`, `project_paused` or `invalid_config`", body = ErrorEnvelope),
+        (status = 409, description = "`area_has_lead`, `worker_exists`, `worker_limit_reached`, `project_paused`, `account_runtime_mismatch` when the project's Anthropic account has no Claude Code login, or `invalid_config`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )

@@ -6,7 +6,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use fold_core::ProjectConfig;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const TOKEN_A: &str = "sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -760,6 +760,18 @@ fn an_anthropic_account_holds_one_login_of_each_harness_and_loses_one_at_a_time(
     ]);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("invalid_request"));
+    // An omp settings folder that cannot be removed keeps both logins, so the removal can be tried again.
+    let settings = host.accounts().join("omp-settings/profile-fold-work");
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o500)).unwrap();
+    let held = host.fold(&["account", "remove", "work"]);
+    assert!(!held.status.success());
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o700)).unwrap();
+    let listed = stdout(&host.fold(&["account", "list"]));
+    assert!(listed.contains("work added "), "{listed}");
+    assert!(
+        listed.contains("\nwork (omp login for anthropic) linked "),
+        "{listed}"
+    );
 
     // A project that selects the account keeps each login that one of its roles runs on.
     let project = host.project();
@@ -812,8 +824,45 @@ fn an_anthropic_account_holds_one_login_of_each_harness_and_loses_one_at_a_time(
         "office",
     ]);
     assert!(linked.status.success(), "{}", stderr(&linked));
+    // Doctor and preview read both logins: an account with only an omp login is not missing, but Claude Code roles cannot use it.
+    fs::write(project.join(".fold/config.toml"), "account = \"solo\"\n").unwrap();
+    let doctor = || {
+        let output = host
+            .command(&["doctor", "--socket", host.socket().to_str().unwrap()])
+            .env("PATH", host.path("empty-bin"))
+            .output()
+            .unwrap();
+        holds_no_token(&output);
+        stdout(&output)
+    };
+    let report = doctor();
+    assert!(
+        report.contains("fail account: the project names the account solo, which has only an omp login on this host"),
+        "{report}"
+    );
+    let account = &host.preview(None)["projects"][0]["account"];
+    assert_eq!(
+        (&account["kind"], &account["omp_login"]),
+        (&json!("omp"), &json!(true))
+    );
     let joined = host.fold_with_input(&["account", "add", "solo"], TOKEN_B);
     assert!(joined.status.success(), "{}", stderr(&joined));
+    let report = doctor();
+    assert!(
+        report.contains("ok   account: the workers and fld claude use the account solo: its Claude Code login and its omp login"),
+        "{report}"
+    );
+    let account = &host.preview(None)["projects"][0]["account"];
+    assert_eq!(
+        (&account["kind"], &account["omp_login"]),
+        (&json!("named"), &json!(true))
+    );
+    assert!(
+        stdout(&host.fold(&["account", "preview"])).contains(
+            "account solo (named account with a setup token and an omp login, unverified)"
+        )
+    );
+    fs::write(project.join(".fold/config.toml"), "").unwrap();
     let removed = host.fold(&["account", "remove", "solo"]);
     assert!(removed.status.success(), "{}", stderr(&removed));
     assert!(

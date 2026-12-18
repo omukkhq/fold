@@ -399,6 +399,9 @@ pub(crate) fn collect(
     let available = host_paths(&host.dirs).and_then(|paths| {
         fold_daemon::services::agents::accounts::available(&paths.accounts_dir())
     });
+    let omp_logins = host_paths(&host.dirs).and_then(|paths| {
+        fold_daemon::services::agents::accounts::omp::list(&paths.accounts_dir())
+    });
     let mut used: Vec<fold_core::accounts::AccountName> = registered
         .iter()
         .filter_map(|(_, root)| accounts::named_account(root))
@@ -422,8 +425,9 @@ pub(crate) fn collect(
         let mut checks = project_checks(&root, host, now, runtime, &watch);
         if root.is_dir() {
             checks.push(accounts::project_account_verdict(
-                accounts::named_account(&root).as_ref(),
+                accounts::project_config(&root).as_ref(),
                 &available,
+                &omp_logins,
             ));
         }
         checks.push(push::push_check(socket.as_deref(), slug.as_deref()));

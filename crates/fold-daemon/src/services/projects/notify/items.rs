@@ -134,10 +134,11 @@ fn title(item: &NeedsYouItem) -> String {
         ),
         NeedsYouKind::StaleClaim => format!("The claim of {agent}{on_task} went stale"),
         NeedsYouKind::LoginRefused if omp.is_some() => {
-            format!(
-                "{} refused the reviewer's omp login",
-                omp.unwrap_or_default()
-            )
+            let provider = omp.unwrap_or_default();
+            match item.account.as_ref().filter(|name| !name.is_default()) {
+                Some(name) => format!("{provider} refused the omp login of {name}"),
+                None => format!("{provider} refused omp's own login"),
+            }
         }
         NeedsYouKind::LoginRefused => {
             fold_core::turn_waits::login_refused_title(item.account.as_ref())
@@ -236,6 +237,36 @@ mod tests {
         assert_eq!(notice.path, "messages?thread=m-30");
         item.header = Some("Chart\nlibrary".to_owned());
         assert_eq!(notice_item(&item).title, "Chart library");
+    }
+
+    #[test]
+    fn a_refused_login_names_its_harness_and_its_account() {
+        use fold_core::accounts::AccountName;
+        use fold_core::config::Runtime;
+
+        let refused = |runtime, account: &str| {
+            let mut item = of(NeedsYouKind::LoginRefused);
+            item.runtime = Some(runtime);
+            item.provider = Some("anthropic".to_owned());
+            item.account = Some(AccountName::parse(account).unwrap());
+            notice_item(&item).title
+        };
+        assert_eq!(
+            refused(Runtime::Claude, "work"),
+            "The Claude Code login of work was refused"
+        );
+        assert_eq!(
+            refused(Runtime::Claude, "default"),
+            "Claude Code's login was refused"
+        );
+        assert_eq!(
+            refused(Runtime::Omp, "work"),
+            "anthropic refused the omp login of work"
+        );
+        assert_eq!(
+            refused(Runtime::Omp, "default"),
+            "anthropic refused omp's own login"
+        );
     }
 
     #[test]

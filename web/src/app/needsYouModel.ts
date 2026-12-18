@@ -295,12 +295,21 @@ export function waitersText(
   return next === null ? waits : `${waits}; ${next}`;
 }
 
-/** An account label alone says nothing about the sign-in method. */
-export function loginRefusedText(account: string | null | undefined): string {
-  if (account === null || account === undefined || account === "default") {
-    return "Claude Code's login was refused";
+/** A named Anthropic account can hold a Claude Code login and an omp login, so the text names the harness whose login was refused; Claude Code without one. */
+export function loginRefusedText(
+  account: string | null | undefined,
+  runtime?: NeedsYouItem["runtime"],
+): string {
+  const named =
+    account !== null && account !== undefined && account !== "default";
+  if (runtime === "omp") {
+    return named
+      ? `The omp login of ${codeData(account)} was refused`
+      : "omp's own login was refused";
   }
-  return `The login for ${codeData(account)} was refused`;
+  return named
+    ? `The Claude Code login of ${codeData(account)} was refused`
+    : "Claude Code's login was refused";
 }
 
 /** `work-a reached its weekly limit, which resets Mon 12:00am`: the account that reached the limit, such as `default`, or `Claude Code` when the item names none, then the limit and its reset in Claude Code's words, or the reset instant in local time when the message gave one, or no reset at all. */
@@ -601,7 +610,7 @@ function lineOf(
         text:
           provider && provider !== "anthropic" && !item.account
             ? `The ${providerName(provider)} login was refused`
-            : loginRefusedText(item.account),
+            : loginRefusedText(item.account, item.runtime),
         href: projectPath(slug, "agents"),
         wholeTitle: true,
       };

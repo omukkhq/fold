@@ -105,8 +105,11 @@ struct Project<'a> {
 #[derive(Serialize)]
 struct Account {
     name: AccountLabel,
+    /// The account's Claude Code login, or `omp` for an Anthropic account that has only an omp login.
     kind: AccountKind,
     status: &'static str,
+    /// Whether the Anthropic account has an omp login, which an omp role on Anthropic uses.
+    omp_login: bool,
 }
 
 #[derive(Serialize)]
@@ -131,21 +134,26 @@ enum AccountKind {
     Default,
     Native,
     Named,
+    Omp,
     Missing,
 }
 
 impl Account {
-    fn current(name: Option<AccountName>, accounts: &[AccountEntry]) -> Self {
+    /// `omp` holds the names of the host's omp logins of Anthropic, each of which is a part of the Anthropic account of its name.
+    fn current(name: Option<AccountName>, accounts: &[AccountEntry], omp: &[AccountName]) -> Self {
         let Some(name) = name else {
             return Self {
                 name: AccountLabel::Label(DEFAULT_ACCOUNT),
                 kind: AccountKind::Default,
                 status: "unverified",
+                omp_login: false,
             };
         };
+        let omp_login = omp.contains(&name);
         let (kind, status) = match accounts.binary_search_by(|entry| entry.name.cmp(&name)) {
             Ok(index) if accounts[index].native => (AccountKind::Native, "unverified"),
             Ok(_) => (AccountKind::Named, "unverified"),
+            Err(_) if omp_login => (AccountKind::Omp, "unverified"),
             Err(_) => (AccountKind::Missing, "unavailable"),
         };
         let name = if looks_like_credential(name.as_str()) {
@@ -153,7 +161,12 @@ impl Account {
         } else {
             AccountLabel::Named(name)
         };
-        Self { name, kind, status }
+        Self {
+            name,
+            kind,
+            status,
+            omp_login,
+        }
     }
 }
 
@@ -225,13 +238,14 @@ fn roles<'a>(
 fn project<'a>(
     row: Registration,
     accounts: &[AccountEntry],
+    omp: &[AccountName],
     plan: Option<&'a Inventory>,
 ) -> Project<'a> {
     // The host binds a grant to a registration, not to the slug or anything in the project's files.
     let fingerprint = project_fingerprint(&row.root, row.created_at);
     let (account, issue, roles) = match files::project(&row.root, caller_uid()) {
         Ok(mut config) => (
-            Some(Account::current(config.account.take(), accounts)),
+            Some(Account::current(config.account.take(), accounts, omp)),
             None,
             roles(config, plan, &fingerprint),
         ),
@@ -263,6 +277,13 @@ pub(super) fn run(
         .map(|path| files::plan(dirs, path, &rows))
         .transpose()?;
     let accounts = accounts::available(&host.accounts_dir())?;
+    // An omp index fold cannot read shows its Anthropic accounts as missing, and never stops the preview of the rest.
+    let omp: Vec<AccountName> = accounts::omp::list(&host.accounts_dir())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|login| login.provider == fold_core::config::ANTHROPIC)
+        .map(|login| login.name)
+        .collect();
     let preview = Preview {
         plan: inventory.as_ref().map(|plan| Plan {
             profiles: plan.profile_names().collect(),
@@ -270,7 +291,7 @@ pub(super) fn run(
         }),
         projects: rows
             .into_iter()
-            .map(|row| project(row, &accounts, inventory.as_ref()))
+            .map(|row| project(row, &accounts, &omp, inventory.as_ref()))
             .collect(),
     };
     if args.json {
@@ -319,11 +340,16 @@ impl Preview<'_> {
                 output::line(out, &format!("  unavailable: {issue}"))?;
             }
             if let Some(account) = &project.account {
-                let label = match account.kind {
-                    AccountKind::Default => "Claude Code's own login",
-                    AccountKind::Missing => "missing or unusable on this host",
-                    AccountKind::Native => "native Claude login",
-                    AccountKind::Named => "named account with a setup token",
+                let label = match (&account.kind, account.omp_login) {
+                    (AccountKind::Default, _) => "Claude Code's own login",
+                    (AccountKind::Missing, _) => "missing or unusable on this host",
+                    (AccountKind::Native, false) => "native Claude login",
+                    (AccountKind::Native, true) => "native Claude login and an omp login",
+                    (AccountKind::Named, false) => "named account with a setup token",
+                    (AccountKind::Named, true) => {
+                        "named account with a setup token and an omp login"
+                    }
+                    (AccountKind::Omp, _) => "only an omp login, which no Claude Code role can use",
                 };
                 output::line(
                     out,
