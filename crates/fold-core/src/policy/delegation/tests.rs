@@ -228,7 +228,7 @@ fn an_ended_delegation_stages_for_supervised_main_and_refuses_personal_main() {
         assert_eq!(
             error.hint(),
             Some(
-                "the delegation is withdrawn or expired; ask the user to approve this plan or ask a person to grant the delegation again"
+                "the delegation is withdrawn or expired; show the plan to the user and pass their words as approval, or ask for a new goal version with delegation terms"
             )
         );
         case.words = true;
@@ -279,6 +279,27 @@ fn an_adoption_always_goes_to_a_person() {
             EscalationReason::OperationNotPermitted
         );
     }
+}
+
+#[test]
+fn an_owned_task_refuses_an_adoption_with_the_step_of_main() {
+    use crate::tasks::amendments::tests::{change, subject};
+    let mut adoption = change(
+        vec![Operation::Adopt { task: t(1) }],
+        vec![],
+        vec![subject(1)],
+    );
+    adoption.kind = CandidateKind::Adoption;
+    let mut case = Case::granted();
+    case.change = adoption.clone();
+    let error = case.refused();
+    assert_eq!(error.code(), codes::ADOPTION_CONFLICT);
+    assert_eq!(error.hint(), Some("call get_adoption_preview again"));
+    let unhinted = check_amendment(&adoption).remove(0);
+    assert_eq!(unhinted.code(), codes::ADOPTION_CONFLICT);
+    assert_eq!(unhinted.hint(), None, "the policy chooses the step");
+    let human = with_actor_hint(unhinted, &Starter::Human);
+    assert_eq!(human.hint(), Some("open a new adoption preview"));
 }
 
 #[test]

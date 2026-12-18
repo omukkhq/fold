@@ -225,7 +225,7 @@ const FOLD_TOOLS: [&str; 127] = [
 const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 242] = [
+const FOLD_ERROR_CODES: [&str; 247] = [
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -280,6 +280,11 @@ const FOLD_ERROR_CODES: [&str; 242] = [
     "goal_evidence_blocked",
     "main_message_conflict",
     "main_unavailable",
+    "delegation_exceeded",
+    "delegation_inactive",
+    "retry_limit_reached",
+    "amendment_target_started",
+    "adoption_conflict",
     "task_not_found",
     "task_closed",
     "label_exists",
@@ -2213,8 +2218,17 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 45] = [
+const REFERENCE_NAMES: [&str; 54] = [
     "repeated_failure",
+    "add_prerequisite",
+    "max_tasks_per_revision",
+    "max_revisions",
+    "max_retries",
+    "human_review_areas",
+    "allow_main_approves",
+    "expires_at",
+    "unknown_area",
+    "in_the_past",
     "draft_digest",
     "dry_run",
     "expected_plan_revision",

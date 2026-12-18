@@ -134,6 +134,11 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::FLOW_ORIGIN_CONFLICT
         | codes::MAIN_MESSAGE_CONFLICT
         | codes::MAIN_UNAVAILABLE
+        | codes::DELEGATION_EXCEEDED
+        | codes::DELEGATION_INACTIVE
+        | codes::RETRY_LIMIT_REACHED
+        | codes::AMENDMENT_TARGET_STARTED
+        | codes::ADOPTION_CONFLICT
         | codes::CHANGES_REQUESTED
         | codes::NOT_APPROVED
         | codes::HUMAN_APPROVAL_MISSING
@@ -389,6 +394,11 @@ mod tests {
     fn mapped_codes_keep_their_code_and_unmapped_codes_become_internal() {
         for (code, status) in [
             (codes::NOT_FOUND, StatusCode::NOT_FOUND),
+            (codes::DELEGATION_EXCEEDED, StatusCode::CONFLICT),
+            (codes::DELEGATION_INACTIVE, StatusCode::CONFLICT),
+            (codes::RETRY_LIMIT_REACHED, StatusCode::CONFLICT),
+            (codes::AMENDMENT_TARGET_STARTED, StatusCode::CONFLICT),
+            (codes::ADOPTION_CONFLICT, StatusCode::CONFLICT),
             (codes::CHECK_RUN_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::CHECK_RUN_ENDED, StatusCode::CONFLICT),
             (codes::CHECK_CANCEL_DENIED, StatusCode::FORBIDDEN),

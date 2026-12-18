@@ -1044,6 +1044,12 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
             )
         ]
     );
+    assert!(
+        !candidates::owned_by_active_goal(&mut conn, TaskId::from_number(1).unwrap())
+            .await
+            .unwrap(),
+        "the work of an achieved goal is not the work of an active goal"
+    );
     drop(conn);
     // The goal is achieved, so the recreated rule refuses another milestone plan.
     execute(
@@ -1061,6 +1067,37 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
         "plan_decisions_unachieved",
     )
     .await;
+}
+
+#[tokio::test]
+async fn only_a_milestone_receipt_of_an_unachieved_approved_goal_makes_active_goal_work() {
+    let (_dir, store) = base().await;
+    execute(
+        &store,
+        &format!(
+            "{}{}{}
+             INSERT INTO plan_candidates (name, version, summary, author, created_at, command, review_all, request_key)
+                 VALUES ('loose', 1, 's', 'main', 9, '[{{\"key\":\"two\"}}]', 0, 'l1');
+             INSERT INTO plan_candidate_tasks VALUES ('loose', 1, 1, 'two', 2);
+             INSERT INTO plan_decisions (name, version, action, actor, created_at) VALUES ('loose', 1, 'approve_and_publish', 'human:ana', 10);
+             {}",
+            candidate("cache", 1, "plan", &["one"], 0),
+            mapping("cache", 1, &[("one", 1)]),
+            approved("cache", 1, 0),
+            candidate("staged", 1, "plan", &["three"], 1),
+        ),
+    )
+    .await;
+    let mut conn = store.read().acquire().await.unwrap();
+    for (task, owned) in [(1, true), (2, false), (3, false), (4, false)] {
+        assert_eq!(
+            candidates::owned_by_active_goal(&mut conn, TaskId::from_number(task).unwrap())
+                .await
+                .unwrap(),
+            owned,
+            "T-{task}"
+        );
+    }
 }
 
 /// Every table, index and trigger that is on, or names, the two rebuilt tables.

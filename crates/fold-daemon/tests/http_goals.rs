@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use fold_daemon::http::{host::CLIENT_HEADER, router, socket_router};
@@ -411,5 +413,90 @@ async fn writes_require_a_session_on_tcp_and_a_human_on_the_daemon_socket() {
             assert_eq!(envelope["error"]["code"], code);
         }
     }
+    h.stop().await;
+}
+
+/// The terms in the order and form a saved draft reads back in.
+fn delegation() -> Value {
+    json!({
+        "operations": ["publish", "split", "add_prerequisite"],
+        "areas": ["main"],
+        "kinds": ["no_proposal", "proposal"],
+        "models": ["opus"],
+        "human_review_areas": ["main"],
+        "allow_main_approves": false,
+        "limits": {"max_tasks_per_revision": 8, "max_revisions": 4, "max_retries": 2},
+        "expires_at": 4_102_444_800_000_i64
+    })
+}
+
+#[cfg(test)]
+fn keys(value: &Value) -> BTreeSet<String> {
+    value.as_object().unwrap().keys().cloned().collect()
+}
+
+#[tokio::test]
+async fn delegation_terms_of_a_draft_are_declared_and_saved_over_http_and_mcp() {
+    let mut h = Harness::start_without_leads().await;
+    h.make_main("frontend").await;
+    let doc = serde_json::to_value(fold_daemon::http::openapi()).unwrap();
+    let schemas = &doc["components"]["schemas"];
+    assert!(
+        schemas["GoalDraftBody"]["properties"]["delegation"].is_object(),
+        "{}",
+        schemas["GoalDraftBody"]
+    );
+    assert!(
+        !schemas["GoalDraftBody"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("delegation"))
+    );
+    assert_eq!(
+        keys(&schemas["DelegationBody"]["properties"]),
+        keys(&delegation())
+    );
+    assert_eq!(
+        keys(&schemas["DelegationLimitsBody"]["properties"]),
+        keys(&delegation()["limits"])
+    );
+    let tools = h.client("frontend").list_all_tools().await.unwrap();
+    let tool = tools.iter().find(|tool| tool.name == "draft_goal").unwrap();
+    let input = serde_json::to_value(tool.input_schema.as_ref()).unwrap();
+    let terms = &input["$defs"]["DelegationBody"]["properties"];
+    assert_eq!(keys(terms), keys(&delegation()), "{input}");
+    for (field, schema) in terms.as_object().unwrap() {
+        assert!(
+            schema["description"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "draft.delegation.{field} has no description"
+        );
+    }
+    assert!(input["$defs"]["GoalDraftBody"]["properties"]["delegation"]["description"].is_string());
+
+    let mut body = draft("bounded", 0);
+    body["draft"]["delegation"] = delegation();
+    let (status, saved) = h.socket(Method::POST, GOALS, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["draft"], body["draft"]);
+    let mut wrong = draft("unknown", 0);
+    wrong["draft"]["delegation"] = delegation();
+    wrong["draft"]["delegation"]["planning"] = json!("bounded");
+    let (status, error) = h.socket(Method::POST, GOALS, Some(&wrong)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+
+    let mut arguments = draft("bounded-mcp", 0);
+    arguments["draft"]["delegation"] = delegation();
+    let drafted = h.call("frontend", "draft_goal", arguments.clone()).await;
+    assert_eq!(drafted["draft"], arguments["draft"]);
+    let read = h
+        .call(
+            "frontend",
+            "get_goal",
+            json!({"id": drafted["summary"]["goal"]}),
+        )
+        .await;
+    assert_eq!(read["draft"]["delegation"], delegation());
     h.stop().await;
 }

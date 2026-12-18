@@ -57,7 +57,7 @@ pub struct GoalDraft {
     pub criteria: Vec<CriterionDraft>,
     #[serde(deserialize_with = "objects")]
     pub milestones: Vec<MilestoneDraft>,
-    /// The bounded planning this version proposes; without it the version is planned plan by plan. A draft saved before delegation existed reads back with `None` and serializes as it did.
+    /// The bounded planning this version proposes; without it the version is planned plan by plan. A draft without terms reads back with `None` and serializes without the key, so its replays compare equal.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

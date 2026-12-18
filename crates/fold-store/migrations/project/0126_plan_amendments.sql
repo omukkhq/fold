@@ -1,4 +1,4 @@
--- A milestone revision can also be a narrow amendment of published work or the adoption of existing tasks, and main can publish one under a person's delegation. SQLite cannot change a CHECK in place, so `plan_candidates` and `plan_decisions` are made again with their rows, indexes and triggers. `plan_candidate_tasks`, `worker_turns` and `criterion_evidence_owned` name them and wait for the commit for their foreign key checks. Each table is made again under its own name rather than renamed, so the triggers of other tables that name it stay valid. The insert triggers are made after the rows are copied back, because a historical row need not pass a rule that held only when it was written, such as a draft that has since left `drafting`.
+-- A milestone revision can also be a narrow amendment of published work or the adoption of existing tasks, and main can publish one under a person's delegation. SQLite cannot change a CHECK in place, so `plan_candidates` and `plan_decisions` are made again with their rows, indexes and triggers. `plan_candidate_tasks` names `plan_decisions` by a deferred foreign key and the trigger `criterion_evidence_owned` names `plan_candidates`, so each table is made again under its own name rather than renamed, and the foreign key checks wait for the commit. The insert triggers are made after the rows are copied back, because a historical row need not pass a rule that held only when it was written, such as a draft that has since left `drafting`.
 PRAGMA defer_foreign_keys = ON;
 
 CREATE TABLE plan_candidates_copy AS SELECT * FROM plan_candidates ORDER BY rowid;
@@ -7,10 +7,7 @@ CREATE TABLE plan_decisions_copy AS SELECT * FROM plan_decisions ORDER BY rowid;
 DROP TABLE plan_decisions;
 DROP TABLE plan_candidates;
 
--- The complete command, not the current contents of a mutable draft, is the subject
--- of the decision. Keep the source name even when a returned draft is discarded.
--- An amendment names each task of its command in exactly one operation, and an
--- adoption creates no task: it names existing tasks in its operations only.
+-- The complete command, not the current contents of a mutable draft, is the subject of the decision. Keep the source name even when a returned draft is discarded. An amendment names each task of its command in exactly one operation, and an adoption creates no task: it names existing tasks in its operations only.
 CREATE TABLE plan_candidates (
     name TEXT NOT NULL CONSTRAINT plan_candidates_name_valid CHECK (
         length(name) BETWEEN 1 AND 80 AND name NOT GLOB '*[^A-Za-z0-9_-]*' AND instr(name, char(0)) = 0
@@ -66,10 +63,7 @@ SELECT name, version, summary, author, created_at, source_draft, goal_id, goal_v
        expected_plan_revision, command, review_all, request_key, thread, supplied_thread
 FROM plan_candidates_copy ORDER BY rowid;
 
--- Only an accepted milestone plan advances the revision. The public milestone
--- number is stable across goal versions; a stand-alone plan has no revision.
--- A delegated decision is main's own publication under the granted terms whose
--- digest it names; its reason says why the change fits them.
+-- Only an accepted milestone plan advances the revision. The public milestone number is stable across goal versions; a stand-alone plan has no revision. A delegated decision is main's own publication under the granted terms whose digest it names; its reason says why the change fits them.
 CREATE TABLE plan_decisions (
     name TEXT NOT NULL,
     version INTEGER NOT NULL,
@@ -107,10 +101,7 @@ DROP TABLE plan_candidates_copy;
 CREATE INDEX plan_candidates_milestone ON plan_candidates (goal_id, milestone_key, name, version);
 CREATE INDEX plan_candidates_source ON plan_candidates (source_draft, name, version) WHERE source_draft IS NOT NULL;
 
--- One row per changed fact, in the order the author gave them. A split names one
--- new child per row. A retry is about a failure, not a task: the latest failed
--- evidence of a criterion, or the newest failed flow test of a feature parent.
--- Task numbers are kept as written, also after a task is deleted.
+-- One row per changed fact, in the order the author gave them. A split names one new child per row. A retry is about a failure, not a task: the latest failed evidence of a criterion, or the newest failed flow test of a feature parent. Task numbers are kept as written, also after a task is deleted.
 CREATE TABLE plan_operations (
     name TEXT NOT NULL,
     version INTEGER NOT NULL,
@@ -164,9 +155,7 @@ BEGIN
     SELECT RAISE(ABORT, 'plan_candidates_source_draft');
 END;
 
--- The operations are inserted before their candidate. A plan has none; an amendment
--- names every new task of its command in exactly one operation and adopts nothing;
--- an adoption only adopts.
+-- The operations are inserted before their candidate. A plan has none; an amendment names every new task of its command in exactly one operation and adopts nothing; an adoption only adopts.
 CREATE TRIGGER plan_candidates_operations BEFORE INSERT ON plan_candidates
 WHEN (NEW.kind = 'plan') = EXISTS (SELECT 1 FROM plan_operations WHERE name = NEW.name AND version = NEW.version)
     OR (SELECT COUNT(*) FROM plan_operations WHERE name = NEW.name AND version = NEW.version)
@@ -243,8 +232,7 @@ BEGIN
     SELECT RAISE(ABORT, 'plan_decisions_successor');
 END;
 
--- A publication maps each task of its command, by key and in order; an adoption
--- maps each adopted task at the position of its operation.
+-- A publication maps each task of its command, by key and in order; an adoption maps each adopted task at the position of its operation.
 CREATE TRIGGER plan_decisions_mapping BEFORE INSERT ON plan_decisions
 WHEN (SELECT COUNT(*) FROM plan_candidate_tasks WHERE name = NEW.name AND version = NEW.version)
         <> CASE WHEN NEW.action = 'request_changes' THEN 0
@@ -276,9 +264,7 @@ BEGIN
     SELECT RAISE(ABORT, 'plan_decisions_unachieved');
 END;
 
--- A delegated publication stays inside the exact terms a person granted for the
--- active goal version, while they are neither withdrawn nor expired. Publish covers
--- only the first plan of a milestone; an adoption always needs a person.
+-- A delegated publication stays inside the exact terms a person granted for the active goal version, while they are neither withdrawn nor expired. Publish covers only the first plan of a milestone; an adoption always needs a person.
 CREATE TRIGGER plan_decisions_delegated BEFORE INSERT ON plan_decisions
 WHEN NEW.action = 'delegated' AND NOT EXISTS (
     SELECT 1 FROM plan_candidates c
@@ -311,8 +297,7 @@ BEGIN
     SELECT RAISE(ABORT, 'plan_decisions_delegated');
 END;
 
--- Retries are counted per failure subject: the criterion of a failed evidence, or
--- the feature parent of a failed flow test. This decision's own retries count too.
+-- Retries are counted per failure subject: the criterion of a failed evidence, or the feature parent of a failed flow test. This decision's own retries count too.
 CREATE TRIGGER plan_decisions_retry_limit BEFORE INSERT ON plan_decisions
 WHEN NEW.action = 'delegated' AND EXISTS (
     SELECT 1 FROM plan_candidates c

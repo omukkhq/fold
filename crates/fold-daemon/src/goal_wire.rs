@@ -24,6 +24,68 @@ pub(crate) struct GoalDraftBody {
     criteria: Vec<CriterionDraftBody>,
     /// Demonstrable results and their dependencies. May be empty.
     milestones: Vec<MilestoneDraftBody>,
+    /// The bounded planning this version proposes: what main may publish without a person's decision on each plan, once a person grants these exact terms. Leave it out to plan the goal plan by plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delegation: Option<DelegationBody>,
+}
+
+/// Terms are sealed with the goal version and named by a digest, so a person grants exactly these.
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+struct DelegationBody {
+    /// The changes main may make under the delegation: `publish` the first plan of a milestone, `split` an unstarted task, `order` two unstarted tasks, `add_prerequisite` to an unstarted task, or `retry` a failed criterion or flow test. At least one.
+    operations: Vec<DelegatedOpBody>,
+    /// The areas, by name, whose tasks main may create or change. Each must be an area of the project.
+    areas: Vec<String>,
+    /// The task kinds main may create.
+    kinds: Vec<DelegatedKindBody>,
+    /// The models a delegated task may name. Empty or left out, no delegated task names a model.
+    #[serde(default)]
+    models: Vec<String>,
+    /// Areas, also listed in `areas`, whose delegated tasks must carry the human review mark.
+    #[serde(default)]
+    human_review_areas: Vec<String>,
+    /// Whether a delegated task may let main approve its proposal. False when left out.
+    #[serde(default)]
+    allow_main_approves: bool,
+    /// The task, revision and retry limits of the delegation.
+    limits: DelegationLimitsBody,
+    /// UTC milliseconds after which the delegation ends. Left out, it ends only when a person withdraws it or approves a newer goal version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+enum DelegatedOpBody {
+    Publish,
+    Split,
+    Order,
+    AddPrerequisite,
+    Retry,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "snake_case")]
+enum DelegatedKindBody {
+    Proposal,
+    NoProposal,
+    Human,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+struct DelegationLimitsBody {
+    /// The most tasks one delegated revision creates, 1 to 100.
+    max_tasks_per_revision: u32,
+    /// The most revisions main publishes under the delegation of this goal version, 1 to 1000.
+    max_revisions: u32,
+    /// The most delegated retries of one failed criterion or one feature's failed flow test, 0 to 20.
+    max_retries: u32,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, ToSchema)]

@@ -334,8 +334,7 @@ pub fn check_amendment(change: &ChangeFacts) -> Vec<FoldError> {
                     codes::ADOPTION_CONFLICT,
                     format!("{task} already belongs to a milestone"),
                 )
-                .with_detail("task", json!(task.to_string()))
-                .with_hint("call get_adoption_preview again"))),
+                .with_detail("task", json!(task.to_string())))),
                 Some(subject) if subject.archived => problems.push(at(closed(*task))),
                 Some(_) => {}
             },
@@ -504,7 +503,7 @@ fn owned_subject<'a>(
     Some(subject)
 }
 
-/// The step depends on the actor; `policy::amendment_hint` chooses it.
+/// The step depends on the actor, so `policy::amendment_hint` chooses it, as it does for `adoption_conflict`.
 fn started(task: TaskId) -> FoldError {
     FoldError::new(
         codes::AMENDMENT_TARGET_STARTED,

@@ -41,7 +41,7 @@ pub struct RouteInput<'a> {
 
 /// Chooses the route of a milestone revision, the most restrictive rule first: the actor, then the active goal version, then the rules every route keeps, then the exact approval or the delegation. The plan rules the daemon checks for every publication stay where they are.
 ///
-/// A started target refuses on every route, so supervised main gets `amendment_target_started` and not a staged plan. An adoption always goes to a person. With no delegation, personal main without the user's words is refused as before delegation existed.
+/// A started target refuses on every route, so supervised main gets `amendment_target_started` and not a staged plan. An adoption always goes to a person. Without a granted delegation, personal main needs the user's words for the exact plan.
 pub fn plan_route(input: &RouteInput) -> Result<PlanRoute, FoldError> {
     let starter = input.starter;
     can_prepare_plan(starter)?;
@@ -126,7 +126,7 @@ fn personal_refusal(standing: DelegationStanding, escalations: &[Escalation]) ->
         )
         .with_detail("standing", json!(standing.as_str()))
         .with_hint(
-            "the delegation is withdrawn or expired; ask the user to approve this plan or ask a person to grant the delegation again",
+            "the delegation is withdrawn or expired; show the plan to the user and pass their words as approval, or ask for a new goal version with delegation terms",
         ),
         DelegationStanding::None | DelegationStanding::Proposed => FoldError::new(
             codes::INVALID_REQUEST,

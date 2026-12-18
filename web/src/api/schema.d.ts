@@ -4068,6 +4068,49 @@ export interface components {
             /** @example web */
             name: string;
         };
+        /** @enum {string} */
+        DelegatedKindBody: "proposal" | "no_proposal" | "human";
+        /** @enum {string} */
+        DelegatedOpBody: "publish" | "split" | "order" | "add_prerequisite" | "retry";
+        /** @description Terms are sealed with the goal version and named by a digest, so a person grants exactly these. */
+        DelegationBody: {
+            /** @description Whether a delegated task may let main approve its proposal. False when left out. */
+            allow_main_approves?: boolean;
+            /** @description The areas, by name, whose tasks main may create or change. Each must be an area of the project. */
+            areas: string[];
+            /**
+             * Format: int64
+             * @description UTC milliseconds after which the delegation ends. Left out, it ends only when a person withdraws it or approves a newer goal version.
+             */
+            expires_at?: number | null;
+            /** @description Areas, also listed in `areas`, whose delegated tasks must carry the human review mark. */
+            human_review_areas?: string[];
+            /** @description The task kinds main may create. */
+            kinds: components["schemas"]["DelegatedKindBody"][];
+            /** @description The task, revision and retry limits of the delegation. */
+            limits: components["schemas"]["DelegationLimitsBody"];
+            /** @description The models a delegated task may name. Empty or left out, no delegated task names a model. */
+            models?: string[];
+            /** @description The changes main may make under the delegation: `publish` the first plan of a milestone, `split` an unstarted task, `order` two unstarted tasks, `add_prerequisite` to an unstarted task, or `retry` a failed criterion or flow test. At least one. */
+            operations: components["schemas"]["DelegatedOpBody"][];
+        };
+        DelegationLimitsBody: {
+            /**
+             * Format: int32
+             * @description The most delegated retries of one failed criterion or one feature's failed flow test, 0 to 20.
+             */
+            max_retries: number;
+            /**
+             * Format: int32
+             * @description The most revisions main publishes under the delegation of this goal version, 1 to 1000.
+             */
+            max_revisions: number;
+            /**
+             * Format: int32
+             * @description The most tasks one delegated revision creates, 1 to 100.
+             */
+            max_tasks_per_revision: number;
+        };
         DependencyBody: {
             /**
              * @description The task this task needs.
@@ -4818,6 +4861,7 @@ export interface components {
             constraints: string[];
             /** @description Observable facts and the proof each calls for. May be empty. */
             criteria: components["schemas"]["CriterionDraftBody"][];
+            delegation?: components["schemas"]["DelegationBody"] | null;
             /** @description Results explicitly outside this goal. */
             exclusions: string[];
             /** @description Demonstrable results and their dependencies. May be empty. */
