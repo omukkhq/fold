@@ -956,8 +956,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approve the exact submitted version or return it for revision. Approval does not publish a plan. */
+        /** Approve the exact submitted version or return it for revision. Approval does not publish a plan. A version with delegation terms is approved with or without its delegation; with it, the grant is written in the same transaction. */
         post: operations["decide_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/delegation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Grant or withdraw the delegation of the active approved version. A version takes one grant; a retry by the same person returns it, and a withdrawal changes no task, claim or plan. */
+        post: operations["change_goal_delegation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4017,7 +4034,9 @@ export interface components {
             version: string;
         };
         DecideGoalBody: {
-            action: components["schemas"]["GoalDecisionAction"];
+            action: components["schemas"]["GoalDecisionRequest"];
+            /** @description The `delegation.digest` of the version you read. Required with `approve_with_delegation` and refused with any other action. */
+            delegation_digest?: string | null;
             /** @description If supplied, reject a changed session. This does not identify the caller. */
             expected_human?: string | null;
             /** @description Required when returning a goal for revision. */
@@ -4072,6 +4091,8 @@ export interface components {
         DelegatedKindBody: "proposal" | "no_proposal" | "human";
         /** @enum {string} */
         DelegatedOpBody: "publish" | "split" | "order" | "add_prerequisite" | "retry";
+        /** @enum {string} */
+        DelegationAction: "grant" | "revoke";
         /** @description Terms are sealed with the goal version and named by a digest, so a person grants exactly these. */
         DelegationBody: {
             /** @description Whether a delegated task may let main approve its proposal. False when left out. */
@@ -4110,6 +4131,53 @@ export interface components {
              * @description The most tasks one delegated revision creates, 1 to 100.
              */
             max_tasks_per_revision: number;
+        };
+        DelegationProgress: {
+            state: components["schemas"]["DelegationView"];
+            terms: components["schemas"]["DelegationBody"];
+            usage: components["schemas"]["DelegationUsageView"];
+        };
+        /**
+         * @description Where a version's delegation stands: `proposed` until a person grants it, `granted` while it holds, and `revoked`, `expired` or `superseded` once it has ended for good. Only `granted` lets main publish a plan without a person's decision on it.
+         * @enum {string}
+         */
+        DelegationStanding: "none" | "proposed" | "granted" | "revoked" | "expired" | "superseded";
+        /** @description What main has published under the delegation of this version, to compare with the limits in `terms`. */
+        DelegationUsageView: {
+            /** @description Delegated retries of each failure that has any. */
+            retries: components["schemas"]["RetryUsageView"][];
+            /**
+             * Format: int32
+             * @description Revisions main published under the delegation.
+             */
+            revisions: number;
+        };
+        /** @description The state of the terms in `draft.delegation`: the digest a person grants, the grant and the withdrawal. `standing` is `granted` only while the version is the active approved version, the grant is not withdrawn and the terms have not expired. */
+        DelegationView: {
+            /** @description Names the exact terms; a grant gives it back, so a person grants only the terms they read. */
+            digest: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds after which the delegation ends; null when only a withdrawal or a newer approval ends it.
+             */
+            expires_at: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            granted_at: number | null;
+            /** @description The person who granted the terms. */
+            granted_by: string | null;
+            /** @description Why the grant was withdrawn. */
+            revoke_reason: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            revoked_at: number | null;
+            /** @description The person who withdrew the grant. */
+            revoked_by: string | null;
+            standing: components["schemas"]["DelegationStanding"];
         };
         DependencyBody: {
             /**
@@ -4854,7 +4922,27 @@ export interface components {
             unattributed_total: components["schemas"]["CostAmount"];
         };
         /** @enum {string} */
+        /**
+         * @description A decision as it is recorded on a version. A grant of the version's delegation is its own record, shown in `delegation`.
+         * @enum {string}
+         */
         GoalDecisionAction: "approve" | "return";
+        /**
+         * @description A person's decision on a submitted version. A version that proposes delegation terms takes `approve_with_delegation` with their `delegation_digest`, or `approve_without_delegation`; `approve` is refused for it with `delegation_choice_required`.
+         * @enum {string}
+         */
+        GoalDecisionRequest: "approve" | "approve_with_delegation" | "approve_without_delegation" | "return";
+        /** @description Grant needs `delegation_digest`; revoke needs `reason`. */
+        GoalDelegationBody: {
+            /** @description `grant` the terms of the active version that was approved plan by plan, or `revoke` (withdraw) a granted delegation. */
+            action: components["schemas"]["DelegationAction"];
+            /** @description The `delegation.digest` of the version you read. Only with `grant`. */
+            delegation_digest?: string | null;
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Why the delegation ends, 1 to 1000 characters. Only with `revoke`. */
+            reason?: string | null;
+        };
         /** @description The complete draft, not a patch. A draft grants no authority to start work. */
         GoalDraftBody: {
             /** @description Boundaries the work must respect. */
@@ -4902,12 +4990,18 @@ export interface components {
             milestone: string;
             phase: components["schemas"]["CostPhase"];
         };
+        /**
+         * @description How a version is planned: `bounded` exactly when it proposes delegation terms in `draft.delegation`, `plan_by_plan` otherwise. Bounded planning holds only while `delegation.standing` is `granted`.
+         * @enum {string}
+         */
+        GoalPlanning: "plan_by_plan" | "bounded";
         GoalProgress: {
             /** Format: int64 */
             achieved_at: number | null;
             achieved_revision: string | null;
             active: boolean;
             criteria: components["schemas"]["CriterionProgress"][];
+            delegation: components["schemas"]["DelegationProgress"] | null;
             goal: string;
             head: string;
             health: string;
@@ -4960,12 +5054,15 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /** @description One immutable goal version. A version proposes bounded planning exactly when `draft.delegation` holds terms; `planning` says so and `delegation` gives the digest a person grants and where the terms stand. */
         GoalVersionView: {
+            delegation: components["schemas"]["DelegationView"] | null;
             draft: components["schemas"]["GoalDraftBody"];
             /** @description Maps each milestone key in this draft to its stable public id, such as MS-1. */
             milestone_ids: {
                 [key: string]: string;
             };
+            planning: components["schemas"]["GoalPlanning"];
             summary: components["schemas"]["GoalSummaryView"];
         };
         HeldClaim: {
@@ -7220,6 +7317,15 @@ export interface components {
         RestoreRequest: {
             /** @description The files or directories to put back, relative to the project folder, such as `src/app.rs`. */
             paths: string[];
+        };
+        /** @description Exactly one of `criterion` and `feature` names the failure. */
+        RetryUsageView: {
+            /** Format: int32 */
+            count: number;
+            /** @description The key of the failed criterion. */
+            criterion: string | null;
+            /** @description The feature parent whose flow test failed, such as T-4. */
+            feature: string | null;
         };
         /** @description The human edit the human sends for review again. */
         ReviewAgainBody: {
@@ -14428,7 +14534,7 @@ export interface operations {
                     "application/json": components["schemas"]["GoalVersionView"];
                 };
             };
-            /** @description `invalid_id`, `invalid_request` or `invalid_name` */
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `delegation_choice_required`: the version proposes a delegation, so choose `approve_with_delegation` or `approve_without_delegation`; `no_delegation`: it proposes none) or `invalid_name` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14464,7 +14570,101 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `goal_version_stale`, `goal_not_pending` or `goal_request_conflict` */
+            /** @description `goal_version_stale` (`details.reason` `delegation_changed`: the digest names other terms), `goal_not_pending`, `goal_request_conflict` or `delegation_inactive`: the terms have expired */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    change_goal_delegation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+                /** @description The active approved version */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalDelegationBody"];
+            };
+        };
+        responses: {
+            /** @description The version with its delegation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `no_delegation`: the version proposes none; `not_granted`: nothing to withdraw; `unknown_area`: the terms name an area the project no longer has) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_version_stale` (`details.reason` `delegation_changed`), `goal_not_approved`, `goal_request_conflict` or `delegation_inactive`: the delegation was withdrawn, expired or ended with a newer approval (`details.standing`) */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -11,7 +11,9 @@ use crate::store::WriteTx;
 
 mod delegation;
 mod review;
-pub use delegation::{DelegationRecord, Grant, Revocation, delegation, grant, revoke};
+pub use delegation::{
+    DelegationRecord, DelegationState, Grant, Revocation, delegation, grant, revoke,
+};
 pub use review::{
     GoalCommand, GoalReview, active_version, decide, receipt, record_receipt, submit,
 };
@@ -32,6 +34,8 @@ pub struct GoalVersion {
     pub summary: GoalSummary,
     pub draft: GoalDraft,
     pub milestone_ids: BTreeMap<String, MilestoneId>,
+    /// The digest, grant and withdrawal of the terms in `draft.delegation`; `None` exactly when the draft proposes none.
+    pub delegation: Option<DelegationState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,9 +254,13 @@ pub async fn get(
     if !milestones.is_empty() {
         read_links(&mut *conn, id, version, &mut milestones).await?;
     }
-    let delegation = delegation::read_terms(conn, id, version)
-        .await?
-        .map(|(terms, _)| terms);
+    let (delegation, state) = match delegation::read_terms(&mut *conn, id, version).await? {
+        Some((terms, digest)) => (
+            Some(terms),
+            Some(delegation::read_state(conn, id, version, digest).await?),
+        ),
+        None => (None, None),
+    };
     Ok(Some(GoalVersion {
         summary,
         draft: GoalDraft {
@@ -265,6 +273,7 @@ pub async fn get(
             delegation,
         },
         milestone_ids,
+        delegation: state,
     }))
 }
 
@@ -474,5 +483,10 @@ pub async fn insert(tx: &mut WriteTx, new: NewVersion<'_>) -> Result<GoalVersion
         },
         draft: draft.clone(),
         milestone_ids,
+        delegation: draft.delegation.as_ref().map(|terms| DelegationState {
+            digest: terms.digest(goal, new.version),
+            grant: None,
+            revocation: None,
+        }),
     })
 }

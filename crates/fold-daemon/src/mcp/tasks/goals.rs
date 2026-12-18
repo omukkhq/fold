@@ -182,12 +182,12 @@ pub(super) fn tools() -> [Tool; 7] {
         ),
         Tool::new(
             GET_GOAL,
-            "Read a goal at its latest or a specified version: summary, complete draft and milestone_ids by local key. summary.review records this version's submission and decision; active_version is the currently approved version, not necessarily the latest.",
+            "Read a goal at its latest or a specified version: summary, complete draft, milestone_ids by local key, planning and delegation. summary.review records this version's submission and decision; active_version is the currently approved version, not necessarily the latest. planning is bounded when draft.delegation proposes terms; delegation.standing is granted only while a person's grant of those exact terms holds, and otherwise each plan needs a person's decision. Only a person grants or withdraws a delegation, in Goals or with fld goal.",
             schema_for_type::<GetGoalInput>(),
         ),
         Tool::new(
             GET_GOAL_PROGRESS,
-            "Inspect milestone work, current criterion verdicts, evidence history, past achievement and the next action. Use the active approved version before linking proof.",
+            "Inspect milestone work, current criterion verdicts, evidence history, past achievement and the next action, and for a version with delegation terms their standing, terms and usage against the limits. Use the active approved version before linking proof.",
             schema_for_type::<GetGoalProgressInput>(),
         ),
         Tool::new(
@@ -314,5 +314,5 @@ pub(super) async fn run(
         _ => return Ok(None),
     }
     .map_err(|error| version_error(from_task(error), tool))?;
-    Ok(Some(json!(GoalVersionView::from(version))))
+    Ok(Some(json!(GoalVersionView::at(version, tasks.now()))))
 }

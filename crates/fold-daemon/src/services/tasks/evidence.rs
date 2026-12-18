@@ -19,7 +19,10 @@ use crate::services::events::EventBuffer;
 use crate::services::messages::send_from_fold_in_tx;
 
 mod views;
-pub use views::{CriterionProgress, GoalEvidenceView, GoalProgress, MilestoneProgress};
+pub use views::{
+    CriterionProgress, DelegationProgress, DelegationUsageView, GoalEvidenceView, GoalProgress,
+    MilestoneProgress, RetryUsageView,
+};
 
 #[derive(Debug)]
 pub enum EvidenceSource {
@@ -77,7 +80,7 @@ impl TaskService {
         let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
         let subject = goals::load(&mut tx, goal, version).await?;
         let status = assessment(&mut tx, &subject).await?;
-        let result = views::present(&mut tx, subject, status).await?;
+        let result = views::present(&mut tx, subject, status, self.clock.now()).await?;
         tx.commit().await.map_err(StoreError::from)?;
         Ok(result)
     }

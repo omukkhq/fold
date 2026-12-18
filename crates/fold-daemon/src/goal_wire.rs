@@ -7,6 +7,8 @@ use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::services::tasks::DelegationView;
+
 /// The complete draft, not a patch. A draft grants no authority to start work.
 #[derive(Debug, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -33,7 +35,7 @@ pub(crate) struct GoalDraftBody {
 #[derive(Debug, Deserialize, Serialize, JsonSchema, ToSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(deny_unknown_fields)]
-struct DelegationBody {
+pub(crate) struct DelegationBody {
     /// The changes main may make under the delegation: `publish` the first plan of a milestone, `split` an unstarted task, `order` two unstarted tasks, `add_prerequisite` to an unstarted task, or `retry` a failed criterion or flow test. At least one.
     operations: Vec<DelegatedOpBody>,
     /// The areas, by name, whose tasks main may create or change. Each must be an area of the project.
@@ -127,11 +129,47 @@ struct MilestoneDraftBody {
     needs: Vec<String>,
 }
 
+/// A decision as it is recorded on a version. A grant of the version's delegation is its own record, shown in `delegation`.
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum GoalDecisionAction {
     Approve,
     Return,
+}
+
+/// A person's decision on a submitted version. A version that proposes delegation terms takes `approve_with_delegation` with their `delegation_digest`, or `approve_without_delegation`; `approve` is refused for it with `delegation_choice_required`.
+#[derive(Clone, Copy, Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case", try_from = "String")]
+pub(crate) enum GoalDecisionRequest {
+    Approve,
+    ApproveWithDelegation,
+    ApproveWithoutDelegation,
+    Return,
+}
+
+/// Only the name is an action, never a map that serde would also read as a variant.
+impl TryFrom<String> for GoalDecisionRequest {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "approve" => Ok(Self::Approve),
+            "approve_with_delegation" => Ok(Self::ApproveWithDelegation),
+            "approve_without_delegation" => Ok(Self::ApproveWithoutDelegation),
+            "return" => Ok(Self::Return),
+            _ => Err(
+                "action must be approve, approve_with_delegation, approve_without_delegation or return",
+            ),
+        }
+    }
+}
+
+/// How a version is planned: `bounded` exactly when it proposes delegation terms in `draft.delegation`, `plan_by_plan` otherwise. Bounded planning holds only while `delegation.standing` is `granted`.
+#[derive(Clone, Copy, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GoalPlanning {
+    PlanByPlan,
+    Bounded,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -201,6 +239,7 @@ impl From<GoalSummary> for GoalSummaryView {
     }
 }
 
+/// One immutable goal version. A version proposes bounded planning exactly when `draft.delegation` holds terms; `planning` says so and `delegation` gives the digest a person grants and where the terms stand.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct GoalVersionView {
     summary: GoalSummaryView,
@@ -209,11 +248,23 @@ pub(crate) struct GoalVersionView {
     /// Maps each milestone key in this draft to its stable public id, such as MS-1.
     #[schema(value_type = BTreeMap<String, String>)]
     milestone_ids: BTreeMap<String, MilestoneId>,
+    planning: GoalPlanning,
+    /// Null exactly when `draft.delegation` is.
+    #[schema(required = true)]
+    delegation: Option<DelegationView>,
 }
 
-impl From<GoalVersion> for GoalVersionView {
-    fn from(version: GoalVersion) -> Self {
+impl GoalVersionView {
+    /// `now` decides whether the terms have expired.
+    pub(crate) fn at(version: GoalVersion, now: Timestamp) -> Self {
+        let delegation = DelegationView::of(&version, now);
         Self {
+            planning: if version.draft.delegation.is_some() {
+                GoalPlanning::Bounded
+            } else {
+                GoalPlanning::PlanByPlan
+            },
+            delegation,
             summary: version.summary.into(),
             draft: version.draft,
             milestone_ids: version.milestone_ids,

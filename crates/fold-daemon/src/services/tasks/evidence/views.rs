@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
 
+use fold_core::Timestamp;
+use fold_core::tasks::amendments::RetrySubject;
+use fold_core::tasks::delegation::Delegation;
 use fold_core::tasks::evidence::{Progress, Stage, Verdict};
 use fold_core::tasks::goals::ProofKind;
 use fold_store::SqliteConnection;
-use fold_store::tasks::{evidence as store, goals::GoalVersion};
+use fold_store::tasks::{candidates, evidence as store, goals::GoalVersion};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{Assessment, TaskError};
+use crate::services::tasks::DelegationView;
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct GoalProgress {
@@ -25,6 +29,38 @@ pub struct GoalProgress {
     pub criteria: Vec<CriterionProgress>,
     pub milestones: Vec<MilestoneProgress>,
     pub next: String,
+    /// The delegation this version proposes, where it stands and how much of it main has used; null when the version is planned plan by plan.
+    #[schema(required = true)]
+    pub delegation: Option<DelegationProgress>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DelegationProgress {
+    pub state: DelegationView,
+    #[schema(value_type = crate::goal_wire::DelegationBody)]
+    pub terms: Delegation,
+    pub usage: DelegationUsageView,
+}
+
+/// What main has published under the delegation of this version, to compare with the limits in `terms`.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DelegationUsageView {
+    /// Revisions main published under the delegation.
+    pub revisions: u32,
+    /// Delegated retries of each failure that has any.
+    pub retries: Vec<RetryUsageView>,
+}
+
+/// Exactly one of `criterion` and `feature` names the failure.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct RetryUsageView {
+    /// The key of the failed criterion.
+    #[schema(required = true)]
+    pub criterion: Option<String>,
+    /// The feature parent whose flow test failed, such as T-4.
+    #[schema(required = true)]
+    pub feature: Option<String>,
+    pub count: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -120,7 +156,9 @@ pub(super) async fn present(
     conn: &mut SqliteConnection,
     subject: GoalVersion,
     status: Assessment,
+    now: Timestamp,
 ) -> Result<GoalProgress, TaskError> {
+    let delegation = delegation(conn, &subject, now).await?;
     let Assessment {
         progress,
         outcome,
@@ -241,5 +279,40 @@ pub(super) async fn present(
         criteria,
         milestones,
         next,
+        delegation,
     })
+}
+
+async fn delegation(
+    conn: &mut SqliteConnection,
+    subject: &GoalVersion,
+    now: Timestamp,
+) -> Result<Option<DelegationProgress>, TaskError> {
+    let (Some(state), Some(terms)) = (
+        DelegationView::of(subject, now),
+        subject.draft.delegation.clone(),
+    ) else {
+        return Ok(None);
+    };
+    let (revisions, retries) =
+        candidates::delegation_usage(conn, subject.summary.goal, subject.summary.version).await?;
+    let retries = retries
+        .into_iter()
+        .map(|(failure, count)| {
+            let (criterion, feature) = match failure {
+                RetrySubject::Criterion(key) => (Some(key), None),
+                RetrySubject::Flow(task) => (None, Some(task.to_string())),
+            };
+            RetryUsageView {
+                criterion,
+                feature,
+                count,
+            }
+        })
+        .collect();
+    Ok(Some(DelegationProgress {
+        state,
+        terms,
+        usage: DelegationUsageView { revisions, retries },
+    }))
 }

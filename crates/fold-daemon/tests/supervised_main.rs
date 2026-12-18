@@ -95,7 +95,7 @@ async fn stop(harness: &Harness) {
 }
 
 /// A stop of the supervised main that fold makes itself, such as the stop once it has answered its messages: the row is not held. It returns once the exit is recorded; work that waits can start the main again at once.
-async fn stop_by_fold(harness: &Harness) {
+pub(crate) async fn stop_by_fold(harness: &Harness) {
     harness
         .handle
         .agents()
@@ -149,7 +149,7 @@ fn turns_with<'a>(run: &'a Run, text: &str) -> Vec<&'a String> {
 }
 
 /// The newest run of `main` once one of its stdin lines holds `text`.
-async fn until_told(fake: &FakeClaude, text: &str) -> Run {
+pub(crate) async fn until_told(fake: &FakeClaude, text: &str) -> Run {
     eventually(WAIT, async || {
         let run = fake.runs_of(MAIN).pop();
         match run {
@@ -898,7 +898,7 @@ async fn send_no_reply(harness: &Harness) -> String {
         .await
 }
 
-const UNREAD_TURN: &str = "Unread messages to you";
+pub(crate) const UNREAD_TURN: &str = "Unread messages to you";
 
 /// A stopped supervised main with only a `no_reply` row is not started again: neither for the message nor for a catch-up turn of unread messages. The task of main that comes next is the only start, and its turn names neither.
 #[tokio::test]

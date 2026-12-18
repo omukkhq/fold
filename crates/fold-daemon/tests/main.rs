@@ -19,6 +19,7 @@ pub mod workspaces_support;
 mod acceptance_100_main_conversations;
 #[cfg(target_os = "linux")]
 mod acceptance_101_native_accounts;
+mod acceptance_102_approve_goal_and_delegation;
 mod acceptance_10_requests;
 mod acceptance_11_main_agent;
 mod acceptance_12_main_direct_change;

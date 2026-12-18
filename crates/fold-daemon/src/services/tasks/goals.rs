@@ -1,5 +1,5 @@
 use fold_core::events::types;
-use fold_core::tasks::goals::{GoalDecision, GoalDraft, check_request_key};
+use fold_core::tasks::goals::{GoalDecision, GoalDecisionAction, GoalDraft, check_request_key};
 use fold_core::{
     Actor, AddressedAs, FoldError, GoalId, MessageBody, MilestoneId, NewEvent, Recipient, Target,
     Timestamp, WorkerName, codes, policy,
@@ -13,6 +13,9 @@ use super::{TaskError, TaskService};
 use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
 use crate::services::messages::send_from_fold_in_tx;
+
+mod delegation;
+pub use delegation::{DelegationView, MAX_REVOKE_REASON_CHARS};
 
 impl TaskService {
     /// A draft is a snapshot, not an approval or a plan. The same author's retry returns the
@@ -104,17 +107,29 @@ impl TaskService {
             .await
     }
 
+    /// A version that proposes delegation terms takes [`GoalDecisionAction::ApproveWithDelegation`] or [`GoalDecisionAction::ApproveWithoutDelegation`]; the grant goes in the transaction of the approval.
     pub async fn decide_goal(
         &self,
         actor: &Actor,
         goal: GoalId,
         version: u32,
         request_key: &str,
-        decision: GoalDecision,
+        action: impl Into<GoalDecisionAction>,
         reason: Option<&str>,
     ) -> Result<GoalVersion, TaskError> {
-        self.review_goal(actor, goal, version, request_key, Some((decision, reason)))
-            .await
+        self.review_goal(
+            actor,
+            goal,
+            version,
+            request_key,
+            Some((action.into(), reason)),
+        )
+        .await
+    }
+
+    /// The time a read of a goal version is shown at, which decides whether its delegation has expired.
+    pub(crate) fn now(&self) -> Timestamp {
+        self.clock.now()
     }
 
     async fn review_goal(
@@ -123,7 +138,7 @@ impl TaskService {
         goal: GoalId,
         version: u32,
         request_key: &str,
-        decision: Option<(GoalDecision, Option<&str>)>,
+        decision: Option<(GoalDecisionAction, Option<&str>)>,
     ) -> Result<GoalVersion, TaskError> {
         check_request_key(request_key)?;
         if version == 0 {
@@ -134,16 +149,17 @@ impl TaskService {
             );
         }
         let author = actor.event_actor();
+        let person = actor;
         let mut events = EventBuffer::new();
         let saved = self
             .store
             .write(async |tx| {
                 let starter = starter_of(tx, actor).await?;
-                let command = match decision {
+                let command = match &decision {
                     Some((action, reason)) => {
                         policy::can_decide_goal(&starter).map_err(FoldError::from)?;
-                        action.check_reason(reason)?;
-                        GoalCommand::Decide(action)
+                        action.decision().check_reason(*reason)?;
+                        GoalCommand::Decide(action.decision())
                     }
                     None => {
                         policy::can_submit_goal(&starter).map_err(FoldError::from)?;
@@ -159,18 +175,24 @@ impl TaskService {
                         return Err(TaskError::from(conflict(id, revision)));
                     }
                     let saved = load(tx.conn(), goal, Some(version)).await?;
-                    if decision
-                        .is_some_and(|(_, reason)| reason != saved.summary.review.reason.as_deref())
-                    {
-                        return Err(conflict(goal, version).into());
+                    if let Some((action, reason)) = &decision {
+                        action.check_choice(digest_of(&saved))?;
+                        if *reason != saved.summary.review.reason.as_deref()
+                            || !same_grant(action, &saved)
+                        {
+                            return Err(conflict(goal, version).into());
+                        }
                     }
                     return Ok(saved);
                 }
                 require_latest(tx.conn(), goal, version).await?;
                 let mut saved = load(tx.conn(), goal, Some(version)).await?;
+                if let Some((action, _)) = &decision {
+                    action.check_choice(digest_of(&saved))?;
+                }
                 let review = &saved.summary.review;
                 let now = self.clock.now();
-                let event = match decision {
+                let event = match &decision {
                     Some((action, reason)) => {
                         if review.submitted_at.is_none() {
                             return Err(not_pending(
@@ -181,19 +203,37 @@ impl TaskService {
                             .into());
                         }
                         if let Some(previous) = review.decision {
-                            if previous != action || review.reason.as_deref() != reason {
+                            if previous != action.decision()
+                                || review.reason.as_deref() != *reason
+                                || !same_grant(action, &saved)
+                            {
                                 return Err(already_decided(goal, version).into());
                             }
                             None
                         } else {
-                            goals::decide(tx, &mut saved.summary, actor, now, action, reason)
-                                .await?;
-                            if action == GoalDecision::Approve {
+                            let grants = matches!(
+                                action,
+                                GoalDecisionAction::ApproveWithDelegation { .. }
+                            );
+                            if grants && let Some(terms) = &saved.draft.delegation {
+                                delegation::check_grantable(tx.conn(), goal, version, terms, now)
+                                    .await?;
+                            }
+                            goals::decide(
+                                tx,
+                                &mut saved.summary,
+                                actor,
+                                now,
+                                action.decision(),
+                                *reason,
+                            )
+                            .await?;
+                            if action.decision() == GoalDecision::Approve {
                                 check_active_order(tx.conn()).await?;
                             }
                             Some((
                                 types::GOAL_DECIDED,
-                                json!({"goal": goal, "version": version, "action": action}),
+                                json!({"goal": goal, "version": version, "action": action.decision()}),
                             ))
                         }
                     }
@@ -203,6 +243,14 @@ impl TaskService {
                         }
                         if review.submitted_at.is_none() {
                             saved.draft.check_submission()?;
+                            if let Some(terms) = &saved.draft.delegation {
+                                let areas: Vec<_> = fold_store::agents::list_areas(tx.conn())
+                                    .await?
+                                    .into_iter()
+                                    .map(|area| area.name)
+                                    .collect();
+                                terms.validate(&areas, now)?;
+                            }
                             goals::submit(tx, &mut saved.summary, actor, now).await?;
                             Some((
                                 types::GOAL_SUBMITTED,
@@ -217,8 +265,13 @@ impl TaskService {
                 if let Some((kind, data)) = event {
                     let event = NewEvent::new(kind, author)?.data(data)?;
                     events.append(tx, &event, now).await?;
-                    if let Some((action, _)) = decision {
-                        tell_main(tx, &mut events, goal, version, action, now).await?;
+                    if let Some((action, _)) = &decision {
+                        if matches!(action, GoalDecisionAction::ApproveWithDelegation { .. }) {
+                            delegation::record_grant(tx, &mut events, &mut saved, person, now)
+                                .await?;
+                        }
+                        let text = decision_text(goal, version, action, saved.draft.delegation.is_some());
+                        tell_main_text(tx, &mut events, text, now).await?;
                     }
                 }
                 Ok(saved)
@@ -276,12 +329,46 @@ impl TaskService {
     }
 }
 
-async fn tell_main(
+fn digest_of(version: &GoalVersion) -> Option<&str> {
+    version
+        .delegation
+        .as_ref()
+        .map(|state| state.digest.as_str())
+}
+
+/// Two approvals of one version differ only in the grant written with them, so a retry or a second person's approval matches the recorded one only when it grants exactly as it did.
+fn same_grant(action: &GoalDecisionAction, version: &GoalVersion) -> bool {
+    match action {
+        GoalDecisionAction::ApproveWithDelegation { .. } => {
+            delegation::granted_with_approval(version)
+        }
+        GoalDecisionAction::ApproveWithoutDelegation => !delegation::granted_with_approval(version),
+        GoalDecisionAction::Approve | GoalDecisionAction::Return => true,
+    }
+}
+
+fn decision_text(goal: GoalId, version: u32, action: &GoalDecisionAction, terms: bool) -> String {
+    match action {
+        GoalDecisionAction::ApproveWithDelegation { .. } => format!(
+            "A human approved #{goal} version {version} and granted its delegation. Read the terms in the delegation block of get_goal, then prepare the next milestone plan. A plan the terms do not cover still needs separate approval."
+        ),
+        GoalDecisionAction::Approve | GoalDecisionAction::ApproveWithoutDelegation => {
+            let delegation = if terms { " without its delegation" } else { "" };
+            format!(
+                "A human approved #{goal} version {version}{delegation}. Read it with get_goal and prepare the next milestone plan. Each plan needs separate approval."
+            )
+        }
+        GoalDecisionAction::Return => format!(
+            "A human returned #{goal} version {version}. Read the reason with get_goal and save corrections as a new version."
+        ),
+    }
+}
+
+/// Tells every main agent of a human's goal decision through its Fold inbox, which wakes a supervised main that does not run.
+async fn tell_main_text(
     tx: &mut WriteTx,
     events: &mut EventBuffer,
-    goal: GoalId,
-    version: u32,
-    action: GoalDecision,
+    message: String,
     now: Timestamp,
 ) -> Result<(), TaskError> {
     let main = main_agents(tx.conn()).await?;
@@ -295,14 +382,6 @@ async fn tell_main(
             addressed_as: AddressedAs::Agent,
         })
         .collect();
-    let message = match action {
-        GoalDecision::Approve => format!(
-            "A human approved #{goal} version {version}. Read it with get_goal and prepare the next milestone plan. Each plan needs separate approval."
-        ),
-        GoalDecision::Return => format!(
-            "A human returned #{goal} version {version}. Read the reason with get_goal and save corrections as a new version."
-        ),
-    };
     let body = MessageBody::parse(message)?;
     send_from_fold_in_tx(tx, events, recipients, (None, None), &body, now)
         .await

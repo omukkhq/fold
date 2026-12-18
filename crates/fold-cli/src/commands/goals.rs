@@ -6,7 +6,10 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use fold_core::tasks::goals::{CriterionDraft, GoalDecision, GoalDraft, MilestoneDraft, Object};
+use fold_core::tasks::delegation::Delegation;
+use fold_core::tasks::goals::{
+    CriterionDraft, GoalDecision, GoalDecisionAction, GoalDraft, MilestoneDraft, Object,
+};
 use fold_core::{
     CheckRunId, FoldError, GoalId, MilestoneId, RequestId, RevisionId, TaskId, Timestamp, codes,
 };
@@ -16,6 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::confirm::Consent;
 use super::remote::{RemoteError, refusal, request_project_with};
 use crate::output::{self, Item, escape_control};
 
@@ -40,13 +44,27 @@ enum GoalCommand {
     },
     /// Submit the exact latest draft for a human decision
     Submit(ReviewTarget),
-    /// Activate a submitted goal version without approving any milestone plan
+    /// Activate a submitted goal version without approving any milestone plan; a version with delegation terms needs --with-delegation or --without-delegation
     Approve {
         #[command(flatten)]
         target: ReviewTarget,
         /// Record an explanation with the approval
         #[arg(long)]
         reason: Option<String>,
+        /// Also grant the version's delegation terms, named by the digest `fld goal show` prints
+        #[arg(long, value_name = "DIGEST", conflicts_with = "without_delegation")]
+        with_delegation: Option<String>,
+        /// Approve the version plan by plan and leave its delegation terms ungranted
+        #[arg(long)]
+        without_delegation: bool,
+        /// Grant without asking; only for a script a person set up for this
+        #[arg(long, requires = "with_delegation")]
+        yes: bool,
+    },
+    /// Grant or withdraw the delegation of the active approved version
+    Delegation {
+        #[command(subcommand)]
+        command: DelegationCommand,
     },
     /// Return a submitted version for revision, explaining what must change
     Return {
@@ -82,6 +100,35 @@ enum GoalCommand {
         /// Number of goals per page, capped at 100
         #[arg(long, value_name = "N", default_value = "25")]
         limit: NonZeroU32,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DelegationCommand {
+    /// Grant the terms of a version that was approved plan by plan
+    Grant {
+        /// The goal, such as G-1
+        goal: GoalId,
+        /// The active approved version
+        #[arg(long, value_name = "N")]
+        version: NonZeroU32,
+        /// The digest `fld goal show` prints for the terms you read
+        #[arg(long, value_name = "DIGEST")]
+        digest: String,
+        /// Grant without asking; only for a script a person set up for this
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Withdraw a granted delegation; existing tasks, claims and plans stay as they are
+    Revoke {
+        /// The goal, such as G-1
+        goal: GoalId,
+        /// The active approved version
+        #[arg(long, value_name = "N")]
+        version: NonZeroU32,
+        /// Why the delegation ends (1–1000 characters)
+        #[arg(long)]
+        reason: String,
     },
 }
 
@@ -163,14 +210,22 @@ impl ReviewTarget {
     fn send(
         &self,
         options: &Options,
-        decision: Option<(GoalDecision, Option<&str>)>,
+        decision: Option<(GoalDecisionAction, Option<&str>)>,
         out: &mut impl Write,
     ) -> Result<(), RemoteError> {
         let goal = self.goal;
         let version = self.version;
-        let action = decision.map_or("submit", |(action, _)| action.as_str());
-        let (endpoint, mut body) = match decision {
-            Some((action, reason)) => ("decision", json!({"action": action, "reason": reason})),
+        let action = decision
+            .as_ref()
+            .map_or("submit", |(action, _)| action.as_str());
+        let (endpoint, mut body) = match &decision {
+            Some((action, reason)) => {
+                let mut body = json!({"action": action.as_str(), "reason": reason});
+                if let GoalDecisionAction::ApproveWithDelegation { digest } = action {
+                    body["delegation_digest"] = json!(digest);
+                }
+                ("decision", body)
+            }
             None => ("submit", json!({})),
         };
         body["request_key"] = self.request_key.as_deref().map_or_else(
@@ -329,16 +384,46 @@ impl GoalArgs {
                 goal_lines,
             ),
             GoalCommand::Submit(target) => target.send(&self.options, None, out),
-            GoalCommand::Approve { target, reason } => target.send(
-                &self.options,
-                Some((GoalDecision::Approve, reason.as_deref())),
-                out,
-            ),
+            GoalCommand::Approve {
+                target,
+                reason,
+                with_delegation,
+                without_delegation,
+                yes,
+            } => {
+                let action = match (with_delegation, without_delegation) {
+                    (Some(digest), _) => {
+                        let command = format!(
+                            "fld goal approve {} --version {} --with-delegation {}",
+                            target.goal,
+                            target.version,
+                            escape_control(digest)
+                        );
+                        if !self.confirm_grant(
+                            target.goal,
+                            target.version,
+                            digest,
+                            &command,
+                            *yes,
+                            out,
+                        )? {
+                            return output::line(out, "nothing granted").map_err(Into::into);
+                        }
+                        GoalDecisionAction::ApproveWithDelegation {
+                            digest: digest.clone(),
+                        }
+                    }
+                    (None, true) => GoalDecisionAction::ApproveWithoutDelegation,
+                    (None, false) => GoalDecisionAction::Approve,
+                };
+                target.send(&self.options, Some((action, reason.as_deref())), out)
+            }
             GoalCommand::Return { target, reason } => target.send(
                 &self.options,
-                Some((GoalDecision::Return, Some(reason))),
+                Some((GoalDecisionAction::Return, Some(reason))),
                 out,
             ),
+            GoalCommand::Delegation { command } => self.delegation(command, out),
             GoalCommand::Show { goal, version } => {
                 let action = match version {
                     Some(version) => format!("goals/{goal}?version={version}"),
@@ -378,6 +463,108 @@ impl GoalArgs {
                 })
             }
         }
+    }
+}
+
+impl GoalArgs {
+    fn delegation(
+        &self,
+        command: &DelegationCommand,
+        out: &mut impl Write,
+    ) -> Result<(), RemoteError> {
+        let (goal, version, body) = match command {
+            DelegationCommand::Grant {
+                goal,
+                version,
+                digest,
+                yes,
+            } => {
+                let command = format!(
+                    "fld goal delegation grant {goal} --version {version} --digest {}",
+                    escape_control(digest)
+                );
+                if !self.confirm_grant(*goal, *version, digest, &command, *yes, out)? {
+                    return output::line(out, "nothing granted").map_err(Into::into);
+                }
+                (
+                    goal,
+                    version,
+                    json!({"action": "grant", "delegation_digest": digest}),
+                )
+            }
+            DelegationCommand::Revoke {
+                goal,
+                version,
+                reason,
+            } => (goal, version, json!({"action": "revoke", "reason": reason})),
+        };
+        self.options.request(
+            &format!("goals/{goal}/versions/{version}/delegation"),
+            Some(&body),
+            out,
+            goal_lines,
+        )
+    }
+
+    /// Shows the terms the digest names and asks the person, so a grant is never given for terms no one read and never from a shell with no terminal, such as an agent's. A digest of other terms is refused before the question.
+    fn confirm_grant(
+        &self,
+        goal: GoalId,
+        version: NonZeroU32,
+        digest: &str,
+        command: &str,
+        yes: bool,
+        out: &mut impl Write,
+    ) -> Result<bool, RemoteError> {
+        let response = request_project_with(
+            self.options.socket.as_deref(),
+            self.options.project.as_deref(),
+            Method::GET,
+            &format!("goals/{goal}?version={version}"),
+            None,
+        )?;
+        refusal(&response)?;
+        let read: GoalVersion =
+            serde_json::from_value(response.body).map_err(|_| RemoteError::Answer)?;
+        let (Some(terms), Some(state)) = (&read.draft.delegation, &read.delegation) else {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                format!("{goal} version {version} proposes no delegation"),
+            )
+            .with_details([("reason", json!("no_delegation"))])
+            .with_hint(format!(
+                "approve the goal plan by plan with `fld goal approve {goal} --version {version}`"
+            ))
+            .into());
+        };
+        if state.digest != digest {
+            return Err(FoldError::new(
+                codes::GOAL_VERSION_STALE,
+                "the digest does not name the terms of this version",
+            )
+            .with_details([("reason", json!("delegation_changed"))])
+            .with_hint(format!(
+                "run `fld goal show {goal} --version {version}` and copy the digest of the terms you read"
+            ))
+            .into());
+        }
+        let mut prompt: Box<dyn Write + '_> = if self.options.json {
+            Box::new(io::stderr())
+        } else {
+            Box::new(&mut *out)
+        };
+        let mut item = Item::new(format!("{goal} v{version} delegation terms"));
+        delegation_details(&mut item, terms, state);
+        for line in output::items(vec![item]) {
+            output::line(&mut prompt, &line)?;
+        }
+        Consent::of(yes).ask_because(
+            "Grant these terms? Main then publishes the plans they cover without asking you",
+            command,
+            "grants main authority",
+            &mut io::stdin().lock(),
+            &mut prompt,
+        )
     }
 }
 
@@ -601,6 +788,90 @@ struct GoalVersion {
     summary: GoalSummary,
     draft: GoalDraft,
     milestone_ids: BTreeMap<String, MilestoneId>,
+    delegation: Option<DelegationState>,
+}
+
+#[derive(Deserialize)]
+struct DelegationState {
+    standing: String,
+    digest: String,
+    granted_by: Option<String>,
+    granted_at: Option<Timestamp>,
+    revoked_by: Option<String>,
+    revoked_at: Option<Timestamp>,
+    revoke_reason: Option<String>,
+}
+
+fn delegation_details(item: &mut Item, terms: &Delegation, state: &DelegationState) {
+    let list = |items: &mut dyn Iterator<Item = &str>| {
+        let items: Vec<_> = items.map(escape_control).collect();
+        if items.is_empty() {
+            "none".to_owned()
+        } else {
+            items.join(", ")
+        }
+    };
+    item.detail(format_args!(
+        "delegation {} · digest {}",
+        escape_control(&state.standing),
+        escape_control(&state.digest)
+    ));
+    item.deeper(format_args!(
+        "operations: {}",
+        list(&mut terms.operations.iter().map(|op| op.as_str()))
+    ));
+    item.deeper(format_args!(
+        "areas: {} · kinds: {}",
+        list(&mut terms.areas.iter().map(String::as_str)),
+        list(&mut terms.kinds.iter().map(String::as_str))
+    ));
+    item.deeper(format_args!(
+        "models: {}",
+        list(&mut terms.models.iter().map(String::as_str))
+    ));
+    if !terms.human_review_areas.is_empty() {
+        item.deeper(format_args!(
+            "human review mark in: {}",
+            list(&mut terms.human_review_areas.iter().map(String::as_str))
+        ));
+    }
+    item.deeper(format_args!(
+        "main approves proposals: {}",
+        if terms.allow_main_approves {
+            "allowed"
+        } else {
+            "not allowed"
+        }
+    ));
+    let limits = terms.limits;
+    item.deeper(format_args!(
+        "limits: {} per revision · {} · {}",
+        output::count(limits.max_tasks_per_revision as usize, "task", "tasks"),
+        output::count(limits.max_revisions as usize, "revision", "revisions"),
+        output::count(
+            limits.max_retries as usize,
+            "retry per failure",
+            "retries per failure"
+        ),
+    ));
+    if let Some(at) = terms.expires_at {
+        item.deeper(format_args!("expires {}", output::local_time(at)));
+    }
+    if let (Some(actor), Some(at)) = (&state.granted_by, state.granted_at) {
+        item.deeper(format_args!(
+            "granted by {} · {}",
+            output::person(&escape_control(actor)),
+            output::local_time(at)
+        ));
+    }
+    if let (Some(actor), Some(at)) = (&state.revoked_by, state.revoked_at) {
+        item.deeper(format_args!(
+            "withdrawn by {} · {}: {}",
+            output::person(&escape_control(actor)),
+            output::local_time(at),
+            escape_control(state.revoke_reason.as_deref().unwrap_or_default())
+        ));
+    }
 }
 
 impl GoalVersion {
@@ -673,6 +944,12 @@ fn goal_lines(version: GoalVersion) -> Result<Vec<String>, RemoteError> {
     }
     if draft.milestones.is_empty() {
         goal.detail("No milestones defined");
+    }
+    match (&draft.delegation, &version.delegation) {
+        (Some(terms), Some(state)) => delegation_details(&mut goal, terms, state),
+        _ => {
+            goal.detail("planned plan by plan");
+        }
     }
     let mut items = vec![goal];
     for outline in &draft.milestones {

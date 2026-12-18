@@ -28,13 +28,25 @@ impl Consent {
         input: &mut impl BufRead,
         out: &mut impl Write,
     ) -> Result<bool, RemoteError> {
+        self.ask_because(question, command, "discards work", input, out)
+    }
+
+    /// [`Consent::ask`] for a command that asks first for another reason than discarding work, such as granting authority; `why` completes "`command` ..." in the refusal.
+    pub fn ask_because(
+        self,
+        question: &str,
+        command: &str,
+        why: &str,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+    ) -> Result<bool, RemoteError> {
         if self.yes {
             return Ok(true);
         }
         if !self.interactive {
             return Err(FoldError::new(
                 codes::INVALID_REQUEST,
-                format!("{command} discards work, so it asks first, and no terminal can answer"),
+                format!("{command} {why}, so it asks first, and no terminal can answer"),
             )
             .with_hint(format!(
                 "run `{command}` in a terminal and answer the question; only a script that a person set up for this runs `{command} --yes`"
@@ -118,5 +130,24 @@ mod tests {
         };
         assert_eq!(error.details().unwrap()["reason"], "needs_confirmation");
         assert!(out.is_empty());
+        let refused = Consent {
+            yes: false,
+            interactive: false,
+        }
+        .ask_because(
+            "grant?",
+            "fld goal delegation grant",
+            "grants main authority",
+            &mut "y\n".as_bytes(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        let RemoteError::Fold(error) = &refused else {
+            panic!("expected a local refusal, got {refused:?}");
+        };
+        assert_eq!(
+            error.message(),
+            "fld goal delegation grant grants main authority, so it asks first, and no terminal can answer"
+        );
     }
 }

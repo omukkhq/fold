@@ -16,6 +16,14 @@ pub struct DelegationRecord {
     pub revocation: Option<Revocation>,
 }
 
+/// What a reader of a goal version learns about its terms besides the terms themselves: the digest a person grants, and the grant and withdrawal when they exist.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DelegationState {
+    pub digest: String,
+    pub grant: Option<Grant>,
+    pub revocation: Option<Revocation>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
     pub digest: String,
@@ -184,16 +192,32 @@ pub async fn delegation(
     version: u32,
 ) -> Result<Option<DelegationRecord>, StoreError> {
     let number = goal.to_db();
-    let version = i64::from(version);
     let Some(id) = sqlx::query_scalar!("SELECT id FROM goals WHERE number = ?", number)
         .fetch_optional(&mut *conn)
         .await?
     else {
         return Ok(None);
     };
+    let version = i64::from(version);
     let Some((terms, digest)) = read_terms(conn, id, version).await? else {
         return Ok(None);
     };
+    let state = read_state(conn, id, version, digest).await?;
+    Ok(Some(DelegationRecord {
+        terms,
+        digest: state.digest,
+        grant: state.grant,
+        revocation: state.revocation,
+    }))
+}
+
+/// The grant and withdrawal of a version whose terms have `digest`, by the version's row id.
+pub(super) async fn read_state(
+    conn: &mut SqliteConnection,
+    goal_id: i64,
+    version: i64,
+    digest: String,
+) -> Result<DelegationState, StoreError> {
     let row = sqlx::query!(
         r#"SELECT g.digest AS "grant_digest?: String", g.granted_by AS "granted_by?: String",
                   g.created_at AS "granted_at?: i64", r.revoked_by AS "revoked_by?: String",
@@ -202,7 +226,7 @@ pub async fn delegation(
            LEFT JOIN goal_delegation_grants g ON g.goal_id = d.goal_id AND g.version = d.version
            LEFT JOIN goal_delegation_revocations r ON r.goal_id = d.goal_id AND r.version = d.version
            WHERE d.goal_id = ? AND d.version = ?"#,
-        id,
+        goal_id,
         version
     )
     .fetch_one(conn)
@@ -225,12 +249,11 @@ pub async fn delegation(
         (None, None, None) => None,
         _ => return Err(StoreError::Corrupt("goal_delegation_revocations")),
     };
-    Ok(Some(DelegationRecord {
-        terms,
+    Ok(DelegationState {
         digest,
         grant,
         revocation,
-    }))
+    })
 }
 
 /// Records a person's grant of the exact terms named by `digest`. The approval of the version is written first, in the same or an earlier transaction.

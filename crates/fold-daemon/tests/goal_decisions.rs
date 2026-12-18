@@ -447,3 +447,394 @@ async fn a_failed_notice_rolls_back_the_decision_event_and_receipt() {
         .unwrap();
     assert_eq!(corrected.summary.review.decision, Some(Return));
 }
+
+fn bounded(expires_at: Option<fold_core::Timestamp>) -> GoalDraft {
+    use fold_core::tasks::delegation::{DelegatedOp, Delegation, Limits};
+    GoalDraft {
+        delegation: Some(Delegation {
+            operations: [DelegatedOp::Publish, DelegatedOp::Split]
+                .into_iter()
+                .collect(),
+            areas: ["web".to_owned()].into_iter().collect(),
+            kinds: ["proposal".to_owned()].into_iter().collect(),
+            models: Default::default(),
+            human_review_areas: Default::default(),
+            allow_main_approves: false,
+            limits: Limits {
+                max_tasks_per_revision: 5,
+                max_revisions: 2,
+                max_retries: 1,
+            },
+            expires_at,
+        }),
+        ..draft()
+    }
+}
+
+async fn web_area(project: &TestProject) {
+    execute(
+        project.store(),
+        "INSERT INTO labels (id, name, color, created_at) VALUES (11, 'web', 'sage', 0);
+         INSERT INTO areas (id, name, label_id, created_by, created_at) VALUES (21, 'web', 11, 'main', 0);",
+    )
+    .await;
+}
+
+fn refusal(result: Result<goals::GoalVersion, TaskError>) -> (String, serde_json::Value) {
+    match result {
+        Err(TaskError::Fold(error)) => (
+            error.code().to_owned(),
+            error
+                .details()
+                .map(|d| serde_json::to_value(d).unwrap())
+                .unwrap_or_default(),
+        ),
+        other => panic!("expected a refusal: {other:?}"),
+    }
+}
+
+fn standing(version: &goals::GoalVersion, project: &TestProject) -> &'static str {
+    fold_daemon::services::tasks::DelegationView::of(version, project.now())
+        .map_or("none", |view| view.standing.as_str())
+}
+
+#[tokio::test]
+async fn a_version_with_terms_takes_an_explicit_choice_and_its_grant_belongs_to_the_approval() {
+    use fold_core::tasks::goals::GoalDecisionAction::{
+        ApproveWithDelegation, ApproveWithoutDelegation,
+    };
+    let project = TestProject::plain().await;
+    web_area(&project).await;
+    let bus = EventBus::new();
+    let main = register_main(&project, &bus).await;
+    let tasks = service(&project, &bus);
+    let (ana, bob) = (human("ana"), human("bob"));
+    let drafted = tasks
+        .draft_goal(&main, None, 0, "draft", &bounded(None))
+        .await
+        .unwrap();
+    let goal = drafted.summary.goal;
+    let digest = drafted.delegation.as_ref().unwrap().digest.clone();
+    assert_eq!(standing(&drafted, &project), "proposed");
+    tasks.submit_goal(&main, goal, 1, "submit").await.unwrap();
+    let (code, details) = refusal(
+        tasks
+            .decide_goal(&ana, goal, 1, "plain", Approve, None)
+            .await,
+    );
+    assert_eq!(code, codes::INVALID_REQUEST);
+    assert_eq!(details["reason"], "delegation_choice_required");
+    let stale = ApproveWithDelegation {
+        digest: "0".repeat(64),
+    };
+    let (code, details) = refusal(tasks.decide_goal(&ana, goal, 1, "old", stale, None).await);
+    assert_eq!(code, codes::GOAL_VERSION_STALE);
+    assert_eq!(details["reason"], "delegation_changed");
+    let with = ApproveWithDelegation {
+        digest: digest.clone(),
+    };
+    let approved = tasks
+        .decide_goal(&ana, goal, 1, "yes", with.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(approved.summary.review.active_version, Some(1));
+    let grant = approved.delegation.as_ref().unwrap().grant.clone().unwrap();
+    assert_eq!(
+        (grant.digest.as_str(), grant.granted_by.as_str()),
+        (digest.as_str(), "human:ana")
+    );
+    assert_eq!(standing(&approved, &project), "granted");
+    assert_eq!(tasks.goal(goal, None).await.unwrap(), approved);
+    for (actor, key, action) in [(&ana, "yes", with.clone()), (&bob, "also", with.clone())] {
+        assert_eq!(
+            tasks
+                .decide_goal(actor, goal, 1, key, action, None)
+                .await
+                .unwrap(),
+            approved
+        );
+    }
+    let (code, _) = refusal(
+        tasks
+            .decide_goal(&ana, goal, 1, "yes", ApproveWithoutDelegation, None)
+            .await,
+    );
+    assert_eq!(
+        code,
+        codes::GOAL_REQUEST_CONFLICT,
+        "a retry grants as it did"
+    );
+    let (code, _) = refusal(
+        tasks
+            .decide_goal(&bob, goal, 1, "plain", ApproveWithoutDelegation, None)
+            .await,
+    );
+    assert_eq!(code, codes::GOAL_NOT_PENDING);
+
+    for result in [
+        tasks.grant_delegation(&main, goal, 1, &digest).await,
+        tasks.revoke_delegation(&main, goal, 1, "Stop").await,
+    ] {
+        assert_eq!(refusal(result).0, codes::HUMAN_REQUIRED);
+    }
+    assert_eq!(
+        tasks
+            .grant_delegation(&ana, goal, 1, &digest)
+            .await
+            .unwrap(),
+        approved
+    );
+    assert_eq!(
+        refusal(tasks.grant_delegation(&bob, goal, 1, &digest).await).0,
+        codes::GOAL_REQUEST_CONFLICT
+    );
+    let (code, details) = refusal(tasks.revoke_delegation(&bob, goal, 1, " ").await);
+    assert_eq!(
+        (code.as_str(), &details["field"]),
+        (codes::INVALID_REQUEST, &json!("reason"))
+    );
+    let revoked = tasks
+        .revoke_delegation(&bob, goal, 1, "The plan needs a review")
+        .await
+        .unwrap();
+    assert_eq!(standing(&revoked, &project), "revoked");
+    assert_eq!(revoked.summary, approved.summary);
+    assert_eq!(
+        tasks
+            .revoke_delegation(&bob, goal, 1, "The plan needs a review")
+            .await
+            .unwrap(),
+        revoked
+    );
+    assert_eq!(
+        refusal(tasks.revoke_delegation(&ana, goal, 1, "Other").await).0,
+        codes::GOAL_REQUEST_CONFLICT
+    );
+    let (code, details) = refusal(tasks.grant_delegation(&ana, goal, 1, &digest).await);
+    assert_eq!(code, codes::DELEGATION_INACTIVE);
+    assert_eq!(details["standing"], "revoked");
+    assert!(tasks.list(true).await.unwrap().is_empty());
+
+    let stored = events::read_after(project.store().read(), 0, &EventFilter::default(), 20)
+        .await
+        .unwrap();
+    let kinds: Vec<_> = stored
+        .iter()
+        .filter(|event| event.event_type.as_str().starts_with("goal."))
+        .map(|event| (event.event_type, event.actor.as_str().to_owned()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (types::GOAL_DRAFTED, "planner".to_owned()),
+            (types::GOAL_SUBMITTED, "planner".to_owned()),
+            (types::GOAL_DECIDED, "human:ana".to_owned()),
+            (types::GOAL_DELEGATION_GRANTED, "human:ana".to_owned()),
+            (types::GOAL_DELEGATION_REVOKED, "human:bob".to_owned()),
+        ]
+    );
+    let granted = stored
+        .iter()
+        .find(|event| event.event_type == types::GOAL_DELEGATION_GRANTED)
+        .unwrap();
+    assert_eq!(
+        granted.data,
+        json!({"goal": goal, "version": 1, "digest": digest})
+    );
+    let mut conn = project.store().read().acquire().await.unwrap();
+    let filter = ThreadFilter {
+        agent: Some(AgentName::parse("planner").unwrap()),
+        ..ThreadFilter::default()
+    };
+    let notices = messages::thread_page(&mut conn, &filter, 5).await.unwrap();
+    let mut texts = Vec::new();
+    for notice in &notices {
+        texts.push(
+            messages::get(&mut conn, notice.last)
+                .await
+                .unwrap()
+                .unwrap()
+                .body,
+        );
+    }
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(
+        texts[0].contains("withdrew the delegation of #G-1 version 1"),
+        "{texts:?}"
+    );
+    assert!(
+        texts[1].contains("approved #G-1 version 1 and granted its delegation"),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_delegation_approved_plan_by_plan_is_granted_later_and_ends_with_a_newer_approval() {
+    use fold_core::tasks::goals::GoalDecisionAction::{
+        ApproveWithDelegation, ApproveWithoutDelegation,
+    };
+    let project = TestProject::plain().await;
+    web_area(&project).await;
+    let bus = EventBus::new();
+    let tasks = service(&project, &bus);
+    let (ana, bob) = (human("ana"), human("bob"));
+    let goal = tasks
+        .draft_goal(&ana, None, 0, "draft", &bounded(None))
+        .await
+        .unwrap()
+        .summary
+        .goal;
+    tasks.submit_goal(&ana, goal, 1, "submit").await.unwrap();
+    let approved = tasks
+        .decide_goal(&ana, goal, 1, "yes", ApproveWithoutDelegation, None)
+        .await
+        .unwrap();
+    assert_eq!(standing(&approved, &project), "proposed");
+    let digest = approved.delegation.as_ref().unwrap().digest.clone();
+    let with = ApproveWithDelegation {
+        digest: digest.clone(),
+    };
+    assert_eq!(
+        refusal(tasks.decide_goal(&ana, goal, 1, "yes", with, None).await).0,
+        codes::GOAL_REQUEST_CONFLICT
+    );
+    let (code, details) = refusal(tasks.revoke_delegation(&ana, goal, 1, "Stop").await);
+    assert_eq!(
+        (code.as_str(), &details["reason"]),
+        (codes::INVALID_REQUEST, &json!("not_granted"))
+    );
+    let (code, details) = refusal(tasks.grant_delegation(&bob, goal, 1, &"f".repeat(64)).await);
+    assert_eq!(
+        (code.as_str(), &details["reason"]),
+        (codes::GOAL_VERSION_STALE, &json!("delegation_changed"))
+    );
+    let granted = tasks
+        .grant_delegation(&bob, goal, 1, &digest)
+        .await
+        .unwrap();
+    assert_eq!(standing(&granted, &project), "granted");
+    assert_eq!(
+        granted
+            .delegation
+            .as_ref()
+            .unwrap()
+            .grant
+            .as_ref()
+            .unwrap()
+            .granted_by,
+        "human:bob"
+    );
+    assert_eq!(
+        tasks
+            .decide_goal(&bob, goal, 1, "again", ApproveWithoutDelegation, None)
+            .await
+            .unwrap(),
+        granted,
+        "the grant came after the approval, which granted nothing"
+    );
+
+    tasks
+        .draft_goal(&ana, Some(goal), 1, "plain", &draft())
+        .await
+        .unwrap();
+    tasks.submit_goal(&ana, goal, 2, "submit-2").await.unwrap();
+    let (code, details) = refusal(
+        tasks
+            .decide_goal(
+                &ana,
+                goal,
+                2,
+                "two",
+                ApproveWithDelegation {
+                    digest: digest.clone(),
+                },
+                None,
+            )
+            .await,
+    );
+    assert_eq!(
+        (code.as_str(), &details["reason"]),
+        (codes::INVALID_REQUEST, &json!("no_delegation"))
+    );
+    let second = tasks
+        .decide_goal(&ana, goal, 2, "two", ApproveWithoutDelegation, None)
+        .await
+        .unwrap();
+    assert_eq!(standing(&second, &project), "none");
+    let first = tasks.goal(goal, Some(1)).await.unwrap();
+    assert_eq!(standing(&first, &project), "superseded");
+    for result in [
+        tasks.grant_delegation(&bob, goal, 1, &digest).await,
+        tasks.revoke_delegation(&bob, goal, 1, "Stop").await,
+    ] {
+        let (code, details) = refusal(result);
+        assert_eq!(code, codes::DELEGATION_INACTIVE);
+        assert_eq!(details["standing"], "superseded");
+    }
+    assert_eq!(
+        refusal(tasks.grant_delegation(&bob, goal, 2, &digest).await).1["reason"],
+        "no_delegation"
+    );
+}
+
+#[tokio::test]
+async fn expired_terms_are_neither_submitted_nor_granted() {
+    use fold_core::tasks::goals::GoalDecisionAction::{
+        ApproveWithDelegation, ApproveWithoutDelegation,
+    };
+    let project = TestProject::plain().await;
+    web_area(&project).await;
+    let tasks = service(&project, &EventBus::new());
+    let ana = human("ana");
+    let soon = fold_core::Timestamp::from_millis(project.now().as_millis() + 60_000).unwrap();
+    let drafted = tasks
+        .draft_goal(&ana, None, 0, "draft", &bounded(Some(soon)))
+        .await
+        .unwrap();
+    let goal = drafted.summary.goal;
+    let digest = drafted.delegation.unwrap().digest;
+    let late = tasks
+        .draft_goal(&ana, None, 0, "late", &bounded(Some(soon)))
+        .await
+        .unwrap()
+        .summary
+        .goal;
+    tasks.submit_goal(&ana, goal, 1, "submit").await.unwrap();
+    project
+        .clock()
+        .advance(std::time::Duration::from_secs(120))
+        .unwrap();
+    let (code, details) = refusal(tasks.submit_goal(&ana, late, 1, "submit-late").await);
+    assert_eq!(
+        (code.as_str(), &details["reason"]),
+        (codes::INVALID_REQUEST, &json!("in_the_past"))
+    );
+    let with = ApproveWithDelegation {
+        digest: digest.clone(),
+    };
+    let (code, details) = refusal(tasks.decide_goal(&ana, goal, 1, "yes", with, None).await);
+    assert_eq!(
+        (code.as_str(), &details["standing"]),
+        (codes::DELEGATION_INACTIVE, &json!("expired"))
+    );
+    assert_eq!(
+        tasks
+            .goal(goal, None)
+            .await
+            .unwrap()
+            .summary
+            .review
+            .decision,
+        None
+    );
+    let approved = tasks
+        .decide_goal(&ana, goal, 1, "plain", ApproveWithoutDelegation, None)
+        .await
+        .unwrap();
+    assert_eq!(standing(&approved, &project), "expired");
+    let (code, details) = refusal(tasks.grant_delegation(&ana, goal, 1, &digest).await);
+    assert_eq!(
+        (code.as_str(), &details["standing"]),
+        (codes::DELEGATION_INACTIVE, &json!("expired"))
+    );
+}

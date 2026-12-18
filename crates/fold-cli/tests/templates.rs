@@ -2218,8 +2218,9 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 54] = [
+const REFERENCE_NAMES: [&str; 55] = [
     "repeated_failure",
+    "plan_by_plan",
     "add_prerequisite",
     "max_tasks_per_revision",
     "max_revisions",

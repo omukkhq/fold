@@ -346,3 +346,90 @@ async fn draft_input_rejects_an_attempt_to_choose_the_author() {
     );
     assert!(!host.default_socket().exists());
 }
+
+#[tokio::test]
+async fn a_grant_shows_the_terms_names_their_digest_and_needs_a_terminal_or_yes() {
+    let host = Host::new().await;
+    let request = json!({
+        "request_key": "bounded", "expected_goal_version": 0,
+        "draft": {
+            "outcome": "Recover edits", "rationale": "", "constraints": [], "exclusions": [],
+            "criteria": [{"key":"C1", "required":true, "proof":"check", "expect":"Edits survive restart", "target":"disk"}],
+            "milestones": [{"key":"save", "outcome":"Save edits", "criteria":["C1"], "needs":[]}],
+            "delegation": {
+                "operations": ["publish", "split"], "areas": ["main"], "kinds": ["proposal"],
+                "limits": {"max_tasks_per_revision": 5, "max_revisions": 2, "max_retries": 1}
+            }
+        }
+    });
+    let new = run(&host, &["goal", "new", "--json"], Some(&request)).await;
+    let guard = DaemonGuard(daemons(&host.default_socket()));
+    let saved: Value = serde_json::from_str(&success(new)).unwrap();
+    let digest = saved["delegation"]["digest"].as_str().unwrap().to_owned();
+    let shown = success(run(&host, &["goal", "show", "G-1"], None).await);
+    assert!(
+        shown.contains(&format!("delegation proposed · digest {digest}")),
+        "{shown}"
+    );
+    assert!(shown.contains("operations: publish, split"), "{shown}");
+    assert!(
+        shown.contains("limits: 5 tasks per revision · 2 revisions · 1 retry per failure"),
+        "{shown}"
+    );
+    success(run(&host, &["goal", "submit", "G-1", "--version", "1"], None).await);
+
+    let refused = |output: Output, code: &str| {
+        assert!(!output.status.success(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(error.contains(code), "{error}");
+        error
+    };
+    let approve = ["goal", "approve", "G-1", "--version", "1"];
+    refused(run(&host, &approve, None).await, "--without-delegation");
+    let mut stale = approve.to_vec();
+    let other = "0".repeat(64);
+    stale.extend(["--with-delegation", &other, "--yes"]);
+    refused(run(&host, &stale, None).await, "goal_version_stale");
+    let mut with = approve.to_vec();
+    with.extend(["--with-delegation", &digest]);
+    let error = refused(run(&host, &with, None).await, "no terminal can answer");
+    assert!(error.contains("grants main authority"), "{error}");
+    let shown = success(run(&host, &["goal", "show", "G-1"], None).await);
+    assert!(
+        shown.contains("delegation proposed"),
+        "nothing was granted: {shown}"
+    );
+    with.push("--yes");
+    let approved = success(run_as(&host, "bea", &with, None).await);
+    assert!(approved.contains("delegation granted"), "{approved}");
+    assert!(approved.contains("granted by @bea"), "{approved}");
+    assert!(approved.contains("approved by @bea"), "{approved}");
+
+    let revoke = [
+        "goal",
+        "delegation",
+        "revoke",
+        "G-1",
+        "--version",
+        "1",
+        "--reason",
+        "Plan by plan again",
+    ];
+    let revoked = success(run(&host, &revoke, None).await);
+    assert!(revoked.contains("delegation revoked"), "{revoked}");
+    assert!(revoked.contains("withdrawn by @ana"), "{revoked}");
+    assert!(revoked.contains("Plan by plan again"), "{revoked}");
+    let grant = [
+        "goal",
+        "delegation",
+        "grant",
+        "G-1",
+        "--version",
+        "1",
+        "--digest",
+        &digest,
+        "--yes",
+    ];
+    refused(run(&host, &grant, None).await, "delegation_inactive");
+    drop(guard);
+}

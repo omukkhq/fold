@@ -389,6 +389,10 @@ async fn writes_require_a_session_on_tcp_and_a_human_on_the_daemon_socket() {
             json!({"request_key":"decide", "action":"approve"}),
         ),
         (
+            format!("{GOALS}/G-1/versions/1/delegation"),
+            json!({"action":"revoke", "reason":"Stop"}),
+        ),
+        (
             format!("{GOALS}/G-1/criteria/C3/evidence"),
             json!({"request_key":"attest", "expected_goal_version":1, "expected_scope":"snapshot", "note":"Readable", "revision":"r1", "passed":true}),
         ),
@@ -498,5 +502,152 @@ async fn delegation_terms_of_a_draft_are_declared_and_saved_over_http_and_mcp() 
         )
         .await;
     assert_eq!(read["draft"]["delegation"], delegation());
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_bounded_version_is_approved_with_or_without_its_delegation_and_a_person_withdraws_it() {
+    let mut h = Harness::start_without_leads().await;
+    let mut body = draft("bounded", 0);
+    body["draft"]["delegation"] = delegation();
+    let (status, saved) = h.http(Method::POST, GOALS, Some(&body), "ana").await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["planning"], "bounded");
+    assert_eq!(saved["delegation"]["standing"], "proposed");
+    assert!(saved["delegation"]["granted_by"].is_null());
+    let digest = saved["delegation"]["digest"].as_str().unwrap().to_owned();
+    assert_eq!(digest.len(), 64);
+    let (status, plain) = h
+        .http(Method::POST, GOALS, Some(&draft("plain", 0)), "ana")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    assert_eq!(plain["planning"], "plan_by_plan");
+    assert!(plain["delegation"].is_null());
+    for goal in ["G-1", "G-2"] {
+        let (status, submitted) = h
+            .http(
+                Method::POST,
+                &format!("{GOALS}/{goal}/versions/1/submit"),
+                Some(&json!({"request_key": format!("submit-{goal}")})),
+                "ana",
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{submitted}");
+    }
+    let decision = format!("{GOALS}/G-1/versions/1/decision");
+    let delegation_path = format!("{GOALS}/G-1/versions/1/delegation");
+    for (body, status, code, reason) in [
+        (
+            json!({"request_key":"d", "action":"approve"}),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            json!("delegation_choice_required"),
+        ),
+        (
+            json!({"request_key":"d", "action":"approve_with_delegation"}),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            Value::Null,
+        ),
+        (
+            json!({"request_key":"d", "action":"approve_without_delegation", "delegation_digest": digest}),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            Value::Null,
+        ),
+        (
+            json!({"request_key":"d", "action":"approve_with_delegation", "delegation_digest": "0".repeat(64)}),
+            StatusCode::CONFLICT,
+            "goal_version_stale",
+            json!("delegation_changed"),
+        ),
+    ] {
+        let (got, error) = h.http(Method::POST, &decision, Some(&body), "ana").await;
+        assert_eq!(got, status, "{body}: {error}");
+        assert_eq!(error["error"]["code"], code, "{error}");
+        assert_eq!(error["error"]["details"]["reason"], reason, "{error}");
+    }
+    let (status, error) = h
+        .http(
+            Method::POST,
+            &delegation_path,
+            Some(&json!({"action":"grant", "delegation_digest": digest})),
+            "ana",
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"]["code"], "goal_not_approved");
+    let (status, approved) = h
+        .http(
+            Method::POST,
+            &decision,
+            Some(&json!({"request_key":"d", "action":"approve_with_delegation", "delegation_digest": digest})),
+            "ana",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["delegation"]["standing"], "granted");
+    assert_eq!(approved["delegation"]["granted_by"], "human:ana");
+    assert_eq!(approved["summary"]["review"]["decision"], "approve");
+    let (status, plain) = h
+        .http(
+            Method::POST,
+            &format!("{GOALS}/G-2/versions/1/decision"),
+            Some(&json!({"request_key":"p", "action":"approve_without_delegation"})),
+            "ana",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    assert!(plain["delegation"].is_null());
+
+    for body in [
+        json!({"action":"grant"}),
+        json!({"action":"revoke"}),
+        json!({"action":"revoke", "reason":"Stop", "delegation_digest": digest}),
+        json!({"action":"revoke", "reason":"Stop", "extra": true}),
+        json!({"action":{"revoke": null}, "reason":"Stop"}),
+    ] {
+        let (status, error) = h
+            .http(Method::POST, &delegation_path, Some(&body), "ana")
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {error}");
+    }
+    let (status, revoked) = h
+        .http(
+            Method::POST,
+            &delegation_path,
+            Some(&json!({"action":"revoke", "reason":"Review each plan", "expected_human":"bea"})),
+            "bea",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    assert_eq!(revoked["delegation"]["standing"], "revoked");
+    assert_eq!(revoked["delegation"]["revoked_by"], "human:bea");
+    assert_eq!(revoked["delegation"]["revoke_reason"], "Review each plan");
+    let (status, error) = h
+        .http(
+            Method::POST,
+            &delegation_path,
+            Some(&json!({"action":"grant", "delegation_digest": digest})),
+            "ana",
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"]["code"], "delegation_inactive");
+    assert_eq!(error["error"]["details"]["standing"], "revoked");
+    let (status, progress) = h
+        .http(Method::GET, &format!("{GOALS}/G-1/progress"), None, "ana")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{progress}");
+    assert_eq!(progress["delegation"]["state"], revoked["delegation"]);
+    assert_eq!(progress["delegation"]["terms"], delegation());
+    assert_eq!(
+        progress["delegation"]["usage"],
+        json!({"revisions": 0, "retries": []})
+    );
+    let (_, progress) = h
+        .http(Method::GET, &format!("{GOALS}/G-2/progress"), None, "ana")
+        .await;
+    assert!(progress["delegation"].is_null(), "{progress}");
     h.stop().await;
 }

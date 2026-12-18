@@ -124,6 +124,77 @@ impl GoalDecision {
     }
 }
 
+/// A person's decision on a submitted version. A version that proposes delegation terms takes an explicit choice about them, so a plain approval is never read as a grant and a grant is never given by accident. Only the approval or return is stored as the decision; a grant is its own record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GoalDecisionAction {
+    Approve,
+    /// Approves the version and grants the terms named by `digest`.
+    ApproveWithDelegation {
+        digest: String,
+    },
+    /// Approves the version and leaves its terms ungranted: the goal is planned plan by plan.
+    ApproveWithoutDelegation,
+    Return,
+}
+
+impl From<GoalDecision> for GoalDecisionAction {
+    fn from(decision: GoalDecision) -> Self {
+        match decision {
+            GoalDecision::Approve => Self::Approve,
+            GoalDecision::Return => Self::Return,
+        }
+    }
+}
+
+impl GoalDecisionAction {
+    pub fn decision(&self) -> GoalDecision {
+        match self {
+            Self::Return => GoalDecision::Return,
+            Self::Approve | Self::ApproveWithDelegation { .. } | Self::ApproveWithoutDelegation => {
+                GoalDecision::Approve
+            }
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::ApproveWithDelegation { .. } => "approve_with_delegation",
+            Self::ApproveWithoutDelegation => "approve_without_delegation",
+            Self::Return => "return",
+        }
+    }
+
+    /// Checks the choice against the digest of the version's terms, `None` when the version proposes none. A digest that names other terms means the person saw another version of them.
+    pub fn check_choice(&self, terms: Option<&str>) -> Result<(), FoldError> {
+        match (self, terms) {
+            (Self::Approve, Some(_)) => Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "this goal version proposes a delegation, so the approval must say whether it grants it",
+            )
+            .with_detail("reason", json!("delegation_choice_required"))
+            .with_hint("choose Approve goal and delegation or Approve goal, plan by plan; in the CLI, add --with-delegation with the digest fld goal show prints, or --without-delegation")),
+            (Self::ApproveWithDelegation { .. }, None) => Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "this goal version proposes no delegation",
+            )
+            .with_detail("reason", json!("no_delegation"))
+            .with_hint("approve the goal plan by plan")),
+            (Self::ApproveWithDelegation { digest }, Some(terms)) if digest != terms => {
+                Err(FoldError::new(
+                    codes::GOAL_VERSION_STALE,
+                    "the delegation digest does not name the terms of this version",
+                )
+                .with_detail("reason", json!("delegation_changed"))
+                .with_hint(
+                    "read the version again and compare its delegation terms before granting them",
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Both lists refer to keys in this version. The order of milestones implies no dependencies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

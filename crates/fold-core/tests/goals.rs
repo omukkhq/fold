@@ -260,3 +260,55 @@ proptest! {
         prop_assert_eq!(goal.validate().is_err(), cyclic);
     }
 }
+
+#[test]
+fn an_approval_of_terms_names_them_and_a_plain_approval_never_grants_them() {
+    use fold_core::tasks::goals::GoalDecisionAction as Action;
+    let digest = "a".repeat(64);
+    let with = |digest: &str| Action::ApproveWithDelegation {
+        digest: digest.to_owned(),
+    };
+    let reason = |action: Action, terms: Option<&str>| {
+        let error = action.check_choice(terms).unwrap_err();
+        (error.code(), error.details().unwrap()["reason"].clone())
+    };
+    assert_eq!(
+        reason(Action::Approve, Some(&digest)),
+        (codes::INVALID_REQUEST, json!("delegation_choice_required"))
+    );
+    assert_eq!(
+        reason(with(&digest), None),
+        (codes::INVALID_REQUEST, json!("no_delegation"))
+    );
+    assert_eq!(
+        reason(with(&"b".repeat(64)), Some(&digest)),
+        (codes::GOAL_VERSION_STALE, json!("delegation_changed"))
+    );
+    for (action, terms) in [
+        (Action::Approve, None),
+        (with(&digest), Some(digest.as_str())),
+        (Action::ApproveWithoutDelegation, Some(digest.as_str())),
+        (Action::ApproveWithoutDelegation, None),
+        (Action::Return, Some(digest.as_str())),
+    ] {
+        assert_eq!(action.check_choice(terms), Ok(()), "{action:?}");
+    }
+    for (action, decision, name) in [
+        (Action::Approve, GoalDecision::Approve, "approve"),
+        (
+            with(&digest),
+            GoalDecision::Approve,
+            "approve_with_delegation",
+        ),
+        (
+            Action::ApproveWithoutDelegation,
+            GoalDecision::Approve,
+            "approve_without_delegation",
+        ),
+        (Action::Return, GoalDecision::Return, "return"),
+    ] {
+        assert_eq!((action.decision(), action.as_str()), (decision, name));
+    }
+    assert_eq!(Action::from(GoalDecision::Return), Action::Return);
+    assert_eq!(Action::from(GoalDecision::Approve), Action::Approve);
+}

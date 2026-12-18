@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use axum::Json;
 use axum::extract::Path;
-use fold_core::tasks::goals::{GoalDecision, GoalDraft, Object};
+use fold_core::tasks::goals::{GoalDecisionAction, GoalDraft, Object};
 use fold_core::{FoldError, GoalId, codes};
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -14,7 +14,7 @@ use super::actor::Human;
 use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::tasks::id;
 use crate::daemon::AppState;
-use crate::goal_wire::{GoalDecisionAction, GoalDraftBody, GoalPageView, GoalVersionView};
+use crate::goal_wire::{GoalDecisionRequest, GoalDraftBody, GoalPageView, GoalVersionView};
 use crate::services::tasks::{EvidenceSource, GoalProgress, LinkEvidence};
 
 pub(super) fn routes() -> OpenApiRouter<AppState> {
@@ -26,6 +26,7 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(revise_goal))
         .routes(routes!(submit_goal))
         .routes(routes!(decide_goal))
+        .routes(routes!(change_goal_delegation))
         .routes(routes!(get_milestone))
 }
 
@@ -96,7 +97,7 @@ async fn get_goal(
     ApiQuery(params): ApiQuery<GetGoalParams>,
 ) -> Result<Json<GoalVersionView>, ApiError> {
     let version = project.tasks.goal(id(&goal)?, params.version).await?;
-    Ok(Json(version.into()))
+    Ok(Json(GoalVersionView::at(version, project.tasks.now())))
 }
 
 /// Read current verification and the immutable achievement, if any, for one goal version.
@@ -265,7 +266,7 @@ async fn get_milestone(
     Path((_slug, milestone)): Path<(String, String)>,
 ) -> Result<Json<GoalVersionView>, ApiError> {
     let version = project.tasks.milestone(id(&milestone)?).await?;
-    Ok(Json(version.into()))
+    Ok(Json(GoalVersionView::at(version, project.tasks.now())))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -310,7 +311,7 @@ async fn draft_goal(
             &body.draft.0,
         )
         .await?;
-    Ok(Json(version.into()))
+    Ok(Json(GoalVersionView::at(version, project.tasks.now())))
 }
 
 /// Save the first draft. This creates no tasks and authorizes no work.
@@ -420,7 +421,7 @@ async fn submit_goal(
             &body.request_key,
         )
         .await?;
-    Ok(Json(submitted.into()))
+    Ok(Json(GoalVersionView::at(submitted, project.tasks.now())))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -431,13 +432,36 @@ struct DecideGoalBody {
     /// Reuse only to retry this exact decision.
     #[schema(min_length = 1, max_length = 128)]
     request_key: String,
-    #[schema(value_type = GoalDecisionAction)]
-    action: GoalDecision,
+    action: GoalDecisionRequest,
+    /// The `delegation.digest` of the version you read. Required with `approve_with_delegation` and refused with any other action.
+    delegation_digest: Option<String>,
     /// Required when returning a goal for revision.
     reason: Option<String>,
 }
 
-/// Approve the exact submitted version or return it for revision. Approval does not publish a plan.
+fn decision_action(
+    action: GoalDecisionRequest,
+    digest: Option<String>,
+) -> Result<GoalDecisionAction, ApiError> {
+    match (action, digest) {
+        (GoalDecisionRequest::ApproveWithDelegation, Some(digest)) => {
+            Ok(GoalDecisionAction::ApproveWithDelegation { digest })
+        }
+        (GoalDecisionRequest::ApproveWithDelegation, None) => Err(ApiError::invalid_request(
+            "approve_with_delegation needs the delegation_digest of the version you read",
+        )),
+        (_, Some(_)) => Err(ApiError::invalid_request(
+            "give delegation_digest only with approve_with_delegation",
+        )),
+        (GoalDecisionRequest::Approve, None) => Ok(GoalDecisionAction::Approve),
+        (GoalDecisionRequest::ApproveWithoutDelegation, None) => {
+            Ok(GoalDecisionAction::ApproveWithoutDelegation)
+        }
+        (GoalDecisionRequest::Return, None) => Ok(GoalDecisionAction::Return),
+    }
+}
+
+/// Approve the exact submitted version or return it for revision. Approval does not publish a plan. A version with delegation terms is approved with or without its delegation; with it, the grant is written in the same transaction.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/decision",
@@ -450,10 +474,10 @@ struct DecideGoalBody {
     request_body = DecideGoalBody,
     responses(
         (status = 200, description = "The reviewed version and recorded decision", body = GoalVersionView),
-        (status = 400, description = "`invalid_id`, `invalid_request` or `invalid_name`", body = ErrorEnvelope),
+        (status = 400, description = "`invalid_id`, `invalid_request` (`details.reason` `delegation_choice_required`: the version proposes a delegation, so choose `approve_with_delegation` or `approve_without_delegation`; `no_delegation`: it proposes none) or `invalid_name`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
         (status = 404, description = "`not_found` or `project_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`goal_version_stale`, `goal_not_pending` or `goal_request_conflict`", body = ErrorEnvelope),
+        (status = 409, description = "`goal_version_stale` (`details.reason` `delegation_changed`: the digest names other terms), `goal_not_pending`, `goal_request_conflict` or `delegation_inactive`: the terms have expired", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )
@@ -465,6 +489,7 @@ async fn decide_goal(
     ApiJson(Object(body)): ApiJson<Object<DecideGoalBody>>,
 ) -> Result<Json<GoalVersionView>, ApiError> {
     check_session(&human, body.expected_human.as_deref())?;
+    let action = decision_action(body.action, body.delegation_digest)?;
     let decided = project
         .tasks
         .decide_goal(
@@ -472,9 +497,94 @@ async fn decide_goal(
             id(&goal)?,
             version_number(&version)?,
             &body.request_key,
-            body.action,
+            action,
             body.reason.as_deref(),
         )
         .await?;
-    Ok(Json(decided.into()))
+    Ok(Json(GoalVersionView::at(decided, project.tasks.now())))
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case", try_from = "String")]
+enum DelegationAction {
+    Grant,
+    Revoke,
+}
+
+impl TryFrom<String> for DelegationAction {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "grant" => Ok(Self::Grant),
+            "revoke" => Ok(Self::Revoke),
+            _ => Err("action must be grant or revoke"),
+        }
+    }
+}
+
+/// Grant needs `delegation_digest`; revoke needs `reason`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct GoalDelegationBody {
+    /// If supplied, reject a changed session. This does not identify the caller.
+    expected_human: Option<String>,
+    /// `grant` the terms of the active version that was approved plan by plan, or `revoke` (withdraw) a granted delegation.
+    action: DelegationAction,
+    /// The `delegation.digest` of the version you read. Only with `grant`.
+    delegation_digest: Option<String>,
+    /// Why the delegation ends, 1 to 1000 characters. Only with `revoke`.
+    #[schema(min_length = 1, max_length = 1000)]
+    reason: Option<String>,
+}
+
+/// Grant or withdraw the delegation of the active approved version. A version takes one grant; a retry by the same person returns it, and a withdrawal changes no task, claim or plan.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/delegation",
+    operation_id = "change_goal_delegation",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+        ("version" = u32, Path, minimum = 1, description = "The active approved version"),
+    ),
+    request_body = GoalDelegationBody,
+    responses(
+        (status = 200, description = "The version with its delegation", body = GoalVersionView),
+        (status = 400, description = "`invalid_id`, `invalid_request` (`details.reason` `no_delegation`: the version proposes none; `not_granted`: nothing to withdraw; `unknown_area`: the terms name an area the project no longer has) or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`goal_version_stale` (`details.reason` `delegation_changed`), `goal_not_approved`, `goal_request_conflict` or `delegation_inactive`: the delegation was withdrawn, expired or ended with a newer approval (`details.standing`)", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn change_goal_delegation(
+    Project(project): Project,
+    human: Human,
+    Path((_slug, goal, version)): Path<(String, String, String)>,
+    ApiJson(Object(body)): ApiJson<Object<GoalDelegationBody>>,
+) -> Result<Json<GoalVersionView>, ApiError> {
+    check_session(&human, body.expected_human.as_deref())?;
+    let (goal, version) = (id(&goal)?, version_number(&version)?);
+    let changed = match (body.action, body.delegation_digest, body.reason) {
+        (DelegationAction::Grant, Some(digest), None) => {
+            project
+                .tasks
+                .grant_delegation(&human.actor(), goal, version, &digest)
+                .await?
+        }
+        (DelegationAction::Revoke, None, Some(reason)) => {
+            project
+                .tasks
+                .revoke_delegation(&human.actor(), goal, version, &reason)
+                .await?
+        }
+        _ => {
+            return Err(ApiError::invalid_request(
+                "give delegation_digest to grant, or reason to revoke",
+            ));
+        }
+    };
+    Ok(Json(GoalVersionView::at(changed, project.tasks.now())))
 }

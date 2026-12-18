@@ -64,14 +64,15 @@ pub use drafts::{
 };
 pub(crate) use evidence::open_milestones;
 pub use evidence::{
-    CriterionProgress, EvidenceSource, GoalEvidenceView, GoalProgress, LinkEvidence,
-    MilestoneProgress,
+    CriterionProgress, DelegationProgress, DelegationUsageView, EvidenceSource, GoalEvidenceView,
+    GoalProgress, LinkEvidence, MilestoneProgress, RetryUsageView,
 };
 pub use flow_tests::{
     FlowTestRecorded, FlowTestReport, FlowTestStart, MAX_EVIDENCE_CHARS, RESULT_FAILED,
     RESULT_PASSED, follow_ready_features,
 };
 pub use fold_core::reviews::HumanReviewMark;
+pub use goals::{DelegationView, MAX_REVOKE_REASON_CHARS};
 pub(crate) use hold::agent_refusal;
 pub use hold::{HOLD_NAMES_TASK_HINT, HumanTaskRights, human_task_rights, reason_names_task};
 pub use lead_checks::{MAX_NOTE_CHARS, REPORT_LIMIT, ReportView};

@@ -371,8 +371,13 @@ impl Supervisor {
         // A human decision commits a Fold inbox notice, not an ordinary sender's message
         // that starts a worker to reply. Catch up from the inbox without pushing a second
         // turn to a running main. The message itself handles a first start.
-        if ((event.event_type == types::GOAL_DECIDED || event.event_type == types::PLAN_DECIDED)
-            && event.actor.is_human())
+        if (matches!(
+            event.event_type,
+            types::GOAL_DECIDED
+                | types::PLAN_DECIDED
+                | types::GOAL_DELEGATION_GRANTED
+                | types::GOAL_DELEGATION_REVOKED
+        ) && event.actor.is_human())
             || matches!(
                 event.event_type,
                 types::MILESTONE_VERIFIED | types::GOAL_ACHIEVED | types::GOAL_VERIFICATION_NEEDED
