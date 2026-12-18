@@ -136,7 +136,7 @@ supervised = false                   # true: fold runs the main agent as a super
 [roles.task_worker]                  # also area_lead, review_lead, reviewer and main
 runtime = "claude"                   # default for every role
 model = "sonnet"                     # passed to Claude Code as --model; without it, fold's default of the role
-advisor = "claude-fable-5-2"         # the advisor model of the role, a model name like model; without it, fold's default advisor
+advisor = "claude-opus-5-5"          # the advisor model of the role, a model name like model; without it, fold's default advisor
 cache_ttl = "5m"                     # "1h" or "5m": "1h" for leads and "5m" for reviewers and task workers by default
 idle_minutes = 15                    # task_worker and reviewer only: an idle worker stops after this long
 mcp = ["fold", "pencil"]             # the servers the role may load: fold and servers of the project's .mcp.json
@@ -188,7 +188,7 @@ The model of a worker is, at each start, restart and resume, the first of these 
 
 Set `advisor_enabled = false` in `[roles.<role>]` to turn the advisor off for that supervised role, even if an area or Claude Code's own settings supply one. Remove `advisor` from the same role section; keep `model` to choose the worker's model independently. fold sets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` only for that child, not for other roles or the interactive `fld claude` session. Omit `advisor_enabled` or set it to `true` to keep the usual selection below; neither overrides a host-wide disable.
 
-The advisor is, for an area lead or a task worker, the area's `advisor`, else `advisor` of `[roles.<role>]`, else fold's default `claude-fable-5-2` for every role but the supervised main, which has none; a task has no advisor. fold writes it as `advisorModel` into the worker's Claude Code settings only when the installed Claude Code is 2.1.335 or later. `fld serve` reads the version once at its start, so after `claude update` run `fld restart`; an older or unreadable version runs every worker without an advisor, and `fld doctor` says so in its `advisor` line.
+The advisor is, for an area lead or a task worker, the area's `advisor`, else `advisor` of `[roles.<role>]`, else fold's default `claude-opus-5-5` for every role but the supervised main, which has none; a task has no advisor. fold writes it as `advisorModel` into the worker's Claude Code settings only when the installed Claude Code is 2.1.335 or later. `fld serve` reads the version once at its start, so after `claude update` run `fld restart`; an older or unreadable version runs every worker without an advisor, and `fld doctor` says so in its `advisor` line.
 
 ```text
 create_label(name: "design")

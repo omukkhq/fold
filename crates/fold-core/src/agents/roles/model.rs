@@ -10,7 +10,7 @@ pub const DEFAULT_TASK_WORKER_MODEL: &str = "claude-sonnet-5-5";
 pub const DEFAULT_LEAD_MODEL: &str = "claude-opus-5-5";
 
 /// The advisor of every supervised role when no level above the default sets one.
-pub const DEFAULT_ADVISOR: &str = "claude-fable-5-2";
+pub const DEFAULT_ADVISOR: &str = "claude-opus-5-5";
 
 /// The built-in model of `role`. The supervised main has none: it runs with Claude Code's own choice.
 pub fn default_model(role: Role) -> Option<&'static str> {
@@ -230,7 +230,7 @@ mod tests {
             let role_config = settings(role, "");
             assert_eq!(
                 resolve_advisor(role, None, &role_config),
-                Some("claude-fable-5-2")
+                Some("claude-opus-5-5")
             );
         }
         let main = settings(Role::Main, "");
