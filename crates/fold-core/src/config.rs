@@ -216,7 +216,11 @@ fn claude_model(model: &str) -> bool {
     if !name.contains('/') && (name == "fable" || crate::profiles::safe_model_label(name)) {
         return true;
     }
+    cloud_claude_id(name).is_some_and(crate::profiles::safe_model_label)
+}
 
+/// The `claude-…` model id inside a Bedrock or Vertex name of a Claude model, such as `claude-opus-5-5` in `us.anthropic.claude-opus-5-5-v1:0` or `claude-opus-5-5@20261101`.
+pub(crate) fn cloud_claude_id(name: &str) -> Option<&str> {
     // Bedrock can name the inference profile by ARN. Vertex appends a date to the model id.
     static CLOUD_ID: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
         std::sync::LazyLock::new(|| {
@@ -233,7 +237,7 @@ fn claude_model(model: &str) -> bool {
         .ok()
         .and_then(|pattern| pattern.captures(name))
         .and_then(|groups| groups.get(1).or_else(|| groups.get(2)))
-        .is_some_and(|id| crate::profiles::safe_model_label(id.as_str()))
+        .map(|id| id.as_str())
 }
 
 /// One `[roles.<role>]` section. Without a runtime, the role uses Claude Code.

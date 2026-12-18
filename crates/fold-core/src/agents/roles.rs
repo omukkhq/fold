@@ -27,8 +27,9 @@ pub use handoff::{
 };
 pub use message_start::{BoundTask, MessageStart, MessageStartFacts, message_start};
 pub use model::{
-    DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL, default_advisor, default_model,
-    model_of_tasks, resolve_advisor, resolve_model, task_models_differ,
+    DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL, LaunchAdvisor, default_advisor,
+    default_model, launch_advisor, model_of_tasks, resolve_advisor, resolve_model, same_model,
+    task_models_differ,
 };
 pub use owed::{
     OWED_RESUME_AREA, OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead,

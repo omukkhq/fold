@@ -6,8 +6,8 @@ use fold_core::accounts::{AccountName, AccountStamp};
 use fold_core::config::{RoleSettings, Runtime};
 use fold_core::events::types;
 use fold_core::roles::{
-    CLAUDE_NOT_FOUND, FLD_MISSING, model_of_tasks, needs_restart, needs_update_note, reload_note,
-    resolve_advisor, resolve_model,
+    CLAUDE_NOT_FOUND, FLD_MISSING, LaunchAdvisor, launch_advisor, model_of_tasks, needs_restart,
+    needs_update_note, reload_note, resolve_model,
 };
 use fold_core::tool_schemas::changed_tools;
 use fold_core::{AgentName, EventActor, FoldError, NewEvent, Role, WorkerState, codes};
@@ -34,7 +34,7 @@ use crate::services::tasks::notify_ended_requester_in_tx;
 use crate::support::lower_priority;
 
 impl Supervisor {
-    /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. Each launch reads the model again with [`resolve_model`], from the row's requested model, the model of a task worker's tasks, the area's profile and the role's settings, never from the model the row shows, and gives the advisor of [`resolve_advisor`] only to a Claude Code that takes one. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
+    /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. Each launch reads the model again with [`resolve_model`], from the row's requested model, the model of a task worker's tasks, the area's profile and the role's settings, never from the model the row shows, and gives the advisor of [`launch_advisor`] for that model only to a Claude Code that takes one; an advisor that is the model itself turns the advisor tool off. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
     pub(in crate::services::agents::workers) async fn launch(
         &self,
         row: &WorkerProcessRow,
@@ -123,7 +123,12 @@ impl Supervisor {
             return Ok(None);
         }
         let launcher = lock(&self.inner.launcher).clone();
-        let advisor = resolve_advisor(row.role, area_profile.as_ref(), &role_settings)
+        let launch_advisor = launch_advisor(row.role, model, area_profile.as_ref(), &role_settings);
+        if launch_advisor == LaunchAdvisor::Off {
+            settings.advisor_enabled = false;
+        }
+        let advisor = launch_advisor
+            .model()
             .filter(|_| runtime == Runtime::Claude && advisor_supported(launcher.claude_version));
         let (openai, review) = if runtime == Runtime::Omp {
             let Ok(pin) = self.pin(row).await else {
