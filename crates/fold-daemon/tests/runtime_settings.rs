@@ -94,8 +94,8 @@ async fn competing_account_choices_save_once_and_never_switch_the_other_provider
     assert_eq!(
         *provider(&before, "openai-codex"),
         json!({"provider":"openai-codex", "account":"codex", "runtimes":[], "choices":[
-            {"name":"default", "runtime":null, "usable":true},
-            {"name":"codex", "runtime":"omp", "usable":true},
+            {"name":"default", "runtimes":[], "usable":true},
+            {"name":"codex", "runtimes":["omp"], "usable":true},
         ], "accounts":["default", "codex"]})
     );
     assert_eq!(
@@ -258,7 +258,7 @@ async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_lo
     assert!(role(&view["roles"], "reviewer")["omp_blocked"].is_string());
     assert_eq!(
         provider(&view, "openai-codex")["choices"],
-        json!([{"name":"default", "runtime":null, "usable":true}])
+        json!([{"name":"default", "runtimes":[], "usable":true}])
     );
     assert_eq!(provider(&view, "openai-codex")["account"], "unregistered");
     let openai = json!({
@@ -364,7 +364,7 @@ async fn a_missing_omp_login_does_not_prevent_a_confirmed_return_to_claude() {
     assert_eq!(
         body,
         json!({"provider":"openai-codex", "account":"default", "runtimes":[],
-               "choices":[{"name":"default", "runtime":null, "usable":true}],
+               "choices":[{"name":"default", "runtimes":[], "usable":true}],
                "accounts":["default"]})
     );
     let text = fs::read_to_string(config).unwrap();
@@ -403,14 +403,14 @@ async fn a_login_of_the_other_harness_is_refused_and_never_borrowed() {
         anthropic["choices"]
             .as_array()
             .unwrap()
-            .contains(&json!({"name":"omp-a", "runtime":"omp", "usable":false})),
+            .contains(&json!({"name":"omp-a", "runtimes":["omp"], "usable":false})),
         "{anthropic}"
     );
     assert!(
         anthropic["choices"]
             .as_array()
             .unwrap()
-            .contains(&json!({"name":"work-a", "runtime":"claude", "usable":true})),
+            .contains(&json!({"name":"work-a", "runtimes":["claude"], "usable":true})),
         "{anthropic}"
     );
     // Every Claude Code role uses Anthropic, and Claude Code cannot run on an omp login.
@@ -451,5 +451,87 @@ async fn a_login_of_the_other_harness_is_refused_and_never_borrowed() {
             .await
             .iter()
             .any(|e| e.kind == "workers.account_changed")
+    );
+}
+
+#[tokio::test]
+async fn one_anthropic_account_holds_a_login_of_each_harness_and_each_role_needs_its_own() {
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    let config = path(&harness);
+    omp_logins(&dir, clock.now(), &[("work-a", "anthropic", "fold-work-a")]);
+    let view = listed(&harness).await;
+    let anthropic = provider(&view, "anthropic");
+    let choices = anthropic["choices"].as_array().unwrap();
+    assert!(
+        choices.contains(&json!({"name":"work-a", "runtimes":["claude", "omp"], "usable":true})),
+        "{anthropic}"
+    );
+    assert_eq!(
+        choices.iter().filter(|c| c["name"] == "work-a").count(),
+        1,
+        "one choice per account: {anthropic}"
+    );
+    // Once a reviewer runs omp on Anthropic, only an account with an omp login serves every role.
+    fs::write(
+        &config,
+        "[roles.reviewer]\nruntime = \"omp\"\nmodel = \"anthropic/claude-opus-5-5\"\n",
+    )
+    .unwrap();
+    let view = listed(&harness).await;
+    let anthropic = provider(&view, "anthropic");
+    assert!(
+        anthropic["choices"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name":"work-b", "runtimes":["claude"], "usable":false})),
+        "{anthropic}"
+    );
+    assert_eq!(anthropic["accounts"], json!(["default", "work-a"]));
+    let select = json!({"provider":"anthropic", "account":"work-b", "expected_account":"default"});
+    let (status, body) = harness
+        .http(Method::PUT, ACCOUNT, Some(&select), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], codes::ACCOUNT_RUNTIME_MISMATCH);
+    // A person takes the step itself.
+    assert_eq!(
+        body["error"]["details"]["hint"],
+        "add an omp login to work-b (`fld account login work-b --provider anthropic --runtime omp` on the host) or select default (omp's own login) in Settings → Accounts"
+    );
+}
+
+#[tokio::test]
+async fn an_omp_login_added_to_the_account_leaves_its_claude_code_worker_in_its_process() {
+    use crate::accounts::{TOKEN_A, choose, ran_with, until_started};
+    use crate::worker_resume::{MAIN, until_state};
+
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = lead_running(&fake, WorkerState::Idle).await;
+    assert_eq!(choose(&harness, Some("work-a")).await.0, StatusCode::OK);
+    until_started(&fake, LEAD, 2).await;
+    until_state(&harness, LEAD, WorkerState::Idle).await;
+    omp_logins(&dir, clock.now(), &[("work-a", "anthropic", "fold-work-a")]);
+    harness
+        .call(
+            MAIN,
+            "send_message",
+            json!({"to": [LEAD], "body": "look at T-1"}),
+        )
+        .await;
+    let runs = crate::turn_waits::until_turns(&fake, LEAD, "look at T-1", 1).await;
+    assert_eq!(runs.len(), 2, "the Claude Code login did not change");
+    assert!(ran_with(&runs[1], Some(TOKEN_A)));
+    assert!(
+        runs[1]
+            .stdin
+            .iter()
+            .any(|line| line.contains("look at T-1"))
     );
 }

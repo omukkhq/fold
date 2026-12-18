@@ -151,25 +151,25 @@ pub fn default_not_found() -> FoldError {
     .with_details([("account", serde_json::json!(fold_core::accounts::DEFAULT_ACCOUNT))])
 }
 
-/// The refusal of an account that another harness than the role's runtime holds. fold never runs the role on a different login instead.
+/// The refusal of an account that has no login of the role's runtime. fold never runs the role on the account's login of the other harness instead. The hint is a step a person takes, which [`fold_core::policy::account_step`] words for whoever was refused.
 pub fn runtime_mismatch(runtime: Runtime, provider: &str, name: &AccountName) -> FoldError {
-    let (holder, hint) = match runtime {
+    let (login, hint) = match runtime {
         Runtime::Claude => (
-            "an omp login, which Claude Code cannot use",
+            "Claude Code login",
             format!(
-                "select default (Claude Code's own login) or a Claude Code login for {provider} in Settings → Accounts, or run the role on omp"
+                "add a Claude Code login to {name} (`fld account login {name}` on the host) or select default (Claude Code's own login) in Settings → Accounts"
             ),
         ),
         Runtime::Omp => (
-            "a Claude Code login, which omp cannot use",
+            "omp login",
             format!(
-                "select default (omp's own login) or an omp login for {provider} in Settings → Accounts; `fld account login NAME --provider {provider} --runtime omp` adds one"
+                "add an omp login to {name} (`fld account login {name} --provider {provider} --runtime omp` on the host) or select default (omp's own login) in Settings → Accounts"
             ),
         ),
     };
     FoldError::new(
         codes::ACCOUNT_RUNTIME_MISMATCH,
-        format!("the {provider} account {name} is {holder}"),
+        format!("the {provider} account {name} has no {login}"),
     )
     .with_hint(hint)
     .with_details([
@@ -179,19 +179,50 @@ pub fn runtime_mismatch(runtime: Runtime, provider: &str, name: &AccountName) ->
     ])
 }
 
-/// The harness whose login holds the account `name` of `provider` on this host, `None` when neither holds it. Blocking.
-pub fn holder(
-    dir: &Path,
-    provider: &str,
-    name: &AccountName,
-) -> Result<Option<Runtime>, FoldError> {
-    if provider == ANTHROPIC && lookup(dir, name)?.is_some() {
-        return Ok(Some(Runtime::Claude));
-    }
-    Ok(omp::find(dir, provider, name)?.map(|_| Runtime::Omp))
+/// The logins that a named account of one provider holds on this host: a Claude Code login or setup token, for Anthropic only, and an omp login. The two host indexes join by name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Parts {
+    pub claude: bool,
+    pub omp: bool,
 }
 
-/// The registered omp login `name` of `provider` for an omp role, refused with [`runtime_mismatch`] when Claude Code holds that name. Blocking.
+impl Parts {
+    pub fn only(runtime: Runtime) -> Self {
+        Self {
+            claude: runtime == Runtime::Claude,
+            omp: runtime == Runtime::Omp,
+        }
+    }
+
+    pub fn has(self, runtime: Runtime) -> bool {
+        match runtime {
+            Runtime::Claude => self.claude,
+            Runtime::Omp => self.omp,
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        !self.claude && !self.omp
+    }
+
+    /// The harnesses of the parts, Claude Code first.
+    pub fn runtimes(self) -> Vec<Runtime> {
+        Runtime::ALL
+            .into_iter()
+            .filter(|runtime| self.has(*runtime))
+            .collect()
+    }
+}
+
+/// The parts of the account `name` of `provider` on this host. Blocking.
+pub fn parts(dir: &Path, provider: &str, name: &AccountName) -> Result<Parts, FoldError> {
+    Ok(Parts {
+        claude: provider == ANTHROPIC && lookup(dir, name)?.is_some(),
+        omp: omp::find(dir, provider, name)?.is_some(),
+    })
+}
+
+/// The omp login of the account `name` of `provider` for an omp role, refused with [`runtime_mismatch`] when the account has only a Claude Code login. Blocking.
 pub fn named_omp(
     dir: &Path,
     provider: &str,
@@ -200,7 +231,7 @@ pub fn named_omp(
     if let Some(found) = omp::find(dir, provider, name)? {
         return Ok(found);
     }
-    if holder(dir, provider, name)? == Some(Runtime::Claude) {
+    if parts(dir, provider, name)?.claude {
         return Err(runtime_mismatch(Runtime::Omp, provider, name));
     }
     omp::binding(dir, provider, name)
@@ -439,10 +470,10 @@ pub fn token(
 fn exists(name: &AccountName) -> FoldError {
     FoldError::new(
         codes::ACCOUNT_EXISTS,
-        format!("this host has an account {name} already"),
+        format!("the account {name} has a Claude Code token already"),
     )
     .with_hint(format!(
-        "to give it a new token, run `fld account update {name}` with the token on stdin; to keep both, add the new one under another name"
+        "to give it a new token, run `fld account update {name}` with the token on stdin; for a login instead, remove that part first with `fld account remove {name} --runtime claude`; to keep both, add the new one under another name"
     ))
     .with_details([("account", serde_json::json!(name.as_str()))])
 }
@@ -472,24 +503,18 @@ pub fn update(
 /// Refuses a change of `name` that [`add`] (`replace` false) or [`update`] (`replace` true) would refuse for the accounts in `dir` now, without a write, so a check of the new token runs only for a change that can happen. Blocking.
 pub fn check_change(dir: &Path, name: &AccountName, replace: bool) -> Result<(), FoldError> {
     name.check_not_reserved()?;
-    check_index(dir, &read_index(dir)?, name, replace)
+    check_index(&read_index(dir)?, name, replace)
 }
 
-fn check_index(
-    dir: &Path,
-    index: &Index,
-    name: &AccountName,
-    replace: bool,
-) -> Result<(), FoldError> {
-    if omp::holds_anthropic(dir, name)? {
-        return Err(exists(name));
-    }
+fn check_index(index: &Index, name: &AccountName, replace: bool) -> Result<(), FoldError> {
     match index.accounts.iter().find(|found| &found.name == name) {
         Some(found) if found.native() => Err(FoldError::new(
             codes::ACCOUNT_EXISTS,
-            format!("the account {name} is already a native Claude login"),
+            format!("the account {name} has a Claude Code login already"),
         )
-        .with_hint("choose a new account name; a token cannot replace a native login")
+        .with_hint(format!(
+            "remove that login first with `fld account remove {name} --runtime claude`, or choose a new account name; a token cannot replace a native login"
+        ))
         .with_details([("account", serde_json::json!(name.as_str()))])),
         Some(_) if !replace => Err(exists(name)),
         None if replace => Err(not_found(name)),
@@ -507,7 +532,7 @@ fn put(
 ) -> Result<(), FoldError> {
     let _lock = lock(dir)?;
     let mut index = read_index(dir)?;
-    check_index(dir, &index, name, replace)?;
+    check_index(&index, name, replace)?;
     remove_leftovers_locked(dir, &index)?;
     let previous = index.accounts.iter_mut().find(|found| &found.name == name);
     // Workers compare stamps to detect a replacement, including while the daemon was offline.
@@ -554,11 +579,14 @@ fn put(
     Ok(())
 }
 
-/// Unlinks the account and returns its native folder, if any. Only fold-owned setup
-/// tokens are deleted, after the index commit. Claude owns its own login files.
+/// Unlinks the account's Claude Code part and returns its native folder, if any. Only fold-owned setup tokens are deleted, after the index commit. Claude owns its own login files.
 pub fn remove(dir: &Path, name: &AccountName) -> Result<Option<PathBuf>, FoldError> {
     name.check_not_reserved()?;
     let _lock = lock(dir)?;
+    remove_locked(dir, name)
+}
+
+fn remove_locked(dir: &Path, name: &AccountName) -> Result<Option<PathBuf>, FoldError> {
     let mut index = read_index(dir)?;
     let Some(at) = index.accounts.iter().position(|entry| &entry.name == name) else {
         return Err(not_found(name));
@@ -645,23 +673,131 @@ async fn usage_by(
     .map_err(|_| FoldError::new(codes::INTERNAL_ERROR, "the read of the projects stopped"))?
 }
 
-/// [`remove`] for `fld account remove`, refused for `default` and while a registered project names the account: its workers could not start without it.
+/// What [`remove_on_host`] removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    /// The Claude Code part, `Some(true)` for a native login whose files stay with Claude Code.
+    pub claude: Option<bool>,
+    pub omp: bool,
+}
+
+/// `fld account remove`: the parts of the account `name` of `provider` that `runtime` names, every part without one. Removing every part is refused while a registered project selects the account for `provider`, since its workers could not start; removing one part is refused only while such a project has a role on `provider` that runs on that part's harness. Refused for `default`.
 pub async fn remove_on_host(
     host: &HostPaths,
+    provider: &str,
     name: &AccountName,
-) -> Result<Option<PathBuf>, FoldError> {
+    runtime: Option<Runtime>,
+) -> Result<Removed, FoldError> {
     name.check_not_reserved()?;
-    if let Some(projects) = usage_on_host(host).await?.remove(name) {
+    omp::check_provider(provider)?;
+    if provider != ANTHROPIC && runtime == Some(Runtime::Claude) {
+        return Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            format!("an account of {provider} has no Claude Code login: Claude Code reaches Anthropic only"),
+        )
+        .with_hint(format!("run `fld account remove {name} --provider {provider}`")));
+    }
+    let (guard, found) = {
+        let (dir, provider, name) = (host.accounts_dir(), provider.to_owned(), name.clone());
+        on_host(move || {
+            let guard = lock(&dir)?;
+            let found = parts(&dir, &provider, &name)?;
+            Ok((guard, found))
+        })
+        .await?
+    };
+    let targets = match runtime {
+        None => found,
+        Some(runtime) if found.has(runtime) => Parts::only(runtime),
+        Some(runtime) => return Err(missing_part(runtime, provider, name)),
+    };
+    if targets.is_empty() {
+        return Err(if provider == ANTHROPIC {
+            not_found(name)
+        } else {
+            omp::missing(provider, name)
+        });
+    }
+    let whole = targets == found;
+    let needed = (!whole).then(|| targets.runtimes());
+    let selecting = {
+        let (provider, name) = (provider.to_owned(), name.clone());
+        usage_by(
+            host,
+            move |config| {
+                config
+                    .account_for(&provider)
+                    .filter(|selected| **selected == name)
+                    .filter(|_| {
+                        needed.as_ref().is_none_or(|needed| {
+                            config
+                                .provider_runtimes(&provider)
+                                .iter()
+                                .any(|runtime| needed.contains(runtime))
+                        })
+                    })
+                    .cloned()
+            },
+            true,
+        )
+        .await?
+    };
+    if let Some(projects) = selecting.get(name) {
+        let hint = if whole {
+            format!(
+                "choose another account for {provider} in that project's Settings, or run `fld account use NAME --provider {provider}` in its folder, then remove it"
+            )
+        } else {
+            format!(
+                "choose another account for {provider} in that project's Settings, or move its roles on {provider} to the other harness, then remove this login"
+            )
+        };
         return Err(FoldError::new(
             codes::ACCOUNT_IN_USE,
-            format!("the account {name} is the account of the project {}", projects.join(", ")),
+            format!(
+                "the account {name} is the {provider} account of the project {}",
+                projects.join(", ")
+            ),
         )
-        .with_hint("choose another account with `fld account use <name>` in that project's folder, or Claude Code's own login in the project's Settings, then remove it")
+        .with_hint(hint)
         .with_details([("projects", serde_json::json!(projects))]));
     }
-    let dir = host.accounts_dir();
-    let name = name.clone();
-    tokio::task::spawn_blocking(move || remove(&dir, &name))
+    let (dir, provider, name) = (host.accounts_dir(), provider.to_owned(), name.clone());
+    on_host(move || {
+        let _lock = guard;
+        let claude = if targets.claude {
+            Some(remove_locked(&dir, &name)?.is_some())
+        } else {
+            None
+        };
+        if targets.omp {
+            omp::remove_locked(&dir, &provider, &name)?;
+        }
+        Ok(Removed {
+            claude,
+            omp: targets.omp,
+        })
+    })
+    .await
+}
+
+fn missing_part(runtime: Runtime, provider: &str, name: &AccountName) -> FoldError {
+    let login = match runtime {
+        Runtime::Claude => "Claude Code login",
+        Runtime::Omp => "omp login",
+    };
+    FoldError::new(
+        codes::ACCOUNT_NOT_FOUND,
+        format!("the {provider} account {name} has no {login} on this host"),
+    )
+    .with_hint(format!("run `fld account list --provider {provider}`"))
+    .with_details([("account", serde_json::json!(name.as_str()))])
+}
+
+async fn on_host<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, FoldError> + Send + 'static,
+) -> Result<T, FoldError> {
+    tokio::task::spawn_blocking(operation)
         .await
         .map_err(|_| FoldError::new(codes::INTERNAL_ERROR, "the removal stopped"))?
 }

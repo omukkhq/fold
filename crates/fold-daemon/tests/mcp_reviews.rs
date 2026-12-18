@@ -709,7 +709,7 @@ async fn an_omp_reviewer_never_starts_on_a_claude_code_login_a_hand_edit_selecte
     };
     let hint = refused.hint().unwrap();
     assert!(
-        hint.starts_with("ask a human to select default (omp's own login)"),
+        hint.starts_with("ask a human to add an omp login to work-a (`fld account login work-a --provider anthropic --runtime omp` on the host) or select default"),
         "{hint}"
     );
     assert!(fake.runs_of("review").is_empty());

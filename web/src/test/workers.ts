@@ -72,7 +72,7 @@ export function areaEntry(
   };
 }
 
-/** One provider's selection as the daemon lists it: `default` is each harness's own login, and every other name a login of `runtime`. */
+/** One provider's selection as the daemon lists it: `default` is each harness's own login, and every other name holds a login of `runtime`. */
 export function providerAccount(
   provider: string,
   account: string,
@@ -85,7 +85,7 @@ export function providerAccount(
     accounts,
     choices: accounts.map((name) => ({
       name,
-      runtime: name === "default" ? null : runtime,
+      runtimes: name === "default" ? [] : [runtime],
       usable: true,
     })),
     runtimes: [runtime],

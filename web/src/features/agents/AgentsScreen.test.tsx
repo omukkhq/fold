@@ -267,7 +267,7 @@ describe("AgentsScreen", () => {
     const lead = within(row("web-lead"));
     for (const fact of [
       "Selected work-b",
-      "Running on work-a",
+      "Running on work-a (Claude Code)",
       "Runtime Claude Code",
       "Launch model sonnet",
       "Advisor opus",
@@ -281,7 +281,7 @@ describe("AgentsScreen", () => {
       "work-b",
     );
     expect(detail.getByText("Running on").nextElementSibling?.textContent).toBe(
-      "work-a",
+      "work-a (Claude Code)",
     );
     expect(detail.getByText("Runtime").nextElementSibling?.textContent).toBe(
       "Claude Code",
@@ -484,7 +484,7 @@ describe("AgentsScreen", () => {
       "Unknown",
     );
     expect(detail.getByText("Running on").nextElementSibling?.textContent).toBe(
-      "work-a",
+      "work-a (Claude Code)",
     );
     expect(detail.queryByText("default")).toBeNull();
   });
@@ -515,7 +515,9 @@ describe("AgentsScreen", () => {
     ).toContain("Project paused");
     expect(within(row("web-lead")).getByText("paused")).toBeTruthy();
     expect(
-      within(row("web-lead")).getByText(byContent("Last launch work-a")),
+      within(row("web-lead")).getByText(
+        byContent("Last launch work-a (Claude Code)"),
+      ),
     ).toBeTruthy();
     expect(row("web-lead").textContent).toContain("Binding Inactive");
     expect(row("web-lead").textContent).not.toContain("Running on");
@@ -583,7 +585,7 @@ describe("AgentsScreen", () => {
         const text = row("web-lead").textContent;
         expect(text).toContain("Selected work-b");
         expect(text).toContain(
-          bound ? "Running on work-b" : "Running on work-a",
+          bound ? "Running on work-b" : "Running on work-a (Claude Code)",
         );
       });
     },
@@ -618,7 +620,9 @@ describe("AgentsScreen", () => {
     unavailable = false;
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(
-      await within(row("web-lead")).findByText(byContent("Running on work-a")),
+      await within(row("web-lead")).findByText(
+        byContent("Running on work-a (Claude Code)"),
+      ),
     ).toBeTruthy();
   });
 

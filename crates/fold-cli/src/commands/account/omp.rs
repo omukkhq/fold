@@ -123,23 +123,6 @@ pub(super) fn list(dirs: &Dirs, provider: &str, out: &mut impl Write) -> Result<
     Ok(())
 }
 
-pub(super) fn remove(
-    dirs: &Dirs,
-    name: &AccountName,
-    out: &mut impl Write,
-) -> Result<(), AccountError> {
-    let host = host_paths(dirs)?;
-    let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
-    runtime.block_on(omp::remove_on_host(&host, name))?;
-    output::line(
-        out,
-        &format!(
-            "unlinked the omp login {name} from fold. omp kept its login and files. Revoke access in the provider's account settings."
-        ),
-    )?;
-    Ok(())
-}
-
 /// Select `name`, or `default` for omp's own login, as the project's account of a provider other than Anthropic.
 pub(super) fn select(
     args: &UseArgs,

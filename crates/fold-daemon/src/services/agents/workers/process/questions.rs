@@ -772,22 +772,30 @@ impl AgentService {
             if !items.iter().any(applies) {
                 continue;
             }
-            let refused: std::collections::BTreeSet<fold_core::accounts::AccountName> = items
+            let omp_refused: std::collections::BTreeSet<fold_core::accounts::AccountName> = items
                 .iter()
-                .filter(|item| applies(item) && item.kind == NeedsYouKind::LoginRefused)
+                .filter(|item| {
+                    applies(item)
+                        && item.kind == NeedsYouKind::LoginRefused
+                        && item.runtime == Some(Runtime::Omp)
+                })
                 .filter_map(|item| item.account.clone())
                 .collect();
             let selected = provider.account.clone();
+            // A choice is no fix while a login of it that a role here uses was refused.
             let accounts: Vec<fold_core::accounts::AccountName> = provider
                 .choices
                 .iter()
                 .filter(|choice| {
-                    let refused = if choice.runtime == Some(Runtime::Omp) {
-                        &refused
-                    } else {
-                        &claude_refused
-                    };
-                    choice.usable && choice.name != selected && !refused.contains(&choice.name)
+                    let refused = choice
+                        .runtimes
+                        .iter()
+                        .filter(|runtime| provider.runtimes.contains(runtime))
+                        .any(|runtime| match runtime {
+                            Runtime::Claude => claude_refused.contains(&choice.name),
+                            Runtime::Omp => omp_refused.contains(&choice.name),
+                        });
+                    choice.usable && choice.name != selected && !refused
                 })
                 .map(|choice| choice.name.clone())
                 .collect();

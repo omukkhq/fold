@@ -200,10 +200,9 @@ impl From<ProjectAccount> for ProjectAccountEntry {
 pub struct AccountChoiceEntry {
     #[schema(example = "work-a")]
     pub name: String,
-    /// The harness whose login this is; null for `default`, which is the own login of whichever harness a role runs on.
-    #[schema(required = true)]
-    pub runtime: Option<WorkerRuntime>,
-    /// Whether every role whose model goes to this provider can run on this login. A Claude Code login cannot serve an omp role, nor an omp login a Claude Code role.
+    /// The harnesses this account holds a login of, Claude Code first: an Anthropic account can hold a Claude Code login and an omp login, an account of another provider only an omp login. Empty for `default`, which is the own login of whichever harness a role runs on.
+    pub runtimes: Vec<WorkerRuntime>,
+    /// Whether the account holds a login of every harness that a role whose model goes to this provider runs on. Each role uses the login of its own harness, never the other one.
     pub usable: bool,
 }
 
@@ -211,7 +210,7 @@ impl From<AccountChoice> for AccountChoiceEntry {
     fn from(choice: AccountChoice) -> Self {
         Self {
             name: account_label(&choice.name),
-            runtime: choice.runtime.map(Into::into),
+            runtimes: choice.runtimes.into_iter().map(Into::into).collect(),
             usable: choice.usable,
         }
     }
@@ -1438,7 +1437,7 @@ pub async fn list_omp_models(_human: Human, project: Project) -> Json<OmpModelLi
         (status = 400, description = "`invalid_request`, including unconfirmed provider changes", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected login belongs to the other harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login", body = ErrorEnvelope),
+        (status = 409, description = "`stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected account has no login of its harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )
@@ -1487,7 +1486,7 @@ pub async fn set_agent_settings(
         (status = 400, description = "`invalid_request` or `invalid_name`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found`, `worker_process_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected login of the new settings belongs to the other harness, or `invalid_config`", body = ErrorEnvelope),
+        (status = 409, description = "`worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )

@@ -77,10 +77,28 @@ export function roleAccount(
   return projectAccount(workers, providerOf(workers, runtime, model));
 }
 
-/** The login a role on `runtime` runs on with the provider's `account`: `default` is the harness's own login. */
+/** The login a role on `runtime` runs on with the provider's `account`: `default` is the harness's own login, and a named account gives each harness its own login of it. */
 export function loginUsed(runtime: WorkerRuntime, account: string): string {
-  if (account !== DEFAULT_ACCOUNT) return account;
+  if (account !== DEFAULT_ACCOUNT)
+    return `${account} (${runtimeNames[runtime]})`;
   return runtime === "claude" ? "Claude Code's own login" : "omp's own login";
+}
+
+/** The host command that adds the login of `runtime` to the account `account` of `provider`. */
+export function addLogin(
+  account: string,
+  runtime: WorkerRuntime,
+  provider: AccountProvider,
+): string {
+  return runtime === "claude"
+    ? `fld account login ${account}`
+    : `fld account login ${account} --provider ${provider} --runtime omp`;
+}
+
+/** The logins an account holds, in words: "Claude Code login", "omp login" or both. */
+function loginsLabel(runtimes: readonly WorkerRuntime[]): string {
+  const names = runtimes.map((runtime) => runtimeNames[runtime]);
+  return `${names.join(" and ")} ${names.length > 1 ? "logins" : "login"}`;
 }
 
 /** The providers whose workers wait for a login or a usage limit, which a switch of that provider's account can end. */
@@ -102,23 +120,24 @@ export interface AccountOption {
   label: string;
 }
 
-/** Keep the displayed name even if a host change removed it from the available choices. A provider with logins of both harnesses names each login's harness. */
+/** Keep the displayed name even if a host change removed it from the available choices. While the provider's accounts hold different logins, each names the logins it holds. */
 export function accountOptions(
   view: ProviderAccount,
   shown = view.account,
 ): AccountOption[] {
-  const harnesses = new Set(
-    view.choices.flatMap((choice) => (choice.runtime ? [choice.runtime] : [])),
+  const kinds = new Set(
+    view.choices
+      .filter((choice) => choice.runtimes.length > 0)
+      .map((choice) => choice.runtimes.join(" ")),
   );
   const options = view.accounts.map((name) => {
-    const harness = view.choices.find(
-      (choice) => choice.name === name,
-    )?.runtime;
+    const runtimes =
+      view.choices.find((choice) => choice.name === name)?.runtimes ?? [];
     return {
       value: name,
       label:
-        harness && harnesses.size > 1
-          ? `${name} (${runtimeNames[harness]} login)`
+        runtimes.length > 0 && kinds.size > 1
+          ? `${name} (${loginsLabel(runtimes)})`
           : name,
     };
   });
@@ -157,8 +176,11 @@ export function accountHint(
   const unusable = view.choices.find(
     (choice) => choice.name === account && !choice.usable,
   );
-  if (unusable) {
-    return `${account} is a login of ${unusable.runtime ? runtimeNames[unusable.runtime] : "another harness"}, which not every role on ${providerName(provider)} can use. Choose default or a login of the roles' harness.`;
+  const missing = unusable
+    ? view.runtimes.find((runtime) => !unusable.runtimes.includes(runtime))
+    : undefined;
+  if (unusable && missing) {
+    return `${account} has no ${runtimeNames[missing]} login, which a role on ${providerName(provider)} runs on. Add one with ${addLogin(account, missing, provider)} on the host, or choose default.`;
   }
   if (provider !== ANTHROPIC) {
     if (!view.accounts.includes(account)) {
@@ -202,7 +224,7 @@ export function accountFailure(
     case "account_runtime_mismatch":
       return {
         code,
-        text: `That login belongs to another harness than a role on ${providerName(provider)}. Choose default or a login of that role's harness.`,
+        text: `That account has no login of the harness that a role on ${providerName(provider)} runs on. Add that login on the host, or choose default.`,
       };
     case "omp_model_not_listed":
       return {

@@ -153,23 +153,25 @@ echo "$profile:$1" >> "$HOME/omp-runs"
 case "$*" in
   "models --json --no-extensions --config offline.yml")
     echo '{"models":[{"provider":"anthropic","kind":"chat","id":"claude-x","selector":"anthropic/claude-x","name":"X","pricingStatus":"fixed"},{"provider":"openai-codex","kind":"chat","id":"gpt-6.3-astra","selector":"openai-codex/gpt-6.3-astra","name":"Astra","pricingStatus":"unknown"}]}' ;;
-  "--mode rpc --model openai-codex/gpt-6.3-astra "*"--no-tools "*"--no-session "*)
+  "--mode rpc --model "*"--no-tools "*"--no-session "*)
+    provider=${4%%/*}
     echo '{"type":"ready","protocolVersion":1}'
     IFS= read -r request || exit 9
-    [ "$request" = '{"id":"preflight","type":"get_logout_accounts","providerId":"openai-codex"}' ] || exit 10
+    [ "$request" = "{\"id\":\"preflight\",\"type\":\"get_logout_accounts\",\"providerId\":\"$provider\"}" ] || exit 10
     if IFS= read -r extra; then exit 11; fi
     id=1
     label=operator@example.invalid
     more=''
     if [ -f "$HOME/replaced" ]; then id=2; fi
     if [ -f "$HOME/swapped" ]; then label=another@example.invalid; fi
-    if [ -f "$HOME/api-key" ]; then more=',{"provider":"openai-codex","type":"api_key","credentialId":3}'; fi
-    printf '{"type":"response","command":"get_logout_accounts","id":"preflight","success":true,"data":{"accounts":[{"provider":"openai-codex","type":"oauth","credentialId":%s,"label":"%s","detail":"account private-id"}%s]}}\n' "$id" "$label" "$more" ;;
-  "login openai-codex")
+    if [ -f "$HOME/api-key" ]; then more=",{\"provider\":\"$provider\",\"type\":\"api_key\",\"credentialId\":3}"; fi
+    printf '{"type":"response","command":"get_logout_accounts","id":"preflight","success":true,"data":{"accounts":[{"provider":"%s","type":"oauth","credentialId":%s,"label":"%s","detail":"account private-id"}%s]}}\n' "$provider" "$id" "$label" "$more" ;;
+  "login "*)
     [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ "$profile" = fold-work ] || exit 3
     echo operator@example.invalid
     echo 'authorized' > "$HOME/.omp/profiles/fold-work/native-login" ;;
-  "usage accounts --json --provider openai-codex --no-extensions")
+  "usage accounts --json --provider "*" --no-extensions")
+    provider=$5
     if [ -t 0 ]; then exit 4; fi
     echo 'operator@example.invalid' >&2
     case "$profile" in
@@ -181,7 +183,7 @@ case "$*" in
       IFS= read -r response < "$HOME/response"
       printf '%s\n' "$response"
     else
-      echo '{"accounts":[{"provider":"openai-codex","identityKey":"email:operator@example.invalid|org:private-id","orgName":"Example Org"}]}'
+      echo "{\"accounts\":[{\"provider\":\"$provider\",\"identityKey\":\"email:operator@example.invalid|org:private-id\",\"orgName\":\"Example Org\"}]}"
     fi
     if [ -f "$HOME/failed" ]; then exit 7; fi ;;
   *) exit 8 ;;
@@ -692,6 +694,139 @@ fn omp_selection_rechecks_the_linked_identity_and_guards_removal_for_that_provid
 
 #[cfg(target_os = "linux")]
 #[test]
+fn an_anthropic_account_holds_one_login_of_each_harness_and_loses_one_at_a_time() {
+    let mut host = Sandbox::new();
+    host.fake_omp();
+    let added = host.fold_with_input(&["account", "add", "work"], TOKEN_A);
+    assert!(added.status.success(), "{}", stderr(&added));
+    let omp_login = || {
+        let tty = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/ptmx")
+            .unwrap();
+        host.command(&[
+            "account",
+            "login",
+            "work",
+            "--provider",
+            "anthropic",
+            "--runtime",
+            "omp",
+        ])
+        .stdin(tty)
+        .output()
+        .unwrap()
+    };
+    // The omp login joins the Claude Code token under the same name.
+    let joined = omp_login();
+    assert!(joined.status.success(), "{}", stderr(&joined));
+    let listed = stdout(&host.fold(&["account", "list"]));
+    assert!(listed.contains("work added "), "{listed}");
+    assert!(
+        listed.contains("\nwork (omp login for anthropic) linked "),
+        "{listed}"
+    );
+    // A second login of the same harness is refused, with the step that frees its place.
+    let again = omp_login();
+    assert!(!again.status.success());
+    assert!(
+        stderr(&again).contains("account_exists"),
+        "{}",
+        stderr(&again)
+    );
+    assert!(
+        stderr(&again).contains("fld account remove work --provider anthropic --runtime omp"),
+        "{}",
+        stderr(&again)
+    );
+    let token = host.fold_with_input(&["account", "add", "work"], TOKEN_B);
+    assert!(!token.status.success());
+    assert!(stderr(&token).contains("account_exists"));
+    assert!(
+        stderr(&token).contains("fld account remove work --runtime claude"),
+        "{}",
+        stderr(&token)
+    );
+    holds_no_token(&token);
+    let refused = host.fold(&[
+        "account",
+        "remove",
+        "work",
+        "--provider",
+        "openai-codex",
+        "--runtime",
+        "claude",
+    ]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("invalid_request"));
+
+    // A project that selects the account keeps each login that one of its roles runs on.
+    let project = host.project();
+    fs::write(project.join(".fold/config.toml"), "account = \"work\"\n").unwrap();
+    for args in [
+        &["account", "remove", "work"][..],
+        &["account", "remove", "work", "--runtime", "claude"][..],
+    ] {
+        let in_use = host.fold(args);
+        assert!(!in_use.status.success(), "{args:?}");
+        assert!(
+            stderr(&in_use).contains("account_in_use"),
+            "{}",
+            stderr(&in_use)
+        );
+    }
+    let dropped = host.fold(&["account", "remove", "work", "--runtime", "omp"]);
+    assert!(dropped.status.success(), "{}", stderr(&dropped));
+    assert_eq!(
+        stdout(&dropped),
+        "unlinked the omp login of account work for anthropic from fold. omp kept its login and files. Revoke access in the provider's account settings.\n"
+    );
+    let listed = stdout(&host.fold(&["account", "list"]));
+    assert!(listed.contains("work added "), "{listed}");
+    assert!(!listed.contains("omp login"), "{listed}");
+    let gone = host.fold(&["account", "remove", "work", "--runtime", "omp"]);
+    assert!(
+        stderr(&gone).contains("account_not_found"),
+        "{}",
+        stderr(&gone)
+    );
+
+    // The reverse: a Claude Code token joins an account that has only an omp login.
+    fs::create_dir_all(host.path("home/.omp/profiles/office/agent")).unwrap();
+    for dir in [
+        "home/.omp",
+        "home/.omp/profiles",
+        "home/.omp/profiles/office",
+        "home/.omp/profiles/office/agent",
+    ] {
+        fs::set_permissions(host.path(dir), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let linked = host.fold(&[
+        "account",
+        "link",
+        "solo",
+        "--provider",
+        "anthropic",
+        "--profile",
+        "office",
+    ]);
+    assert!(linked.status.success(), "{}", stderr(&linked));
+    let joined = host.fold_with_input(&["account", "add", "solo"], TOKEN_B);
+    assert!(joined.status.success(), "{}", stderr(&joined));
+    let removed = host.fold(&["account", "remove", "solo"]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert!(
+        stdout(&removed).starts_with("removed the token of account solo\nunlinked the omp login of account solo for anthropic"),
+        "{}",
+        stdout(&removed)
+    );
+    let listed = stdout(&host.fold(&["account", "list"]));
+    assert!(!listed.contains("solo"), "{listed}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn login_registers_a_separate_native_profile_without_a_turn_and_remove_only_detaches_it() {
     let sandbox = Sandbox::new();
     sandbox.claude_login();
@@ -744,7 +879,7 @@ fn login_registers_a_separate_native_profile_without_a_turn_and_remove_only_deta
     assert!(sandbox.use_account(&project, "default").status.success());
     let removed = sandbox.fold(&["account", "remove", "work"]);
     assert!(removed.status.success(), "{}", stderr(&removed));
-    assert!(stdout(&removed).contains("unlinked account work"));
+    assert!(stdout(&removed).contains("unlinked the Claude Code login of account work"));
     assert!(stdout(&removed).contains("revoke access"));
     assert_eq!(fs::read(&credential).unwrap(), initial);
     assert_eq!(
@@ -923,7 +1058,7 @@ fn add_reads_the_token_from_stdin_into_a_private_file_and_list_never_shows_it() 
 
     let removed = sandbox.fold(&["account", "remove", "work-a"]);
     assert!(removed.status.success(), "{removed:?}");
-    assert_eq!(stdout(&removed), "removed account work-a and its token\n");
+    assert_eq!(stdout(&removed), "removed the token of account work-a\n");
     for entry in fs::read_dir(&dir).unwrap() {
         let text = fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
         assert!(!text.contains(TOKEN_B), "a file still holds the token");

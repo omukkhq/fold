@@ -26,7 +26,7 @@ function view(fields: Partial<ProviderAccount> = {}): ProviderAccount {
     accounts,
     choices: accounts.map((name) => ({
       name,
-      runtime: name === DEFAULT_ACCOUNT ? null : ("claude" as const),
+      runtimes: name === DEFAULT_ACCOUNT ? [] : ["claude" as const],
       usable: true,
     })),
     runtimes: ["claude"],
@@ -39,8 +39,8 @@ const CODEX: ProviderAccount = {
   account: "gpt-1",
   accounts: [DEFAULT_ACCOUNT, "gpt-1"],
   choices: [
-    { name: DEFAULT_ACCOUNT, runtime: null, usable: true },
-    { name: "gpt-1", runtime: "omp", usable: true },
+    { name: DEFAULT_ACCOUNT, runtimes: [], usable: true },
+    { name: "gpt-1", runtimes: ["omp"], usable: true },
   ],
   runtimes: ["omp"],
 };
@@ -64,17 +64,19 @@ describe("accountModel", () => {
       label: "gpt-1",
     });
     const mixed = view({
-      accounts: [DEFAULT_ACCOUNT, "work-a", "omp-a"],
+      accounts: [DEFAULT_ACCOUNT, "work-a", "omp-a", "both"],
       choices: [
-        { name: DEFAULT_ACCOUNT, runtime: null, usable: true },
-        { name: "work-a", runtime: "claude", usable: true },
-        { name: "omp-a", runtime: "omp", usable: true },
+        { name: DEFAULT_ACCOUNT, runtimes: [], usable: true },
+        { name: "work-a", runtimes: ["claude"], usable: true },
+        { name: "omp-a", runtimes: ["omp"], usable: true },
+        { name: "both", runtimes: ["claude", "omp"], usable: true },
       ],
     });
     expect(accountOptions(mixed).map((option) => option.label)).toEqual([
       "default",
       "work-a (Claude Code login)",
       "omp-a (omp login)",
+      "both (Claude Code and omp logins)",
     ]);
     expect(accountOptions(view({ account: "gone" })).at(-1)).toEqual({
       value: "gone",
@@ -126,17 +128,25 @@ describe("accountModel", () => {
     );
     const other = view({
       account: "omp-a",
-      choices: [{ name: "omp-a", runtime: "omp", usable: false }],
+      choices: [{ name: "omp-a", runtimes: ["omp"], usable: false }],
     });
-    expect(accountHint(other, false)).toContain(
-      "omp-a is a login of omp, which not every role on Anthropic can use",
+    expect(accountHint(other, false)).toBe(
+      "omp-a has no Claude Code login, which a role on Anthropic runs on. Add one with fld account login omp-a on the host, or choose default.",
+    );
+    const claudeOnly = view({
+      account: "work-a",
+      runtimes: ["claude", "omp"],
+      choices: [{ name: "work-a", runtimes: ["claude"], usable: false }],
+    });
+    expect(accountHint(claudeOnly, false)).toBe(
+      "work-a has no omp login, which a role on Anthropic runs on. Add one with fld account login work-a --provider anthropic --runtime omp on the host, or choose default.",
     );
   });
 
   it("words each refusal by its code", () => {
     for (const [code, words] of [
       ["account_not_found", "unavailable"],
-      ["account_runtime_mismatch", "another harness"],
+      ["account_runtime_mismatch", "no login of the harness"],
       ["omp_model_not_listed", "omp lists no such model"],
       ["invalid_account_name", "account's name"],
       ["invalid_config", ".fold/config.toml"],
@@ -189,7 +199,8 @@ describe("accountModel", () => {
       "Claude Code's own login",
     );
     expect(loginUsed("omp", DEFAULT_ACCOUNT)).toBe("omp's own login");
-    expect(loginUsed("omp", "gpt-1")).toBe("gpt-1");
+    expect(loginUsed("omp", "gpt-1")).toBe("gpt-1 (omp)");
+    expect(loginUsed("claude", "work-a")).toBe("work-a (Claude Code)");
   });
 
   it("finds the providers whose workers wait for a login or a usage limit", () => {

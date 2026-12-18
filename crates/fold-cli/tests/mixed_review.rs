@@ -21,6 +21,8 @@ use crate::common::Session;
 const WAIT: Duration = Duration::from_secs(30);
 // The only model the fake omp lists, so a substituted model fails the review.
 const MODEL: &str = "openai-codex/gpt-review-test";
+// The fake omp's model when it serves Anthropic.
+const SHARED_MODEL: &str = "anthropic/gpt-review-test";
 
 // The only Claude invocation besides --version is `account add` checking
 // its synthetic stdin token. A worker routed here instead of omp must fail.
@@ -55,7 +57,9 @@ assert set(os.environ) - {'LC_CTYPE'} == {'HOME', 'PATH', 'XDG_DATA_HOME', 'PI_N
 store = agent / 'agent.db'
 assert not own or store.exists(), sys.argv
 args = sys.argv[1:] if own else sys.argv[3:]
-provider = 'openai-codex'
+# A test that shares one Anthropic account between the author and the reviewer names the provider here.
+named = home / 'omp-provider'
+provider = named.read_text().strip() if named.exists() else 'openai-codex'
 model = 'gpt-review-test'
 login = store.read_text().strip() if own else '1'
 # `omp logout` leaves a store without a login, written here as x.
@@ -342,11 +346,22 @@ struct Assigned {
 }
 
 async fn assigned(version: &str) -> Assigned {
-    assigned_on(version, false).await
+    assigned_on(version, Login::Checker).await
 }
 
-/// [`assigned`] with the reviewer on omp's own login when `own` is set, which the provider refuses until a new `omp login`.
-async fn assigned_on(version: &str, own: bool) -> Assigned {
+/// The login the reviewer runs on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Login {
+    /// The omp login `checker` of OpenAI Codex.
+    Checker,
+    /// omp's own login, which the provider refuses until a new `omp login`.
+    Own,
+    /// The omp login of the Anthropic account `writer`, whose Claude Code token the author runs on.
+    Shared,
+}
+
+async fn assigned_on(version: &str, login: Login) -> Assigned {
+    let own = login == Login::Own;
     let dir = TempDir::new().unwrap();
     let home = dir.path().canonicalize().unwrap();
     for path in ["bin", "app", "run", "config/fold"] {
@@ -377,13 +392,19 @@ async fn assigned_on(version: &str, own: bool) -> Assigned {
         .write_all(b"sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
         .unwrap();
     assert!(add.wait().unwrap().success());
+    let (name, provider) = if login == Login::Shared {
+        fs::write(home.join("omp-provider"), "anthropic").unwrap();
+        ("writer", "anthropic")
+    } else {
+        ("checker", "openai-codex")
+    };
     let linked = fld(&home)
         .args([
             "account",
             "link",
-            "checker",
+            name,
             "--provider",
-            "openai-codex",
+            provider,
             "--profile",
             "review",
         ])
@@ -407,10 +428,12 @@ async fn assigned_on(version: &str, own: bool) -> Assigned {
     fs::write(root.join("fold-checks.toml"), CHECKS).unwrap();
     let init = fld(&home).current_dir(&root).arg("init").output().unwrap();
     assert!(init.status.success(), "{init:?}");
-    let config = if own {
-        CONFIG.replace("[accounts]\nopenai-codex = \"checker\"\n", "")
-    } else {
-        CONFIG.to_owned()
+    let config = match login {
+        Login::Checker => CONFIG.to_owned(),
+        Login::Own => CONFIG.replace("[accounts]\nopenai-codex = \"checker\"\n", ""),
+        Login::Shared => CONFIG
+            .replace("[accounts]\nopenai-codex = \"checker\"\n", "")
+            .replace(MODEL, SHARED_MODEL),
     };
     fs::write(root.join(".fold/config.toml"), config).unwrap();
     fs::create_dir(root.join(".fold/dev-stub")).unwrap();
@@ -487,7 +510,7 @@ fn omp_login(home: &Path, credential: &str) {
 
 #[tokio::test]
 async fn a_reviewer_waiting_for_omps_own_login_starts_again_on_a_new_omp_login() {
-    let run = assigned_on("omp/19.8.2", true).await;
+    let run = assigned_on("omp/19.8.2", Login::Own).await;
     let view = eventually(WAIT, async || {
         let view = get(&run.api, "/workers").await;
         let waits = view["workers"]
@@ -536,6 +559,54 @@ async fn a_reviewer_waiting_for_omps_own_login_starts_again_on_a_new_omp_login()
     assert_eq!(
         reviewing["planned_destination"],
         json!({"api": "openai-codex-responses", "base_url": "https://chatgpt.com/backend-api"})
+    );
+}
+
+#[tokio::test]
+async fn a_claude_code_author_and_an_omp_reviewer_each_run_on_their_own_login_of_one_account() {
+    let run = assigned_on("omp/19.8.2", Login::Shared).await;
+    eventually(WAIT, async || {
+        let errors = fs::read_to_string(run.home.join("rpc.errors")).unwrap();
+        assert!(errors.is_empty(), "{errors}");
+        let view = get(&run.api, "/workers").await;
+        assert!(
+            !view["workers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["state"] == "failed"),
+            "{view}"
+        );
+        if run.home.join("ready-interrupt").exists() {
+            Ok(())
+        } else {
+            Err(view)
+        }
+    })
+    .await;
+    let view = get(&run.api, "/workers").await;
+    let author = worker(&view, "builder");
+    assert_eq!(author["route"]["runtime"], "claude");
+    assert_eq!(author["route"]["account"], "writer");
+    let reviewer = worker(&view, "inspector");
+    assert_eq!(reviewer["route"]["runtime"], "omp");
+    assert_eq!(reviewer["route"]["account"], "writer");
+    assert_eq!(reviewer["route"]["model"], SHARED_MODEL);
+    assert_eq!(reviewer["route"]["running"], true);
+    let anthropic = view["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["provider"] == "anthropic")
+        .unwrap();
+    assert_eq!(anthropic["account"], "writer");
+    assert_eq!(anthropic["runtimes"], json!(["claude", "omp"]));
+    assert!(
+        anthropic["choices"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name": "writer", "runtimes": ["claude", "omp"], "usable": true})),
+        "{anthropic}"
     );
 }
 

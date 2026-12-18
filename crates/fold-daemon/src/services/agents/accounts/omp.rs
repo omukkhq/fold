@@ -93,7 +93,7 @@ pub fn index_path(dir: &Path) -> PathBuf {
     dir.join(INDEX)
 }
 
-/// Held through the final selection check and project config rename, or the removal scan. The Claude Code accounts take the same lock, so a name is never registered twice for Anthropic.
+/// Held through the final selection check and project config rename, or the removal scan. The Claude Code accounts take the same lock, so the two logins of one Anthropic account change one at a time.
 pub fn lock(dir: &Path) -> Result<EditLock, FoldError> {
     super::lock(dir)
 }
@@ -221,7 +221,7 @@ pub fn list(dir: &Path) -> Result<Vec<Registration>, FoldError> {
     Ok(accounts)
 }
 
-/// Whether an omp login of Anthropic holds `name`, which the Claude Code accounts then must not take.
+/// Whether the account `name` of Anthropic has an omp login.
 pub fn holds_anthropic(dir: &Path, name: &AccountName) -> Result<bool, FoldError> {
     Ok(read_index(dir)?
         .accounts
@@ -229,7 +229,7 @@ pub fn holds_anthropic(dir: &Path, name: &AccountName) -> Result<bool, FoldError
         .any(|entry| &entry.name == name && entry.provider == ANTHROPIC))
 }
 
-fn missing(provider: &str, name: &AccountName) -> FoldError {
+pub(super) fn missing(provider: &str, name: &AccountName) -> FoldError {
     FoldError::new(
         codes::ACCOUNT_NOT_FOUND,
         format!("this host has no omp login {name} for {provider}"),
@@ -266,26 +266,28 @@ pub fn binding(dir: &Path, provider: &str, name: &AccountName) -> Result<Binding
     find(dir, provider, name)?.ok_or_else(|| missing(provider, name))
 }
 
-fn available(
-    dir: &Path,
-    index: &Index,
-    provider: &str,
-    name: &AccountName,
-) -> Result<(), FoldError> {
+/// Refuses a second omp login of the account `name`. An omp login belongs to one provider, so the name of one provider's omp login is not free for another's; a Claude Code login of the same name is the account's other part and refuses nothing.
+fn available(index: &Index, provider: &str, name: &AccountName) -> Result<(), FoldError> {
     check_name(name)?;
-    if index.accounts.iter().any(|e| &e.name == name)
-        || (provider == ANTHROPIC && super::lookup(dir, name)?.is_some())
-    {
-        return Err(FoldError::new(
+    let Some(found) = index.accounts.iter().find(|e| &e.name == name) else {
+        return Ok(());
+    };
+    let error = if found.provider == provider {
+        FoldError::new(
             codes::ACCOUNT_EXISTS,
-            format!("this host has an account {name} already"),
+            format!("the {provider} account {name} has an omp login already"),
         )
         .with_hint(format!(
-            "choose another name, or select the existing login with `fld account use {name} --provider {provider}`"
+            "remove that login first with `fld account remove {name} --provider {provider} --runtime omp`, or select it with `fld account use {name} --provider {provider}`"
         ))
-        .with_details([("account", serde_json::json!(name.as_str()))]));
-    }
-    Ok(())
+    } else {
+        FoldError::new(
+            codes::ACCOUNT_EXISTS,
+            format!("the name {name} holds an omp login of another provider already"),
+        )
+        .with_hint("choose another name: each omp login of fold has a name of its own")
+    };
+    Err(error.with_details([("account", serde_json::json!(name.as_str()))]))
 }
 
 fn unsafe_source() -> FoldError {
@@ -506,7 +508,7 @@ pub fn login_command(
     name: &AccountName,
 ) -> Result<(String, Command), FoldError> {
     check_provider(provider)?;
-    available(dir, &read_index(dir)?, provider, name)?;
+    available(&read_index(dir)?, provider, name)?;
     let profile = login_profile(name);
     let agent = check_sources(Some(&profile))?;
     // The sign-in writes the new login into the profile's own folder, where omp's own settings apply as at any terminal.
@@ -917,7 +919,7 @@ pub async fn link(
     on_host(move || {
         let _lock = lock(&dir)?;
         let mut index = read_index(&dir)?;
-        available(&dir, &index, &provider, &name)?;
+        available(&index, &provider, &name)?;
         if index.accounts.iter().any(|entry| {
             entry.profile == profile
                 || (entry.provider == provider
@@ -952,13 +954,12 @@ pub async fn usage_on_host(
         let dir = host.accounts_dir();
         on_host(move || list(&dir)).await?
     };
-    usage_of(host, logins, false).await
+    usage_of(host, logins).await
 }
 
 async fn usage_of(
     host: &HostPaths,
     logins: Vec<Registration>,
-    require_readable: bool,
 ) -> Result<BTreeMap<AccountName, Vec<String>>, FoldError> {
     let mut usage: BTreeMap<AccountName, Vec<String>> = BTreeMap::new();
     let providers: BTreeSet<String> = logins.iter().map(|login| login.provider.clone()).collect();
@@ -971,7 +972,7 @@ async fn usage_of(
         let selected = usage_by(
             host,
             move |config| config.account_for(&provider).cloned(),
-            require_readable,
+            false,
         )
         .await?;
         for (name, projects) in selected {
@@ -983,46 +984,23 @@ async fn usage_of(
     Ok(usage)
 }
 
-pub async fn remove_on_host(host: &HostPaths, name: &AccountName) -> Result<(), FoldError> {
-    check_name(name)?;
-    let dir = host.accounts_dir();
-    let (guard, dir, mut index) = on_host(move || {
-        let guard = lock(&dir)?;
-        let index = read_index(&dir)?;
-        Ok((guard, dir, index))
-    })
-    .await?;
+/// Removes fold's settings folder of the omp login `name` of `provider`, then the login from the index, under the caller's lock. The login itself stays with omp. Blocking.
+pub(super) fn remove_locked(
+    dir: &Path,
+    provider: &str,
+    name: &AccountName,
+) -> Result<(), FoldError> {
+    let mut index = read_index(dir)?;
     let at = index
         .accounts
         .iter()
-        .position(|entry| &entry.name == name)
-        .ok_or_else(|| {
-            FoldError::new(
-                codes::ACCOUNT_NOT_FOUND,
-                format!("this host has no omp login {name}"),
-            )
-            .with_hint("run `fld account list --provider PROVIDER` on the host")
-        })?;
-    let login = Registration {
-        name: name.clone(),
-        provider: index.accounts[at].provider.clone(),
-        added_at: index.accounts[at].added_at,
-        profile: index.accounts[at].profile.clone(),
-    };
-    let provider = login.provider.clone();
-    if usage_of(host, vec![login], true).await?.contains_key(name) {
-        return Err(FoldError::new(codes::ACCOUNT_IN_USE, format!("a registered project still selects this omp login for {provider}"))
-            .with_hint(format!("choose another login for {provider} in the project's Settings, or run `fld account use NAME --provider {provider}` there first")));
-    }
+        .position(|entry| &entry.name == name && entry.provider == provider)
+        .ok_or_else(|| missing(provider, name))?;
     let removed = index.accounts.remove(at);
-    on_host(move || {
-        let _lock = guard;
-        // Only fold's settings and the link to the login are there; the login itself stays with omp. The folder goes first, so a failure leaves the registration in place for another try, and any later command of the login makes the folder again.
-        match fs::remove_dir_all(isolation_root(Some(&removed.profile))?) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_error(&error)),
-            _ => (),
-        }
-        write_index(&dir, &index)
-    })
-    .await
+    // Only fold's settings and the link to the login are there; the login itself stays with omp. The folder goes first, so a failure leaves the registration in place for another try, and any later command of the login makes the folder again.
+    match fs::remove_dir_all(isolation_root(Some(&removed.profile))?) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(io_error(&error)),
+        _ => (),
+    }
+    write_index(dir, &index)
 }

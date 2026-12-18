@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use fold_core::accounts::{AccountName, DEFAULT_ACCOUNT};
@@ -29,9 +29,9 @@ pub struct ProjectAccount {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountChoice {
     pub name: AccountName,
-    /// The harness whose login this is; `None` for `default`, which is each harness's own login.
-    pub runtime: Option<Runtime>,
-    /// Whether every role that uses the provider now can run on this login.
+    /// The harnesses this account holds a login of, Claude Code first; empty for `default`, which is each harness's own login.
+    pub runtimes: Vec<Runtime>,
+    /// Whether the account holds a login of every harness that a role on the provider runs on now.
     pub usable: bool,
 }
 
@@ -112,23 +112,6 @@ fn check_selection(
         return Err(stale());
     }
     Ok(())
-}
-
-/// The runtimes of the roles whose model goes to `provider` under `config`.
-fn provider_runtimes(config: &ProjectConfig, provider: &str) -> Vec<Runtime> {
-    let mut runtimes = Vec::new();
-    for role in Role::ALL {
-        if role == Role::Main && !config.main.supervised {
-            continue;
-        }
-        let settings = config.role(role);
-        if settings.runtime.provider_of(settings.model.as_deref()) == Some(provider)
-            && !runtimes.contains(&settings.runtime)
-        {
-            runtimes.push(settings.runtime);
-        }
-    }
-    runtimes
 }
 
 fn set_text(table: &mut dyn TableLike, key: &str, text: Option<&str>) {
@@ -563,43 +546,34 @@ impl AgentService {
         providers
             .into_iter()
             .map(|provider| {
-                let runtimes = provider_runtimes(config, &provider);
-                let usable = |runtime: Runtime| runtimes.iter().all(|found| *found == runtime);
+                let runtimes = config.provider_runtimes(&provider);
                 let anthropic = provider == ANTHROPIC;
                 let offer_default = !anthropic
                     || claude.accounts.first().is_some_and(AccountName::is_default)
                     || runtimes.contains(&Runtime::Omp);
-                let mut choices: Vec<AccountChoice> = offer_default
+                // One choice per name: a name can hold a Claude Code login and an omp login of Anthropic.
+                let mut parts: BTreeMap<AccountName, accounts::Parts> = BTreeMap::new();
+                if anthropic {
+                    for name in claude.accounts.iter().filter(|name| !name.is_default()) {
+                        parts.entry(name.clone()).or_default().claude = true;
+                    }
+                }
+                for login in omp.iter().filter(|login| login.provider == provider) {
+                    parts.entry(login.name.clone()).or_default().omp = true;
+                }
+                let choices: Vec<AccountChoice> = offer_default
                     .then(|| AccountChoice {
                         name: AccountName::default_account(),
-                        runtime: None,
+                        runtimes: Vec::new(),
                         usable: true,
                     })
                     .into_iter()
+                    .chain(parts.into_iter().map(|(name, held)| AccountChoice {
+                        name,
+                        runtimes: held.runtimes(),
+                        usable: runtimes.iter().all(|runtime| held.has(*runtime)),
+                    }))
                     .collect();
-                if anthropic {
-                    choices.extend(
-                        claude
-                            .accounts
-                            .iter()
-                            .filter(|name| !name.is_default())
-                            .map(|name| AccountChoice {
-                                name: name.clone(),
-                                runtime: Some(Runtime::Claude),
-                                usable: usable(Runtime::Claude),
-                            }),
-                    );
-                }
-                choices.extend(omp.iter().filter(|login| login.provider == provider).map(
-                    |login| AccountChoice {
-                        name: login.name.clone(),
-                        runtime: Some(Runtime::Omp),
-                        usable: usable(Runtime::Omp),
-                    },
-                ));
-                choices.sort_by(|a, b| {
-                    (!a.name.is_default(), &a.name).cmp(&(!b.name.is_default(), &b.name))
-                });
                 ProviderAccounts {
                     account: config
                         .account_for(&provider)
@@ -688,13 +662,15 @@ impl AgentService {
             .accounts_dir()
             .ok_or_else(|| accounts::not_found(name))?;
         let lookup = name.clone();
-        let holder = joined(
-            tokio::task::spawn_blocking(move || accounts::holder(&dir, ANTHROPIC, &lookup)).await,
+        let held = joined(
+            tokio::task::spawn_blocking(move || accounts::parts(&dir, ANTHROPIC, &lookup)).await,
         )?;
-        match holder {
-            Some(Runtime::Claude) => Ok(()),
-            Some(Runtime::Omp) => Err(accounts::runtime_mismatch(Runtime::Claude, ANTHROPIC, name)),
-            None => Err(accounts::not_found(name)),
+        if held.claude {
+            Ok(())
+        } else if held.omp {
+            Err(accounts::runtime_mismatch(Runtime::Claude, ANTHROPIC, name))
+        } else {
+            Err(accounts::not_found(name))
         }
     }
 
@@ -776,12 +752,13 @@ impl AgentService {
             let (owned, lookup) = (provider.clone(), name.clone());
             let found = joined(
                 tokio::task::spawn_blocking(move || {
-                    Ok(match accounts::holder(&dir, &owned, &lookup)? {
-                        Some(fold_core::config::Runtime::Omp) => {
-                            Some(Some(accounts::named_omp(&dir, &owned, &lookup)?))
-                        }
-                        Some(fold_core::config::Runtime::Claude) => Some(None),
-                        None => None,
+                    let held = accounts::parts(&dir, &owned, &lookup)?;
+                    Ok(if held.omp {
+                        Some(Some(accounts::named_omp(&dir, &owned, &lookup)?))
+                    } else if held.claude {
+                        Some(None)
+                    } else {
+                        None
                     })
                 })
                 .await,

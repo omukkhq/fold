@@ -513,6 +513,23 @@ impl ProjectConfig {
         .filter(|name| !name.is_default())
     }
 
+    /// The runtimes of the roles whose model goes to `provider`, each once, in role order. The personal main session counts only while fold supervises it.
+    pub fn provider_runtimes(&self, provider: &str) -> Vec<Runtime> {
+        let mut runtimes = Vec::new();
+        for role in Role::ALL {
+            if role == Role::Main && !self.main.supervised {
+                continue;
+            }
+            let settings = self.role(role);
+            if settings.runtime.provider_of(settings.model.as_deref()) == Some(provider)
+                && !runtimes.contains(&settings.runtime)
+            {
+                runtimes.push(settings.runtime);
+            }
+        }
+        runtimes
+    }
+
     pub fn role(&self, role: Role) -> RoleSettings {
         let section = self.roles.get(role.as_str()).cloned().unwrap_or_default();
         let runtime = section.runtime.unwrap_or_default();

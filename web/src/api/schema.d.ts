@@ -2814,8 +2814,9 @@ export interface components {
         AccountChoiceEntry: {
             /** @example work-a */
             name: string;
-            runtime: components["schemas"]["WorkerRuntime"] | null;
-            /** @description Whether every role whose model goes to this provider can run on this login. A Claude Code login cannot serve an omp role, nor an omp login a Claude Code role. */
+            /** @description The harnesses this account holds a login of, Claude Code first: an Anthropic account can hold a Claude Code login and an omp login, an account of another provider only an omp login. Empty for `default`, which is the own login of whichever harness a role runs on. */
+            runtimes: components["schemas"]["WorkerRuntime"][];
+            /** @description Whether the account holds a login of every harness that a role whose model goes to this provider runs on. Each role uses the login of its own harness, never the other one. */
             usable: boolean;
         };
         /**
@@ -10983,7 +10984,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected login belongs to the other harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login */
+            /** @description `stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected account has no login of its harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -23669,7 +23670,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected login of the new settings belongs to the other harness, or `invalid_config` */
+            /** @description `worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config` */
             409: {
                 headers: {
                     [name: string]: unknown;

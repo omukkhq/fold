@@ -155,7 +155,7 @@ impl AgentService {
 }
 
 impl Supervisor {
-    /// The account the project names now for the provider of `model` on `runtime`, `None` for the harness's own login. An account that cannot be read, that the host lacks or that another harness holds gives `Err`, and then no worker changes its account: a start would fail, while the running process can go on.
+    /// The login of `runtime` in the account the project names now for the provider of `model`, `None` for the harness's own login. An account that cannot be read, that the host lacks or that has no login of `runtime` gives `Err`, and then no worker changes its account: a start would fail, while the running process can go on.
     pub(super) async fn current_account(
         &self,
         runtime: Runtime,
@@ -211,19 +211,19 @@ impl Supervisor {
             .ok_or_else(|| accounts::not_found(&name))?;
         let provider = provider.to_owned();
         tokio::task::spawn_blocking(move || {
-            let holder = accounts::holder(&dir, &provider, &name)?;
-            match holder {
-                Some(found) if found != runtime => {
-                    Err(accounts::runtime_mismatch(runtime, &provider, &name))
-                }
-                Some(Runtime::Claude) => accounts::stamp(&dir, &name)?
+            // Each harness uses its own login of the account; the stamp of that login alone tells a later switch whether it changed.
+            let held = accounts::parts(&dir, &provider, &name)?;
+            match runtime {
+                Runtime::Claude if held.claude => accounts::stamp(&dir, &name)?
                     .ok_or_else(|| accounts::not_found(&name))
                     .map(Some),
-                Some(Runtime::Omp) => Ok(accounts::named_omp(&dir, &provider, &name)?.stamp),
-                None if runtime == Runtime::Omp => {
+                Runtime::Claude if held.omp => {
+                    Err(accounts::runtime_mismatch(runtime, &provider, &name))
+                }
+                Runtime::Claude => Err(accounts::not_found(&name)),
+                Runtime::Omp => {
                     accounts::named_omp(&dir, &provider, &name).map(|found| found.stamp)
                 }
-                None => Err(accounts::not_found(&name)),
             }
         })
         .await

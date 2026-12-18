@@ -119,7 +119,9 @@ describe("AgentPanel", () => {
     await userEvent.type(model, chosen);
     expect(screen.queryByText(/Enter a model/)).toBeNull();
     expect(
-      screen.getByText(`Changed · omp · ${chosen} · OpenAI Codex · gpt-1`),
+      screen.getByText(
+        `Changed · omp · ${chosen} · OpenAI Codex · gpt-1 (omp)`,
+      ),
     ).toBeTruthy();
     expect(save.disabled).toBe(true);
     await userEvent.click(
@@ -217,7 +219,7 @@ describe("AgentPanel", () => {
     await userEvent.type(model, "anthropic/claude-opus-5-5");
     expect(
       screen.getByText(
-        /work-a is a login of Claude Code, which omp cannot use. Choose default or a login of omp for Anthropic/,
+        /work-a has no omp login\. Add one with fld account login work-a --provider anthropic --runtime omp/,
       ),
     ).toBeTruthy();
     cleanup();

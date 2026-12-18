@@ -9,7 +9,7 @@ use fold_core::accounts::{
     TOKEN_CHECK_TIMEOUT, TokenCheck, TokenCheckRun, Unchecked, check_token, token_check,
     token_rejected,
 };
-use fold_core::config::ANTHROPIC;
+use fold_core::config::{ANTHROPIC, Runtime};
 use fold_core::{Clock, FoldError};
 use fold_daemon::SystemClock;
 use fold_daemon::services::agents::accounts;
@@ -53,9 +53,9 @@ impl AccountArgs {
 
 #[derive(Subcommand, Debug)]
 enum AccountCommand {
-    /// Sign in at a host terminal under a new name: with Claude Code on Linux for Anthropic, or with omp in a private profile fold-NAME (`--runtime omp`, the only choice for another provider). Does not run a model turn
+    /// Sign in at a host terminal: with Claude Code on Linux for Anthropic, or with omp in a private profile fold-NAME (`--runtime omp`, the only choice for another provider). An Anthropic account holds one login of each harness, so this adds the missing one to an existing name. Does not run a model turn
     Login(LoginArgs),
-    /// Register the login a private omp profile holds for one provider. omp's own login needs no link: it is the account default. Does not change the terminal login
+    /// Register the login a private omp profile holds for one provider, as the omp login of the account NAME, which can hold a Claude Code login of Anthropic too. omp's own login needs no link: it is the account default. Does not change the terminal login
     Link {
         name: String,
         /// The provider id as omp names it, such as anthropic or openai-codex
@@ -75,8 +75,8 @@ enum AccountCommand {
     },
     /// Show registered projects, their accounts and role models, and optional host profile mappings without changing anything or contacting a provider
     Preview(preview::PreviewArgs),
-    /// Remove an unused account. This deletes a setup token but only unlinks a native login. Revoke access at the provider
-    Remove(NativeArgs),
+    /// Remove an account, or with --runtime only its login of one harness. This deletes a setup token but only unlinks a native login. Revoke access at the provider
+    Remove(RemoveArgs),
     /// Select the project's account for one provider; default is the own login of whichever harness a role runs on. Workers switch between turns. A change of native login starts a new session
     Use(UseArgs),
     /// Give an account a new token from stdin, as for an expired or revoked one; one small Claude Code turn checks the token first
@@ -96,6 +96,15 @@ struct NativeArgs {
     /// The provider id as omp names it, such as anthropic or openai-codex
     #[arg(long, default_value = ANTHROPIC)]
     provider: String,
+}
+
+#[derive(Args, Debug)]
+struct RemoveArgs {
+    #[command(flatten)]
+    account: NativeArgs,
+    /// Remove only the account's login of this harness and keep its other login
+    #[arg(long, value_parser = ["claude", "omp"])]
+    runtime: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -265,31 +274,37 @@ pub fn run(
             omp::list(dirs, ANTHROPIC, out)?;
         }
         AccountCommand::Preview(args) => preview::run(args, dirs, out)?,
-        AccountCommand::Remove(args)
-            if args.provider != ANTHROPIC
-                || omp_accounts::holds_anthropic(
-                    &host_paths(dirs)?.accounts_dir(),
-                    &AccountName::parse(&args.name)?,
-                )? =>
-        {
-            checked_provider(&args.provider)?;
-            omp::remove(dirs, &AccountName::parse(&args.name)?, out)?;
-        }
         AccountCommand::Remove(args) => {
-            let name = AccountName::parse(&args.name)?;
-            name.check_not_reserved()?;
+            let name = AccountName::parse(&args.account.name)?;
+            let provider = checked_provider(&args.account.provider)?;
+            let runtime = match args.runtime.as_deref() {
+                Some("claude") => Some(Runtime::Claude),
+                Some(_) => Some(Runtime::Omp),
+                None => None,
+            };
             let host = host_paths(dirs)?;
-            let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
-            let detached = runtime.block_on(accounts::remove_on_host(&host, &name))?;
-            if detached.is_some() {
+            let tokio = current_thread_runtime().map_err(AccountError::Runtime)?;
+            let removed =
+                tokio.block_on(accounts::remove_on_host(&host, provider, &name, runtime))?;
+            match removed.claude {
+                Some(true) => output::line(
+                    out,
+                    &format!(
+                        "unlinked the Claude Code login of account {name} from fold. Claude Code kept its login and files. To revoke access, disconnect Claude Code in your Claude account settings."
+                    ),
+                )?,
+                Some(false) => {
+                    output::line(out, &format!("removed the token of account {name}"))?;
+                }
+                None => {}
+            }
+            if removed.omp {
                 output::line(
                     out,
                     &format!(
-                        "unlinked account {name} from fold. Claude Code kept its login and files. To revoke access, disconnect Claude Code in your Claude account settings."
+                        "unlinked the omp login of account {name} for {provider} from fold. omp kept its login and files. Revoke access in the provider's account settings."
                     ),
                 )?;
-            } else {
-                output::line(out, &format!("removed account {name} and its token"))?;
             }
         }
         AccountCommand::Use(args) if args.account.provider != ANTHROPIC => {

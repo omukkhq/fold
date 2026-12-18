@@ -9,6 +9,7 @@ import type {
 import { failureText } from "@/format/failure";
 import type { Failure } from "../workers/startLead";
 import {
+  addLogin,
   DEFAULT_ACCOUNT,
   loginUsed,
   projectAccount,
@@ -125,8 +126,8 @@ export function blockedRole(
   if (!choice || !view.accounts.includes(view.account)) {
     return `Choose an available ${providerName(provider)} login in Accounts.`;
   }
-  if (choice.runtime && choice.runtime !== runtime) {
-    return `The ${providerName(provider)} account ${view.account} is a login of ${runtimeNames[choice.runtime]}, which ${runtimeNames[runtime]} cannot use. Choose default or a login of ${runtimeNames[runtime]} for ${providerName(provider)} in Accounts.`;
+  if (choice.runtimes.length > 0 && !choice.runtimes.includes(runtime)) {
+    return `The ${providerName(provider)} account ${view.account} has no ${runtimeNames[runtime]} login. Add one with ${addLogin(view.account, runtime, provider)} on the host, or choose default in Accounts.`;
   }
   return null;
 }

@@ -39,7 +39,7 @@ const names = (role: string) => (role === "reviewer" ? "Reviewer" : role);
 describe("agentModel", () => {
   it("shows the model as stored, the provider it names and the login the role uses", () => {
     expect(destination(list(), "omp", "openai-codex/gpt-7", "gpt-1")).toBe(
-      "omp · openai-codex/gpt-7 · OpenAI Codex · gpt-1",
+      "omp · openai-codex/gpt-7 · OpenAI Codex · gpt-1 (omp)",
     );
     expect(destination(list(), "claude", null, "")).toBe(
       "Claude Code · Role default · Anthropic · Claude Code's own login",
@@ -133,7 +133,7 @@ describe("agentModel", () => {
     expect(consentText(list(), [models], names)).toBeNull();
     const moved = changeRole(list(), reviewer, "omp", "openai-codex/x");
     expect(consentText(list(), [models, moved], names)).toBe(
-      "Send the work details, proposal details and diffs of new Reviewer assignments to omp · openai-codex/x · OpenAI Codex · gpt-1.",
+      "Send the work details, proposal details and diffs of new Reviewer assignments to omp · openai-codex/x · OpenAI Codex · gpt-1 (omp).",
     );
     const onOmp = {
       ...reviewer,
@@ -220,7 +220,7 @@ describe("agentModel", () => {
       "Choose an available OpenAI Codex login in Accounts.",
     );
     expect(blockedRole(list(), reviewer, "omp", "anthropic/x")).toBe(
-      "The Anthropic account work-a is a login of Claude Code, which omp cannot use. Choose default or a login of omp for Anthropic in Accounts.",
+      "The Anthropic account work-a has no omp login. Add one with fld account login work-a --provider anthropic --runtime omp on the host, or choose default in Accounts.",
     );
     expect(blockedRole(list(), reviewer, "omp", "zai/x")).toBeNull();
     expect(
