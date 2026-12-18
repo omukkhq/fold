@@ -34,6 +34,23 @@ fn first_turn(run: &Run) -> String {
     run.stdin.join("\n")
 }
 
+/// The text of the first user turn of `run`.
+fn user_turn(run: &Run) -> String {
+    run.stdin
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["type"] == "user")
+        .and_then(|line| line["message"]["content"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no first turn in {:?}", run.stdin))
+}
+
+/// The task worker's assignment summary in `turn`.
+fn task_summary(turn: &str) -> &str {
+    turn.split("\n\n")
+        .find(|part| part.starts_with("Your tasks, from fold records:"))
+        .unwrap_or_else(|| panic!("no summary in {turn}"))
+}
+
 #[tokio::test]
 async fn a_human_restarts_a_working_lead_in_a_new_session_and_its_task_worker_runs_on() {
     let fake = FakeClaude::new("init");
@@ -261,6 +278,20 @@ async fn a_running_task_worker_with_requested_changes_starts_fresh_with_them_and
     ] {
         assert!(turn.contains(wanted), "{wanted} in {turn}");
     }
+    let text = user_turn(&runs[1]);
+    let summary = task_summary(&text);
+    assert!(
+        summary.contains("\nT-1 Draw the page (proposal task), claimed by you "),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("\n- workspace ws-1 on r1, no recorded edits after P-1 v1"),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("- P-1 v1:") && !summary.contains("changes requested on v1"),
+        "the turn tells the requested changes of P-1 once: {summary}"
+    );
     let after = until_state(&harness, TASK_WORKER, WorkerState::Idle).await;
     assert_ne!(after.session_id, before.session_id);
     assert_eq!(
@@ -382,6 +413,78 @@ async fn an_agent_sees_the_three_newest_previous_sessions_and_a_human_sees_all()
 /// A check that fails in any tree, so `run_checks` in the task workspace stores a failed run.
 const FAILING_CHECKS: &str = "[[check]]\nname = \"lint\"\nrun = \"false\"\n";
 
+/// The task worker's `run_checks` for T-1, once its run has failed.
+async fn failed_run(harness: &Harness) -> String {
+    let started = harness
+        .call(TASK_WORKER, "run_checks", json!({"task": "T-1"}))
+        .await;
+    let run = started["run"].as_str().unwrap().to_owned();
+    eventually(WAIT, async || {
+        let state = harness
+            .call(MAIN, "get_check_run", json!({"run": run}))
+            .await["state"]
+            .clone();
+        if state == "failed" {
+            Ok(())
+        } else {
+            Err(state)
+        }
+    })
+    .await;
+    run
+}
+
+#[tokio::test]
+async fn a_failed_run_of_work_that_a_newer_proposal_version_replaced_stays_out_of_the_summary() {
+    let fake = FakeClaude::new("result");
+    let harness = task_worker_for(&fake, &["Draw the page"], WorkerState::Idle).await;
+    let page = harness.start_work(TASK_WORKER, "T-1").await;
+    page.write(&[
+        ("page.html", "<p>page</p>\n"),
+        ("fold-checks.toml", FAILING_CHECKS),
+    ]);
+    let run = failed_run(&harness).await;
+    let agent = fold_core::AgentName::parse(TASK_WORKER).unwrap();
+    let before = harness
+        .handle
+        .agents()
+        .assignment(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = fold_core::assignment::render(&before, 2000);
+    assert!(
+        before.contains(&format!("\n- check run {run} (proposal) failed: lint")),
+        "{before}"
+    );
+    std::fs::remove_file(page.dir.join("fold-checks.toml")).unwrap();
+    harness
+        .project
+        .clock()
+        .advance(std::time::Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(
+        harness.propose(TASK_WORKER, &page, "Draw the page").await,
+        "P-1"
+    );
+    let after = harness
+        .handle
+        .agents()
+        .assignment(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    let after = fold_core::assignment::render(&after, 2000);
+    assert!(
+        after.contains("\n- P-1 v1: no verdict yet; next move: reviewers or the integration"),
+        "{after}"
+    );
+    assert!(
+        !after.contains(&run),
+        "P-1 v1 replaced the work {run} checked: {after}"
+    );
+}
+
 #[tokio::test]
 async fn a_restarted_task_worker_reads_its_failed_run_open_proposal_and_decisions_in_its_first_turn()
  {
@@ -406,22 +509,7 @@ async fn a_restarted_task_worker_reads_its_failed_run_open_proposal_and_decision
         .unwrap();
     request_changes(&harness, "P-1", "Split the page.").await;
     page.write(&[("fold-checks.toml", FAILING_CHECKS)]);
-    let started = harness
-        .call(TASK_WORKER, "run_checks", json!({"task": "T-1"}))
-        .await;
-    let run = started["run"].as_str().unwrap().to_owned();
-    eventually(WAIT, async || {
-        let state = harness
-            .call(MAIN, "get_check_run", json!({"run": run}))
-            .await["state"]
-            .clone();
-        if state == "failed" {
-            Ok(())
-        } else {
-            Err(state)
-        }
-    })
-    .await;
+    let run = failed_run(&harness).await;
     harness
         .call(
             MAIN,
@@ -437,22 +525,11 @@ async fn a_restarted_task_worker_reads_its_failed_run_open_proposal_and_decision
         .call(MAIN, "restart_worker", json!({"name": TASK_WORKER}))
         .await;
     let runs = until_runs(&fake, TASK_WORKER, 2).await;
-    let turn = runs[1]
-        .stdin
-        .iter()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|line| line["type"] == "user")
-        .and_then(|line| line["message"]["content"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| panic!("no first turn in {:?}", runs[1].stdin));
-    let summary = turn
-        .split("\n\n")
-        .find(|part| part.starts_with("Your tasks, from fold records:"))
-        .unwrap_or_else(|| panic!("no summary in {turn}"));
+    let turn = user_turn(&runs[1]);
+    let summary = task_summary(&turn);
     for wanted in [
-        "\nT-1 Draw the page (proposal task), your claim for ",
+        "\nT-1 Draw the page (proposal task), claimed by you ",
         "\n- workspace ws-1 on r1, recorded edits after P-1 v1",
-        "\n- P-1 v1: changes requested; next move: yours",
-        "\n- changes requested on v1 by review: no comments",
         &format!("\n- check run {run} (proposal) failed: lint"),
         "\n- decision 2026-12-01: Keep the page static\n- decision 2026-11-30: Use plain HTML",
     ] {
@@ -464,29 +541,67 @@ async fn a_restarted_task_worker_reads_its_failed_run_open_proposal_and_decision
     );
     assert!(turn.contains("do not open a second one"), "{turn}");
     assert!(!turn.contains("Check your claims"), "{turn}");
-    let facts = harness
+    assert!(turn.contains("P-1 v1 for T-1: changes requested"), "{turn}");
+    assert!(
+        !summary.contains("- P-1 v1:") && !summary.contains("changes requested on v1"),
+        "the turn tells the requested changes of P-1 once: {summary}"
+    );
+    let mut facts = harness
         .handle
         .agents()
         .assignment(&fold_core::AgentName::parse(TASK_WORKER).unwrap())
         .await
         .unwrap()
         .unwrap();
+    let fold_core::assignment::AssignmentFacts::TaskWorker(tasks) = &mut facts else {
+        panic!("{facts:?}");
+    };
+    let proposal = tasks[0].proposal.as_mut().unwrap();
+    assert_eq!(
+        (proposal.id.to_string(), proposal.version, proposal.verdict),
+        (
+            "P-1".to_owned(),
+            1,
+            Some(fold_core::reviews::Verdict::RequestChanges)
+        )
+    );
+    assert!(
+        matches!(proposal.turn, fold_core::stall::ProposalTurn::Author { .. }),
+        "{proposal:?}"
+    );
+    proposal.told = true;
     assert_eq!(fold_core::assignment::render(&facts, 2000), summary);
 
-    let context = harness
+    let agent = fold_core::AgentName::parse(TASK_WORKER).unwrap();
+    let first = harness
         .handle
         .agents()
-        .session_context(
-            "demo",
-            &fold_core::AgentName::parse(TASK_WORKER).unwrap(),
-            &harness.handle.tasks,
-        )
+        .session_context("demo", &agent, &harness.handle.tasks)
         .await
         .unwrap();
-    assert!(context.contains(summary), "{context}");
-    assert!(!context.contains("Claims"), "{context}");
     assert!(
-        context.chars().count() <= fold_daemon::services::agents::MAX_SESSION_CONTEXT,
-        "{context}"
+        !first.contains("from fold records"),
+        "the session's first start reads the summary in its first turn only: {first}"
+    );
+    assert!(first.contains("Claims:\n- T-1 implementation: "), "{first}");
+    let later = harness
+        .handle
+        .agents()
+        .session_context("demo", &agent, &harness.handle.tasks)
+        .await
+        .unwrap();
+    for wanted in [
+        "\nYour tasks, from fold records:\nT-1 Draw the page (proposal task), claimed by you ",
+        "\n- workspace ws-1 on r1, recorded edits after P-1 v1\n- P-1 v1: changes requested; next move: yours\n- changes requested on v1 by review: no comments\n",
+    ] {
+        assert!(
+            later.contains(wanted),
+            "a later start of the same session, such as a resume or a compaction, reads the summary again: {wanted} in {later}"
+        );
+    }
+    assert!(!later.contains("Claims"), "{later}");
+    assert!(
+        later.chars().count() <= fold_daemon::services::agents::MAX_SESSION_CONTEXT,
+        "{later}"
     );
 }

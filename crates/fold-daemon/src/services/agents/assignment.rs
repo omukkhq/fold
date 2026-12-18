@@ -9,14 +9,14 @@ use fold_core::reviews::Verdict;
 use fold_core::reviews::checks::{RunState, Stage};
 use fold_core::stall::ProposalTurn;
 use fold_core::{
-    AgentName, EventActor, ProposalId, Role, TaskId, TaskStatus, Timestamp, WorkerName,
+    AgentName, CheckRunId, EventActor, ProposalId, Role, TaskId, TaskStatus, Timestamp, WorkerName,
 };
 use fold_store::agents::{self, WorkerProcessRow};
 use fold_store::reviews::{self, ProposalState, checks};
 use fold_store::tasks::claims::{self, ClaimTarget};
 use fold_store::{SqliteConnection, Store, StoreError, tasks, workspaces};
 
-use super::{AgentError, AgentService, for_the_main_agent, needs_you};
+use super::{AgentError, AgentService};
 use crate::services::tasks::open_milestones;
 
 /// How many check runs of a reviewer's version the summary names.
@@ -47,23 +47,40 @@ impl AgentService {
     }
 }
 
-/// What fold knows of the work of the worker of `row` at `now`, for its role, read in one snapshot of the read pool so every fact belongs to the same state. The supervised main's count of items that wait for a person comes from a read of its own before the snapshot.
+/// What the turn that carries a summary tells in full itself: the proposals of the requested changes and failed integration checks it names, and the failed proposal check runs it names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Told {
+    pub proposals: BTreeSet<ProposalId>,
+    pub runs: BTreeSet<CheckRunId>,
+}
+
+impl Told {
+    /// `facts` without what `self` names, so each fact reaches the agent once.
+    fn leave_out(&self, facts: &mut AssignmentFacts) {
+        let AssignmentFacts::TaskWorker(tasks) = facts else {
+            return;
+        };
+        for task in tasks {
+            if let Some(proposal) = task.proposal.as_mut() {
+                proposal.told = self.proposals.contains(&proposal.id);
+            }
+            task.failed_runs.retain(|run| !self.runs.contains(&run.id));
+        }
+    }
+}
+
+/// What fold knows of the work of the worker of `row` at `now`, for its role, read in one snapshot of the read pool so every fact belongs to the same state.
 pub(crate) async fn read_assignment(
     store: &Store,
     row: &WorkerProcessRow,
     now: Timestamp,
 ) -> Result<AssignmentFacts, AgentError> {
-    let needs_you = match row.role {
-        Role::Main => Some(for_the_main_agent(needs_you(store, now).await?).len()),
-        _ => None,
-    };
     let mut tx = store.read().begin().await.map_err(StoreError::from)?;
     let facts = match row.role {
         Role::TaskWorker => AssignmentFacts::TaskWorker(task_facts(&mut tx, row, now).await?),
         Role::Reviewer => AssignmentFacts::Reviewer(review_facts(&mut tx, row).await?),
         Role::AreaLead | Role::ReviewLead => AssignmentFacts::Lead(lead_facts(&mut tx, row).await?),
         Role::Main => AssignmentFacts::Main(MainFacts {
-            needs_you: needs_you.unwrap_or_default(),
             milestones: open_milestones(&mut tx).await?,
         }),
     };
@@ -86,16 +103,17 @@ pub(crate) async fn assignment_or_none(
     }
 }
 
-/// The assignment summary of the worker of `row` at `now` in at most `budget` characters, or `None` when [`assignment_or_none`] has no facts.
+/// The assignment summary of the worker of `row` at `now` in at most `budget` characters, without what the same turn tells in full (`told`), or `None` when [`assignment_or_none`] has no facts.
 pub(crate) async fn assignment_text(
     store: &Store,
     row: &WorkerProcessRow,
     now: Timestamp,
     budget: usize,
+    told: &Told,
 ) -> Option<String> {
-    assignment_or_none(store, row, now)
-        .await
-        .map(|facts| render(&facts, budget))
+    let mut facts = assignment_or_none(store, row, now).await?;
+    told.leave_out(&mut facts);
+    Some(render(&facts, budget))
 }
 
 /// Whether the claim holder `worker` is a worker of `agent`.
@@ -156,8 +174,13 @@ async fn task_facts(
         let mut failed_runs = Vec::new();
         let mut proposal = None;
         let mut recorded_after_version = None;
+        // A workspace run that is older than the open proposal's newest version and read another tree checked work that version replaced.
+        let mut last_run_applies = true;
         if let Some(summary) = summary {
             let versions = reviews::list_versions(&mut *conn, summary.id).await?;
+            if let (Some(run), Some(newest)) = (&last_run, versions.last()) {
+                last_run_applies = run.created_at > newest.created_at || run.tree == newest.tree;
+            }
             if let (Some(workspace), Some(newest)) = (&live, versions.last()) {
                 // The newest tree fold recorded of the workspace: its latest checkpoint or the tree its latest check run read.
                 let checkpoint = workspaces::latest_checkpoint(&mut *conn, workspace.id)
@@ -191,9 +214,11 @@ async fn task_facts(
                 conflicted: summary.conflicted,
                 turn,
                 findings: findings(&mut *conn, summary.id, summary.version).await?,
+                told: false,
             });
         }
         if let Some(run) = &last_run
+            && last_run_applies
             && run.state == RunState::Failed
             && !failed_runs.iter().any(|(id, _)| *id == run.id)
         {
@@ -329,7 +354,8 @@ async fn lead_facts(
     conn: &mut SqliteConnection,
     row: &WorkerProcessRow,
 ) -> Result<LeadFacts, AgentError> {
-    let (mut ready, mut blocked, mut unreviewed) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut ready, mut blocked, mut others, mut unreviewed) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let led = match row.role {
         Role::AreaLead => Role::TaskWorker,
         _ => Role::Reviewer,
@@ -348,6 +374,8 @@ async fn lead_facts(
                     ready.push(task.id);
                 } else if task.blocked {
                     blocked.push(task.id);
+                } else {
+                    others.push((task.id, task.status));
                 }
             }
         }
@@ -391,6 +419,7 @@ async fn lead_facts(
         area: row.area.clone(),
         ready,
         blocked,
+        others,
         unreviewed,
         workers,
         queued,

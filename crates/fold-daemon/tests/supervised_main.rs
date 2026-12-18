@@ -200,6 +200,21 @@ async fn a_daemon_start_runs_the_supervised_main_with_its_role_and_the_main_tag(
         .refused("frontend", "start_worker", json!({"role": "main"}))
         .await;
     assert_eq!(refused["code"], "worker_start_denied", "{refused}");
+    let main = fold_core::AgentName::parse(MAIN).unwrap();
+    let context = agents
+        .session_context("demo", &main, &harness.handle.tasks)
+        .await
+        .unwrap();
+    assert!(
+        !context.contains("from fold records"),
+        "the supervised main reads its summary in the first turn of a new session, not at each session start: {context}"
+    );
+    let facts = agents.assignment(&main).await.unwrap().unwrap();
+    assert_eq!(
+        fold_core::assignment::render(&facts, 2000),
+        "The project, from fold records:\nOpen milestones: none.",
+        "what waits for a person comes from get_needs_you, never from a count of the summary"
+    );
 }
 
 pub(crate) async fn main_worker(harness: &Harness) -> fold_store::agents::WorkerRow {
@@ -1009,6 +1024,20 @@ async fn the_supervised_main_hands_off_through_its_note_and_is_asked_again_witho
     let fresh = until_told(&fake, "Waiting for the OK to the plan in m-1.").await;
     assert!(!fresh.has("--resume"), "the note starts a fresh session");
     assert_ne!(worker(&harness, MAIN).await.session_id, first_session);
+    let turn = fresh
+        .stdin
+        .iter()
+        .find(|line| line.contains("Waiting for the OK to the plan in m-1."))
+        .unwrap();
+    for wanted in [
+        r"The project, from fold records:\nOpen milestones: none.",
+        r"Open tasks: none.",
+    ] {
+        assert!(
+            turn.contains(wanted),
+            "the main's summary names no open task, so its refresh keeps the list: {wanted} in {turn}"
+        );
+    }
 }
 
 /// The supervised main works in the project folder for the humans, so a file its own shell command writes there is no worker's change: the human's record takes it with no question.

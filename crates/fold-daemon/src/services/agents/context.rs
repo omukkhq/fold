@@ -53,7 +53,7 @@ pub struct SessionFacts {
     pub ready: Vec<(TaskId, String)>,
     /// For the interactive main agent, its newest hand-off note; `None` for any other agent and for a main agent without a note.
     pub note: Option<MainNote>,
-    /// For a task worker, a reviewer and the main agent that fold supervises, its assignment facts; a task worker's and a reviewer's take the place of its claims. `None` for any other agent: a lead's ready tasks are the context's own, and its summary comes in the first turn of each new session.
+    /// For a task worker and a reviewer that fold supervises, its assignment facts, which take the place of its claims. `None` for any other agent, whose summary comes in the first turn of each new session, and for the first start of a session whose first turn carried the summary already.
     pub assignment: Option<AssignmentFacts>,
 }
 
@@ -110,21 +110,8 @@ impl AgentService {
         facts.registered = true;
         facts.unread = messages::unread_count(self.store.read(), row.id).await?;
         let standing = agents::standing(self.store.read(), agent).await?;
-        if matches!(
-            standing.role,
-            Some(Role::TaskWorker | Role::Reviewer | Role::Main)
-        ) {
-            let mut conn = self
-                .store
-                .read()
-                .acquire()
-                .await
-                .map_err(StoreError::from)?;
-            let row = agents::find_worker_process(&mut conn, agent).await?;
-            drop(conn);
-            if let Some(row) = row {
-                facts.assignment = assignment_or_none(&self.store, &row, self.clock.now()).await;
-            }
+        if matches!(standing.role, Some(Role::TaskWorker | Role::Reviewer)) {
+            facts.assignment = self.hook_assignment(agent).await;
         }
         let mut changes_after_note = None;
         if standing.holds_main && standing.role.is_none() {
@@ -168,6 +155,31 @@ impl AgentService {
             context: render(&facts),
             changes_after_note,
         })
+    }
+}
+
+impl AgentService {
+    /// The assignment facts the session-start hook shows the supervised worker `agent`. A session whose first turn fold built with the summary gets none at its first start, so the summary reaches it once; its later starts, such as a resume or a compaction, get it again. The summary only saves the agent reads of its own, so a read that fails is logged by its code and leaves it out rather than failing the hook.
+    async fn hook_assignment(&self, agent: &AgentName) -> Option<AssignmentFacts> {
+        let row = match self.store.read().acquire().await {
+            Ok(mut conn) => agents::find_worker_process(&mut conn, agent).await,
+            Err(error) => Err(StoreError::from(error)),
+        };
+        let row = match row {
+            Ok(row) => row?,
+            Err(error) => {
+                tracing::warn!(%agent, code = error.log_code(), "could not read the worker of an assignment summary");
+                return None;
+            }
+        };
+        if self
+            .workers
+            .as_ref()
+            .is_some_and(|workers| workers.take_summarized(agent, &row.session_id))
+        {
+            return None;
+        }
+        assignment_or_none(&self.store, &row, self.clock.now()).await
     }
 }
 

@@ -18,12 +18,12 @@ use tokio::sync::watch;
 
 use super::own_work::{ENDED, OwnWork, items_of};
 use super::{Input, Supervisor, lock, reviewer_batch};
-use crate::services::agents::AgentError;
 use crate::services::agents::claude::{ClaudeMessage, SystemMessage};
 use crate::services::agents::workers::limits::{Turn, check_running};
 use crate::services::agents::workers::{
     is_limit_refusal, is_paused_refusal, new_session, not_supervised, refuse_while_paused,
 };
+use crate::services::agents::{AgentError, Told};
 use crate::services::events::EventBuffer;
 use crate::services::messages::tell_lead_in_tx;
 use crate::services::projects::load_config;
@@ -844,7 +844,10 @@ impl Supervisor {
                     .iter()
                     .map(|found| resumed_event(agent, found, false))
                     .collect::<Result<Vec<_>, _>>()?;
-                match self.start_fresh(agent, &resumed, &instructions).await {
+                match self
+                    .start_fresh(agent, &resumed, FreshTurn::Written(&instructions))
+                    .await
+                {
                     Err(error) if is_limit_refusal(&error) => {
                         self.tell_lead_of_refused_start(agent).await;
                         Ok(())
@@ -885,13 +888,9 @@ impl Supervisor {
         instructions: Option<String>,
         resumed: Vec<NewEvent>,
     ) {
-        let fresh = match self
-            .lost_instructions(&agent, instructions.as_deref())
-            .await
-        {
-            Ok(text) => self.start_fresh(&agent, &resumed, &text).await,
-            Err(error) => Err(error),
-        };
+        let fresh = self
+            .start_fresh(&agent, &resumed, FreshTurn::Lost(instructions.as_deref()))
+            .await;
         match fresh {
             Ok(()) => {}
             Err(error) if is_paused_refusal(&error) => {
@@ -979,28 +978,19 @@ impl Supervisor {
         Ok(())
     }
 
-    /// What a worker whose session is gone is told in its new session: that it is gone, then what [`Supervisor::fresh_instructions`] tells a new session of its role, with the starter's instructions.
+    /// What the worker of `row`, whose session is gone, is told in its new session: that it is gone, then what [`Supervisor::fresh_instructions`] tells a new session of its role without what the rest of the turn tells (`told`), with the starter's instructions.
     async fn lost_instructions(
         &self,
-        agent: &AgentName,
+        row: &agents::WorkerProcessRow,
         instructions: Option<&str>,
+        told: &Told,
     ) -> Result<String, AgentError> {
-        let mut conn = self
-            .inner
-            .store
-            .read()
-            .acquire()
-            .await
-            .map_err(StoreError::from)?;
-        let row = agents::find_worker_process(&mut conn, agent)
-            .await?
-            .ok_or_else(|| not_supervised(agent))?;
-        drop(conn);
         let reason = match row.role {
             Role::TaskWorker => RESTART_LOST,
             Role::Reviewer | Role::AreaLead | Role::ReviewLead | Role::Main => SESSION_LOST,
         };
-        self.fresh_instructions(&row, reason, instructions).await
+        self.fresh_instructions(row, &row.session_id, reason, instructions, told)
+            .await
     }
 
     pub(super) async fn load(&self, item: ResumeItem) -> Result<Found, AgentError> {
@@ -1078,12 +1068,12 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The worker's session is gone: the same row, so the same author, reviewer or lead, starts again with a new session, its binding and `instructions`, which name the work that `resumed`, its `worker.resumed` events, records. Without them it records one `worker.resumed` of reason `session_lost`. A row that did not end `failed` was stopped on purpose and stays stopped. The new session never read the turn of the lost one, so its first turn also tells the own work that the lost start added to that turn, and the own work that came since the lost start, read inside this start, which marks it served (see [`OwnWork`]).
+    /// The worker's session is gone: the same row, so the same author, reviewer or lead, starts again with a new session, its binding and the text of `turn`, which names the work that `resumed`, its `worker.resumed` events, records. Without them it records one `worker.resumed` of reason `session_lost`. A row that did not end `failed` was stopped on purpose and stays stopped. The new session never read the turn of the lost one, so its first turn also tells the own work that the lost start added to that turn, and the own work that came since the lost start, read inside this start, which marks it served (see [`OwnWork`]).
     async fn start_fresh(
         &self,
         agent: &AgentName,
         resumed: &[NewEvent],
-        instructions: &str,
+        turn: FreshTurn<'_>,
     ) -> Result<(), AgentError> {
         let config = load_config(&self.inner.paths).await?;
         let limits = config.workers.limits();
@@ -1145,13 +1135,26 @@ impl Supervisor {
         };
         let own = self.take_resumed_own_work(agent).join(since);
         // The row already runs, so a read that fails leaves the own work untold rather than the process unlaunched.
-        let instructions = match self.own_work_turn(agent, &own).await {
-            Ok(Some(more)) => format!("{instructions}\n\n{more}"),
-            Ok(None) => instructions.to_owned(),
+        let more = match self.own_work_turn(agent, &own).await {
+            Ok(more) => more,
             Err(error) => {
                 tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work of a lost session");
-                instructions.to_owned()
+                None
             }
+        };
+        let instructions = match turn {
+            FreshTurn::Written(text) => text.to_owned(),
+            FreshTurn::Lost(starter) => {
+                let told = match &more {
+                    Some(_) => own.told(),
+                    None => Told::default(),
+                };
+                self.lost_instructions(&row, starter, &told).await?
+            }
+        };
+        let instructions = match more {
+            Some(more) => format!("{instructions}\n\n{more}"),
+            None => instructions,
         };
         let label = match &row.area {
             Some(area) => agents::find_area(self.inner.store.read(), area)
@@ -1172,6 +1175,14 @@ impl Supervisor {
         self.tell_owed_since_start(agent).await;
         Ok(())
     }
+}
+
+/// What the first turn of a new session from [`Supervisor::start_fresh`] says before the own work it tells.
+enum FreshTurn<'a> {
+    /// A text its caller wrote.
+    Written(&'a str),
+    /// [`Supervisor::lost_instructions`] with the starter's instructions, built once the start knows the own work its turn tells.
+    Lost(Option<&'a str>),
 }
 
 fn resumed_event(

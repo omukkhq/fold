@@ -6,8 +6,8 @@ use fold_store::{SqliteConnection, StoreError, WriteTx};
 
 use super::resume::{Reason, ResumeItem};
 use super::{Input, Supervisor, lock};
-use crate::services::agents::AgentError;
 use crate::services::agents::workers::code_of;
+use crate::services::agents::{AgentError, Told};
 
 /// The states of a worker whose own work its next start marks served.
 pub(super) const ENDED: [WorkerState; 2] = [WorkerState::Stopped, WorkerState::Failed];
@@ -88,6 +88,14 @@ impl OwnWork {
             && self.send_backs.is_empty()
             && self.gate_runs.is_empty()
             && self.reviews.is_empty()
+    }
+
+    /// What a turn that tells `self` tells in full, which the assignment summary of the same turn leaves out.
+    pub(super) fn told(&self) -> Told {
+        Told {
+            proposals: self.items.iter().map(|item| item.proposal).collect(),
+            runs: self.gate_runs.iter().copied().collect(),
+        }
     }
 
     /// `self` with the work of `other` that it does not name yet.

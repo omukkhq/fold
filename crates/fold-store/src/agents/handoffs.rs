@@ -182,18 +182,19 @@ pub async fn refresh_session(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AreaTaskState {
     pub id: TaskId,
+    pub status: TaskStatus,
     /// A Todo task that no claim holds, that is not blocked or on hold and that an agent can take: what the ready order chooses from.
     pub ready: bool,
     pub blocked: bool,
 }
 
-/// Every task that is neither done nor archived, in number order, with whether it is ready or blocked; with `label_id`, only the tasks with that label.
+/// Every task that is neither done nor archived, in number order, with its status and whether it is ready or blocked; with `label_id`, only the tasks with that label.
 pub async fn area_task_states(
     executor: impl SqliteExecutor<'_>,
     label_id: Option<i64>,
 ) -> Result<Vec<AreaTaskState>, StoreError> {
     let rows = sqlx::query!(
-        r#"SELECT t.number AS "number!: i64", t.blocked AS "blocked!: bool",
+        r#"SELECT t.number AS "number!: i64", t.status, t.blocked AS "blocked!: bool",
                   (t.status = 'todo' AND NOT t.blocked AND t.kind <> 'human' AND t.hold_reason IS NULL
                    AND NOT EXISTS (
                        SELECT 1 FROM claims c
@@ -211,6 +212,10 @@ pub async fn area_task_states(
         .map(|row| {
             Ok(AreaTaskState {
                 id: TaskId::try_from_db(row.number).ok_or(StoreError::Corrupt("tasks.number"))?,
+                status: row
+                    .status
+                    .parse()
+                    .map_err(|_| StoreError::Corrupt("tasks.status"))?,
                 ready: row.ready,
                 blocked: row.blocked,
             })

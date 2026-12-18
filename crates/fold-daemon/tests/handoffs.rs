@@ -231,9 +231,16 @@ async fn a_lead_past_its_threshold_hands_off_to_a_fresh_session() {
         summary < first_turn.find(note).unwrap(),
         "the summary comes before the note: {first_turn}"
     );
-    assert!(first_turn.contains("Open tasks of your area (1):"));
-    assert!(first_turn.contains("T-1 todo Draw the page"));
-    assert!(!first_turn.contains("Serve the page"));
+    assert!(
+        first_turn
+            .contains(r"\nReady tasks (1): T-1\nBlocked tasks: none.\nOther open tasks: none.\n"),
+        "{first_turn}"
+    );
+    assert!(
+        !first_turn.contains("Open tasks of your area"),
+        "the summary names the open tasks once: {first_turn}"
+    );
+    assert!(!first_turn.contains("T-2"), "{first_turn}");
     assert!(first_turn.contains("Open proposals: none."));
     let row = idle_after(&harness, 5).await;
     assert_eq!(row.session_id, fresh_session);
@@ -344,7 +351,7 @@ async fn a_lead_that_writes_no_note_starts_fresh_with_the_summary_alone() {
     let fresh_runs = runs(&fake, 2, 2).await;
     let first_turn = &fresh_runs[1].stdin[1];
     assert!(first_turn.contains("Your last session wrote no hand-off note."));
-    assert!(first_turn.contains("T-1 todo Draw the page"));
+    assert!(first_turn.contains("Ready tasks (1): T-1"), "{first_turn}");
     assert!(
         first_turn.contains("Unread messages: 0."),
         "each message reached the lead whole in its turn, so none is unread: {first_turn}"

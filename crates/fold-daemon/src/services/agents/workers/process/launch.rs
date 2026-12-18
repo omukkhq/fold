@@ -27,7 +27,7 @@ use crate::push::StdinSink;
 use crate::services::agents::claude::advisor_supported;
 use crate::services::agents::workers::code_of;
 use crate::services::agents::workers::new_session;
-use crate::services::agents::{AgentError, accounts};
+use crate::services::agents::{AgentError, Told, accounts};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
@@ -482,13 +482,15 @@ impl Supervisor {
             return Ok(None);
         }
         let reason = "This is a new runtime or account session for the same assignment. Use current fold records, open questions and your inbox. Reconcile any earlier decisions before continuing. Do not repeat an accepted submission.";
+        let session = new_session()?;
         let context = if self.tells_owed_work(&row.agent) {
-            let text = self.fresh_instructions(row, reason, None).await?;
+            let text = self
+                .fresh_instructions(row, &session, reason, None, &Told::default())
+                .await?;
             self.role_turn(row, &text).await?
         } else {
             "The account changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.".to_owned()
         };
-        let session = new_session()?;
         let mut buffer = EventBuffer::new();
         let changed = self
             .inner

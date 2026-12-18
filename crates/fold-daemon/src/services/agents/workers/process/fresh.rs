@@ -13,7 +13,7 @@ use super::stop::stopped_event;
 use super::{Supervisor, lock, resume, reviewer_batch};
 use crate::services::agents::workers::limits::{Turn, check_running};
 use crate::services::agents::workers::{new_session, not_supervised, refuse_while_paused};
-use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, assignment_text};
+use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, Told, assignment_text};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
@@ -267,8 +267,22 @@ impl Supervisor {
         self.inner.push.clear(agent);
         lock(&self.inner.replays).remove(agent);
         lock(&self.inner.held_lost).remove(agent);
+        // The new session also never read the turn of a lost `--resume` start.
+        let since = self.take_resumed_own_work(agent).without(&told).join(since);
+        // The row already runs, so a read that fails leaves the rest untold rather than the process unlaunched.
+        let more = match self.own_work_turn(agent, &since).await {
+            Ok(more) => more,
+            Err(error) => {
+                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work a start marks served");
+                None
+            }
+        };
+        let said = match &more {
+            Some(_) => told.clone().join(since).told(),
+            None => told.told(),
+        };
         let mut text = self
-            .fresh_instructions(&fresh, FRESH_START, instructions)
+            .fresh_instructions(&fresh, &fresh.session_id, FRESH_START, instructions, &said)
             .await?;
         if !owed.is_empty() {
             let _ = write!(text, "\n\n{}", resume::notice_turn(&owed));
@@ -276,17 +290,8 @@ impl Supervisor {
         if let Some((part, _)) = sent_back {
             let _ = write!(text, "\n\n{part}");
         }
-        // The new session also never read the turn of a lost `--resume` start.
-        let since = self.take_resumed_own_work(agent).without(&told).join(since);
-        // The row already runs, so a read that fails leaves the rest untold rather than the process unlaunched.
-        match self.own_work_turn(agent, &since).await {
-            Ok(Some(more)) => {
-                let _ = write!(text, "\n\n{more}");
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work a start marks served");
-            }
+        if let Some(more) = more {
+            let _ = write!(text, "\n\n{more}");
         }
         let turn = self.role_turn(&fresh, &text).await?;
         self.launch(&fresh, false, Some(turn)).await?;
@@ -316,20 +321,31 @@ impl Supervisor {
         }))
     }
 
-    /// What the new session is told after its role's start line: that it starts again, the one rule its role needs, the assignment summary from fold records, a lead's latest hand-off note, then the instructions of whoever asked for the new session.
+    /// What the new session `session` is told after its role's start line: that it starts again, the one rule its role needs, the assignment summary from fold records without what the rest of the turn tells in full (`told`), a lead's latest hand-off note, then the instructions of whoever asked for the new session. A session whose turn carries the summary is marked, so its first session-start hook leaves it out.
     pub(super) async fn fresh_instructions(
         &self,
         row: &WorkerProcessRow,
+        session: &str,
         reason: &str,
         instructions: Option<&str>,
+        told: &Told,
     ) -> Result<String, AgentError> {
         let summary = assignment_text(
             &self.inner.store,
             row,
             self.inner.clock.now(),
             TURN_SUMMARY_CHARS,
+            told,
         )
         .await;
+        {
+            let mut summarized = lock(&self.inner.summarized);
+            if summary.is_some() {
+                summarized.insert(row.agent.clone(), session.to_owned());
+            } else {
+                summarized.remove(&row.agent);
+            }
+        }
         let rule = match (row.role, summary.is_some()) {
             (Role::TaskWorker, true) => FRESH_TASK_WORKER,
             (Role::TaskWorker, false) => LOOK_TASK_WORKER,
@@ -356,5 +372,21 @@ impl Supervisor {
             let _ = write!(text, "\n\n{extra}");
         }
         Ok(text)
+    }
+}
+
+impl Supervisor {
+    /// Whether the first turn of `session` of `agent` carried its assignment summary and no session-start hook of that session ran yet; the answer is true once.
+    pub(crate) fn take_summarized(&self, agent: &AgentName, session: &str) -> bool {
+        let mut summarized = lock(&self.inner.summarized);
+        if summarized
+            .get(agent)
+            .is_some_and(|marked| marked == session)
+        {
+            summarized.remove(agent);
+            true
+        } else {
+            false
+        }
     }
 }

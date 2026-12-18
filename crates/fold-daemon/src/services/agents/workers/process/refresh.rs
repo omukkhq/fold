@@ -16,7 +16,7 @@ use super::launch::hands_off_on_update;
 use super::stop::stopped_event;
 use super::{Input, Supervisor, lock};
 use crate::services::agents::workers::new_session;
-use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, assignment_text};
+use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, Told, assignment_text};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
@@ -290,7 +290,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The first turn of the fresh session: the lead's assignment summary, the note, and the open tasks and proposals of the lead's area (every one for the review lead), with its unread count.
+    /// The first turn of the fresh session: the lead's assignment summary, the note, and the open proposals of the lead's area (every one for the review lead) with its unread count; the open tasks too when fold could not read the summary.
     async fn refresh_turn(
         &self,
         row: &WorkerProcessRow,
@@ -301,6 +301,7 @@ impl Supervisor {
             row,
             self.inner.clock.now(),
             TURN_SUMMARY_CHARS,
+            &Told::default(),
         )
         .await;
         let mut conn = self

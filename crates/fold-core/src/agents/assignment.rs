@@ -6,6 +6,7 @@ use crate::reviews::{ReviewScope, Verdict};
 use crate::tasks::TaskKind;
 use crate::tasks::decisions::{DecisionLine, parse_decisions};
 use crate::tasks::evidence::Stage as MilestoneStage;
+use crate::tasks::status::TaskStatus;
 use crate::text::shorten;
 use crate::workspaces::stall::ProposalTurn;
 
@@ -68,6 +69,8 @@ pub struct AssignedProposal {
     pub turn: ProposalTurn,
     /// The reviews of the newest version that requested changes, in the order they were given.
     pub findings: Vec<Finding>,
+    /// The same turn tells the requested changes or failed integration checks of this proposal in full, so the summary leaves out its proposal and finding lines.
+    pub told: bool,
 }
 
 /// A review that requested changes on a version: who gave it and the ids of its comments.
@@ -111,13 +114,15 @@ pub struct AssignedReview {
     pub checkout: Option<WorkspaceId>,
 }
 
-/// What a lead oversees: the ready and blocked tasks of an area lead's area, the proposals that wait for a reviewer of the review lead, the workers it started and the starts that wait in the queue.
+/// What a lead oversees: the ready, blocked and other open tasks of an area lead's area, the proposals that wait for a reviewer of the review lead, the workers it started and the starts that wait in the queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeadFacts {
     pub role: Role,
     pub area: Option<AreaName>,
     pub ready: Vec<TaskId>,
     pub blocked: Vec<TaskId>,
+    /// The open tasks of the area that are neither ready nor blocked, with their status.
+    pub others: Vec<(TaskId, TaskStatus)>,
     /// Open proposals with no review claim and no verdict on the newest version, with that version.
     pub unreviewed: Vec<(ProposalId, u32)>,
     pub workers: Vec<AssignedWorker>,
@@ -140,10 +145,9 @@ pub struct QueuedStart {
     pub proposals: Vec<ProposalId>,
 }
 
+/// The supervised main reads what waits for a person with `get_needs_you`, whose list adds live stalls and project folder items that no snapshot of the records holds, so its summary names no count of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainFacts {
-    /// How many items wait for a person.
-    pub needs_you: usize,
     /// The milestones of the approved goals that are not verified yet, in id order.
     pub milestones: Vec<(MilestoneId, MilestoneStage)>,
 }
@@ -195,7 +199,7 @@ fn task_lines(tasks: &[AssignedTask]) -> Vec<String> {
     let mut lines = vec!["Your tasks, from fold records:".to_owned()];
     for task in tasks {
         let claim = match task.claim_minutes {
-            Some(minutes) => format!("your claim for {}", minutes_text(minutes)),
+            Some(minutes) => format!("claimed by you {} ago", minutes_text(minutes)),
             None => "no claim of yours".to_owned(),
         };
         lines.push(format!(
@@ -228,6 +232,7 @@ fn task_lines(tasks: &[AssignedTask]) -> Vec<String> {
             None => {}
         }
         match &task.proposal {
+            Some(proposal) if proposal.told => {}
             Some(proposal) => {
                 lines.push(proposal_line(proposal));
                 for finding in &proposal.findings {
@@ -347,6 +352,12 @@ fn lead_lines(lead: &LeadFacts) -> Vec<String> {
     } else {
         lines.push(counted("Ready tasks", &strings(&lead.ready)));
         lines.push(counted("Blocked tasks", &strings(&lead.blocked)));
+        let others: Vec<String> = lead
+            .others
+            .iter()
+            .map(|(task, status)| format!("{task} {status}"))
+            .collect();
+        lines.push(counted("Other open tasks", &others));
     }
     if lead.workers.is_empty() {
         lines.push("Your workers: none.".to_owned());
@@ -392,7 +403,6 @@ fn main_lines(main: &MainFacts) -> Vec<String> {
         .collect();
     vec![
         "The project, from fold records:".to_owned(),
-        format!("Items that wait for a person: {}.", main.needs_you),
         counted("Open milestones", &milestones),
     ]
 }
@@ -517,6 +527,7 @@ mod tests {
                         .map(|number| CommentId::from_number(number).unwrap())
                         .collect(),
                 }],
+                told: false,
             }),
             failed_runs: vec![FailedRun {
                 id: CheckRunId::from_number(5).unwrap(),
@@ -536,7 +547,7 @@ mod tests {
         assert_eq!(
             text,
             "Your tasks, from fold records:\n\
-             T-12 Add the login form (proposal task), your claim for 42 minutes\n\
+             T-12 Add the login form (proposal task), claimed by you 42 minutes ago\n\
              - workspace ws-9 on r17, recorded edits after P-3 v2\n\
              - P-3 v2: changes requested, integration checks failed; next move: yours\n\
              - changes requested on v2 by reviewer: 3 comments (rc-4, rc-5, rc-6)\n\
@@ -590,9 +601,25 @@ mod tests {
         assert_eq!(
             render(&AssignmentFacts::TaskWorker(vec![fresh]), 2000),
             "Your tasks, from fold records:\n\
-             T-12 Add the login form (proposal task), your claim for 1 minute\n\
+             T-12 Add the login form (proposal task), claimed by you 1 minute ago\n\
              - no task workspace\n\
              - no open proposal"
+        );
+    }
+
+    #[test]
+    fn a_proposal_the_turn_tells_in_full_keeps_only_its_task_workspace_runs_and_decisions() {
+        let mut told = worked_task();
+        if let Some(proposal) = told.proposal.as_mut() {
+            proposal.told = true;
+        }
+        assert_eq!(
+            render(&AssignmentFacts::TaskWorker(vec![told]), 2000),
+            "Your tasks, from fold records:\n\
+             T-12 Add the login form (proposal task), claimed by you 42 minutes ago\n\
+             - workspace ws-9 on r17, recorded edits after P-3 v2\n\
+             - check run cr-5 (integration) failed: clippy, test\n\
+             - decision 2026-12-01: Status comes from the cache."
         );
     }
 
@@ -729,6 +756,10 @@ mod tests {
             area: Some(AreaName::parse("web").unwrap()),
             ready: (1..=14).map(task).collect(),
             blocked: vec![task(20)],
+            others: vec![
+                (task(21), TaskStatus::Backlog),
+                (task(22), TaskStatus::Review),
+            ],
             unreviewed: Vec::new(),
             workers: vec![AssignedWorker {
                 name: AgentName::parse("web-worker").unwrap(),
@@ -748,6 +779,7 @@ mod tests {
             "Area web, from fold records:\n\
              Ready tasks (14): T-1, T-2, T-3, T-4, T-5, T-6, T-7, T-8, T-9, T-10, T-11, T-12 and 2 more\n\
              Blocked tasks (1): T-20\n\
+             Other open tasks (2): T-21 backlog, T-22 review\n\
              Your workers:\n\
              - web-worker (task_worker, working): T-15, T-16\n\
              Queued starts:\n\
@@ -758,6 +790,7 @@ mod tests {
             area: None,
             ready: Vec::new(),
             blocked: Vec::new(),
+            others: Vec::new(),
             unreviewed: vec![(proposal(4), 2)],
             workers: Vec::new(),
             queued: Vec::new(),
@@ -772,9 +805,8 @@ mod tests {
     }
 
     #[test]
-    fn the_main_agent_reads_what_waits_for_a_person_and_its_open_milestones() {
+    fn the_main_agent_reads_its_open_milestones() {
         let main = MainFacts {
-            needs_you: 3,
             milestones: vec![
                 (
                     MilestoneId::from_number(1).unwrap(),
@@ -789,7 +821,6 @@ mod tests {
         assert_eq!(
             render(&AssignmentFacts::Main(main), 2000),
             "The project, from fold records:\n\
-             Items that wait for a person: 3.\n\
              Open milestones (2): MS-1 working, MS-4 verifying"
         );
     }
