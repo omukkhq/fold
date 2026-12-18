@@ -1,4 +1,4 @@
-import type { ProjectCost, TaskCost, TokenCounts } from "@/api/cost";
+import type { GoalCost, ProjectCost, TaskCost, TokenCounts } from "@/api/cost";
 
 const HOUR = 60 * 60 * 1000;
 
@@ -374,6 +374,55 @@ export function taskCost(over: Partial<TaskCost> = {}): TaskCost {
         cost_micro_usd: 1_000_000,
         tokens: tokens(200_000),
       },
+    ],
+    ...over,
+  };
+}
+
+/** G-2's work: a build and a review it owns, and a turn of T-9 without a recorded owner. */
+export function goalCost(over: Partial<GoalCost> = {}): GoalCost {
+  return {
+    goal: "G-2",
+    total: amount(6_000_000, 1_200_000, 21, 3),
+    owned_total: amount(5_500_000, 1_100_000, 20, 2),
+    owned: [
+      {
+        goal_version: 3,
+        milestone: "MS-5",
+        phase: "build",
+        amount: amount(4_000_000, 800_000, 14),
+      },
+      {
+        goal_version: 3,
+        milestone: "MS-5",
+        phase: "review",
+        amount: amount(1_500_000, 300_000, 6),
+      },
+    ],
+    unattributed_total: amount(500_000, 100_000, 1),
+    unattributed: [
+      { task: "T-9", title: "Old work", amount: amount(500_000, 100_000, 1) },
+    ],
+    rework: reworkView({
+      build: amount(4_000_000, 800_000, 14),
+      rework: {
+        ...reworkView().rework,
+        checks: amount(1_200_000, 200_000, 2),
+      },
+      reviewer_fix_versions: 2,
+    }),
+    measurements: [
+      build(),
+      review(1_500_000, 300_000),
+      measurement({
+        task: "T-9",
+        goal: null,
+        goal_version: null,
+        milestone: null,
+        phase: "unknown",
+        cost_micro_usd: 500_000,
+        tokens: tokens(100_000),
+      }),
     ],
     ...over,
   };

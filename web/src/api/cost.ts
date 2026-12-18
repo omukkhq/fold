@@ -8,6 +8,7 @@ type Schemas = components["schemas"];
 
 export type ProjectCost = Schemas["ProjectCostView"];
 export type TaskCost = Schemas["TaskCostView"];
+export type GoalCost = Schemas["GoalCostView"];
 export type TaskWorkerCost = Schemas["TaskWorkerCost"];
 export type CostSlot = Schemas["CostSlot"];
 export type WorkerCost = Schemas["WorkerCost"];
@@ -60,5 +61,26 @@ export const taskCostQuery = (slug: string, task: string) =>
   queryOptions({
     queryKey: keys.taskCost(slug, task),
     queryFn: ({ signal }) => getTaskCost(slug, task, signal),
+    staleTime: Infinity,
+  });
+
+/** What the work on one goal cost: its own turns and those of its tasks without a recorded owner. Rejects with `not_found`. */
+export function getGoalCost(
+  slug: string,
+  goal: string,
+  signal?: AbortSignal,
+): Promise<GoalCost> {
+  return unwrap(
+    api.GET("/api/v1/projects/{slug}/goals/{goal}/cost", {
+      signal,
+      params: { path: { slug, goal } },
+    }),
+  );
+}
+
+export const goalCostQuery = (slug: string, goal: string) =>
+  queryOptions({
+    queryKey: keys.goalCost(slug, goal),
+    queryFn: ({ signal }) => getGoalCost(slug, goal, signal),
     staleTime: Infinity,
   });

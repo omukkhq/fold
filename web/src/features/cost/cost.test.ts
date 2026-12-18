@@ -1,17 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectSummary } from "@/api/projects";
 import {
+  goalCost,
   helper,
   measurement,
   projectCost,
   taskCost,
   tokens,
 } from "@/test/cost";
-import { coverageText, usageOf, usageRows } from "./measurements";
+import { coverageText, reworkLabel, usageOf, usageRows } from "./measurements";
 import {
   chartAxis,
   allProjectsCost,
   areaRows,
+  attributionText,
+  fixesText,
+  goalCostSummary,
   barLabel,
   helperText,
   measuredCost,
@@ -819,5 +823,92 @@ describe("project cost", () => {
     expect(
       allProjectsCost([project(1_000_000), project(null), project(2_500_000)]),
     ).toEqual({ cost: "$3.50", tokens: "2.5M tokens" });
+  });
+});
+
+describe("attribution and rework", () => {
+  it("shows that goals, shared and unattributed work add up to the total", () => {
+    const view = projectCost(0);
+    const usage = usageOf(view.measurements);
+    expect(attributionText(view, usage)).toBe(
+      "Goals $7.50 + shared $2.00 + unattributed $0.50 = $10.00",
+    );
+    const unreported = usageOf(
+      view.measurements.map((row) => ({ ...row, cost_reports: 0 })),
+    );
+    expect(attributionText(view, unreported)).toBe(
+      "Goal attribution unavailable",
+    );
+  });
+
+  it("splits rework by its cause and review by the version it reviewed", () => {
+    const rows = [
+      measurement({
+        phase: "rework",
+        rework_cause: "checks",
+        cost_micro_usd: 3,
+      }),
+      measurement({ phase: "rework", rework_cause: null, cost_micro_usd: 1 }),
+      measurement({
+        phase: "review",
+        review_kind: "conflict_only",
+        cost_micro_usd: 2,
+      }),
+      measurement({ phase: "review", review_kind: null }),
+      measurement({ phase: "build", cost_micro_usd: 4 }),
+    ];
+    expect(rows.map(reworkLabel)).toEqual([
+      "Rework · checks failed",
+      "Rework · cause not recorded",
+      "Review · conflict only",
+      "Review · version not recorded",
+      "Build",
+    ]);
+    expect(
+      reworkLabel(measurement({ phase: "rework", rework_cause: "both" })),
+    ).toBe("Rework · changes and checks");
+    expect(
+      reworkLabel(measurement({ phase: "review", review_kind: "initial" })),
+    ).toBe("Review · first version");
+    expect(
+      usageRows("demo", rows, "Rework").map((row) => [
+        row.label,
+        row.usage.cost,
+      ]),
+    ).toEqual([
+      ["Build", 4],
+      ["Rework · checks failed", 3],
+      ["Review · conflict only", 2],
+      ["Rework · cause not recorded", 1],
+      ["Review · version not recorded", 0],
+    ]);
+    expect(fixesText(1)).toBe("Reviewer fixes made 1 version.");
+  });
+
+  it("sums a goal's cost and keeps unknown amounts unknown", () => {
+    const view = goalCost();
+    const summary = goalCostSummary(view, usageOf(view.measurements));
+    expect(summary).toEqual({
+      empty: false,
+      total: "$6.00",
+      owned: "$5.50",
+      unattributed: "$0.50",
+      rework: "Rework $1.20 · 20% of the goal",
+      fixes: "Reviewer fixes made 2 versions.",
+      unattributedTasks: [{ task: "T-9", title: "Old work", amount: "$0.50" }],
+    });
+    const unreported = view.measurements.map((row) => ({
+      ...row,
+      cost_micro_usd: null,
+      cost_reports: 0,
+    }));
+    const unknown = goalCostSummary(view, usageOf(unreported));
+    expect(unknown.total).toBe("Unavailable");
+    expect(unknown.owned).toBe("Unavailable");
+    expect(unknown.rework).toBe("Rework unavailable");
+    expect(unknown.unattributedTasks[0]?.amount).toBe("Unavailable");
+    expect(
+      goalCostSummary(goalCost({ measurements: [] }), usageOf([])).empty,
+    ).toBe(true);
   });
 });

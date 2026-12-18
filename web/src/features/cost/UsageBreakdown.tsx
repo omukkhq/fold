@@ -7,7 +7,7 @@ import {
 } from "@/components/segments/segmentStyles";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
-import { helperText, measuredCost, measuredTokens } from "./cost";
+import { fixesText, helperText, measuredCost, measuredTokens } from "./cost";
 import {
   coverageText,
   type Group,
@@ -29,10 +29,13 @@ export function UsageBreakdown({
   slug,
   measurements,
   total,
+  reviewerFixes,
 }: {
   slug: string;
   measurements: ProjectCost["measurements"];
   total: Usage;
+  /** Versions a reviewer made with a fix, shown with the rework group. */
+  reviewerFixes?: number;
 }) {
   const [group, setGroup] = useState<Group>("Runtime");
   const rows = useMemo(
@@ -78,6 +81,11 @@ export function UsageBreakdown({
           </button>
         ))}
       </div>
+      {group === "Rework" && reviewerFixes !== undefined ? (
+        <p className="text-13 text-text-2 tabular-nums">
+          {fixesText(reviewerFixes)}
+        </p>
+      ) : null}
       <ul aria-label={`Usage by ${group.toLowerCase()}`} className="space-y-10">
         {rows.map(({ label, href, usage }) => (
           <li key={label} className="flex flex-col gap-2">

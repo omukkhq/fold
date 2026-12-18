@@ -1,4 +1,4 @@
-import type { ProjectCost, TaskCost, TokenCounts } from "@/api/cost";
+import type { GoalCost, ProjectCost, TaskCost, TokenCounts } from "@/api/cost";
 import type { ProjectOverview, ProjectSummary } from "@/api/projects";
 import type { WorkerRole } from "@/api/workers";
 import {
@@ -769,5 +769,54 @@ export function allProjectsCost(projects: readonly ProjectSummary[]): {
   return {
     cost: costText(sum((cost) => cost.all_time_micro_usd)),
     tokens: `${tokensText(sum((cost) => cost.all_time_tokens))} tokens`,
+  };
+}
+
+/** The line that shows the attribution adds up: goals, shared work and unattributed work against the total. Without a cost report the amounts are unknown, not zero. */
+export function attributionText(view: ProjectCost, usage: Coverage): string {
+  if (usage.costReports === 0) return "Goal attribution unavailable";
+  const owned = view.attribution.owned.reduce(
+    (sum, row) => sum + row.amount.cost_micro_usd,
+    0,
+  );
+  const { shared, unattributed } = view.attribution;
+  return `Goals ${costText(owned)} + shared ${costText(shared.cost_micro_usd)} + unattributed ${costText(unattributed.cost_micro_usd)} = ${costText(view.total.cost_micro_usd)}`;
+}
+
+/** `1 version`: the reviewer fix versions of task work, a count and not a cost. */
+export function fixesText(count: number): string {
+  return `Reviewer fixes made ${plural(count, "version")}.`;
+}
+
+function reworkTotal(split: GoalCost["rework"]["rework"]): number {
+  return (
+    split.changes.cost_micro_usd +
+    split.checks.cost_micro_usd +
+    split.both.cost_micro_usd +
+    split.unknown.cost_micro_usd
+  );
+}
+
+/** The goal page's cost section: the total and its parts, the rework share and the goal's tasks without a recorded owner. Unknown stays unknown, never $0. */
+export function goalCostSummary(view: GoalCost, usage: Usage) {
+  const known = (value: number) =>
+    usage.costReports === 0 ? "Unavailable" : reportedCost(value);
+  const total = view.total.cost_micro_usd;
+  const rework = reworkTotal(view.rework.rework);
+  return {
+    empty: view.measurements.length === 0,
+    total: measuredCost(total, usage),
+    owned: known(view.owned_total.cost_micro_usd),
+    unattributed: known(view.unattributed_total.cost_micro_usd),
+    rework:
+      usage.costReports === 0
+        ? "Rework unavailable"
+        : `Rework ${reportedCost(rework)} · ${shareText(rework, total)} of the goal`,
+    fixes: fixesText(view.rework.reviewer_fix_versions),
+    unattributedTasks: view.unattributed.map((row) => ({
+      task: row.task,
+      title: row.title,
+      amount: known(row.amount.cost_micro_usd),
+    })),
   };
 }

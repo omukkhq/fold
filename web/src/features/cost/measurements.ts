@@ -171,6 +171,7 @@ export function usageBy<K>(
 export const GROUPS = [
   "Runtime",
   "Phase",
+  "Rework",
   "Goal",
   "Milestone",
   "Proposal",
@@ -184,6 +185,38 @@ const PHASES: Record<Measurement["phase"], string> = {
   shared: "Shared",
   unknown: "Unknown phase",
 };
+
+const CAUSES: Record<
+  NonNullable<Measurement["rework_cause"]> | "none",
+  string
+> = {
+  changes: "Rework · review asked for changes",
+  checks: "Rework · checks failed",
+  both: "Rework · changes and checks",
+  none: "Rework · cause not recorded",
+};
+
+const REVIEWS: Record<
+  NonNullable<Measurement["review_kind"]> | "none",
+  string
+> = {
+  initial: "Review · first version",
+  revision: "Review · later version",
+  conflict_only: "Review · conflict only",
+  none: "Review · version not recorded",
+};
+
+/** The rework group splits rework by its cause at turn start and review by the version it reviewed; other phases keep their own label. */
+export function reworkLabel(row: Measurement): string {
+  switch (row.phase) {
+    case "rework":
+      return CAUSES[row.rework_cause ?? "none"];
+    case "review":
+      return REVIEWS[row.review_kind ?? "none"];
+    default:
+      return PHASES[row.phase];
+  }
+}
 
 /** A goal spans versions. A milestone belongs to the goal version recorded at the time of the work. */
 export function usageRows(
@@ -199,6 +232,8 @@ export function usageRows(
         return row.runtime === "claude" ? "Claude Code" : "omp";
       case "Phase":
         return PHASES[row.phase];
+      case "Rework":
+        return reworkLabel(row);
       case "Proposal": {
         const { proposal, proposal_version: version } = row;
         if (proposal === null) return "No proposal recorded";

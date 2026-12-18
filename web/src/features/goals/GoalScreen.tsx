@@ -22,6 +22,7 @@ import { focusRing } from "@/lib/focus";
 import { MentionText } from "@/mentions/MentionText";
 import { PersonName } from "@/people/PersonName";
 import { goalPath, projectPath } from "@/routes/paths";
+import { GoalCostSection } from "../cost/GoalCostSection";
 import { MilestonePlans } from "../plan-reviews/MilestonePlans";
 import { GoalActions } from "./GoalActions";
 import { GoalDiff } from "./GoalDiff";
@@ -472,6 +473,7 @@ function Goal({
           );
         })}
       </section>
+      <GoalCostSection slug={slug} goal={goal} />
       <GoalActions
         slug={slug}
         value={value}

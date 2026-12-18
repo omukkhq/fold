@@ -182,6 +182,8 @@ export const keys = {
     [slug, "cost", "project", range, since] as const,
   taskCost: (slug: string, task: string) =>
     [slug, "cost", "task", task] as const,
+  goalCost: (slug: string, goal: string) =>
+    [slug, "cost", "goal", goal] as const,
   reviewBatches: (slug: string) => [slug, "review-batches"] as const,
   /** Under the batches prefix, so every event that refreshes the batches also refreshes the open batch. */
   reviewBatch: (slug: string, batch: string) =>

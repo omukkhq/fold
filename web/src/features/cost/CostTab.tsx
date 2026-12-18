@@ -24,6 +24,7 @@ import { useNow } from "@/live/useNow";
 import { PersonName } from "@/people/PersonName";
 import {
   areaRows,
+  attributionText,
   barAmounts,
   barLabel,
   type BreakdownRow,
@@ -159,10 +160,14 @@ function CostContent({
       </ul>
       <section aria-label="Usage breakdown" className={PANEL}>
         <h2 className={PANEL_TITLE}>Usage breakdown</h2>
+        <p className="text-13 text-text-2 tabular-nums">
+          {attributionText(view, usage)}
+        </p>
         <UsageBreakdown
           slug={slug}
           measurements={view.measurements}
           total={usage}
+          reviewerFixes={view.rework.reviewer_fix_versions}
         />
       </section>
       <Chart view={view} range={range} now={now} usage={usage} />
