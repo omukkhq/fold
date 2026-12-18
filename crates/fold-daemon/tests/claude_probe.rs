@@ -5,6 +5,7 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use fold_daemon::services::agents::claude::{ADVISOR_OFF_ENV, advisor_off};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -173,7 +174,10 @@ fn finish(mut worker: Worker, name: &str, captured: &mut BTreeMap<String, Vec<Va
 
 #[cfg(test)]
 fn advisor_run(probe: &mut Probe, captured: &mut BTreeMap<String, Vec<Value>>) {
-    if std::env::var_os("CLAUDE_CODE_DISABLE_ADVISOR_TOOL").is_some() {
+    let host: Vec<(String, String)> = std::env::var(ADVISOR_OFF_ENV)
+        .map(|value| vec![(ADVISOR_OFF_ENV.to_owned(), value)])
+        .unwrap_or_default();
+    if advisor_off(&host) {
         println!("inconclusive: host advisor disable is set; no probe run");
         return;
     }
@@ -193,7 +197,7 @@ fn advisor_run(probe: &mut Probe, captured: &mut BTreeMap<String, Vec<Value>>) {
         };
         let mut command = probe.headless(&probe.project, "1h", &extra);
         if step == "off" {
-            command.env("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "1");
+            command.env(ADVISOR_OFF_ENV, "1");
         }
         let mut worker = metered(command, step);
         let prompt = if step == "resume" {
@@ -713,7 +717,7 @@ impl Probe {
         let mut command = Command::new(&self.claude);
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
-            if (text.starts_with("CLAUDE") && text != "CLAUDE_CODE_DISABLE_ADVISOR_TOOL")
+            if (text.starts_with("CLAUDE") && text != ADVISOR_OFF_ENV)
                 || text == "ANTHROPIC_API_KEY"
             {
                 command.env_remove(&name);
