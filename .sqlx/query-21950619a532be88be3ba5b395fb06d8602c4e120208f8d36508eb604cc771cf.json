@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT w.id AS \"id!: i64\", w.agent_id, g.name AS agent, w.role, w.area_id, a.name AS \"area?: String\",\n                      w.model, w.requested_model, w.planned_runtime, w.planned_model,\n                      w.planned_api, w.planned_base_url, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,\n                      w.idle_since, w.turns, w.cost_micro_usd, w.cache_read_tokens, w.cache_write_tokens,\n                      w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,\n                      w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,\n                      w.wait_tried_at, w.wait_tries, w.wait_reset, w.wait_resets_at, w.wait_account,\n                      pa.name AS \"parked_by?: String\",\n                      w.parked_for, w.parked_at\n               FROM worker_processes w JOIN agents g ON g.id = w.agent_id LEFT JOIN areas a ON a.id = w.area_id\n               LEFT JOIN agents pa ON pa.id = w.parked_by\n               ORDER BY w.id",
+  "query": "SELECT w.id AS \"id!: i64\", w.agent_id, g.name AS agent, w.role, w.area_id, a.name AS \"area?: String\",\n                      w.model, w.requested_model, w.planned_runtime, w.planned_model,\n                      w.planned_api, w.planned_base_url, w.omp_registered_session, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,\n                      w.idle_since, w.turns, w.cost_micro_usd, w.cache_read_tokens, w.cache_write_tokens,\n                      w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,\n                      w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,\n                      w.wait_tried_at, w.wait_tries, w.wait_reset, w.wait_resets_at, w.wait_account,\n                      pa.name AS \"parked_by?: String\",\n                      w.parked_for, w.parked_at\n               FROM worker_processes w JOIN agents g ON g.id = w.agent_id LEFT JOIN areas a ON a.id = w.area_id\n               LEFT JOIN agents pa ON pa.id = w.parked_by\n               WHERE g.name IN (SELECT value FROM json_each(?)) ORDER BY w.id",
   "describe": {
     "columns": [
       {
@@ -136,8 +136,19 @@
         }
       },
       {
-        "name": "session_id",
+        "name": "omp_registered_session",
         "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "omp_registered_session"
+          }
+        }
+      },
+      {
+        "name": "session_id",
+        "ordinal": 13,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "pid",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -159,7 +170,7 @@
       },
       {
         "name": "state",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -170,7 +181,7 @@
       },
       {
         "name": "started_by",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -181,7 +192,7 @@
       },
       {
         "name": "started_at",
-        "ordinal": 16,
+        "ordinal": 17,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -192,7 +203,7 @@
       },
       {
         "name": "stopped_at",
-        "ordinal": 17,
+        "ordinal": 18,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -203,7 +214,7 @@
       },
       {
         "name": "idle_since",
-        "ordinal": 18,
+        "ordinal": 19,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -214,7 +225,7 @@
       },
       {
         "name": "turns",
-        "ordinal": 19,
+        "ordinal": 20,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -225,7 +236,7 @@
       },
       {
         "name": "cost_micro_usd",
-        "ordinal": 20,
+        "ordinal": 21,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -236,7 +247,7 @@
       },
       {
         "name": "cache_read_tokens",
-        "ordinal": 21,
+        "ordinal": 22,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -247,7 +258,7 @@
       },
       {
         "name": "cache_write_tokens",
-        "ordinal": 22,
+        "ordinal": 23,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -258,7 +269,7 @@
       },
       {
         "name": "context_tokens",
-        "ordinal": 23,
+        "ordinal": 24,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -269,7 +280,7 @@
       },
       {
         "name": "exit_code",
-        "ordinal": 24,
+        "ordinal": 25,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -280,7 +291,7 @@
       },
       {
         "name": "failed_reason",
-        "ordinal": 25,
+        "ordinal": 26,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -291,7 +302,7 @@
       },
       {
         "name": "last_error",
-        "ordinal": 26,
+        "ordinal": 27,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -302,7 +313,7 @@
       },
       {
         "name": "last_error_at",
-        "ordinal": 27,
+        "ordinal": 28,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -313,7 +324,7 @@
       },
       {
         "name": "failed_turns",
-        "ordinal": 28,
+        "ordinal": 29,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -324,7 +335,7 @@
       },
       {
         "name": "fold_fingerprint",
-        "ordinal": 29,
+        "ordinal": 30,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -335,7 +346,7 @@
       },
       {
         "name": "wait_reason",
-        "ordinal": 30,
+        "ordinal": 31,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -346,7 +357,7 @@
       },
       {
         "name": "wait_limit",
-        "ordinal": 31,
+        "ordinal": 32,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -357,7 +368,7 @@
       },
       {
         "name": "wait_since",
-        "ordinal": 32,
+        "ordinal": 33,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -368,7 +379,7 @@
       },
       {
         "name": "wait_tried_at",
-        "ordinal": 33,
+        "ordinal": 34,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -379,7 +390,7 @@
       },
       {
         "name": "wait_tries",
-        "ordinal": 34,
+        "ordinal": 35,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -390,7 +401,7 @@
       },
       {
         "name": "wait_reset",
-        "ordinal": 35,
+        "ordinal": 36,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -401,7 +412,7 @@
       },
       {
         "name": "wait_resets_at",
-        "ordinal": 36,
+        "ordinal": 37,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -412,7 +423,7 @@
       },
       {
         "name": "wait_account",
-        "ordinal": 37,
+        "ordinal": 38,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -423,7 +434,7 @@
       },
       {
         "name": "parked_by?: String",
-        "ordinal": 38,
+        "ordinal": 39,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -434,7 +445,7 @@
       },
       {
         "name": "parked_for",
-        "ordinal": 39,
+        "ordinal": 40,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -445,7 +456,7 @@
       },
       {
         "name": "parked_at",
-        "ordinal": 40,
+        "ordinal": 41,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -456,7 +467,7 @@
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 1
     },
     "nullable": [
       false,
@@ -468,6 +479,7 @@
       true,
       true,
       false,
+      true,
       true,
       true,
       true,
@@ -502,5 +514,5 @@
       true
     ]
   },
-  "hash": "0246cd2af4f196dd6dcb2631a98e949c897ef95a26be7c563445380142fe8145"
+  "hash": "21950619a532be88be3ba5b395fb06d8602c4e120208f8d36508eb604cc771cf"
 }

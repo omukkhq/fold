@@ -44,6 +44,8 @@ pub struct WorkerProcessRow {
     pub planned_model: Option<String>,
     /// The wire API and base URL that omp reported the first time this assignment ran its model; `None` before that and for Claude Code.
     pub planned_destination: Option<(String, String)>,
+    /// The session an omp process of this assignment last opened and registered; a start of another session has nothing to resume.
+    pub omp_registered_session: Option<String>,
     pub session_id: String,
     pub pid: Option<i64>,
     pub state: WorkerState,
@@ -455,6 +457,7 @@ struct RawProcess {
     planned_model: Option<String>,
     planned_api: Option<String>,
     planned_base_url: Option<String>,
+    omp_registered_session: Option<String>,
     session_id: String,
     pid: Option<i64>,
     state: String,
@@ -543,6 +546,7 @@ impl RawProcess {
                 .map_err(|_| StoreError::Corrupt("worker_processes.planned_runtime"))?,
             planned_model: self.planned_model,
             planned_destination: self.planned_api.zip(self.planned_base_url),
+            omp_registered_session: self.omp_registered_session,
             session_id: self.session_id,
             pid: self.pid,
             state: WorkerState::parse(&self.state)
@@ -589,7 +593,7 @@ macro_rules! select_processes {
             RawProcess,
             r#"SELECT w.id AS "id!: i64", w.agent_id, g.name AS agent, w.role, w.area_id, a.name AS "area?: String",
                       w.model, w.requested_model, w.planned_runtime, w.planned_model,
-                      w.planned_api, w.planned_base_url, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
+                      w.planned_api, w.planned_base_url, w.omp_registered_session, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
                       w.idle_since, w.turns, w.cost_micro_usd, w.cache_read_tokens, w.cache_write_tokens,
                       w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,
                       w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,

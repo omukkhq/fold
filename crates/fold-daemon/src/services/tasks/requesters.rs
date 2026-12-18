@@ -147,6 +147,7 @@ mod tests {
             planned_runtime: fold_core::config::Runtime::Claude,
             planned_model: None,
             planned_destination: None,
+            omp_registered_session: None,
             session_id: "s".to_owned(),
             pid: None,
             state,

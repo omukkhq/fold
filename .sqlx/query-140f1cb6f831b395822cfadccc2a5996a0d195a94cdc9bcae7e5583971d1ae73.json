@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes SET omp_registered_session = ?\n         WHERE id = ? AND session_id = ? AND planned_runtime = 'omp'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "140f1cb6f831b395822cfadccc2a5996a0d195a94cdc9bcae7e5583971d1ae73"
+}

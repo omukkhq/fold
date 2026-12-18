@@ -699,6 +699,61 @@ async fn an_assignment_keeps_its_first_omp_destination_until_it_moves() {
 }
 
 #[tokio::test]
+async fn only_the_session_an_omp_process_opened_counts_as_registered_through_a_move() {
+    let (_dir, store) = seeded().await;
+    let registered = || async {
+        let mut conn = store.read().acquire().await.unwrap();
+        agents::find_worker_process(&mut conn, &AgentName::parse("reviewer-1").unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .omp_registered_session
+    };
+    let register = |session: &'static str| {
+        let store = store.clone();
+        async move {
+            store
+                .write(async |tx| routes::registered(tx, 3, session).await)
+                .await
+                .unwrap();
+        }
+    };
+    // A Claude Code assignment and another session than the current one never count.
+    register("review").await;
+    assert_eq!(registered().await, None);
+    store
+        .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(ASTRA)).await)
+        .await
+        .unwrap();
+    register("other").await;
+    assert_eq!(registered().await, None);
+    register("review").await;
+    assert_eq!(registered().await.as_deref(), Some("review"));
+    // A move keeps the session, so it keeps the record; a new session leaves it stale.
+    store
+        .write(async |tx| {
+            routes::plan(tx, 3, Runtime::Omp, Some("anthropic/claude-opus-5-5")).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(registered().await.as_deref(), Some("review"));
+    store
+        .write(async |tx| routes::change_session(tx, 3, "fresh", at(20)).await)
+        .await
+        .unwrap();
+    assert_eq!(registered().await.as_deref(), Some("review"));
+    let mut conn = store.read().acquire().await.unwrap();
+    let row = agents::find_worker_process(&mut conn, &AgentName::parse("reviewer-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        row.omp_registered_session.as_deref(),
+        Some(row.session_id.as_str())
+    );
+}
+
+#[tokio::test]
 async fn an_upgrade_never_attributes_a_legacy_wait_to_a_replacement_launch() {
     let dir = tempfile::tempdir().unwrap();
     let paths = ProjectPaths::new(dir.path().join("project"));

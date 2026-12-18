@@ -93,6 +93,20 @@ pub async fn pin_destination(
     Ok(destination(tx.conn(), worker).await? == Some((api.to_owned(), base_url.to_owned())))
 }
 
+/// Record that an omp process of the assignment opened and registered `session`, the assignment's current session: a later start of that session resumes it.
+pub async fn registered(tx: &mut WriteTx, worker: i64, session: &str) -> Result<(), StoreError> {
+    sqlx::query!(
+        "UPDATE worker_processes SET omp_registered_session = ?
+         WHERE id = ? AND session_id = ? AND planned_runtime = 'omp'",
+        session,
+        worker,
+        session
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
 /// Restrict MCP access before the first launch and until the old session has
 /// actually ended, even if an explicit handoff has changed the assignment plan.
 pub async fn is_omp(

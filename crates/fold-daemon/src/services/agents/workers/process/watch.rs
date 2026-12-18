@@ -214,7 +214,11 @@ impl Supervisor {
                     .inner
                     .store
                     .write(async |tx| {
-                        agents::routes::pin_destination(tx, id, &api, &base_url).await
+                        let kept = agents::routes::pin_destination(tx, id, &api, &base_url).await?;
+                        if kept {
+                            agents::routes::registered(tx, id, &process.session_id).await?;
+                        }
+                        Ok::<_, fold_store::StoreError>(kept)
                     })
                     .await;
                 match kept {
