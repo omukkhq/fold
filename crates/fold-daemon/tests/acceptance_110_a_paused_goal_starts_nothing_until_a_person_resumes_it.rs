@@ -352,6 +352,30 @@ async fn acceptance_110_a_paused_goal_gives_its_places_to_other_work_and_the_res
     let listed = h.call(MAIN, "list_workers", json!({})).await;
     assert_eq!(listed["queue"][0]["name"], WORKER, "{listed}");
     assert_eq!(fake.runs_of(WORKER).len(), runs, "it waits for a place");
+    // Past a whole lease and the stall time in the queue, its claim stays fresh and it never stalls.
+    h.project
+        .clock()
+        .advance(std::time::Duration::from_secs(45 * 60))
+        .unwrap();
+    let stale = fold_daemon::services::tasks::sweep_leases(&h.handle, h.project.now())
+        .await
+        .unwrap();
+    assert!(
+        !stale
+            .iter()
+            .any(|claim| claim.worker.agent().as_str() == WORKER),
+        "{stale:?}"
+    );
+    fold_daemon::services::workspaces::check_stalls(&h.handle, h.project.now())
+        .await
+        .unwrap();
+    assert!(
+        !h.events()
+            .await
+            .iter()
+            .any(|event| event.kind == "worker.stalled" && event.data["agent"] == WORKER),
+        "the queued worker never stalls"
+    );
 
     // One more place runs the same worker again in its own session, before the goal's queued start.
     h.call(MAIN, "set_worker_limits", json!({"task_worker": 3}))

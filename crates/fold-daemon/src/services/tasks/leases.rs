@@ -115,7 +115,7 @@ pub(crate) async fn claims_wait_on_others(
 /// What the lease reads of the claims' holders, by worker row id: their own check runs, and what they wait for from others.
 pub(crate) struct Holders {
     runs: HashMap<i64, HolderRuns>,
-    /// The holders that an agent parked while that agent runs, and the holders of a paused goal's claims.
+    /// The holders that an agent parked while that agent runs, the holders of a paused goal's claims, and the task workers that a goal's resume queued.
     parked: HashSet<i64>,
     /// Whether every claim of the holder waits on others.
     waits: HashMap<i64, bool>,
@@ -140,6 +140,8 @@ impl Holders {
             .map(|(task, _)| task)
             .collect();
         parked.extend(goal_controls::claim_holders(&mut *conn, &paused).await?);
+        // A task worker that the resume of its goal queued waits for a place, as it waited for the resume.
+        parked.extend(agents::queued_resume_holders(&mut *conn).await?);
         let waits = claims_wait_on_others(&mut *conn).await?;
         let turn_waits: HashSet<i64> = agents::turn_waiting_holders(&mut *conn)
             .await?

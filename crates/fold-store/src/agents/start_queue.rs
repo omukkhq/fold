@@ -239,6 +239,21 @@ pub async fn drop_queued_start(
     Ok(result.rows_affected() == 1)
 }
 
+/// The worker row ids that hold an unreleased claim of either kind and whose agent a waiting start resumes in its own session ([`NewQueuedStart::resumes_session`]): the task workers that a goal's pause stopped and its resume queued, whose claims keep their leases until they run.
+pub async fn queued_resume_holders(
+    executor: impl SqliteExecutor<'_>,
+) -> Result<Vec<i64>, StoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT DISTINCT c.worker_id AS "worker!: i64"
+           FROM claims c JOIN workers w ON w.id = c.worker_id JOIN agents a ON a.id = w.agent_id
+           JOIN worker_start_queue q ON q.name = a.name
+           WHERE c.released_at IS NULL AND q.ended_at IS NULL AND q.resumes_session = 1
+           ORDER BY c.worker_id"#
+    )
+    .fetch_all(executor)
+    .await?)
+}
+
 /// The starts that still wait, oldest first.
 pub async fn waiting_starts(
     conn: &mut SqliteConnection,

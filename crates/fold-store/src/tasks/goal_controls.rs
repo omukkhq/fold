@@ -210,14 +210,23 @@ pub async fn released(conn: &mut SqliteConnection) -> Result<BTreeSet<TaskId>, S
     Ok(released_tasks(&owned, &children, &controls))
 }
 
-/// The tasks of `goal`: those a pause of it would hold, whatever its control is now. For a cancelled goal they are its history: the tasks it owned before the cancellation released them.
+/// The tasks of `goal`: those a pause of it would hold, whatever its control is now, as [`held`] reads them: another cancelled goal's receipts own nothing, so a task they released under a task of `goal` is the goal's. For a cancelled `goal` they are its history: the tasks it owned before the cancellation released them.
 pub async fn goal_tasks(
     conn: &mut SqliteConnection,
     goal: GoalId,
 ) -> Result<Vec<TaskId>, StoreError> {
+    let mut controls: BTreeMap<GoalId, Control> = held_goals(&mut *conn)
+        .await?
+        .into_iter()
+        .filter(|(_, control)| *control == Control::Cancelled)
+        .collect();
+    controls.insert(goal, Control::Paused);
     let (owned, children) = ownership(conn).await?;
-    let only = BTreeMap::from([(goal, Control::Paused)]);
-    Ok(held_tasks(&owned, &children, &only).into_keys().collect())
+    Ok(held_tasks(&owned, &children, &controls)
+        .into_iter()
+        .filter(|(_, hold)| hold.goal == goal)
+        .map(|(task, _)| task)
+        .collect())
 }
 
 /// The work of a set of tasks that a cancellation leaves for a person to dispose of, and that a pause leaves in place.

@@ -48,8 +48,8 @@ pub use questions::{
 pub use selections::{AccountSelectionRow, latest_selections, proven_launches, record_selection};
 pub use start_queue::{
     DropReason, NewQueuedStart, QueueEnd, QueuedStartRow, drop_queued_start, insert_queued_start,
-    last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start, queued_start,
-    waiting_starts,
+    last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start,
+    queued_resume_holders, queued_start, waiting_starts,
 };
 pub use team_modes::{TeamModeRow, record_team_mode, team_mode};
 pub use tool_schemas::{record_tool_schema_hashes, tool_schema_hashes};
