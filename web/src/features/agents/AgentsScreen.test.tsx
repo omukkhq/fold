@@ -1456,6 +1456,17 @@ describe("AgentsScreen", () => {
       screen.getByText("Partially applied · 1 of 2 moved to work-b · 1 failed"),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Switch account" })).toBeNull();
+    act(() => {
+      liveStatusStore.set({ state: "reconnecting" });
+    });
+    expect(
+      screen
+        .getByRole("button", { name: "Retry failed" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    act(() => {
+      liveStatusStore.set({ state: "live" });
+    });
     await userEvent.click(screen.getByRole("button", { name: "Retry failed" }));
     expect(
       await screen.findByRole("button", {
