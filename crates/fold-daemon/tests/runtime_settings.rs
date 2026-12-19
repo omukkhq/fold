@@ -290,6 +290,7 @@ async fn a_stopped_assignment_takes_the_role_settings_for_its_next_start_and_sta
         .filter(|e| e.kind == "worker.route_planned")
         .collect();
     assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].actor, "human:ana");
     assert_eq!(
         planned[0].data,
         json!({"agent": LEAD, "role": "area_lead",

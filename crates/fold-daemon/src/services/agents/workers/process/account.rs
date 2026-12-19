@@ -7,9 +7,7 @@ use crate::services::agents::workers::limits::REWRITE;
 use fold_core::accounts::AccountStamp;
 use fold_core::config::Runtime;
 use fold_core::events::types;
-use fold_core::{
-    Actor, AgentName, EventActor, FoldError, NewEvent, Role, WorkerState, codes, policy,
-};
+use fold_core::{Actor, AgentName, FoldError, NewEvent, Role, WorkerState, codes, policy};
 use fold_store::StoreError;
 use fold_store::agents::{self, ProcessEnd};
 use serde_json::json;
@@ -154,7 +152,7 @@ impl AgentService {
         }
         if at_rest {
             return self
-                .plan_at_rest(&row, settings.runtime, settings.model)
+                .plan_at_rest(actor, &row, settings.runtime, settings.model)
                 .await;
         }
         let destination = MoveTo {
@@ -170,12 +168,13 @@ impl AgentService {
     /// Pins the role settings to a stopped or failed assignment that is still the row the person confirmed, with the event in the same transaction. Its next start launches them; a change of runtime or login starts a new session there.
     async fn plan_at_rest(
         &self,
+        actor: &Actor,
         row: &agents::WorkerProcessRow,
         runtime: Runtime,
         model: Option<String>,
     ) -> Result<(), AgentError> {
         let event =
-            NewEvent::new(types::WORKER_ROUTE_PLANNED, EventActor::fold())?.data(json!({
+            NewEvent::new(types::WORKER_ROUTE_PLANNED, actor.event_actor())?.data(json!({
                 "agent": row.agent.as_str(), "role": row.role.as_str(),
                 "old": { "runtime": row.planned_runtime, "model": row.planned_model },
                 "new": { "runtime": runtime, "model": model },

@@ -248,9 +248,9 @@ pub struct ProviderAccountsEntry {
 pub enum SwitchOutcomeEntry {
     /// Runs on another login and moves at its next safe boundary, or waits for a login it can bind.
     Pending,
-    /// Its latest launch bound the selected account; an idle lead with no work keeps no process until work comes.
+    /// Moved: its latest launch bound the selected account. An idle lead with no work keeps no process until work comes.
     Applied,
-    /// Failed after the selection; a retry starts it again.
+    /// Failed after the selection before it bound the selected account; a retry starts it again.
     Failed,
 }
 
@@ -264,7 +264,7 @@ impl From<SwitchOutcome> for SwitchOutcomeEntry {
     }
 }
 
-/// What a selection achieved over every agent it concerns: `partially_applied` while some agents run on it and some failed.
+/// What a selection achieved over every agent it concerns: `partially_applied` while some agents moved to it and some failed.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SwitchResultEntry {
@@ -296,7 +296,7 @@ pub struct SwitchAgentEntry {
     pub reason: Option<String>,
 }
 
-/// The latest selection a person saved for a provider and where each agent on the provider stands. The selection is no proof that each agent moved: only `applied` agents run on it.
+/// The latest selection a person saved for a provider and where each agent on the provider stands. The selection is no proof that each agent moved: only an `applied` agent's latest launch bound it, and only a running process proves the login in use.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AccountSwitchEntry {
     /// The account the selection replaced, which Switch back selects again; null when it was no account name.
@@ -308,7 +308,7 @@ pub struct AccountSwitchEntry {
     #[schema(value_type = i64)]
     pub selected_at: Timestamp,
     pub result: SwitchResultEntry,
-    /// The managed agents on the provider in name order; a stopped agent and one that failed before the selection are left out.
+    /// The managed agents on the provider in name order; a stopped agent, one that failed before the selection and one that failed after it moved are left out.
     pub agents: Vec<SwitchAgentEntry>,
 }
 

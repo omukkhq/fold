@@ -316,9 +316,9 @@ pub fn token_rejected(name: &AccountName, update: bool) -> FoldError {
 pub enum SwitchOutcome {
     /// The agent runs on another login and moves at its next safe boundary, or waits for a login it can bind.
     Pending,
-    /// The agent's latest launch bound the selected account.
+    /// The agent's latest launch bound the selected account; it moved, though an idle lead with no work keeps no process.
     Applied,
-    /// The agent failed after the selection and needs a retry.
+    /// The agent failed after the selection before it bound the selected account, and needs a retry.
     Failed,
 }
 
@@ -328,12 +328,12 @@ pub enum SwitchOutcome {
 pub enum SwitchResult {
     Pending,
     Applied,
-    /// Some agents run on the selected account and some failed: the previous selection no longer holds for the provider, and only the failures need a retry.
+    /// Some agents moved to the selected account and some failed: the previous selection no longer holds for the provider, and only the failures need a retry.
     PartiallyApplied,
     Failed,
 }
 
-/// The outcome of one agent of the provider, read from its state, the time it stopped or failed, and the account of its latest launch in its session; `None` for an agent the selection no longer concerns: one that is stopping or stopped, or one that failed before the selection.
+/// The outcome of one agent of the provider, read from its state, the time it stopped or failed, and the account of its latest launch in its session; `None` for an agent the selection no longer concerns: one that is stopping or stopped, one that failed before the selection, and one that failed after it bound the selected account.
 pub fn switch_outcome(
     state: crate::WorkerState,
     stopped_at: Option<Timestamp>,
@@ -344,9 +344,10 @@ pub fn switch_outcome(
     use crate::WorkerState as S;
     match state {
         S::Stopping | S::Stopped => None,
-        S::Failed => stopped_at
-            .is_some_and(|at| at >= selected_at)
-            .then_some(SwitchOutcome::Failed),
+        // A failure after the agent bound the selection is no failure of the switch.
+        S::Failed => (launched_on != Some(selected)
+            && stopped_at.is_some_and(|at| at >= selected_at))
+        .then_some(SwitchOutcome::Failed),
         S::Starting | S::Idle | S::Working if launched_on == Some(selected) => {
             Some(SwitchOutcome::Applied)
         }
@@ -577,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_is_applied_only_while_its_process_runs_on_the_selection() {
+    fn an_agent_is_applied_once_its_latest_launch_bound_the_selection() {
         use crate::WorkerState as S;
         let (a, b) = (
             AccountName::parse("work-a").unwrap(),
@@ -601,8 +602,17 @@ mod tests {
             );
         }
         assert_eq!(
-            switch_outcome(S::Failed, after, Some(&b), &b, at),
+            switch_outcome(S::Failed, after, Some(&a), &b, at),
             Some(SwitchOutcome::Failed)
+        );
+        assert_eq!(
+            switch_outcome(S::Failed, after, None, &b, at),
+            Some(SwitchOutcome::Failed)
+        );
+        assert_eq!(
+            switch_outcome(S::Failed, after, Some(&b), &b, at),
+            None,
+            "it failed after it moved"
         );
         assert_eq!(switch_outcome(S::Failed, before, None, &b, at), None);
         assert_eq!(switch_outcome(S::Failed, None, None, &b, at), None);

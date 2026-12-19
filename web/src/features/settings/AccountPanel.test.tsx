@@ -79,7 +79,7 @@ describe("AccountPanel", () => {
     show();
     expect(
       await screen.findByText(
-        "Partially applied · 1 of 2 running on work-b · 1 failed",
+        "Partially applied · 1 of 2 moved to work-b · 1 failed",
       ),
     ).toBeTruthy();
     expect(screen.getByText("@reviews: Failed (spawn)")).toBeTruthy();
@@ -89,10 +89,10 @@ describe("AccountPanel", () => {
         name: "Retrying the failed agents…",
       }),
     ).toBeTruthy();
-    expect(screen.queryByText("Applied · 2 of 2 running on work-b")).toBeNull();
+    expect(screen.queryByText("Applied · 2 of 2 moved to work-b")).toBeNull();
     answerRetry();
     expect(
-      await screen.findByText("Applied · 2 of 2 running on work-b"),
+      await screen.findByText("Applied · 2 of 2 moved to work-b"),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull();
     expect(

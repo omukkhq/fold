@@ -255,7 +255,7 @@ export function accountFailure(
 /** The outcome of one agent, in words. */
 export const outcomeNames: Record<SwitchOutcome, string> = {
   pending: "Pending",
-  applied: "Running on it",
+  applied: "Moved",
   failed: "Failed",
 };
 
@@ -266,7 +266,7 @@ const resultNames: Record<AccountSwitch["result"], string> = {
   failed: "Failed",
 };
 
-/** What the provider's latest saved selection achieved: the result's name and the agents that run on the selection out of those it concerns. Null without a saved selection in force. */
+/** What the provider's latest saved selection achieved: the result's name and the agents whose latest launch bound the selection, out of those it concerns. Null without a saved selection in force. */
 export function switchSummary(view: ProviderAccount): string | null {
   const change = view.switch;
   if (!change) return null;
@@ -276,7 +276,7 @@ export function switchSummary(view: ProviderAccount): string | null {
   const count = (outcome: SwitchOutcome) =>
     change.agents.filter((agent) => agent.outcome === outcome).length;
   const parts = [
-    `${String(count("applied"))} of ${String(total)} running on ${view.account}`,
+    `${String(count("applied"))} of ${String(total)} moved to ${view.account}`,
   ];
   if (count("pending") > 0)
     parts.push(`${String(count("pending"))} at the next safe boundary`);

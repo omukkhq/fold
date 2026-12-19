@@ -1480,6 +1480,7 @@ describe("invalidation rules", () => {
     "workers.account_changed",
     "workers.roles_changed",
     "worker.route_bound",
+    "worker.route_planned",
   ])(
     "refreshes only this project's account and recovery choices after %s",
     (type) => {

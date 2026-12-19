@@ -215,6 +215,7 @@ async fn a_failed_activation_is_partial_and_a_retry_starts_only_the_failed_agent
     assert_eq!(view["switch"]["previous"], "default");
     let failed_runs = fake.runs_of(&failed).len();
     let moved_runs = fake.runs_of(&moved).len();
+    let moved_row = crate::worker_resume::worker(&harness, &moved).await;
 
     let retry = json!({"provider": "anthropic", "expected_account": "work-a", "agents": [failed]});
     let path = "/api/v1/projects/demo/account/retry";
@@ -254,6 +255,13 @@ async fn a_failed_activation_is_partial_and_a_retry_starts_only_the_failed_agent
         moved_runs,
         "the moved agent kept its process"
     );
+    let kept = crate::worker_resume::worker(&harness, &moved).await;
+    assert_eq!(
+        (kept.pid, kept.turns, kept.cost_micro_usd),
+        (moved_row.pid, moved_row.turns, moved_row.cost_micro_usd),
+        "no turn or cost was added to the agent that moved"
+    );
+    until_state(&harness, &failed, WorkerState::Idle).await;
     assert_eq!(account_changes(&harness.events().await), 1);
     let view = anthropic(&harness).await;
     assert_eq!(view["account"], "work-a");

@@ -257,12 +257,12 @@ describe("accountModel", () => {
         { name: "web-worker", outcome: "pending" },
       ]);
       expect(switchSummary(partial)).toBe(
-        "Partially applied · 1 of 3 running on work-b · 1 at the next safe boundary · 1 failed",
+        "Partially applied · 1 of 3 moved to work-b · 1 at the next safe boundary · 1 failed",
       );
       expect(retryTargets(partial)).toEqual(["review-1"]);
       expect(partial.switch?.agents.map(outcomeLine)).toEqual([
         "@review-1: Failed (spawn)",
-        "@web-lead: Running on it",
+        "@web-lead: Moved",
         "@web-worker: Pending",
       ]);
     });
@@ -274,9 +274,7 @@ describe("accountModel", () => {
         switchSummary(
           moved("pending", [{ name: "web-lead", outcome: "pending" }]),
         ),
-      ).toBe(
-        "Pending · 0 of 1 running on work-b · 1 at the next safe boundary",
-      );
+      ).toBe("Pending · 0 of 1 moved to work-b · 1 at the next safe boundary");
       expect(switchSummary(moved("applied", []))).toBe(
         "Applied · no managed agent uses Anthropic",
       );
