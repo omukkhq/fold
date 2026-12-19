@@ -15,6 +15,8 @@ INSERT INTO agents (id, name, created_at) VALUES (1, 'backend', 0);
 INSERT INTO workers (id, agent_id, name, created_at) VALUES (1, 1, 'backend', 0);
 INSERT INTO tasks (id, number, title, created_by, created_at, updated_at) VALUES (1, 1, 'one', 'backend', 0, 0), (2, 2, 'two', 'backend', 0, 0), (3, 3, 'three', 'backend', 0, 0);
 INSERT INTO revisions (id, number, hash, tree_hash, created_at) VALUES (1, 1, 'h1', 't1', 0);
+INSERT INTO revisions (id, number, hash, tree_hash, parent_id, created_at) VALUES (2, 2, 'h2', 't2', 1, 0), (3, 3, 'h3', 't3', 2, 0);
+INSERT INTO refs (name, revision_id) VALUES ('main', 3);
 INSERT INTO workspaces (id, number, task_id, worker_id, kind, path, base_revision_id, state, created_at) VALUES (1, 1, 1, 1, 'task', 'ws/t-1', 1, 'active', 0), (2, 2, 3, 1, 'task', 'ws/t-3', 1, 'archived', 0);
 INSERT INTO workspace_conflicts (workspace_id, path, kind) VALUES (1, CAST('web/c.ts' AS BLOB), 'both_modified_text');
 INSERT INTO changesets (id, number, workspace_id, task_id, base_revision_id, tree_hash, message, created_by, created_at) VALUES (1, 1, 1, 1, 1, 't2', 'm', 'backend', 0), (2, 2, 2, 3, 1, 't3', 'm', 'backend', 0);
@@ -73,12 +75,15 @@ async fn seeded() -> (tempfile::TempDir, Store) {
     let (dir, _, store) = open().await;
     exec(&store, SEED).await.unwrap();
     let conflicted = report(2, &["web/a.ts"]);
+    let refresh = report(1, &[]);
     exec(
         &store,
         &format!(
             "INSERT INTO integrations (number, kind, proposal_id, version_id, result, report, actor, created_at) VALUES
                 (1, 'proposal', 2, 3, 'conflicted', '{conflicted}', 'fold', 600),
-                (2, 'proposal', 2, 3, 'conflicted', '{conflicted}', 'fold', 700)"
+                (2, 'proposal', 2, 3, 'conflicted', '{conflicted}', 'fold', 700),
+                (4, 'proposal', 1, 1, 'conflicted', '{refresh}', 'fold', 650),
+                (5, 'proposal', 1, 1, 'conflicted', '{{\"files\": [{{\"path\": \"web/old.ts\"}}]}}', 'fold', 660)"
         ),
     )
     .await
@@ -198,6 +203,11 @@ async fn the_overlap_facts_read_live_work_and_the_stored_history() {
     assert_eq!(first.since, Timestamp::from_millis(100).unwrap());
     assert_eq!(first.proposal, Some(proposal(1)));
     assert_eq!(first.workspace, Some(WorkspaceId::from_number(1).unwrap()));
+    assert_eq!(
+        first.behind,
+        Some(2),
+        "main moved two revisions past ws-1's base"
+    );
     assert_eq!(first.expected, ["web"]);
     assert_eq!(
         first.recorded,
@@ -206,6 +216,7 @@ async fn the_overlap_facts_read_live_work_and_the_stored_history() {
     );
     let second = &facts.live[1];
     assert_eq!(second.proposal, None);
+    assert_eq!(second.behind, None, "T-2 has no live workspace");
     assert!(second.expected.is_empty() && second.recorded.is_empty());
 
     let history = &facts.history;
@@ -214,9 +225,20 @@ async fn the_overlap_facts_read_live_work_and_the_stored_history() {
         history.touches[&proposal(1)],
         ["web/a.ts".to_owned(), "web/old.ts".to_owned()].into()
     );
-    assert_eq!(history.conflicts.len(), 2);
-    assert_eq!(history.conflicts[0].proposal, proposal(2));
-    assert_eq!(history.conflicts[0].paths, ["web/a.ts"]);
+    let conflicts: Vec<(ProposalId, Vec<String>)> = history
+        .conflicts
+        .iter()
+        .map(|event| (event.proposal, event.paths.clone()))
+        .collect();
+    assert_eq!(
+        conflicts,
+        [
+            (proposal(2), vec!["web/a.ts".to_owned()]),
+            (proposal(2), vec!["web/a.ts".to_owned()]),
+            (proposal(1), vec!["web/old.ts".to_owned()]),
+        ],
+        "a lane refresh has no file and is no conflict; a report of another shape still gives its paths"
+    );
     assert_eq!(history.landings.len(), 1);
     assert_eq!(
         history.landings[0].started,

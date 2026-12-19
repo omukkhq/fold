@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use fold_core::merge::ConflictReport;
 use fold_core::tasks::overlap::{
     ConflictEvent, ExpectedPath, Landing, LiveAssignment, PathHistory,
 };
@@ -76,6 +75,18 @@ pub async fn overlap_facts(pool: &SqlitePool) -> Result<OverlapFacts, StoreError
     Ok(OverlapFacts { live, history })
 }
 
+/// The `path` of each file of a stored conflict report, the only part the overlap reads, so a report of an older shape still reads.
+fn report_paths(report: &str) -> Result<Vec<String>, StoreError> {
+    let report: serde_json::Value =
+        serde_json::from_str(report).map_err(|_| StoreError::Corrupt("integrations.report"))?;
+    Ok(report["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file["path"].as_str().map(str::to_owned))
+        .collect())
+}
+
 fn task_id(number: i64) -> Result<TaskId, StoreError> {
     TaskId::try_from_db(number).ok_or(StoreError::Corrupt("tasks.number"))
 }
@@ -90,7 +101,13 @@ async fn live_assignments(conn: &mut SqliteConnection) -> Result<Vec<LiveAssignm
                   (SELECT p.number FROM proposals p WHERE p.task_id = t.id AND p.state = 'open') AS "proposal?: i64",
                   (SELECT w.number FROM workspaces w
                    WHERE w.task_id = t.id AND w.kind = 'task' AND w.state IN ('active', 'missing')
-                   ORDER BY w.number DESC LIMIT 1) AS "workspace?: i64"
+                   ORDER BY w.number DESC LIMIT 1) AS "workspace?: i64",
+                  (SELECT m.number - b.number FROM workspaces w
+                   JOIN revisions b ON b.id = w.base_revision_id
+                   JOIN refs ON refs.name = 'main'
+                   JOIN revisions m ON m.id = refs.revision_id
+                   WHERE w.task_id = t.id AND w.kind = 'task' AND w.state IN ('active', 'missing')
+                   ORDER BY w.number DESC LIMIT 1) AS "behind?: i64"
            FROM claims c JOIN tasks t ON t.id = c.task_id
            WHERE c.kind = 'implementation' AND c.released_at IS NULL
            ORDER BY t.number"#
@@ -108,6 +125,10 @@ async fn live_assignments(conn: &mut SqliteConnection) -> Result<Vec<LiveAssignm
                 .map(|number| {
                     WorkspaceId::try_from_db(number).ok_or(StoreError::Corrupt("workspaces.number"))
                 })
+                .transpose()?,
+            behind: row
+                .behind
+                .map(|behind| count(behind.max(0), "revisions.number"))
                 .transpose()?,
             expected: Vec::new(),
             recorded: Vec::new(),
@@ -184,12 +205,15 @@ async fn path_history(conn: &mut SqliteConnection) -> Result<PathHistory, StoreE
     .fetch_all(&mut *conn)
     .await?;
     for row in conflicts {
-        let report: ConflictReport = serde_json::from_str(&row.report)
-            .map_err(|_| StoreError::Corrupt("integrations.report"))?;
+        let paths = report_paths(&row.report)?;
+        // A lane refresh is recorded as a conflict without a file; no merge conflicted.
+        if paths.is_empty() {
+            continue;
+        }
         history.conflicts.push(ConflictEvent {
             proposal: proposal_id(row.proposal)?,
             at: time(row.created_at, "integrations.created_at")?,
-            paths: report.files.into_iter().map(|file| file.path).collect(),
+            paths,
         });
     }
     let landings = sqlx::query!(

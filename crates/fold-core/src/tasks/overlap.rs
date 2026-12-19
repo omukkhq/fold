@@ -39,7 +39,7 @@ impl ExpectedPath {
         } else {
             Err(FoldError::new(codes::INVALID_PATH, "an expected path is not a relative path")
                 .with_details([("reason", json!("expected_path"))])
-                .with_hint(format!("give each expected path relative to the project root, such as crates/fold-core/src/tasks or web/src/board.ts: names separated by /, without a leading /, . or .., at most {MAX_EXPECTED_PATH_BYTES} bytes")))
+                .with_hint(format!("call create_task, create_task_plan or update_task again with each of expected_paths relative to the project root, such as crates/fold-core/src/tasks or web/src/board.ts: names separated by /, without a leading /, . or .., at most {MAX_EXPECTED_PATH_BYTES} bytes")))
         }
     }
 
@@ -60,7 +60,7 @@ pub fn expected_paths(values: &[String]) -> Result<Vec<ExpectedPath>, FoldError>
     if paths.len() > MAX_EXPECTED_PATHS {
         return Err(FoldError::new(codes::INVALID_REQUEST, "a task has too many expected paths")
             .with_details([("field", json!("expected_paths")), ("limit", json!(MAX_EXPECTED_PATHS))])
-            .with_hint(format!("give at most {MAX_EXPECTED_PATHS} expected paths; name a folder for a module instead of each file")));
+            .with_hint(format!("call create_task, create_task_plan or update_task again with at most {MAX_EXPECTED_PATHS} expected_paths; name a folder for a module instead of each file")));
     }
     Ok(paths)
 }
@@ -101,6 +101,8 @@ pub struct LiveAssignment {
     pub since: Timestamp,
     pub proposal: Option<ProposalId>,
     pub workspace: Option<WorkspaceId>,
+    /// How many revisions main moved past the base of its live workspace: the longer it waits, the more the paths can drift.
+    pub behind: Option<u32>,
     pub expected: Vec<String>,
     pub recorded: Vec<String>,
 }
@@ -222,6 +224,8 @@ pub struct Overlap {
     pub proposal: Option<ProposalId>,
     pub workspace: Option<WorkspaceId>,
     pub since: Timestamp,
+    /// See [`LiveAssignment::behind`].
+    pub behind: Option<u32>,
     /// At most [`OVERLAP_PATHS`], in path order.
     pub paths: Vec<SharedPath>,
     /// How many shared paths there are in all.
@@ -270,6 +274,7 @@ pub fn overlap_warning(
             proposal: assignment.proposal,
             workspace: assignment.workspace,
             since: assignment.since,
+            behind: assignment.behind,
             paths: shared.into_iter().take(OVERLAP_PATHS).collect(),
             path_count,
         });
@@ -466,6 +471,7 @@ mod tests {
             since: at(1_000),
             proposal: None,
             workspace: None,
+            behind: None,
             expected: strings(expected),
             recorded: strings(recorded),
         }
@@ -540,6 +546,7 @@ mod tests {
     fn a_warning_names_each_live_assignment_and_how_it_touches_the_path() {
         let mut first = live(4, &["web/src"], &[]);
         first.proposal = Some(proposal(9));
+        first.behind = Some(3);
         let second = live(2, &[], &["web/src/board.ts", "crates/x.rs"]);
         let warning = overlap_warning(
             task(7),
@@ -561,6 +568,8 @@ mod tests {
         );
         assert_eq!(warning.with[1].paths[0].touch, Touch::Expected);
         assert_eq!(warning.with[1].proposal, Some(proposal(9)));
+        assert_eq!(warning.with[1].behind, Some(3));
+        assert_eq!(warning.with[0].behind, None);
         assert_eq!(warning.history, Denominator::default());
     }
 

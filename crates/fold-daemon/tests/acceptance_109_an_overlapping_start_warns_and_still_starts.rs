@@ -87,6 +87,7 @@ async fn acceptance_109_an_overlapping_start_warns_and_still_starts() {
     assert_eq!(with["task"], "T-1");
     assert_eq!(with["proposal"], proposal.as_str());
     assert_eq!(with["workspace"], work.workspace.as_str());
+    assert_eq!(with["behind"], 0, "the workspace is on main's head");
     let touches: Vec<(&str, &str)> = with["paths"]
         .as_array()
         .unwrap()

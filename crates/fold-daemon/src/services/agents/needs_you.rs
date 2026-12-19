@@ -447,7 +447,7 @@ pub struct NeedsYouItem {
     pub blocked: Option<BlockedReason>,
     /// The current version of the proposal of a `HumanReview` changes `fold-checks.toml` against its base.
     pub changes_checks_file: bool,
-    /// The later open asks of a `Question`'s agent in the same thread to the same people, which the same reply answers: the item stands for them, so a repeated ask is no new item, notice or count.
+    /// The later open asks of a `Question`'s agent in the same thread to the same people, which the same reply answers: the item stands for them, so a repeated ask is no new Needs you item, notice or footer count. The board's question mark and the Messages count still read each ask.
     pub later_asks: usize,
 }
 

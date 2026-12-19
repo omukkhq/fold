@@ -1064,6 +1064,9 @@ pub(crate) fn overlap_json(warnings: &[OverlapWarning]) -> Value {
                     if let Some(workspace) = overlap.workspace {
                         value["workspace"] = json!(workspace);
                     }
+                    if let Some(behind) = overlap.behind {
+                        value["behind"] = json!(behind);
+                    }
                     if overlap.path_count > overlap.paths.len() {
                         value["more_paths"] = json!(overlap.path_count - overlap.paths.len());
                     }
@@ -1085,7 +1088,7 @@ pub(crate) fn overlap_json(warnings: &[OverlapWarning]) -> Value {
 }
 
 /// What a starter does about an overlap warning.
-pub(crate) const OVERLAP_HINT: &str = "a warning, not a refusal: the start went on. Prefer a ready task without an overlap when one is ready; else tell the owners of the overlapping tasks with send_message. history counts the earlier proposals that changed these paths (touched), those that conflicted on them (conflicted) and the median time from claim to integration (wait_ms)";
+pub(crate) const OVERLAP_HINT: &str = "a warning, not a refusal: the start went on. Prefer a ready task without an overlap when one is ready; else tell the owners of the overlapping tasks with send_message. history counts the earlier proposals that changed these paths (touched), those that conflicted on them (conflicted) and the median time from claim to integration (wait_ms); behind is how many revisions main moved past the overlapping workspace's base";
 
 async fn list_decisions(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let input: ListDecisionsInput = parse(arguments)?;
