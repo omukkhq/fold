@@ -78,5 +78,5 @@ export function projectHome(
 ): ProjectHome {
   return goals.some((goal) => goal.review.active_version !== null)
     ? "goals"
-    : BOARD.id;
+    : "board";
 }

@@ -11,22 +11,20 @@ export async function readProjectHome(
 ): Promise<ProjectHome> {
   const options = goalsQuery(slug);
   try {
-    let data = await queryClient.fetchInfiniteQuery({
+    const first = await queryClient.fetchInfiniteQuery({
       ...options,
       staleTime: 0,
       retry: false,
     });
-    const observer = new InfiniteQueryObserver(queryClient, {
-      ...options,
-      retry: false,
-    });
+    let pages = first.pages;
+    const observer = new InfiniteQueryObserver(queryClient, options);
     for (;;) {
-      const goals = data.pages.flatMap((page) => page.goals);
+      const goals = pages.flatMap((page) => page.goals);
       if (projectHome(goals) === "goals") return "goals";
-      if (data.pages.at(-1)?.next == null) return "board";
+      if (pages.at(-1)?.next == null) return "board";
       const result = await observer.fetchNextPage({ throwOnError: true });
       if (!result.data) return "board";
-      data = result.data;
+      pages = result.data.pages;
     }
   } catch {
     return "board";

@@ -446,6 +446,9 @@ function goalReads(
   const reads: QueryKey[] = [
     keys.goals(slug),
     keys.milestones(slug),
+    typeof goal === "string"
+      ? keys.goalHistory(slug, goal)
+      : [slug, "goal-history"],
     typeof goal === "string" ? keys.goal(slug, goal) : [slug, "goal"],
     typeof goal === "string"
       ? keys.goalProgress(slug, goal)
@@ -485,6 +488,7 @@ function invalidationKeys(
     case "milestone":
       return [
         ...(domain === "milestone" ? [[slug, "goal-progress"]] : []),
+        [slug, "goal-history"],
         keys.planCandidates(slug),
         keys.needsYou(slug),
         ...(type === "milestone.plan_published" ||

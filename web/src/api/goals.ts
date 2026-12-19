@@ -28,6 +28,10 @@ export type GoalControlOutcome = Schemas["GoalControlOutcome"];
 export type GoalControlBody = Schemas["GoalControlBody"];
 export type CancelGoalBody = Schemas["CancelGoalBody"];
 type GoalPage = Schemas["GoalPageView"];
+export type GoalHistory = Schemas["GoalHistoryView"];
+export type GoalHistoryEntry = Schemas["GoalHistoryEntry"];
+export type MilestoneReplans = Schemas["MilestoneReplansView"];
+export type Replan = Schemas["ReplanView"];
 
 export const goalsQuery = (slug: string) =>
   infiniteQueryOptions({
@@ -262,3 +266,36 @@ export function cancelGoal(
     }),
   );
 }
+
+/** A goal's history in time order: versions, reviews, delegation grants and withdrawals, plan publications and returns, achievements and regressions. */
+export const goalHistoryQuery = (slug: string, goal: string) =>
+  infiniteQueryOptions({
+    queryKey: keys.goalHistory(slug, goal),
+    queryFn: ({ pageParam, signal }) =>
+      unwrap<GoalHistory>(
+        api.GET("/api/v1/projects/{slug}/goals/{goal}/history", {
+          signal,
+          params: {
+            path: { slug, goal },
+            query: { after: pageParam ?? undefined },
+          },
+        }),
+      ),
+    initialPageParam: null as number | null,
+    getNextPageParam: (page: GoalHistory) => page.next,
+    staleTime: Infinity,
+  });
+
+/** The published revisions of a milestone, under the plan candidates so every plan and milestone event reads them again. */
+export const milestoneReplansQuery = (slug: string, id: string) =>
+  queryOptions({
+    queryKey: [...keys.planCandidates(slug), "replans", id],
+    queryFn: ({ signal }) =>
+      unwrap<MilestoneReplans>(
+        api.GET("/api/v1/projects/{slug}/milestones/{id}/replans", {
+          signal,
+          params: { path: { slug, id } },
+        }),
+      ),
+    staleTime: Infinity,
+  });

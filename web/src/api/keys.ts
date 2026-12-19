@@ -29,6 +29,9 @@ export const keys = {
     [slug, "goal-version", goal] as const,
   goalVersion: (slug: string, goal: string, version: number) =>
     [slug, "goal-version", goal, version] as const,
+  /** Every goal event and every plan or milestone event read a goal's history again, since it lists publications and returns too. */
+  goalHistory: (slug: string, goal: string) =>
+    [slug, "goal-history", goal] as const,
   milestones: (slug: string) => [slug, "milestone"] as const,
   milestone: (slug: string, id: string) => [slug, "milestone", id] as const,
   /** Under the adoption prefix, so a refused adoption reads every preview of the milestone again. */

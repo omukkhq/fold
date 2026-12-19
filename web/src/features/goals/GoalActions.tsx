@@ -44,6 +44,8 @@ interface Props {
   latest?: number;
   failedRead?: UseQueryResult<GoalVersion>;
   refreshing: boolean;
+  /** The review of the version on the overview, or its delegation on the delegation tab. */
+  part: "review" | "delegation";
 }
 
 type Action = "submit" | GoalChoice | "grant" | "withdraw";
@@ -298,6 +300,7 @@ function Actions({
   failedRead,
   refreshing,
   human,
+  part,
 }: Props & { human: string }) {
   const [choice, setChoice] = useState<Choice>();
   const { summary, draft } = value;
@@ -318,7 +321,7 @@ function Actions({
   };
   return (
     <>
-      {eligible && (
+      {part === "review" && eligible && (
         <Card>
           <h2 className="font-title text-16 font-semibold">
             {submitted ? "Review" : "Submit"} {summary.goal} v{version}
@@ -370,7 +373,7 @@ function Actions({
           )}
         </Card>
       )}
-      {value.delegation && !eligible && (
+      {part === "delegation" && value.delegation && (
         <Card>
           <h2 className="font-title text-16 font-semibold">
             Delegation of {summary.goal} v{version}

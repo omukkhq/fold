@@ -213,6 +213,8 @@ describe("patch rules", () => {
       expect(refreshes(keys.goalVersion(slug, "G-1", 1))).toBe(false);
       expect(refreshes(keys.milestone(slug, "MS-1"))).toBe(true);
       expect(refreshes(keys.planCandidates(slug))).toBe(true);
+      expect(refreshes(keys.goalHistory(slug, "G-2"))).toBe(true);
+      expect(refreshes(keys.goalHistory(slug, "G-1"))).toBe(false);
       expect(refreshes(keys.board(slug))).toBe(false);
       expect(refreshes(keys.tasks(slug))).toBe(false);
     },
@@ -234,6 +236,7 @@ describe("patch rules", () => {
       expect(refreshes(keys.planCandidates(slug))).toBe(true);
       expect(refreshes(keys.planCandidates("other"))).toBe(false);
       expect(refreshes(keys.needsYou(slug))).toBe(true);
+      expect(refreshes(keys.goalHistory(slug, "G-2"))).toBe(true);
       expect(refreshes(keys.board(slug))).toBe(published);
       expect(refreshes(keys.taskPlans(slug))).toBe(published);
       expect(refreshes(keys.taskList(slug))).toBe(published);

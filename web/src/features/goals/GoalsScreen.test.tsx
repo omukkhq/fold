@@ -244,6 +244,10 @@ async function click(name: string) {
   await userEvent.click(await screen.findByRole("button", { name }));
 }
 
+async function tab(name: string) {
+  await userEvent.click(await screen.findByRole("tab", { name }));
+}
+
 function fill(label: string, value: string, position = 0) {
   const control = screen.getAllByRole("textbox", { name: label })[position];
   if (!control) throw new Error(`Missing ${label}`);
@@ -431,9 +435,11 @@ describe("goal drafts", () => {
         },
       },
     ]);
+    await tab("History");
     await userEvent.click(screen.getByRole("link", { name: "v1" }));
     await screen.findByRole("heading", { name: "Save offline" });
     expect(screen.queryByRole("button", { name: "Revise goal" })).toBeNull();
+    await tab("Milestones and plans");
     await userEvent.click(screen.getByRole("link", { name: "MS-3" }));
     await screen.findByRole("heading", { name: "Resume on reconnect" });
     const dependency = screen.getByRole("link", { name: /MS-2 store/ });
@@ -607,6 +613,7 @@ describe("goal review", () => {
     fill("Outcome", draft.draft.outcome);
     await click("Save draft");
     await screen.findByText(/Active v2/);
+    await tab("History");
     await userEvent.click(await screen.findByRole("link", { name: "v2" }));
     await screen.findByRole("link", { name: "Latest version" });
     expect(
@@ -983,6 +990,7 @@ describe("goal review", () => {
     });
     await screen.findByText(/Approved by/);
     expect(screen.queryByRole("button", { name: /Approve goal/ })).toBeNull();
+    await tab("Milestones and plans");
     await userEvent.click(screen.getByRole("link", { name: "MS-2" }));
     const history = within(
       await screen.findByRole("region", { name: "Plans for MS-2" }),
@@ -1104,6 +1112,7 @@ describe("goal delegation", () => {
       screen.queryByRole("button", { name: "Withdraw delegation" }),
     ).toBeNull();
     finish?.();
+    await tab("Delegation");
     await click("Withdraw delegation");
     const withdraw = await screen.findByRole("dialog");
     const confirm = within(withdraw).getByRole("button", {
@@ -1152,7 +1161,7 @@ describe("goal delegation", () => {
         },
       },
     });
-    open("goals/G-7?version=1");
+    open("goals/G-7?version=1&tab=delegation");
     const usage = within(
       await screen.findByRole("list", { name: "Delegation usage" }),
     );
@@ -1180,7 +1189,7 @@ describe("goal delegation", () => {
         return { body: granted };
       },
     });
-    open("goals/G-7?version=1");
+    open("goals/G-7?version=1&tab=delegation");
     await click("Grant delegation");
     expect(
       screen.queryByRole("button", { name: "Withdraw delegation" }),
@@ -1234,7 +1243,7 @@ describe("goal delegation", () => {
         return errorReply(409, "delegation_inactive");
       },
     });
-    open("goals/G-7?version=1");
+    open("goals/G-7?version=1&tab=delegation");
     await click("Grant delegation");
     const dialog = await screen.findByRole("dialog");
     const confirm = within(dialog).getByRole("button", {
@@ -1278,6 +1287,7 @@ describe("goal delegation", () => {
     await click("Approve goal, plan by plan");
     await click("Approve goal, plan by plan · v1");
     await screen.findByText(/Active v1/);
+    await tab("Delegation");
     expect(
       screen.queryByRole("button", { name: "Withdraw delegation" }),
     ).toBeNull();
@@ -1874,6 +1884,7 @@ describe("goal verification", () => {
       await click("Inspect proof for restart");
       expect(screen.getByText(entry.note)).toBeTruthy();
       expect(screen.getByText("Restart fails.")).toBeTruthy();
+      await tab("Milestones and plans");
       await userEvent.click(screen.getByRole("link", { name: "MS-2" }));
       await screen.findByRole("heading", { name: "Store edits" });
       const verdict = within(
@@ -1956,6 +1967,7 @@ describe("goal verification", () => {
       }),
     ).toBeNull();
 
+    await tab("Milestones and plans");
     await userEvent.click(screen.getByRole("link", { name: "MS-2" }));
     await screen.findByRole("heading", { name: "Store edits" });
     expect(
@@ -1993,6 +2005,127 @@ describe("goal verification", () => {
         name: /Invalidate evidence|Link flow test|Report regression/,
       }),
     ).toBeNull();
+  });
+});
+
+describe("goal tabs", () => {
+  const subject = `${base}/goals/G-7`;
+  const history = {
+    goal: "G-7",
+    entries: [
+      {
+        kind: "submitted",
+        at: 1700000001000,
+        actor: "human:tanim",
+        version: 1,
+        criterion: null,
+        digest: null,
+        plan: null,
+        reason: null,
+        request: null,
+        revision: null,
+      },
+      {
+        kind: "approved",
+        at: 1700000002000,
+        actor: "human:ana",
+        version: 1,
+        criterion: null,
+        digest: null,
+        plan: null,
+        reason: null,
+        request: null,
+        revision: null,
+      },
+    ],
+    next: 2,
+  };
+  const later = {
+    goal: "G-7",
+    entries: [
+      {
+        kind: "plan_published",
+        at: 1700000003000,
+        actor: "human:ana",
+        version: 1,
+        criterion: null,
+        digest: null,
+        plan: {
+          kind: "plan",
+          name: "store",
+          version: 2,
+          milestone: "MS-2",
+          revision: 1,
+          route: "human",
+        },
+        reason: null,
+        request: null,
+        revision: null,
+      },
+    ],
+    next: null,
+  };
+
+  function stub() {
+    return stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: approved },
+      [`GET ${subject}/progress`]: { body: progress },
+      [`GET ${subject}/history`]: ({ search }) => ({
+        body: search.get("after") === "2" ? later : history,
+      }),
+      [`GET ${base}/milestones/MS-2/replans`]: {
+        body: { milestone: "MS-2", revision: 0, replans: [] },
+      },
+      [`GET ${base}/milestones/MS-3/replans`]: errorReply(500, "internal"),
+    });
+  }
+
+  it("reads the history only on its tab, page by page, with exact links", async () => {
+    const calls = stub();
+    open("goals/G-7");
+    await screen.findByRole("heading", { name: "Save offline" });
+    expect(
+      screen.getByRole("tab", { name: "Overview" }).getAttribute(
+        "aria-selected",
+      ),
+    ).toBe("true");
+    expect(calls.some((call) => call.path === `${subject}/history`)).toBe(
+      false,
+    );
+    await tab("History");
+    const region = within(
+      await screen.findByRole("region", { name: "Goal history" }),
+    );
+    await region.findByText("v1 approved");
+    expect(region.getByText("v1 submitted for approval")).toBeTruthy();
+    await userEvent.click(region.getByRole("button", { name: "More history" }));
+    await region.findByText(
+      "Plan store v2 published for MS-2 as revision 1 by a person",
+    );
+    expect(
+      region.getByRole("link", { name: "store v2" }).getAttribute("href"),
+    ).toBe("/p/demo/plan-reviews/store/2");
+    expect(region.queryByRole("button", { name: "More history" })).toBeNull();
+    const revisions = within(
+      screen.getByRole("region", { name: "Milestone revisions" }),
+    );
+    expect(await revisions.findByText(/no published plan/)).toBeTruthy();
+    expect(await revisions.findByText("Could not load goal data")).toBeTruthy();
+  });
+
+  it("opens the overview for a tab the page does not have", async () => {
+    stub();
+    open("goals/G-7?tab=nowhere");
+    await screen.findByRole("heading", { name: "Save offline" });
+    expect(
+      screen.getByRole("tab", { name: "Overview" }).getAttribute(
+        "aria-selected",
+      ),
+    ).toBe("true");
+    expect(
+      await screen.findByText("0 of 1 required criteria verified"),
+    ).toBeTruthy();
   });
 });
 

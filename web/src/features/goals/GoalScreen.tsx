@@ -1,3 +1,4 @@
+import * as RadixTabs from "@radix-ui/react-tabs";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -15,6 +16,7 @@ import { HrefLink } from "@/app/HrefLink";
 import { MissingPanel } from "@/app/MissingPanel";
 import { Button } from "@/components/button/Button";
 import { Card } from "@/components/card/Card";
+import { TAB_BY_STATE, TAB_LIST } from "@/components/overlay/tabStyles";
 import { Id } from "@/components/id/Id";
 import { Skeleton } from "@/components/states/Skeleton";
 import { formatDateTime } from "@/format/time";
@@ -30,6 +32,7 @@ import { GoalActions } from "./GoalActions";
 import { GoalControls } from "./GoalControls";
 import { GoalDiff } from "./GoalDiff";
 import { GoalEditor } from "./GoalEditor";
+import { GoalHistory, Replans } from "./GoalHistory";
 import {
   CriterionProof,
   MilestoneStatus,
@@ -37,6 +40,7 @@ import {
 } from "./Verification";
 import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
 import { planningLabel, usageLines } from "./progress";
+import { GOAL_TAB_LABEL, GOAL_TABS, type GoalTab } from "./tabs";
 import { Link } from "@tanstack/react-router";
 
 const LINK = cn(
@@ -121,12 +125,11 @@ function ActiveVersion({ slug, value }: Detail) {
   );
 }
 
-function History({
+function Versions({
   slug,
   value,
-  pinned,
   latest,
-}: Detail & { pinned: boolean; latest?: number }) {
+}: Detail & { latest?: number }) {
   const { goal, version } = value.summary;
   // Numbered versions are consecutive. Keep a bounded window even for a long history.
   const last = Math.max(version, latest ?? version);
@@ -155,11 +158,6 @@ function History({
         link(first + index),
       )}
       {last > end ? <>… {link(last)}</> : null}
-      {pinned ? (
-        <HrefLink href={goalPath(slug, goal)} className={LINK}>
-          Latest version
-        </HrefLink>
-      ) : null}
     </nav>
   );
 }
@@ -414,17 +412,35 @@ function Adoption({
   );
 }
 
+interface TabProps {
+  /** The tab on screen; the overview when the address names none. */
+  tab?: GoalTab;
+  onTab?: (tab: GoalTab) => void;
+}
+
 function Goal({
   slug,
   value,
   pinned,
   read,
-}: Detail & { pinned: boolean; read: UseQueryResult<GoalVersion> }) {
+  tab = "overview",
+  onTab,
+}: Detail & {
+  pinned: boolean;
+  read: UseQueryResult<GoalVersion>;
+} & TabProps) {
   const { draft, summary, milestone_ids } = value;
   const { goal, version, review } = summary;
   const latest = useQuery({ ...goalQuery(slug, goal), enabled: pinned });
   const last = pinned ? latest.data?.summary.version : version;
   const progress = useProgress(slug, value, "goal");
+  const actions = {
+    slug,
+    value,
+    latest: last,
+    failedRead: read.isError ? read : pinned && latest.isError ? latest : undefined,
+    refreshing: read.isFetching || latest.isFetching,
+  };
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-8">
@@ -465,21 +481,16 @@ function Goal({
           <p className="whitespace-pre-wrap">{review.reason}</p>
         )}
         <ActiveVersion slug={slug} value={value} />
+        {pinned ? (
+          <HrefLink
+            href={goalPath(slug, goal)}
+            className={cn(LINK, "self-start")}
+          >
+            Latest version
+          </HrefLink>
+        ) : null}
         {draft.rationale && <MentionText slug={slug} text={draft.rationale} />}
       </header>
-      <ProgressSummary slug={slug} read={progress.read} />
-      {progress.exact?.data.delegation && (
-        <ul
-          aria-label="Delegation usage"
-          className="flex flex-col gap-2 text-14 text-text-2 tabular-nums"
-        >
-          {usageLines(progress.exact.data.delegation).map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
-      )}
-      <GoalControls slug={slug} read={progress.read} />
-      <History slug={slug} value={value} pinned={pinned} latest={last} />
       {pinned && <GoalLoadState read={latest} />}
       {last !== undefined &&
         last > version &&
@@ -489,63 +500,126 @@ function Goal({
             reviewed.
           </p>
         )}
-      {version > 1 && (
-        <GoalDiff
-          slug={slug}
-          value={value}
-          key={`${String(version)}:${String(review.submitted_at)}`}
-        />
-      )}
-      <Card className="grid gap-16 md:grid-cols-2">
-        <Boundary title="Constraints" items={draft.constraints} />
-        <Boundary title="Exclusions" items={draft.exclusions} />
-      </Card>
-      <Criteria
-        slug={slug}
-        criteria={draft.criteria}
-        progress={progress.exact}
-        read={progress.read}
-        active={review.active_version === version}
-      />
-      <section className="flex flex-col gap-8">
-        <h2 className={SECTION}>Milestones</h2>
-        {!draft.milestones.length ? (
-          <p className={NOTE}>No milestones defined</p>
-        ) : null}
-        {draft.milestones.map((item) => {
-          const id = milestone_ids[item.key];
-          return (
-            <Card key={item.key}>
-              <h3 className="flex flex-wrap items-center gap-x-8">
-                <Id
-                  className="inline-flex items-center max-sm:min-h-44"
-                  href={goalPath(slug, summary.goal, summary.version, id)}
-                >
-                  {id}
-                </Id>
-                <span className={NOTE}>{item.key}</span>
-              </h3>
-              <p className="whitespace-pre-wrap">{item.outcome}</p>
-              <MilestoneInfo
-                slug={slug}
-                value={value}
-                item={item}
-                progress={progress.exact}
-              />
-            </Card>
-          );
-        })}
-      </section>
-      <GoalCostSection slug={slug} goal={goal} />
-      <GoalActions
-        slug={slug}
-        value={value}
-        latest={last}
-        failedRead={
-          read.isError ? read : pinned && latest.isError ? latest : undefined
-        }
-        refreshing={read.isFetching || latest.isFetching}
-      />
+      <RadixTabs.Root
+        value={tab}
+        onValueChange={(next) => {
+          const chosen = GOAL_TABS.find((item) => item === next);
+          if (chosen) onTab?.(chosen);
+        }}
+        className="flex flex-col gap-16"
+      >
+        <RadixTabs.List
+          aria-label={`${goal} views`}
+          className={cn(TAB_LIST, "flex-wrap gap-x-22 gap-y-0")}
+        >
+          {GOAL_TABS.map((item) => (
+            <RadixTabs.Trigger
+              key={item}
+              value={item}
+              className={cn(TAB_BY_STATE, focusRing, "max-sm:min-h-44")}
+            >
+              {GOAL_TAB_LABEL[item]}
+            </RadixTabs.Trigger>
+          ))}
+        </RadixTabs.List>
+        <RadixTabs.Content
+          value="overview"
+          className={cn("flex flex-col gap-16", focusRing)}
+        >
+          <ProgressSummary slug={slug} read={progress.read} />
+          <GoalControls slug={slug} read={progress.read} />
+          <GoalActions {...actions} part="review" />
+          {version > 1 && (
+            <GoalDiff
+              slug={slug}
+              value={value}
+              key={`${String(version)}:${String(review.submitted_at)}`}
+            />
+          )}
+          <Card className="grid gap-16 md:grid-cols-2">
+            <Boundary title="Constraints" items={draft.constraints} />
+            <Boundary title="Exclusions" items={draft.exclusions} />
+          </Card>
+          <Criteria
+            slug={slug}
+            criteria={draft.criteria}
+            progress={progress.exact}
+            read={progress.read}
+            active={review.active_version === version}
+          />
+        </RadixTabs.Content>
+        <RadixTabs.Content
+          value="milestones"
+          className={cn("flex flex-col gap-8", focusRing)}
+        >
+          <h2 className={SECTION}>Milestones</h2>
+          {!draft.milestones.length ? (
+            <p className={NOTE}>No milestones defined</p>
+          ) : null}
+          {draft.milestones.map((item) => {
+            const id = milestone_ids[item.key];
+            return (
+              <Card key={item.key}>
+                <h3 className="flex flex-wrap items-center gap-x-8">
+                  <Id
+                    className="inline-flex items-center max-sm:min-h-44"
+                    href={goalPath(slug, summary.goal, summary.version, id)}
+                  >
+                    {id}
+                  </Id>
+                  <span className={NOTE}>{item.key}</span>
+                </h3>
+                <p className="whitespace-pre-wrap">{item.outcome}</p>
+                <MilestoneInfo
+                  slug={slug}
+                  value={value}
+                  item={item}
+                  progress={progress.exact}
+                />
+                {id !== undefined && (
+                  <>
+                    <BoardLink slug={slug} value={value} milestone={id} />
+                    <MilestonePlans slug={slug} id={id} />
+                  </>
+                )}
+              </Card>
+            );
+          })}
+        </RadixTabs.Content>
+        <RadixTabs.Content
+          value="history"
+          className={cn("flex flex-col gap-16", focusRing)}
+        >
+          <Versions slug={slug} value={value} latest={last} />
+          <GoalHistory slug={slug} goal={goal} />
+          <Replans slug={slug} value={value} />
+        </RadixTabs.Content>
+        <RadixTabs.Content value="cost" className={focusRing}>
+          <GoalCostSection slug={slug} goal={goal} />
+        </RadixTabs.Content>
+        <RadixTabs.Content
+          value="delegation"
+          className={cn("flex flex-col gap-16", focusRing)}
+        >
+          {!value.delegation && (
+            <p className={NOTE}>
+              {goal} v{version} proposes no delegation: each milestone plan
+              waits for a person&apos;s decision.
+            </p>
+          )}
+          {progress.exact?.data.delegation && (
+            <ul
+              aria-label="Delegation usage"
+              className="flex flex-col gap-2 text-14 text-text-2 tabular-nums"
+            >
+              {usageLines(progress.exact.data.delegation).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
+          <GoalActions {...actions} part="delegation" />
+        </RadixTabs.Content>
+      </RadixTabs.Root>
     </>
   );
 }
@@ -556,13 +630,15 @@ function Read({
   goal,
   version,
   milestone,
+  tab,
+  onTab,
 }: {
   slug: string;
   read: UseQueryResult<GoalVersion>;
   goal?: string;
   version?: number;
   milestone?: string;
-}) {
+} & TabProps) {
   if (isApiError(read.error, "not_found")) {
     return (
       <MissingPanel
@@ -592,6 +668,8 @@ function Read({
             value={read.data}
             pinned={version !== undefined}
             read={read}
+            tab={tab}
+            onTab={onTab}
           />
         )
       ) : null}
@@ -599,12 +677,14 @@ function Read({
   );
 }
 
-export function GoalScreen(props: {
-  slug: string;
-  goal: string;
-  version?: number;
-  milestone?: string;
-}) {
+export function GoalScreen(
+  props: {
+    slug: string;
+    goal: string;
+    version?: number;
+    milestone?: string;
+  } & TabProps,
+) {
   const read = useQuery(goalQuery(props.slug, props.goal, props.version));
   return <Read {...props} read={read} />;
 }

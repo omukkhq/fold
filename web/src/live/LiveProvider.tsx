@@ -35,9 +35,9 @@ export function LiveProvider({
       liveStatusStore,
       Date.now,
       () => {
-        redirectToSignIn(queryClient, router.state.location, (href) => {
-          void router.navigate({ href, replace: true });
-        });
+        void redirectToSignIn(queryClient, router.state.location, (href) =>
+          router.navigate({ href, replace: true }),
+        );
       },
       () => {
         forgetProject(queryClient, slug, () => void router.invalidate());
