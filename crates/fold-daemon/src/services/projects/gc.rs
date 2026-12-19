@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use fold_core::object::ObjectHash;
 use fold_core::removal::window_cutoff;
+use fold_core::session_files::session_cutoff;
 use fold_core::{CheckpointId, FoldError, Timestamp, WorkspaceId, codes};
 use fold_store::workspaces::{
     closed_checkpoints_due, closed_directories, gc_roots, mark_directory_removed, prune_auto,
@@ -15,7 +16,10 @@ use fold_vcs::objects::ObjectStore;
 
 use super::{ProjectError, load_config};
 use crate::projects::ProjectHandle;
-use crate::services::agents::{FolderDecision, WorkerFolder, collect_worker_folders};
+use crate::services::agents::{
+    FolderDecision, SessionDecision, SessionFiles, SessionHomes, WorkerFolder,
+    collect_session_files, collect_worker_folders,
+};
 use crate::services::events::EventBuffer;
 use crate::services::reviews::checks::{CleanupResult, CleanupRun, sweep_logs};
 use crate::services::workspaces::{
@@ -42,11 +46,17 @@ pub struct GcReport {
     pub workspaces: Vec<ClosedDirectory>,
     /// Every folder of a task worker or reviewer that stopped before the window, by agent, with what the run did about it.
     pub workers: Vec<WorkerFolder>,
+    /// Sessions whose files the run removed from fold's accounts folder, or of this project's workers from the person's own Claude Code folder.
+    pub sessions_removed: u64,
+    /// The bytes of those files.
+    pub session_bytes_freed: u64,
+    /// The session files of each agent last used before the `session_days` window, by agent, with what the run did about them.
+    pub sessions: Vec<SessionFiles>,
     /// Every cleanup the run ran, or in a dry run would run, with its result; sorted by folder, the check folder first, then workspaces by number.
     pub cleanups: Vec<CleanupRun>,
 }
 
-/// Collects the garbage of one project. It reads `now` once, prunes the automatic checkpoints of each workspace beyond the configured number, runs each due cleanup and each failed cleanup again (see [`run_cleanups`]), removes the directory of every closed workspace not recorded as removed, or that came back after its removal, once its owning agent has no running worker process and no open session or once it closed longer than `closed_workspace_days` ago (see [`WorkspaceService::remove_closed_directory`]), which retries a removal that failed when the workspace closed, removes the folders of the task workers and reviewers that stopped longer than `closed_workspace_days` ago and can never run again on their own (see [`collect_worker_folders`]), removes the log folder of every check run that ended longer than `closed_workspace_days` ago or has no row (see [`sweep_logs`]), prunes all the checkpoints of the closed workspaces past `closed_workspace_days`, then marks every object the remaining rows reach and sweeps the rest that is older than the grace period while it holds the project's object lock exclusive. A dry run makes the same database changes in a write that always rolls back and plans the sweep, so its counts are those of a real run and nothing changes; it runs no cleanup (it lists the ones it would run, from reads), takes no final checkpoint, reads no workspace file and deletes no folder. The report names each closed workspace and worker folder with what the run did, or would do, and why, and each cleanup the run ran, or would run, with its result. One run per project at a time; a second call is `gc_in_progress`.
+/// Collects the garbage of one project. It reads `now` once, prunes the automatic checkpoints of each workspace beyond the configured number, runs each due cleanup and each failed cleanup again (see [`run_cleanups`]), removes the directory of every closed workspace not recorded as removed, or that came back after its removal, once its owning agent has no running worker process and no open session or once it closed longer than `closed_workspace_days` ago (see [`WorkspaceService::remove_closed_directory`]), which retries a removal that failed when the workspace closed, removes the folders of the task workers and reviewers that stopped longer than `closed_workspace_days` ago and can never run again on their own (see [`collect_worker_folders`]), removes the files of the sessions in fold's accounts folder, and of this project's workers in the person's own Claude Code folder, that their agents last used longer than `session_days` ago and that nothing can resume (see [`collect_session_files`]), removes the log folder of every check run that ended longer than `closed_workspace_days` ago or has no row (see [`sweep_logs`]), prunes all the checkpoints of the closed workspaces past `closed_workspace_days`, then marks every object the remaining rows reach and sweeps the rest that is older than the grace period while it holds the project's object lock exclusive. A dry run makes the same database changes in a write that always rolls back and plans the sweep, so its counts are those of a real run and nothing changes; it runs no cleanup (it lists the ones it would run, from reads), takes no final checkpoint, reads no workspace file and deletes no folder. The report names each closed workspace, worker folder and agent's session files with what the run did, or would do, and why, and each cleanup the run ran, or would run, with its result. One run per project at a time; a second call is `gc_in_progress`.
 pub async fn gc(project: &ProjectHandle, dry_run: bool) -> Result<GcReport, ProjectError> {
     let Ok(_running) = project.gc.try_lock() else {
         return Err(FoldError::new(
@@ -118,6 +128,25 @@ pub async fn gc(project: &ProjectHandle, dry_run: bool) -> Result<GcReport, Proj
             Vec::new()
         }
     };
+    // Like the worker folders, a failure leaves the session files for the next run.
+    let sessions = match collect_session_files(
+        &project.store,
+        &project.paths,
+        SessionHomes {
+            accounts: project.workers.accounts_dir(),
+            claude: project.workers.claude_home(),
+        },
+        session_cutoff(now, config.session_days),
+        dry_run,
+    )
+    .await
+    {
+        Ok(sessions) => sessions,
+        Err(error) => {
+            tracing::warn!(project = %project.slug, code = error.log_code(), "the session files were not read; the next run tries again");
+            Vec::new()
+        }
+    };
     match sweep_logs(
         &project.store,
         project.paths.root(),
@@ -149,6 +178,17 @@ pub async fn gc(project: &ProjectHandle, dry_run: bool) -> Result<GcReport, Proj
         worker_bytes_freed: removed.iter().map(|folder| folder.bytes).sum(),
         workspaces: pruning.workspaces,
         workers,
+        sessions_removed: sessions
+            .iter()
+            .filter(|entry| entry.decision == SessionDecision::Remove)
+            .map(|entry| entry.sessions)
+            .sum(),
+        session_bytes_freed: sessions
+            .iter()
+            .filter(|entry| entry.decision == SessionDecision::Remove)
+            .map(|entry| entry.bytes)
+            .sum(),
+        sessions,
         cleanups: pruning.cleanups,
     })
 }

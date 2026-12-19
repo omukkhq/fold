@@ -338,6 +338,8 @@ mod services_inbox;
 mod services_messages;
 mod services_question_sets;
 mod session_context;
+#[cfg(target_os = "linux")]
+mod session_files;
 mod session_push;
 #[cfg(feature = "failpoints")]
 mod shared_file_failpoints;

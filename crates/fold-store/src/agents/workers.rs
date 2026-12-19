@@ -1569,6 +1569,38 @@ pub async fn clear_turn_error(tx: &mut WriteTx, id: i64) -> Result<(), StoreErro
     Ok(())
 }
 
+/// Ends the row's stop at a spend limit or a full context, for a restart a person or a lead asked for: the new session's first turn runs, and the notices that waited for the stop reach it. A turn that stops again records its stop again.
+pub async fn clear_turn_stop(tx: &mut WriteTx, id: i64) -> Result<(), StoreError> {
+    sqlx::query!(
+        "UPDATE worker_processes SET stop_reason = NULL WHERE id = ?",
+        id
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Puts `stop` back on the row `id` in its session `session`, after a person's continue ended the stop and then could not run the worker's turn, so the stop, its Needs you item and the messages that wait for it stay until the person tries again. A row that left the session, starts or runs a turn, or holds a stop again is left as it is. Returns whether it put the stop back.
+pub async fn restore_turn_stop(
+    tx: &mut WriteTx,
+    id: i64,
+    session: &str,
+    stop: TurnStop,
+) -> Result<bool, StoreError> {
+    let stop = stop.as_str();
+    let restored = sqlx::query!(
+        "UPDATE worker_processes SET stop_reason = ?3
+         WHERE id = ?1 AND session_id = ?2 AND stop_reason IS NULL
+           AND state IN ('idle', 'stopped', 'failed')",
+        id,
+        session,
+        stop
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(restored.rows_affected() == 1)
+}
+
 /// Makes `error`, the stderr of a process that exited with an error, the row's last error.
 pub async fn set_exit_error(
     tx: &mut WriteTx,

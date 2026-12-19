@@ -26,6 +26,14 @@ pub struct WorkerArgs {
 enum WorkerCommand {
     /// Start a worker of any role again in a new Claude Code session, for example when its session is broken: fold ends its process when it runs, and it keeps its name, claims and workers
     Restart(RestartArgs),
+    /// Continue a worker that stopped at a spend limit in its own session, after you raised the limit: its first turn tells it the messages and notices that waited
+    Continue(ContinueArgs),
+}
+
+#[derive(Args, Debug)]
+struct ContinueArgs {
+    /// The worker's agent name, such as web-lead
+    name: String,
 }
 
 #[derive(Args, Debug)]
@@ -53,6 +61,17 @@ pub fn run(args: &WorkerArgs, out: &mut impl Write) -> Result<(), RemoteError> {
             )?;
             output::line(out, &restart_summary(&response)?)?;
         }
+        WorkerCommand::Continue(proceed) => {
+            let name = AgentName::parse(&proceed.name).map_err(FoldError::from)?;
+            let response = request_project_with(
+                args.socket.as_deref(),
+                args.project.as_deref(),
+                Method::POST,
+                &format!("workers/{name}/continue"),
+                None,
+            )?;
+            output::line(out, &continue_summary(&response)?)?;
+        }
     }
     Ok(())
 }
@@ -71,6 +90,15 @@ fn restart_summary(response: &Response) -> Result<String, RemoteError> {
     Ok(format!(
         "{name} starts again in session {session}; its earlier session was {old}"
     ))
+}
+
+/// The line `fld worker continue` prints for the daemon's answer, or the error it carries.
+fn continue_summary(response: &Response) -> Result<String, RemoteError> {
+    refusal(response)?;
+    let body = &response.body;
+    let name = body["name"].as_str().ok_or(RemoteError::Answer)?;
+    let session = body["session_id"].as_str().ok_or(RemoteError::Answer)?;
+    Ok(format!("{name} continues in its session {session}"))
 }
 
 #[cfg(test)]
@@ -111,6 +139,27 @@ mod tests {
         assert!(matches!(
             restart_summary(&refused),
             Err(RemoteError::Refused { code, .. }) if code == "project_paused"
+        ));
+    }
+
+    #[test]
+    fn the_continue_line_names_the_same_session_or_the_refusal() {
+        let answer = response(200, json!({"name": "web-lead", "session_id": "s-2"}));
+        assert_eq!(
+            continue_summary(&answer).unwrap(),
+            "web-lead continues in its session s-2"
+        );
+        let refused = response(
+            400,
+            json!({"error": {"code": "invalid_request", "message": "worker web-lead did not stop at a spend limit"}}),
+        );
+        assert!(matches!(
+            continue_summary(&refused),
+            Err(RemoteError::Refused { code, .. }) if code == "invalid_request"
+        ));
+        assert!(matches!(
+            continue_summary(&response(200, json!({}))),
+            Err(RemoteError::Answer)
         ));
     }
 }

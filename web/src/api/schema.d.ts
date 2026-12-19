@@ -972,7 +972,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Collects the project's garbage: prunes checkpoints, removes the closed workspace directories that are due and the folders of finished task workers and reviewers, and deletes unreferenced objects. Socket only; used by `fld gc`. */
+        /** Collects the project's garbage: prunes checkpoints, removes the closed workspace directories that are due, the folders of finished task workers and reviewers and the files of unused sessions in fold's accounts folder and of this project's workers in the person's own Claude Code folder, and deletes unreferenced objects. Socket only; used by `fld gc`. */
         post: operations["run_gc"];
         delete?: never;
         options?: never;
@@ -3054,6 +3054,23 @@ export interface paths {
         put?: never;
         /** Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A stopped or failed one keeps no process: the settings apply when a person resumes it. */
         post: operations["apply_role_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/workers/{name}/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A named human continues a worker that stopped at a spend limit in its own session, after raising the limit: its first turn tells it the messages and notices that waited. An idle worker takes the turn in its process; a stopped one starts again with `--resume` under the worker limits. */
+        post: operations["continue_worker"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5556,6 +5573,18 @@ export interface components {
             missing: number;
             /**
              * Format: int64
+             * @description The bytes of those files.
+             */
+            session_bytes_freed: number;
+            /** @description The session files of each agent last used longer than `session_days` ago, by agent: one entry for what goes and one for each reason to keep. */
+            sessions: components["schemas"]["GcSession"][];
+            /**
+             * Format: int64
+             * @description Sessions whose files the run removed: in fold's accounts folder, transcripts of named native Claude Code logins and omp session files; in the person's own Claude Code folder, only the transcripts of this project's workers, in the folders Claude Code names after their start folders.
+             */
+            sessions_removed: number;
+            /**
+             * Format: int64
              * @description Abandoned scratch files of the object store.
              */
             tmp_removed: number;
@@ -5583,6 +5612,28 @@ export interface components {
             /** @description Count what a run would remove and change nothing. */
             dry_run?: boolean;
         };
+        /** @description The session files of one agent that the run removed, or would remove, or kept for one reason. */
+        GcSession: {
+            action: components["schemas"]["GcAction"];
+            /** @description The agent name. */
+            agent: string;
+            /**
+             * Format: int64
+             * @description The bytes of those files.
+             */
+            bytes: number;
+            reason: components["schemas"]["GcSessionReason"];
+            /**
+             * Format: int64
+             * @description How many sessions had files.
+             */
+            sessions: number;
+        };
+        /**
+         * @description Why the run removes or keeps the files of an agent's sessions.
+         * @enum {string}
+         */
+        GcSessionReason: "unused" | "main_session" | "waiting" | "parked" | "owed_resume" | "owed_message" | "queued" | "invalid_path" | "failed";
         /** @description One folder `.fold/workers/<name>` of a task worker or reviewer that stopped longer than `closed_workspace_days` ago. */
         GcWorker: {
             action: components["schemas"]["GcAction"];
@@ -27672,6 +27723,94 @@ export interface operations {
                 };
             };
             /** @description `accounts_io` or internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    continue_worker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The worker's agent name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The worker, continuing in its own session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerProcessEntry"];
+                };
+            };
+            /** @description `invalid_request` (the worker did not stop at a spend limit; the hint names its step) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_process_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_busy` (its turn runs, or it changed meanwhile), `worker_limit_reached`, `project_paused` or `goal_paused` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
             500: {
                 headers: {
                     [name: string]: unknown;

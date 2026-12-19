@@ -922,6 +922,34 @@ pub async fn is_recipient(
     .await?)
 }
 
+/// The messages that people and agents sent to `agent` at or after `since`, by number, whether or not a notice already carried them: the messages that reached a worker while its newest turn stopped, whose notices a daemon restart can lose.
+pub async fn received_since(
+    executor: impl SqliteExecutor<'_>,
+    agent: &AgentName,
+    since: Timestamp,
+) -> Result<Vec<MessageId>, StoreError> {
+    let agent = agent.as_str();
+    let since = since.as_millis();
+    let numbers = sqlx::query_scalar!(
+        r#"SELECT DISTINCT m.number AS "number!: i64"
+           FROM message_recipients r
+           JOIN messages m ON m.id = r.message_id
+           JOIN workers w ON w.id = r.worker_id
+           JOIN agents a ON a.id = w.agent_id
+           WHERE a.name = ?1 AND m.created_at >= ?2 AND m.sender_kind <> 'fold'
+             AND r.addressed_as IN ('agent', 'worker')
+           ORDER BY m.number"#,
+        agent,
+        since
+    )
+    .fetch_all(executor)
+    .await?;
+    numbers
+        .into_iter()
+        .map(|number| message_id(number, "messages.number"))
+        .collect()
+}
+
 /// How many rows of `agent`'s worker no inbox has returned yet.
 pub async fn undelivered_count(
     executor: impl SqliteExecutor<'_>,

@@ -37,6 +37,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(list_workers, start_worker))
         .routes(routes!(stop_worker))
         .routes(routes!(restart_worker))
+        .routes(routes!(continue_worker))
         .routes(routes!(define_area))
         .routes(routes!(update_area))
         .routes(routes!(set_worker_limits))
@@ -1498,6 +1499,36 @@ pub async fn restart_worker(
     let worker = agents
         .restart_worker(&human.actor(), &name, body.instructions.as_deref())
         .await?;
+    Ok(Json(entry(&agents, worker).await?))
+}
+
+/// A named human continues a worker that stopped at a spend limit in its own session, after raising the limit: its first turn tells it the messages and notices that waited. An idle worker takes the turn in its process; a stopped one starts again with `--resume` under the worker limits.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/workers/{name}/continue",
+    operation_id = "continue_worker",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("name" = String, Path, description = "The worker's agent name"),
+    ),
+    responses(
+        (status = 200, description = "The worker, continuing in its own session", body = WorkerEntry),
+        (status = 400, description = "`invalid_request` (the worker did not stop at a spend limit; the hint names its step) or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`worker_process_not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`worker_busy` (its turn runs, or it changed meanwhile), `worker_limit_reached`, `project_paused` or `goal_paused`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn continue_worker(
+    human: Human,
+    project: Project,
+    Path((_slug, name)): Path<(String, String)>,
+) -> Result<Json<WorkerEntry>, ApiError> {
+    let name = fold(AgentName::parse(&name))?;
+    let agents = project.0.agents();
+    let worker = agents.continue_worker(&human.actor(), &name).await?;
     Ok(Json(entry(&agents, worker).await?))
 }
 

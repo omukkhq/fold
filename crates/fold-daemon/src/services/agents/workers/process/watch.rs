@@ -110,6 +110,8 @@ impl Supervisor {
                 } else {
                     self.drop_receipts(receipts).await;
                 }
+                self.drop_stop_turns(&process.agent, detached.load(Ordering::SeqCst))
+                    .await;
             }
             lock(&self.inner.kept_waiting).remove(&process.agent);
         }
@@ -520,6 +522,9 @@ impl Supervisor {
             self.turn_waiting(process, wait.group());
         } else {
             self.turn_answered(process, answered, cleared);
+        }
+        if error.is_none() {
+            self.release_stop_turns(process);
         }
         Ok(wait.is_some())
     }

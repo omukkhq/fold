@@ -302,8 +302,10 @@ impl Supervisor {
         let Some(row) = self.main_row().await? else {
             return Ok(());
         };
+        // A stopped turn would stop again; the sends wait for a person's restart.
         if row.state != WorkerState::Idle
             || row.wait.is_some()
+            || row.stop.is_some()
             || lock(&self.inner.switching).contains(&row.agent)
         {
             return Ok(());
@@ -579,7 +581,8 @@ impl Supervisor {
             }
             return Ok(());
         }
-        if self.is_held(&row).await? {
+        // The session's newest turn stopped at a spend limit or a full context, so a resume would stop again; a person's restart starts it.
+        if row.stop.is_some() || self.is_held(&row).await? {
             return Ok(());
         }
         // The start for these messages finds the main running and leaves them, so this start tells of them.

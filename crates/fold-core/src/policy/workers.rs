@@ -439,6 +439,26 @@ pub fn can_restart_worker(starter: &Starter, started_it: bool) -> Result<(), Pol
     }
 }
 
+/// A worker that stopped at a spend limit continues in its own session only once a person has raised the limit or seen its period end, which no agent can know, so only a named human continues it. Every other actor tells a person, who continues it in Needs you or with `fld worker continue`.
+pub fn can_continue_worker(starter: &Starter) -> Result<(), PolicyDenied> {
+    let hint = match starter {
+        Starter::Human => return Ok(()),
+        Starter::MainAgent | Starter::Unsupervised => {
+            "tell the user that the worker stopped at a spend limit; the user raises the limit, then continues it in Needs you or with fld worker continue"
+        }
+        Starter::AreaLead(_) | Starter::ReviewLead => {
+            "call send_message to the main agent with the worker's name; a person raises the limit and continues the worker"
+        }
+        Starter::ShortLived => THROUGH_YOUR_LEAD,
+        Starter::System => "a person raises the limit, then continues the worker in Needs you",
+    };
+    Err(PolicyDenied {
+        code: codes::HUMAN_REQUIRED,
+        message: "only a human continues a worker that stopped at a spend limit",
+        hint,
+    })
+}
+
 /// A task without a proposal is done when a lead check or a person says so, so whoever plans the work decides at creation that it needs no proposal, for a `no_proposal` task and a `human` task alike: the main agent, a named human, or the lead of an area whose label the task carries. `task_areas` are the areas whose label the task carries.
 pub fn can_choose_no_proposal(
     starter: &Starter,
@@ -733,6 +753,30 @@ mod tests {
     use super::*;
     use crate::actor::AgentActor;
     use crate::agents::{HumanName, WorkerName};
+
+    #[test]
+    fn only_a_human_continues_a_capped_worker_and_each_other_actor_gets_its_own_step() {
+        assert!(can_continue_worker(&Starter::Human).is_ok());
+        for (starter, step) in [
+            (Starter::MainAgent, "tell the user"),
+            (Starter::Unsupervised, "tell the user"),
+            (
+                Starter::AreaLead(AreaName::parse("web").unwrap()),
+                "send_message to the main agent",
+            ),
+            (Starter::ReviewLead, "send_message to the main agent"),
+            (Starter::ShortLived, "your area lead"),
+            (Starter::System, "a person raises the limit"),
+        ] {
+            let denied = can_continue_worker(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::HUMAN_REQUIRED, "{starter:?}");
+            assert!(
+                denied.hint().contains(step),
+                "{starter:?}: {}",
+                denied.hint()
+            );
+        }
+    }
 
     fn agent(worker: &str) -> Actor {
         let worker = WorkerName::parse(worker).unwrap();

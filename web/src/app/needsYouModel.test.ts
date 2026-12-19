@@ -1135,7 +1135,7 @@ describe("needsYouGroups", () => {
     );
   });
 
-  it("shows a spend limit as no usage limit: no reset, no switch, a pause", () => {
+  it("shows a spend limit as no usage limit: no reset, no switch, a pause, and a continue for each worker", () => {
     const capped = needsItem({
       kind: "cost_cap",
       screen: "worker",
@@ -1159,6 +1159,7 @@ describe("needsYouGroups", () => {
       switchTo: [],
       selection: null,
       restart: null,
+      proceed: ["review", "web-lead"],
       href: "/p/demo/agents",
     });
     expect(costCapText({ provider: "openai-codex" })).toBe(

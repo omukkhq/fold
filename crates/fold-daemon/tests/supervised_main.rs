@@ -1151,3 +1151,86 @@ async fn the_supervised_main_waits_for_a_working_login_and_runs_its_turn_again_i
     let done = until_idle(&harness, MAIN, |row| row.wait.is_none()).await;
     assert_eq!(done.session_id, session);
 }
+
+#[tokio::test]
+async fn a_supervised_main_at_a_spend_limit_takes_no_turn_for_a_reply_until_a_person_continues_it()
+{
+    use crate::turn_waits::{fake_with_turn, limit_turn, needs_you, read_fixture, set_turn};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let (fake, turn) = fake_with_turn(
+        &dir,
+        &limit_turn("You've hit your monthly spend limit · Run /usage-credits to raise it"),
+    );
+    let mut harness = supervised(&fake).await;
+    let row = worker(&harness, MAIN).await;
+    assert_eq!(row.stop, Some(fold_core::recovery::TurnStop::CostCap));
+    let ask = ask_for_the_plan(&mut harness, &fake).await;
+    stop_by_fold(&harness).await;
+    set_turn(&turn, &read_fixture("result"));
+
+    // The reply would resume the stopped main into a turn that stops again, so it waits and Needs you shows the stop.
+    let answer = reply(&harness, &ask, "OK").await;
+    eventually(WAIT, async || {
+        let items = needs_you(&harness).await;
+        if items
+            .iter()
+            .any(|item| item["kind"] == "cost_cap" && item["agents"] == json!([MAIN]))
+        {
+            Ok(())
+        } else {
+            Err(items)
+        }
+    })
+    .await;
+    assert_eq!(fake.runs_of(MAIN).len(), 1);
+
+    let (status, body) = http(&harness, Method::POST, "/workers/main/continue", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let runs = until_runs(&fake, MAIN, 2).await;
+    assert_eq!(runs[1].flag("--resume"), Some(row.session_id.as_str()));
+    assert!(
+        runs[1]
+            .stdin
+            .iter()
+            .any(|line| line.contains(&answer)
+                && line.contains("asked fold to continue your session")),
+        "{:?}",
+        runs[1].stdin
+    );
+    until_state(&harness, MAIN, WorkerState::Idle).await;
+    assert_eq!(fake.runs_of(MAIN).len(), 2, "one start for the continue");
+}
+
+#[tokio::test]
+async fn a_daemon_start_runs_no_turn_for_the_idle_supervised_main_whose_turn_stopped() {
+    use crate::turn_waits::{fake_with_turn, limit_turn, read_fixture, set_turn};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let (fake, turn) = fake_with_turn(
+        &dir,
+        &limit_turn("You've hit your monthly spend limit · Run /usage-credits to raise it"),
+    );
+    let mut harness = supervised(&fake).await;
+    let row = worker(&harness, MAIN).await;
+    assert_eq!(row.stop, Some(fold_core::recovery::TurnStop::CostCap));
+    let ask = ask_for_the_plan(&mut harness, &fake).await;
+    set_turn(&turn, &read_fixture("result"));
+    // The reply waits for the stop, and the daemon start would run the main for it.
+    let answer = reply(&harness, &ask, "OK").await;
+    harness.restart().await;
+    assert_eq!(worker(&harness, MAIN).await.state, WorkerState::Idle);
+
+    let (status, body) = http(&harness, Method::POST, "/workers/main/continue", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let runs = until_runs(&fake, MAIN, 2).await;
+    assert_eq!(runs[1].flag("--resume"), Some(row.session_id.as_str()));
+    let first = turns_with(&runs[1], "\"type\":\"user\"");
+    assert!(
+        first[0].contains("asked fold to continue your session") && first[0].contains(&answer),
+        "{:?}",
+        runs[1].stdin
+    );
+    until_state(&harness, MAIN, WorkerState::Idle).await;
+    assert_eq!(fake.runs_of(MAIN).len(), 2, "no run for the daemon start");
+}

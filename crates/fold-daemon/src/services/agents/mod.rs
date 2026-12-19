@@ -41,6 +41,7 @@ mod presence;
 mod push;
 mod repeats;
 pub(crate) mod reviewer;
+mod session_files;
 mod takeover;
 pub(crate) mod workers;
 
@@ -50,6 +51,7 @@ pub use context::{
 };
 pub use cost::{ProjectCost, cost_totals};
 pub use experiments::{Decided, ExperimentView, StartExperiment};
+pub use fold_core::session_files::{SessionDecision, SessionKeep};
 pub use fold_core::worker_folders::{FolderDecision, FolderKeep};
 pub use folders::{WorkerFolder, collect_worker_folders};
 pub use main_handoff::{
@@ -67,6 +69,7 @@ pub use overview::{
 };
 pub use presence::SeenPresence;
 pub use repeats::RepeatedCall;
+pub use session_files::{SessionFiles, SessionHomes, collect_session_files};
 pub use takeover::{
     LOST_WINDOW_KEEP, LOST_WINDOWS_KEPT, MainConnection, MainLink, MainSessions, taken_over_notice,
 };

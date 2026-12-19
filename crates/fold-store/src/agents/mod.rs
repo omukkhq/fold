@@ -21,6 +21,7 @@ mod previous_sessions;
 mod questions;
 pub mod routes;
 mod selections;
+mod session_files;
 mod start_queue;
 mod team_modes;
 mod tool_schemas;
@@ -46,6 +47,7 @@ pub use questions::{
     question_by_id, question_messages, questions_of_worker,
 };
 pub use selections::{AccountSelectionRow, latest_selections, proven_launches, record_selection};
+pub use session_files::{SessionFilesRow, mark_session_removed, removed_session, session_files};
 pub use start_queue::{
     DropReason, NewQueuedStart, QueueEnd, QueuedStartRow, drop_queued_start, insert_queued_start,
     last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start,
@@ -83,8 +85,8 @@ pub use workers::{
     record_turn_wait, refused_logins,
 };
 pub use workers::{
-    clear_turn_error, forget_made_up_model, newest_process_start, process_starts,
-    record_turn_error, set_exit_error, set_fold_fingerprint,
+    clear_turn_error, clear_turn_stop, forget_made_up_model, newest_process_start, process_starts,
+    record_turn_error, restore_turn_stop, set_exit_error, set_fold_fingerprint,
 };
 
 /// Row ids of these tables stay inside the daemon; the public handles are the names.

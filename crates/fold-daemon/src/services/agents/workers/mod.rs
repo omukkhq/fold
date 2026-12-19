@@ -343,6 +343,14 @@ enum Started {
 }
 
 impl AgentService {
+    /// How many notices wait for the restart of `agent`, whose newest turn stopped. A test hook: the integration tests wait on it, and the daemon never calls it.
+    #[doc(hidden)]
+    pub fn notices_held_for_stop(&self, agent: &AgentName) -> usize {
+        self.workers
+            .as_ref()
+            .map_or(0, |supervisor| supervisor.held_for_stop(agent))
+    }
+
     fn supervisor(&self) -> Result<&Supervisor, AgentError> {
         self.workers.as_ref().ok_or_else(|| {
             FoldError::new(

@@ -138,11 +138,22 @@ pub async fn is_omp(
     .await?)
 }
 
-/// Move a pending start to a fresh session without consuming its outstanding turn or changing the assignment.
+/// Move a pending start to a fresh session without consuming its outstanding turn or changing the assignment, because its runtime or account changed.
 pub async fn change_session(
     tx: &mut WriteTx,
     worker: i64,
     session: &str,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    change_session_for(tx, worker, session, SessionEnd::AccountChanged, now).await
+}
+
+/// [`change_session`] that records `end` as the reason the old session ended, such as [`SessionEnd::Lost`] for a session whose files are gone.
+pub async fn change_session_for(
+    tx: &mut WriteTx,
+    worker: i64,
+    session: &str,
+    end: SessionEnd,
     now: Timestamp,
 ) -> Result<(), StoreError> {
     // Owed work uses the pending start as its cutoff. Advancing it here would skip work committed during launch.
@@ -158,7 +169,7 @@ pub async fn change_session(
     .await?
     .ok_or(StoreError::Invalid("worker account session change"))?;
     let started_at = time(started_at, "worker_processes.started_at")?;
-    record_previous_session(tx, worker, SessionEnd::AccountChanged, now).await?;
+    record_previous_session(tx, worker, end, now).await?;
     refresh_session(tx, worker, session, started_at).await
 }
 

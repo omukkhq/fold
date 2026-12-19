@@ -39,6 +39,9 @@ use crate::services::tasks::notify_ended_requester_in_tx;
 use crate::support::lower_priority;
 use fold_core::accounts::LoginState;
 
+/// What a new session that starts only to answer messages, after fold removed the files of the earlier one, is told after its hand-off.
+const ANSWER_ONLY: &str = "You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.";
+
 impl Supervisor {
     /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. Each launch reads the model again with [`resolve_model`], from the row's requested model, the model of a task worker's tasks, the area's profile and the role's settings, never from the model the row shows, and gives the advisor of [`launch_advisor`] for that model only to a Claude Code that takes one; an advisor that is the model itself turns the advisor tool off. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
     pub(in crate::services::agents::workers) async fn launch(
@@ -610,18 +613,21 @@ impl Supervisor {
         });
     }
 
-    /// A native sign-in owns its transcript directory. An older installation's sessions belong to the shared default directory, never a named native login.
+    /// A native sign-in owns its transcript directory. An older installation's sessions belong to the shared default directory, never a named native login. A session whose files garbage collection removed has nothing to resume either, so its start begins a new session the same way.
     async fn account_rollover(
         &self,
         row: &WorkerProcessRow,
         native_key: Option<&str>,
     ) -> Result<Option<(String, String)>, AgentError> {
-        let previous =
-            agents::routes::latest(self.inner.store.read(), row.id, &row.session_id).await?;
-        if previous
-            .as_ref()
-            .map_or(Runtime::Claude, |route| route.runtime)
-            == row.planned_runtime
+        let read = self.inner.store.read();
+        let removed = agents::removed_session(read, row.id).await?.as_deref()
+            == Some(row.session_id.as_str());
+        let previous = agents::routes::latest(read, row.id, &row.session_id).await?;
+        if !removed
+            && previous
+                .as_ref()
+                .map_or(Runtime::Claude, |route| route.runtime)
+                == row.planned_runtime
             && previous
                 .as_ref()
                 .and_then(|route| route.native_key.as_deref())
@@ -629,15 +635,33 @@ impl Supervisor {
         {
             return Ok(None);
         }
-        let reason = "This is a new runtime or account session for the same assignment. Use current fold records, open questions and your inbox. Reconcile any earlier decisions before continuing. Do not repeat an accepted submission.";
+        let (reason, answer_only, event_reason) = if removed {
+            (
+                "fold removed the files of your earlier session after it went unused, so you do not remember it. This is a new session for the same assignment. Use current fold records, open questions and your inbox. Do not repeat an accepted submission.",
+                ANSWER_ONLY,
+                "session_removed",
+            )
+        } else {
+            (
+                "This is a new runtime or account session for the same assignment. Use current fold records, open questions and your inbox. Reconcile any earlier decisions before continuing. Do not repeat an accepted submission.",
+                "The account changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.",
+                "account_changed",
+            )
+        };
         let session = new_session()?;
+        // A session whose files are gone always gets the hand-off of a new session, with the records and a lead's latest note, since the worker remembers nothing of it.
         let context = if self.tells_owed_work(&row.agent) {
             let text = self
                 .fresh_instructions(row, &session, reason, None, &Told::default())
                 .await?;
             self.role_turn(row, &text).await?
+        } else if removed {
+            let text = self
+                .fresh_instructions(row, &session, reason, Some(ANSWER_ONLY), &Told::default())
+                .await?;
+            self.role_turn(row, &text).await?
         } else {
-            "The account changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.".to_owned()
+            answer_only.to_owned()
         };
         let mut buffer = EventBuffer::new();
         let changed = self
@@ -656,10 +680,16 @@ impl Supervisor {
                     return Ok(false);
                 }
                 let now = crate::services::start_ordered_now(tx, &*self.inner.clock).await?;
-                agents::routes::change_session(tx, row.id, &session, now).await?;
-                let event = NewEvent::new(types::WORKER_REFRESHED, EventActor::fold())?.data(json!({
-                "agent":row.agent.as_str(), "role":row.role.as_str(), "reason":"account_changed"
-            }))?;
+                let end = if removed {
+                    agents::SessionEnd::Lost
+                } else {
+                    agents::SessionEnd::AccountChanged
+                };
+                agents::routes::change_session_for(tx, row.id, &session, end, now).await?;
+                let event =
+                    NewEvent::new(types::WORKER_REFRESHED, EventActor::fold())?.data(json!({
+                        "agent":row.agent.as_str(), "role":row.role.as_str(), "reason":event_reason
+                    }))?;
                 buffer.append(tx, &event, now).await?;
                 Ok(true)
             })
@@ -748,9 +778,9 @@ impl Supervisor {
         mut fresh: Option<String>,
     ) {
         while let Some(input) = inputs.recv().await {
-            let (input, mut receipt) = match input {
-                Input::Notice(text, receipt) => (Input::Turn(text), Some(receipt)),
-                input => (input, None),
+            let (input, mut receipt, notice) = match input {
+                Input::Notice(text, receipt) => (Input::Turn(text), receipt, true),
+                input => (input, None, false),
             };
             let (line, turn) = match input {
                 Input::Control(control) if process.runtime == Runtime::Omp => {
@@ -758,8 +788,15 @@ impl Supervisor {
                 }
                 Input::Control(control) => (claude::control(control), None),
                 Input::Turn(text) => {
-                    let Some((text, kept)) =
-                        self.holds_for_switch(&process, text, receipt.take()).await
+                    let (text, kept) = if notice {
+                        match self.holds_for_stop(&process, text, receipt.take()).await {
+                            Some(turn) => turn,
+                            None => continue,
+                        }
+                    } else {
+                        (text, receipt.take())
+                    };
+                    let Some((text, kept)) = self.holds_for_switch(&process, text, kept).await
                     else {
                         continue;
                     };

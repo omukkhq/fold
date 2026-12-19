@@ -35,10 +35,10 @@ impl TurnStop {
 }
 
 /// What a human knows and can do of turns that stopped at a spend limit.
-pub const COST_CAP_HINT: &str = "fold does not run these turns again by itself, because a spend limit does not reset on a retry; raise the limit or wait for its period to end, then send each worker a message to continue, or pause the agents to start no new paid work";
+pub const COST_CAP_HINT: &str = "fold runs no turn of these workers again by itself, and a message to one of them waits, because a spend limit does not reset on a retry; raise the limit or wait for its period to end, then continue each worker in its own session in Needs you or with fld worker continue, or restart it in a new session; either step gives it the messages that waited. Or pause the agents to start no new paid work";
 
 /// What a human knows and can do of a turn whose context no longer fits the model.
-pub const CONTEXT_EXHAUSTED_HINT: &str = "fold does not run this turn again, because the same context fails again; restart the worker in a new session: it keeps its claims, tasks and proposals";
+pub const CONTEXT_EXHAUSTED_HINT: &str = "fold runs no turn of this worker again, and a message to it waits, because the same context fails again; restart the worker in a new session, which gives it the messages that waited: it keeps its claims, tasks and proposals";
 
 /// The starts of Claude Code's messages at a spend limit, after an optional `API Error: `. Claude Code 2.1.353 says `You've hit your monthly spend limit` and `You're out of usage credits`; an API key with no credit gets `Credit balance is too low`.
 const COST_CAP_TEXTS: [&str; 3] = [

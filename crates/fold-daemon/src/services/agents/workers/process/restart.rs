@@ -40,7 +40,7 @@ pub const OWN_WORK_AGAIN: &str = "fold tells you this work again because your ea
 pub const PAUSE_TURN: &str = "fold resumed you after a pause of every agent of the project. Your claims kept their leases. Check your inbox, your claims and your workspace, then continue your work.";
 
 impl Supervisor {
-    /// Queues, after a daemon start, every worker that was working or idle when the daemon stopped, and every worker that could not reach fold, in the project's [`ResumeGroups`](super::ResumeGroups), which run them again a group at a time across every project, owed work and leads first; [`ResumeGroups::run_due`](super::ResumeGroups::run_due) runs each group: `--resume` of its session, with a turn that tells a working one to go on and a turn that tells the other one that its fold connection failed. A lead hears in the same turn of the work that waits for it, and an idle lead with nothing waiting stays without a process until work comes (see [`Supervisor::wake_dormant`]). A worker whose fld binary was gone resumes only once the fld path names a file again. A start reads the rows once, so a worker that fails the same way again stays failed until the next start. A worker whose session is gone starts again in a new one, a lead with its latest hand-off note. A worker with an open question waits without a process until a human answers it, and then resumes with the answer as its first turn. A worker left `starting` ends `failed` and one left `stopping` ends `stopped`. A row that cannot be served is logged and the next row is served. Requested changes, failed integration checks, send-backs, reviews of new versions that the worker limits held back, the conflicts of approved versions whose reviewer has not taken them, the messages of stopped workers and the work of the supervised main are then served, each in the groups before the rows and within the worker limits when its group comes; the start returns once each of these sweeps has queued its first resume or ended, and the turns that wait for the network, a usage limit or a working login are run again when due. A start in a paused project does none of this: the resume of the pause runs the workers again, those that could not reach fold among them.
+    /// Queues, after a daemon start, every worker that was working or idle when the daemon stopped, and every worker that could not reach fold, in the project's [`ResumeGroups`](super::ResumeGroups), which run them again a group at a time across every project, owed work and leads first; [`ResumeGroups::run_due`](super::ResumeGroups::run_due) runs each group: `--resume` of its session, with a turn that tells a working one to go on and a turn that tells the other one that its fold connection failed. A lead hears in the same turn of the work that waits for it, and an idle lead with nothing waiting stays without a process until work comes (see [`Supervisor::wake_dormant`]). A worker that was idle with its newest turn stopped at a spend limit or a full context stays without a process whatever waits for it, since its turn would stop again, until a person continues or restarts it. A worker whose fld binary was gone resumes only once the fld path names a file again. A start reads the rows once, so a worker that fails the same way again stays failed until the next start. A worker whose session is gone starts again in a new one, a lead with its latest hand-off note. A worker with an open question waits without a process until a human answers it, and then resumes with the answer as its first turn. A worker left `starting` ends `failed` and one left `stopping` ends `stopped`. A row that cannot be served is logged and the next row is served. Requested changes, failed integration checks, send-backs, reviews of new versions that the worker limits held back, the conflicts of approved versions whose reviewer has not taken them, the messages of stopped workers and the work of the supervised main are then served, each in the groups before the rows and within the worker limits when its group comes; the start returns once each of these sweeps has queued its first resume or ended, and the turns that wait for the network, a usage limit or a working login are run again when due. A start in a paused project does none of this: the resume of the pause runs the workers again, those that could not reach fold among them.
     pub async fn resume_after_restart(&self) -> Result<(), AgentError> {
         if self.is_paused().await? {
             self.inner.unreachable_owed.store(true, Ordering::SeqCst);
@@ -58,6 +58,7 @@ impl Supervisor {
         let fld = self.fld_present().await;
         let kept: BTreeSet<AgentName> = rows
             .iter()
+            .filter(|row| !held_by_stop(row))
             .filter(|row| {
                 matches!(row.state, WorkerState::Working | WorkerState::Idle)
                     || (row.state == WorkerState::Failed && reaches_fold_again(row, fld))
@@ -66,6 +67,10 @@ impl Supervisor {
             .collect();
         let kept = Arc::new(kept);
         for row in rows {
+            if held_by_stop(&row) {
+                self.keep_stopped(&row);
+                continue;
+            }
             if kept.contains(&row.agent) {
                 self.queue_resume(&row, &kept, fld);
                 continue;
@@ -98,6 +103,8 @@ impl Supervisor {
     ) -> Result<(), AgentError> {
         match row.state {
             // A lead that was idle runs again only for the work that waits for it; until then it stays without a process. A turn that waits for the network, a usage limit or a working login is owed work.
+            // An idle row whose newest turn stopped at a spend limit or a full context stays without a process, since a turn would stop again; a person's continue or restart runs it.
+            WorkerState::Idle if row.stop.is_some() => self.keep_stopped(row),
             WorkerState::Idle
                 if matches!(row.role, Role::AreaLead | Role::ReviewLead) && row.wait.is_none() =>
             {
@@ -254,13 +261,20 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Leaves the idle `row`, whose newest turn stopped, without a process: Needs you shows its stop, a person's continue or restart runs it, and a lead among such rows holds the notices of its wakes for that step (see [`Supervisor::wake_dormant_for`]).
+    fn keep_stopped(&self, row: &WorkerProcessRow) {
+        if matches!(row.role, Role::AreaLead | Role::ReviewLead) {
+            self.keep_dormant(&row.agent);
+        }
+    }
+
     pub(in crate::services::agents::workers) async fn is_paused(&self) -> Result<bool, StoreError> {
         Ok(agents::pause_state(self.inner.store.read())
             .await?
             .is_paused())
     }
 
-    /// Ends a pause that began at `paused_at`: each worker that was working, idle or starting runs again in its own session with [`PAUSE_TURN`], followed by the first turn a starting worker never read, the answer to a question a human answered during the pause, the own work that came since its process started, read inside its start (see [`Supervisor::relaunch_told`]), and the work that waits for a lead; a worker left `stopping` ends `stopped`. When the daemon started during the pause, each worker that could not reach fold runs again with [`MCP_RETRY_TURN`], as that start would have resumed it. The resumes, send-backs, reviews of new versions, conflicts whose reviewer has not taken them and fresh starts of lost sessions that the pause held back are then served. A row that cannot be served is logged and the next row is served.
+    /// Ends a pause that began at `paused_at`: each worker that was working, idle or starting runs again in its own session with [`PAUSE_TURN`], except an idle one whose newest turn stopped at a spend limit or a full context, which stays without a process for a person's continue or restart, followed by the first turn a starting worker never read, the answer to a question a human answered during the pause, the own work that came since its process started, read inside its start (see [`Supervisor::relaunch_told`]), and the work that waits for a lead; a worker left `stopping` ends `stopped`. When the daemon started during the pause, each worker that could not reach fold runs again with [`MCP_RETRY_TURN`], as that start would have resumed it. The resumes, send-backs, reviews of new versions, conflicts whose reviewer has not taken them and fresh starts of lost sessions that the pause held back are then served. A row that cannot be served is logged and the next row is served.
     pub(in crate::services::agents::workers) async fn resume_after_pause(
         &self,
         paused_at: fold_core::Timestamp,
@@ -278,6 +292,7 @@ impl Supervisor {
         let fld = unreachable && self.fld_present().await;
         let kept: BTreeSet<AgentName> = rows
             .iter()
+            .filter(|row| !held_by_stop(row))
             .filter(|row| {
                 matches!(
                     row.state,
@@ -293,6 +308,10 @@ impl Supervisor {
                 continue;
             }
             let served = match row.state {
+                WorkerState::Idle if row.stop.is_some() => {
+                    self.keep_stopped(&row);
+                    Ok(())
+                }
                 WorkerState::Working | WorkerState::Idle | WorkerState::Starting => {
                     match self.unpaused_turn(&row, paused_at, &kept).await {
                         Ok((parts, first, told)) => {
@@ -562,6 +581,11 @@ fn waits_for_review(proposal: &ProposalRow) -> bool {
 }
 
 /// A failed worker that a start resumes: one whose fold MCP server did not connect, or whose fld binary was gone and is there again (`fld`).
+/// Whether `row` is idle with its newest turn stopped at a spend limit or a full context: a daemon start and the resume of a pause leave it without a process, since its turn would stop again.
+fn held_by_stop(row: &WorkerProcessRow) -> bool {
+    row.state == WorkerState::Idle && row.stop.is_some()
+}
+
 fn reaches_fold_again(row: &WorkerProcessRow, fld: bool) -> bool {
     row.failed_reason
         .as_deref()

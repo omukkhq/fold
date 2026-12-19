@@ -83,9 +83,9 @@ pub enum NeedsYouKind {
     IntegrationBlocked,
     /// One provider refused an account's login. The item names the failed binding even after the project switches accounts.
     LoginRefused,
-    /// The idle workers on one runtime, provider and account whose newest turn stopped at a spend limit or cost cap. No timed retry passes it, so fold runs no turn again; `reason` says what the human does. The item ends when a turn of each worker ends another way.
+    /// The idle workers on one runtime, provider and account whose newest turn stopped at a spend limit or cost cap, and the stopped ones that a message waits for. No timed retry passes it, so fold runs no turn again and a message waits; `reason` says what the human does. The item ends when a turn of each worker ends another way, or a person continues it in its own session or restarts it in a new one.
     CostCap,
-    /// An idle worker whose newest turn no longer fits the model's context window. A retry in the same session fails the same way, so fold runs no turn again; `reason` says to restart the worker in a new session. The item ends when a turn of the worker ends another way.
+    /// An idle worker whose newest turn no longer fits the model's context window, or a stopped one that a message waits for. A retry in the same session fails the same way, so fold runs no turn again and a message waits; `reason` says to restart the worker in a new session. The item ends when a turn of the worker ends another way or a restart starts it in a new session.
     ContextExhausted,
     /// A project rule an agent proposed, which binds no agent until a person verifies it: `knowledge` names the entry and `title` its title. A person's decision on it, or its correction, ends the item.
     KnowledgeRule,
@@ -816,13 +816,36 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
     let mut items = without_repeated_asks(items);
     // A stopped row gives no item of its own; only a stale claim's holder needs its process, ended or not.
     let processes = agents::list_unstopped_worker_processes(&mut conn).await?;
-    if processes.iter().any(|row| {
-        (row.wait.is_some() && shows_wait(row.state))
-            || (row.stop.is_some() && row.state == WorkerState::Idle)
-    }) {
+    // A worker whose turn stopped and whose process ended since is no item by itself; a message that waits for it is, because only a person's restart delivers that message.
+    let owed: Vec<AgentName> = messages::owed_to_stopped(&mut *conn, None)
+        .await?
+        .into_iter()
+        .map(|owed| owed.agent)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut stopped = if owed.is_empty() {
+        Vec::new()
+    } else {
+        agents::list_worker_processes_of_agents(&mut conn, &owed).await?
+    };
+    stopped.retain(|row| !row.state.is_running() && row.stop.is_some());
+    if !stopped.is_empty()
+        || processes.iter().any(|row| {
+            (row.wait.is_some() && shows_wait(row.state))
+                || (row.stop.is_some() && row.state == WorkerState::Idle)
+        })
+    {
+        let mut stops: Vec<agents::WorkerProcessRow> = processes
+            .iter()
+            .filter(|row| row.state == WorkerState::Idle && row.stop.is_some())
+            .cloned()
+            .collect();
+        stops.extend(stopped);
         let routes = agents::routes::waiting_for_workers(&mut *conn, &processes).await?;
+        let stop_routes = agents::routes::waiting_for_workers(&mut *conn, &stops).await?;
         items.extend(wait_items(&processes, &routes));
-        items.extend(stop_items(&processes, &routes));
+        items.extend(stop_items(&stops, &stop_routes));
     }
     let stale = claims::claims_for_person(&mut *conn).await?;
     let holders: Vec<AgentName> = stale
@@ -1179,17 +1202,19 @@ fn wait_items(
         .collect()
 }
 
-/// The items of idle workers whose newest turn stopped for a cause no timed retry passes. A spend limit groups the workers by the launch's runtime, provider and account, as a usage limit does, since the human acts on the account; a full context is the one worker's. Each item starts at the oldest stop and quotes the newest.
+/// The items of workers whose newest turn stopped for a cause no timed retry passes: idle ones, and ended ones that a message waits for (the caller passes only those). A spend limit groups the workers by the launch's runtime, provider and account, as a usage limit does, since the human acts on the account; a full context is the one worker's. Each item starts at the oldest stop and quotes the newest.
 fn stop_items(
     rows: &[agents::WorkerProcessRow],
     routes: &HashMap<i64, agents::routes::Route>,
 ) -> Vec<NeedsYouItem> {
     let mut groups: BTreeMap<_, (NeedsYouItem, Timestamp)> = BTreeMap::new();
     for row in rows {
-        let (Some(stop), Some(at), WorkerState::Idle) = (row.stop, row.last_error_at, row.state)
-        else {
+        let (Some(stop), Some(at)) = (row.stop, row.last_error_at) else {
             continue;
         };
+        if row.state.is_running() && row.state != WorkerState::Idle {
+            continue;
+        }
         let route = routes.get(&row.id);
         let runtime = route.map_or(row.planned_runtime, |route| route.runtime);
         let model = route.map_or(row.planned_model.as_deref(), |route| route.model.as_deref());

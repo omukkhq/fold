@@ -56,6 +56,7 @@ mod resume;
 mod send_back;
 mod stderr;
 mod stop;
+mod stops;
 mod waits;
 mod watch;
 
@@ -221,22 +222,18 @@ enum Control {
 enum Input {
     Control(Control),
     Turn(String),
-    /// A push notice as a user turn, with the receipt that the end of its turn reports.
-    Notice(String, Receipt),
+    /// A push notice as a user turn, with the receipt of the messages it gives in full that the end of its turn reports. Unlike a turn fold owes, it waits while the worker's newest turn stopped (see [`Supervisor::holds_for_stop`]).
+    Notice(String, Option<Receipt>),
     Close,
 }
 
-/// A turn held for an account switch, with the receipt of its notice.
+/// A turn held for an account switch or a stopped turn, with the receipt of its notice.
 type HeldTurn = (String, Option<Receipt>);
 
 /// The stdin target of a running process: each notice goes into its input as a user turn, with its receipt.
 fn stdin_sink(input: mpsc::UnboundedSender<Input>) -> StdinSink {
     Arc::new(move |text: &str, receipt: Option<Receipt>| {
-        let turn = match receipt {
-            Some(receipt) => Input::Notice(text.to_owned(), receipt),
-            None => Input::Turn(text.to_owned()),
-        };
-        input.send(turn).is_ok()
+        input.send(Input::Notice(text.to_owned(), receipt)).is_ok()
     })
 }
 
@@ -336,6 +333,8 @@ struct Inner {
     switching: Mutex<HashSet<AgentName>>,
     /// The turns that came for idle processes that run with another account than the project's, by worker, each with the receipt of its notice, which the switch gives the new process, or the old one when no switch happens.
     switch_turns: Mutex<HashMap<AgentName, Vec<HeldTurn>>>,
+    /// The notices that came for workers whose newest turn stopped at a spend limit or a full context, by worker, each with the receipt of its notice, which a person's continue or restart or the next turn that ends well gives the worker.
+    stop_turns: Mutex<HashMap<AgentName, Vec<HeldTurn>>>,
     /// The turns that reached an omp reviewer's process while fold finished it (see [`Supervisor::spawn_stop`]).
     finishing_turns: Mutex<omp::FinishingTurns>,
     /// The turns fold owes workers whose last turn ended for a cause outside them.
@@ -436,6 +435,7 @@ impl Supervisor {
                 streams: Arc::default(),
                 switching: Mutex::new(HashSet::new()),
                 switch_turns: Mutex::default(),
+                stop_turns: Mutex::default(),
                 finishing_turns: Mutex::default(),
                 owed: Mutex::default(),
                 windows: Mutex::default(),
@@ -510,6 +510,12 @@ impl Supervisor {
     /// The folder of the host's accounts that the launcher names.
     pub fn accounts_dir(&self) -> Option<PathBuf> {
         lock(&self.inner.launcher).accounts.clone()
+    }
+
+    /// Claude Code's own folder that the workers' environment names, where a worker on Claude Code's own login or an account token keeps its transcripts; `None` when fold cannot be sure which folder it is.
+    pub fn claude_home(&self) -> Option<PathBuf> {
+        let launcher = lock(&self.inner.launcher);
+        claude_config_dir(|name| env_value(&launcher.env, name))
     }
 
     pub fn set_launcher(&self, launcher: Launcher) {

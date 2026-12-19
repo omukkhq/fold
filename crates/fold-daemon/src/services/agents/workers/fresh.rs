@@ -50,6 +50,19 @@ impl AgentService {
         self.get_worker(agent).await
     }
 
+    /// Continues a worker whose newest turn stopped at a spend limit in its own session, once a person has raised the limit; `Supervisor::continue_capped` names the steps. Only a named human asks for it, since only a person knows that the limit changed.
+    pub async fn continue_worker(
+        &self,
+        actor: &Actor,
+        agent: &AgentName,
+    ) -> Result<WorkerProcessRow, AgentError> {
+        let supervisor = self.supervisor()?.clone();
+        let starter = self.starter(actor).await?;
+        policy::can_continue_worker(&starter).map_err(FoldError::from)?;
+        supervisor.continue_capped(agent).await?;
+        self.get_worker(agent).await
+    }
+
     /// The sessions each worker had before its current one, oldest first, by agent name.
     pub async fn previous_sessions(
         &self,

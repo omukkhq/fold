@@ -169,6 +169,18 @@ export function stopWorker(slug: string, name: string): Promise<WorkerProcess> {
   );
 }
 
+/** Continues a worker that stopped at a spend limit in its own session, once the limit is raised. */
+export function continueWorker(
+  slug: string,
+  name: string,
+): Promise<WorkerProcess> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/workers/{name}/continue", {
+      params: { path: { slug, name } },
+    }),
+  );
+}
+
 /** A restart keeps the assignment's runtime. Applying changed role settings is a separate action. */
 export function restartWorker(
   slug: string,

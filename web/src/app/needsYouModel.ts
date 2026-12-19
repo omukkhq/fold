@@ -55,6 +55,8 @@ export interface NeedsYouLine {
   dismiss: number | null;
   /** The worker that the line's Restart worker starts again in a new session: a stalled worker, or the holder of a stale claim, when the daemon names restarting as the person's action; null for every other line, and for a worker whose session fold does not run. */
   restart: string | null;
+  /** The workers that a spend limit stopped, each of which the line's Continue goes on with in its own session or its Restart worker starts in a new one, in the daemon's order; empty for every other line. */
+  proceed: readonly string[];
   /** What the human can do from the line, as the daemon lists it for the item, such as `pause` for a usage limit. */
   actions: readonly NeedsYouActionKind[];
   /** The other accounts of the host that the line's Switch to buttons make the project's, by name, in the daemon's order; empty for every other line. */
@@ -425,6 +427,7 @@ function lineOf(
     files: null,
     dismiss: null,
     restart: null,
+    proceed: [],
     setup: null,
     cleanup: null,
     actions: item.actions.map((entry) => entry.action),
@@ -670,6 +673,7 @@ function lineOf(
         title: waitersText(item.agents, markedText(item.reason)),
         text: costCapText(item),
         href: projectPath(slug, "agents"),
+        proceed: item.agents,
         wholeTitle: true,
       };
     case "context_exhausted":

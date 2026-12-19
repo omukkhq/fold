@@ -24,6 +24,8 @@ pub struct ProjectConfig {
     pub max_file_bytes: u64,
     pub stall_minutes: u64,
     pub closed_workspace_days: u64,
+    /// The days after an agent's last use of a session past which `fld gc` removes the session's files from the folders fold owns.
+    pub session_days: u64,
     /// The minutes a new request in an area waits for a claim before fold tells the main agent and every area lead of it.
     pub request_escalate_minutes: u64,
     /// The minutes a worker's permission question waits for a person before fold denies the call and tells the worker's lead.
@@ -502,6 +504,7 @@ impl Default for ProjectConfig {
             max_file_bytes: 52_428_800,
             stall_minutes: 5,
             closed_workspace_days: 14,
+            session_days: 3,
             request_escalate_minutes: 10,
             permission_wait_minutes: 2,
             git: GitConfig::default(),
@@ -1160,8 +1163,8 @@ mod tests {
         // No remote exists by default, so the template names the section in a comment only.
         assert!(CONFIG_TEMPLATE.contains("`[remotes.<name>]`"));
         assert_eq!(named, fields);
-        assert_eq!(fields.len(), 16);
-        assert_eq!(known_keys().len(), 10);
+        assert_eq!(fields.len(), 17);
+        assert_eq!(known_keys().len(), 11);
         // Only comments: the file as written changes nothing.
         let as_written = ProjectConfig::from_toml(CONFIG_TEMPLATE).unwrap();
         assert_eq!(as_written, ProjectConfig::default());

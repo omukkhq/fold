@@ -171,7 +171,7 @@ pub enum NeedsYouItemKind {
     StaleClaim,
     /// The provider refused the login of `account` for the workers in `agents`. `reason` describes the fix. `actions` offers a pause and eligible switches on that provider only.
     LoginRefused,
-    /// The idle workers in `agents` on one runtime, provider and account stopped at a spend limit or cost cap, such as omp's `cost_cap` or Claude Code's monthly spend limit. It is no usage limit: fold runs no turn again by itself. `title` holds the newest error, `reason` what the human does and `actions` a pause. The item ends when a turn of each worker ends another way.
+    /// The idle workers in `agents` on one runtime, provider and account stopped at a spend limit or cost cap, such as omp's `cost_cap` or Claude Code's monthly spend limit. It is no usage limit: fold runs no turn again by itself, and a message to such a worker waits. `title` holds the newest error, `reason` what the human does and `actions` a pause; the web's Continue calls `continue_worker` for each worker in `agents`, and its Restart worker `restart_worker`. The item ends when a turn of each worker ends another way, or a person continues or restarts it.
     CostCap,
     /// The context of the idle worker `agent` no longer fits its model's context window, so the same session fails again. `title` holds the error and `reason` says to restart the worker in a new session, which keeps its claims, tasks and proposals; the web's Restart worker calls `restart_worker`. The item ends when a turn of the worker ends another way.
     ContextExhausted,

@@ -4,10 +4,11 @@ use std::sync::atomic::Ordering;
 use fold_core::events::types;
 use fold_core::roles::{Role, StartFacts, first_turn};
 use fold_core::{AgentName, AreaName, EventActor, FoldError, NewEvent, WorkerState, codes};
-use fold_store::StoreError;
 use fold_store::agents::{self, ProcessEnd, SessionEnd, WorkerProcessRow};
+use fold_store::{StoreError, messages};
 use serde_json::json;
 
+use super::message::owed_list;
 use super::own_work::OwnWork;
 use super::stop::stopped_event;
 use super::{Supervisor, knowledge_on, lock, resume, reviewer_batch, turn_area};
@@ -151,6 +152,12 @@ impl Supervisor {
                 .unwrap_or_default(),
             ..OwnWork::default()
         };
+        // The messages that waited while a stop held a stopped worker; a worker without a stop was started for each of them already.
+        let waited = if !kept && row.stop.is_some() {
+            messages::owed_to_stopped(self.inner.store.read(), Some(agent)).await?
+        } else {
+            Vec::new()
+        };
         #[cfg(feature = "failpoints")]
         fail::fail_point!("worker_restart_owed_read");
         let config = load_config(&self.inner.paths).await?;
@@ -220,6 +227,7 @@ impl Supervisor {
                 agents::close_open_questions(tx, current.id, now).await?;
                 agents::record_previous_session(tx, current.id, SessionEnd::Requested, now).await?;
                 agents::refresh_session(tx, current.id, &session, now).await?;
+                agents::clear_turn_stop(tx, current.id).await?;
                 // The first turn tells this work, so its tasks hold the worker as its claims do.
                 for task in since.tasks(tx).await? {
                     agents::bind_task(tx, current.id, task).await?;
@@ -297,8 +305,24 @@ impl Supervisor {
         if let Some(more) = more {
             let _ = write!(text, "\n\n{more}");
         }
+        if !waited.is_empty() {
+            let _ = write!(
+                text,
+                "\n\n{}\n\nRead them with get_inbox and answer them.",
+                owed_list(&waited)
+            );
+        }
+        if let Some(line) = self.stopped_messages(&row, &waited, &text).await? {
+            let _ = write!(text, "\n\n{line}");
+        }
         let turn = self.role_turn(&fresh, &text).await?;
+        // The notices held for the stop follow as a turn of their own with their receipts, so the model's answer to it marks their messages read.
+        let held = self.take_stop_turns(agent);
         self.launch(&fresh, false, Some(turn)).await?;
+        self.send_held(agent, held);
+        for owed in &waited {
+            self.record_told(agent, owed).await;
+        }
         self.tell_owed_since_start(agent).await;
         Ok(fresh)
     }

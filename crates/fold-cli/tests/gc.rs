@@ -120,8 +120,8 @@ async fn fold_gc_prints_the_counts_of_the_project_it_runs_in() {
     assert_eq!(lines[0], "garbage collection of project demo finished");
     assert_eq!(
         lines.len(),
-        10,
-        "no closed workspace and no worker folder: {text}"
+        12,
+        "no closed workspace, no worker folder and no session files: {text}"
     );
     for line in &lines[1..] {
         let (_, number) = line.rsplit_once(": ").unwrap();

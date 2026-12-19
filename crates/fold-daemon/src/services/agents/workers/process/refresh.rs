@@ -200,10 +200,7 @@ impl Supervisor {
     pub(super) fn send_held(&self, agent: &AgentName, held: Vec<HeldTurn>) {
         let (texts, receipts): (Vec<String>, Vec<Option<Receipt>>) = held.into_iter().unzip();
         let text = texts.join("\n\n");
-        let turn = match Receipt::join(receipts.into_iter().flatten()) {
-            Some(receipt) => Input::Notice(text, receipt),
-            None => Input::Turn(text),
-        };
+        let turn = Input::Notice(text, Receipt::join(receipts.into_iter().flatten()));
         let input = lock(&self.inner.running)
             .get(agent)
             .map(|run| run.input.clone());

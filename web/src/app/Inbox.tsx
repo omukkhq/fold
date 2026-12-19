@@ -78,6 +78,7 @@ import { CleanupFailed } from "./CleanupFailed";
 import { HrefLink } from "./HrefLink";
 import { SetupPreflight } from "./SetupPreflight";
 import { SharedChangeDismiss, SharedFilesDialog } from "./SharedChangeDismiss";
+import { ContinueCapped } from "@/features/workers/ContinueCapped";
 import { RestartStalled } from "@/features/workers/RestartStalled";
 import { listNote, listState } from "./listNote";
 import { LimitActions } from "./LimitActions";
@@ -604,6 +605,22 @@ export function Inbox({ slug }: { slug: string }) {
                                     needs.isError
                                   }
                                 />
+                                {line.actions.includes("pause") ? (
+                                  <PauseControl
+                                    slug={slug}
+                                    className="items-start"
+                                  />
+                                ) : null}
+                              </div>
+                            ) : line.proceed.length > 0 ? (
+                              <div className="flex flex-col items-start gap-12">
+                                {line.proceed.map((name) => (
+                                  <ContinueCapped
+                                    key={name}
+                                    slug={slug}
+                                    name={name}
+                                  />
+                                ))}
                                 {line.actions.includes("pause") ? (
                                   <PauseControl
                                     slug={slug}

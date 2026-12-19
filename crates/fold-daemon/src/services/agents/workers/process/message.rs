@@ -46,7 +46,7 @@ impl Supervisor {
         }
     }
 
-    /// Resumes the worker of `agent` in its own session for one turn that names the messages it owes. A parked worker starts only for a message from the agent that parked it or from a person, or for the review lead's message to a reviewer that fold's notice of an unanswered ask told it may ask (see [`Supervisor::review_lead_go`]); the turn then names every message it owes. Whether the worker starts, waits or sends the messages on is [`message_start`]'s decision. A worker whose own resume is owed, such as requested changes to a task worker or a new version to a reviewer, waits for that resume, which moves its start, and answers once it stops again: a start for a message first would move the start too and leave the owed work untold. A task worker that is not coding starts beyond full worker limits and stops again once it has answered. When the worker cannot start, because a worker limit refuses it or the owed resume, because its session is gone or because its process ends before it runs, every message goes on to a lead; see [`forward_in_tx`].
+    /// Resumes the worker of `agent` in its own session for one turn that names the messages it owes. A parked worker starts only for a message from the agent that parked it or from a person, or for the review lead's message to a reviewer that fold's notice of an unanswered ask told it may ask (see [`Supervisor::review_lead_go`]); the turn then names every message it owes. Whether the worker starts, waits or sends the messages on is [`message_start`]'s decision. A worker whose own resume is owed, such as requested changes to a task worker or a new version to a reviewer, waits for that resume, which moves its start, and answers once it stops again: a start for a message first would move the start too and leave the owed work untold. A task worker that is not coding starts beyond full worker limits and stops again once it has answered. A worker whose newest turn stopped at a spend limit or a full context does not start, because the same session would stop again: its messages wait for a restart, which tells them (see [`Supervisor::holds_for_stop`]). When the worker cannot start, because a worker limit refuses it or the owed resume, because its session is gone or because its process ends before it runs, every message goes on to a lead; see [`forward_in_tx`].
     async fn answer_messages(&self, agent: &AgentName) -> Result<(), AgentError> {
         if !self.start_ticket().await {
             return Ok(());
@@ -78,6 +78,10 @@ impl Supervisor {
         }
         let owed = messages::owed_to_stopped(read, Some(agent)).await?;
         if owed.is_empty() {
+            return Ok(());
+        }
+        // The same session would stop again at once; the messages wait for a person's restart, which tells them.
+        if row.stop.is_some() {
             return Ok(());
         }
         if let Some(park) = &row.park
@@ -431,7 +435,7 @@ fn answer_only_turn(owed: &[OwedMessage]) -> String {
 }
 
 /// The first line of a message turn and one line for each message of `owed`.
-fn owed_list(owed: &[OwedMessage]) -> String {
+pub(super) fn owed_list(owed: &[OwedMessage]) -> String {
     let mut text =
         String::from("fold started you again for a message sent to you while you were stopped:");
     for owed in owed {

@@ -2461,16 +2461,21 @@ fn run_state_names() -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// The reasons `fld gc` gives for each closed workspace and worker folder, as the answer spells them.
+/// The reasons `fld gc` gives for each closed workspace, worker folder and agent's session files, as the answer spells them.
 #[cfg(test)]
 fn gc_reason_names() -> BTreeSet<String> {
-    use fold_daemon::http::projects::{GcWorkerReason, GcWorkspaceReason};
+    use fold_daemon::http::projects::{GcSessionReason, GcWorkerReason, GcWorkspaceReason};
     let spelled = |value: serde_json::Value| value.as_str().unwrap().to_owned();
     GcWorkspaceReason::ALL
         .into_iter()
         .map(|reason| spelled(serde_json::to_value(reason).unwrap()))
         .chain(
             GcWorkerReason::ALL
+                .into_iter()
+                .map(|reason| spelled(serde_json::to_value(reason).unwrap())),
+        )
+        .chain(
+            GcSessionReason::ALL
                 .into_iter()
                 .map(|reason| spelled(serde_json::to_value(reason).unwrap())),
         )

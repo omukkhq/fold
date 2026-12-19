@@ -1,0 +1,157 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.id AS \"worker!: i64\", g.name AS \"agent!: String\", p.role AS \"role!: String\",\n                  r.session_id AS \"session!: String\", r.runtime AS \"runtime!: String\",\n                  r.account AS \"account!: String\", r.native_key AS \"key?: String\",\n                  r.session_id = p.session_id AS \"current!: bool\",\n                  p.state AS \"state!: String\", p.stopped_at AS \"stopped_at?: i64\",\n                  p.parked_at IS NOT NULL AS \"parked!: bool\",\n                  p.wait_reason IS NOT NULL AS \"waiting!: bool\",\n                  p.removed_session IS r.session_id AS \"removed!: bool\",\n                  (SELECT min(n.started_at) FROM worker_session_routes n\n                   WHERE n.worker_process_id = r.worker_process_id\n                     AND n.session_id <> r.session_id AND n.id > r.id) AS \"left_at?: i64\"\n           FROM worker_session_routes r\n           JOIN worker_processes p ON p.id = r.worker_process_id\n           JOIN agents g ON g.id = p.agent_id\n           WHERE r.id = (SELECT max(m.id) FROM worker_session_routes m\n                         WHERE m.worker_process_id = r.worker_process_id\n                           AND m.session_id = r.session_id AND m.runtime = r.runtime\n                           AND m.account = r.account AND m.native_key IS r.native_key)\n           ORDER BY g.name, r.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "worker!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "agent!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "role!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "name": "session!: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "name": "runtime!: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "runtime"
+          }
+        }
+      },
+      {
+        "name": "account!: String",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "key?: String",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "native_key"
+          }
+        }
+      },
+      {
+        "name": "current!: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "state!: String",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "stopped_at?: i64",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "stopped_at"
+          }
+        }
+      },
+      {
+        "name": "parked!: bool",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "waiting!: bool",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "removed!: bool",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "left_at?: i64",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "2b4a8dcd8ea538cb31f3326e05c812a4c492490596037fea4078b487337ed9fd"
+}
