@@ -1909,6 +1909,32 @@ mod tests {
     }
 
     #[test]
+    fn a_daemon_without_the_main_session_route_asks_for_a_restart() {
+        let recorded = Response {
+            status: 200,
+            body: json!({"pid": 4242}),
+        };
+        assert!(main_session_recorded(&recorded).is_ok());
+        let older = Response {
+            status: 404,
+            body: json!({"error": {"code": "not_found", "message": "not found"}}),
+        };
+        let error = main_session_recorded(&older).unwrap_err();
+        assert_eq!(error.code(), Some(codes::NOT_FOUND));
+        assert_eq!(
+            error.hint(),
+            Some("run `fld restart`, then start the main session again")
+        );
+        let refused = Response {
+            status: 403,
+            body: json!({"error": {"code": "main_session_peer_refused", "message": "no", "details": {"hint": "run it in your own terminal"}}}),
+        };
+        let error = main_session_recorded(&refused).unwrap_err();
+        assert_eq!(error.code(), Some("main_session_peer_refused"));
+        assert_eq!(error.hint(), Some("run it in your own terminal"));
+    }
+
+    #[test]
     fn a_live_session_of_the_agent_gets_the_takeover_line() {
         let agent = AgentName::parse("main").unwrap();
         let agents = |sessions: u64| Response {

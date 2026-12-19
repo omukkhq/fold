@@ -1677,6 +1677,14 @@ fn the_templates_describe_a_park_on_tasks_or_an_ask() {
     }
 }
 
+/// The main agent reads the reference, so a sentence that lets its session sign in as the user makes it try `fld web` or `fld token create` and meet `main_session_peer_refused`.
+#[test]
+fn the_reference_keeps_the_main_session_from_signing_in_as_the_user() {
+    assert!(!REFERENCE.contains("trusted terminal"));
+    assert!(!REFERENCE.contains("can sign in as the user"));
+    assert!(REFERENCE.contains("They also refuse every process of the main agent's session that `fld claude` or `fld new` started, with `main_session_peer_refused`"));
+}
+
 /// fold writes a task id for each `#<key>` of its own plan or draft, so a planner who is not told replaces the keys by hand. A mention in the text of a heading is replaced too, so the limits name none. A key in the form of a task id is refused, so the plan rule and the card rule state it in the same words.
 #[test]
 fn the_templates_say_that_fold_writes_task_ids_for_plan_and_card_keys() {

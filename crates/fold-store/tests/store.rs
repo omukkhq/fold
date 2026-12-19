@@ -571,6 +571,48 @@ async fn a_web_token_made_before_sessions_keeps_its_row_id_as_its_number() {
 }
 
 #[tokio::test]
+async fn a_registry_forgets_the_main_sessions_that_a_handshake_guessed() {
+    let dir = tempfile::tempdir().unwrap();
+    let earlier = dir.path().join("earlier");
+    std::fs::create_dir(&earlier).unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/registry");
+    for entry in std::fs::read_dir(&source).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let version: u32 = name.split('_').next().unwrap().parse().unwrap();
+        if version <= 8 {
+            std::fs::copy(source.join(&name), earlier.join(&name)).unwrap();
+        }
+    }
+    let path = dir.path().join("registry.db");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true);
+    let mut conn = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    sqlx::migrate::Migrator::new(earlier.as_path())
+        .await
+        .unwrap()
+        .run(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO main_session_processes (pid, started, recorded_at) VALUES (4242, '987654', 1)",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+
+    let registry = Store::open_registry(&path).await.unwrap();
+    assert_eq!(
+        count(&registry, "SELECT COUNT(*) FROM main_session_processes").await,
+        0
+    );
+    registry.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn newer_schema_is_refused_with_schema_too_new() {
     let (_dir, paths, store) = open().await;
     store.close().await.unwrap();
