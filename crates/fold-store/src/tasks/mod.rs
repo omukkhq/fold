@@ -24,6 +24,7 @@ pub mod goals;
 mod hold;
 mod human_review;
 pub mod knowledge;
+pub mod moves;
 mod overlap;
 pub mod plans;
 mod ready;

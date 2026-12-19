@@ -398,6 +398,7 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "get_milestone",
             "get_goal_cost",
             "get_adoption_preview",
+            "get_task_ownership",
             "search_knowledge",
             "record_observation",
             "propose_project_rule",

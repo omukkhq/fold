@@ -216,6 +216,15 @@ pub fn can_decide_adoption(starter: &Starter) -> Result<(), PolicyDenied> {
     )
 }
 
+/// Main or a lead asks a person to move a task between milestones; only a person moves it.
+pub fn can_transfer_task(starter: &Starter) -> Result<(), PolicyDenied> {
+    human_only(
+        starter,
+        "only a human can move a task to another milestone",
+        "ask a person to move the task in Goals or with fld goal transfer",
+    )
+}
+
 pub(super) fn human_only(
     starter: &Starter,
     message: &'static str,

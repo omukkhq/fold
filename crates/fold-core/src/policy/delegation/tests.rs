@@ -383,9 +383,9 @@ fn the_amendment_hints_depend_on_the_actor() {
 }
 
 #[test]
-fn only_a_person_grants_withdraws_or_decides_an_adoption() {
+fn only_a_person_grants_withdraws_decides_an_adoption_or_moves_a_task() {
     type Check = fn(&Starter) -> Result<(), PolicyDenied>;
-    let checks: [(Check, &str); 3] = [
+    let checks: [(Check, &str); 4] = [
         (
             can_grant_delegation,
             "ask a person to grant the delegation with Grant delegation in Goals or with fld goal delegation grant",
@@ -397,6 +397,10 @@ fn only_a_person_grants_withdraws_or_decides_an_adoption() {
         (
             can_decide_adoption,
             "ask a person to decide the adoption in Goals or with fld goal adopt",
+        ),
+        (
+            can_transfer_task,
+            "ask a person to move the task in Goals or with fld goal transfer",
         ),
     ];
     for (check, main_hint) in checks {

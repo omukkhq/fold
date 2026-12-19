@@ -56,13 +56,28 @@ pub(super) async fn insert_turn(
     let write_5m = cache_writes.map(|split| db_count(split.five_minutes));
     let write_1h = cache_writes.map(|split| db_count(split.one_hour));
     let owner = turn_owner(tx, id).await?;
-    let owned = |inherited: bool, adopted: bool| {
+    let owned = |inherited: bool, source: &str| {
         owner
-            .filter(|o| o.inherited == inherited && o.adopted == adopted)
-            .map(|o| o.number)
+            .as_ref()
+            .filter(|o| o.inherited == inherited && o.source == source)
+            .and_then(|o| {
+                if source == "move" {
+                    o.move_id
+                } else {
+                    Some(o.number)
+                }
+            })
     };
-    let (receipt, adoption) = (owned(false, false), owned(false, true));
-    let (via_receipt, via_adoption) = (owned(true, false), owned(true, true));
+    let (receipt, adoption, moved) = (
+        owned(false, "receipt"),
+        owned(false, "adoption"),
+        owned(false, "move"),
+    );
+    let (via_receipt, via_adoption, via_moved) = (
+        owned(true, "receipt"),
+        owned(true, "adoption"),
+        owned(true, "move"),
+    );
     // The cause is copied only on the CASE branch that makes the phase `rework`, which the column's constraint requires.
     let turn = sqlx::query_scalar!(
         r#"INSERT INTO worker_turns (
@@ -73,7 +88,7 @@ pub(super) async fn insert_turn(
                subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write,
                thinking_tokens, rework_cause, first_context_tokens, peak_context_tokens,
                cache_write_5m_tokens, cache_write_1h_tokens, owner_via_task_number, owner_adoption_task_number,
-               owner_via_adoption_task_number
+               owner_via_adoption_task_number, owner_move_id, owner_via_move_id
            )
            SELECT w.id, w.role, w.area_id, w.turn_task_id, b.proposal_id, w.model, ?2, ?3, ?4, ?5, ?6, ?7,
                   ?21 OR (?7 AND w.state NOT IN ('starting', 'working', 'idle')), ?8,
@@ -89,7 +104,7 @@ pub(super) async fn insert_turn(
                   ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22,
                   CASE WHEN b.proposal_id IS NOT NULL OR w.turn_task_id IS NULL THEN NULL
                        WHEN v.id IS NOT NULL THEN w.turn_rework_cause END,
-                  ?23, ?24, ?25, ?26, ?28, ?29, ?30
+                  ?23, ?24, ?25, ?26, ?28, ?29, ?30, ?31, ?32
            FROM worker_processes w
            JOIN worker_turn_subjects b ON b.id = w.id
            LEFT JOIN proposal_versions v ON v.id = w.turn_version_id
@@ -125,7 +140,9 @@ pub(super) async fn insert_turn(
         receipt,
         via_receipt,
         adoption,
-        via_adoption
+        via_adoption,
+        moved,
+        via_moved
     )
     .fetch_optional(tx.conn())
     .await?;
@@ -169,7 +186,7 @@ pub(super) async fn insert_turn(
     Ok(())
 }
 
-/// The task whose milestone owns a turn of worker `id`, the one owner the `worker_turns_owner` trigger accepts: the subject task itself when a milestone adopted it or published it, else the nearest such task above it through parent links, fewest links first and then the lowest number. It is stored with the turn, so an adoption, a link or a parent removed later never moves the turn.
+/// The task whose current milestone owner owns a turn of worker `id`, the one owner the `worker_turns_owner` trigger accepts: the subject task itself when a milestone owns it now, else the nearest such task above it through parent links, fewest links first and then the lowest number. It is stored with the turn, so a move, a cancellation, a link or a parent removed later never moves the turn.
 async fn turn_owner(tx: &mut WriteTx, id: i64) -> Result<Option<TurnOwner>, StoreError> {
     let owner = sqlx::query!(
         r#"WITH RECURSIVE above(task_id, depth) AS (
@@ -184,9 +201,9 @@ async fn turn_owner(tx: &mut WriteTx, id: i64) -> Result<Option<TurnOwner>, Stor
                WHERE h.depth < 64
            )
            SELECT n.number AS "number!: i64", h.depth > 0 AS "inherited!: bool",
-                  EXISTS (SELECT 1 FROM milestone_adoptions a WHERE a.task_number = n.number) AS "adopted!: bool"
+                  o.source AS "source!: String", o.move_id AS "move_id?: i64"
            FROM above h JOIN tasks n ON n.id = h.task_id
-           WHERE EXISTS (SELECT 1 FROM milestone_task_owners o WHERE o.task_number = n.number)
+           JOIN milestone_task_owners o ON o.task_number = n.number
            ORDER BY h.depth, n.number
            LIMIT 1"#,
         id
@@ -196,16 +213,17 @@ async fn turn_owner(tx: &mut WriteTx, id: i64) -> Result<Option<TurnOwner>, Stor
     Ok(owner.map(|row| TurnOwner {
         number: row.number,
         inherited: row.inherited,
-        adopted: row.adopted,
+        source: row.source,
+        move_id: row.move_id,
     }))
 }
 
-/// The owning task of [`turn_owner`]; an adopted task is owned through its adoption even when a stand-alone plan published it.
-#[derive(Clone, Copy)]
+/// The owning task of [`turn_owner`] and the table of its current ownership record: `receipt`, `adoption` or `move`. An adopted task is owned through its adoption even when a stand-alone plan published it.
 struct TurnOwner {
     number: i64,
     inherited: bool,
-    adopted: bool,
+    source: String,
+    move_id: Option<i64>,
 }
 
 /// Whether per-model helper rows may be stored beside the turn's helper columns: the rows with tokens must add up to those columns exactly, and rows without tokens leave the columns unmeasured. Repeated models would break the one row per model.
@@ -431,9 +449,9 @@ async fn read_cost_groups(
                   r.runtime AS "runtime?: String", r.model AS "launch_model?: String",
                   x.phase AS "phase?: String",
                   r.account AS "account?: String", r.account_added_at AS "account_added_at?: i64",
-                  goal.number AS "goal?: i64", c.goal_version AS "goal_version?: i64",
+                  goal.number AS "goal?: i64", COALESCE(c.goal_version, mv.goal_version) AS "goal_version?: i64",
                   sg.number AS "subject_goal?: i64",
-                  d.milestone_number AS "milestone?: i64",
+                  COALESCE(d.milestone_number, mv.milestone_number) AS "milestone?: i64",
                   vp.number AS "revision_proposal?: i64", v.version AS "version?: i64",
                   SUM(x.interrupted) AS "interrupted!: i64",
                   SUM(COALESCE(x.cost_reported, x.cost_micro_usd > 0)) AS "cost_reports!: i64",
@@ -482,25 +500,27 @@ async fn read_cost_groups(
            LEFT JOIN proposals p ON p.id = x.proposal_id
            LEFT JOIN tasks pt ON pt.id = p.task_id
            LEFT JOIN worker_session_routes r ON r.id = x.launch_id
+           LEFT JOIN milestone_task_moves mv ON mv.id = COALESCE(x.owner_move_id, x.owner_via_move_id)
+           LEFT JOIN milestones mm ON mm.number = mv.milestone_number
            LEFT JOIN milestone_adoptions adopted
              ON adopted.task_number = COALESCE(x.owner_adoption_task_number, x.owner_via_adoption_task_number)
            LEFT JOIN plan_candidate_tasks receipt
              ON receipt.task_number = COALESCE(x.owner_task_number, x.owner_via_task_number)
-             AND adopted.task_number IS NULL
-           LEFT JOIN plan_candidates c ON c.name = COALESCE(adopted.name, receipt.name)
-             AND c.version = COALESCE(adopted.version, receipt.version)
+             AND adopted.task_number IS NULL AND mv.id IS NULL
+           LEFT JOIN plan_candidates c ON c.name = COALESCE(mv.name, adopted.name, receipt.name)
+             AND c.version = COALESCE(mv.version, adopted.version, receipt.version)
            LEFT JOIN plan_decisions d ON d.name = c.name AND d.version = c.version
-           LEFT JOIN goals goal ON goal.id = c.goal_id
+           LEFT JOIN goals goal ON goal.id = COALESCE(c.goal_id, mm.goal_id)
            LEFT JOIN proposal_versions v ON v.id = x.version_id
            LEFT JOIN proposals vp ON vp.id = v.proposal_id
            LEFT JOIN milestone_task_owners sr ON sr.task_number = COALESCE(t.number, pt.number)
-           LEFT JOIN plan_candidates sc ON sc.name = sr.name AND sc.version = sr.version
-           LEFT JOIN goals sg ON sg.id = sc.goal_id
+           LEFT JOIN goals sg ON sg.id = sr.goal_id
            WHERE x.created_at >= ?1 AND (?2 IS NULL OR t.number = ?2 OR pt.number = ?2)
              AND (?3 IS NULL OR goal.number = ?3 OR (goal.id IS NULL AND sg.number = ?3))
            GROUP BY x.worker_process_id, x.model, x.task_id, x.proposal_id,
                     r.runtime, r.model, r.account, r.account_added_at,
-                    goal.id, c.goal_version, d.milestone_number, x.version_id, x.phase, x.rework_cause
+                    goal.id, COALESCE(c.goal_version, mv.goal_version), COALESCE(d.milestone_number, mv.milestone_number),
+                    x.version_id, x.phase, x.rework_cause
            ORDER BY x.worker_process_id, MIN(x.created_at), MIN(x.id)"#,
         since,
         task,

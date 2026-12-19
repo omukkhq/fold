@@ -1125,16 +1125,21 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
         "trigger plan_decisions_goal_cancelled",
         "trigger plan_decisions_retry_limit",
         "trigger plan_operations_sealed",
-        "view milestone_task_owners",
         // The later migration of what a revision brings in.
         "table plan_candidate_exposure",
         "table plan_candidate_spend",
         "trigger plan_candidate_exposure_sealed",
         "trigger plan_candidate_spend_sealed",
         "trigger plan_decisions_delegated_boundaries",
+        // The later migration of a task's later owners, whose current owner view and evidence rule read the goal from the ownership records.
+        "table milestone_task_moves",
+        "trigger milestone_task_moves_adoption",
+        "view milestone_task_latest",
+        "view milestone_task_records",
     ];
     let mut expected: Vec<String> = before
         .iter()
+        .filter(|name| *name != "trigger criterion_evidence_owned")
         .cloned()
         .chain(added.iter().map(|name| (*name).to_owned()))
         .collect();

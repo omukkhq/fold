@@ -92,7 +92,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "plan_decisions",
+            "table": "milestone_task_moves",
             "name": "milestone_number"
           }
         }

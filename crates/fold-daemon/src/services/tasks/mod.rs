@@ -82,8 +82,8 @@ pub use flow_tests::{
 pub use fold_core::reviews::HumanReviewMark;
 pub use goals::{
     ClaimImpactView, ControlCommand, DelegationView, GoalControlOutcome, GoalControlView,
-    GoalImpactView, GoalLifecycleView, MAX_REVOKE_REASON_CHARS, QueuedImpactView,
-    WorkspaceImpactView,
+    GoalImpactView, GoalLifecycleView, MAX_REVOKE_REASON_CHARS, OwnerRecordView, QueuedImpactView,
+    TaskOwnershipView, TaskTransferView, TransferCommand, WorkspaceImpactView,
 };
 pub(crate) use goals::{
     ProgressFacts, held_tasks, hold_refusal, lifecycle_view, refuse_goal_write,

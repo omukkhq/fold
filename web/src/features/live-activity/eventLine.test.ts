@@ -115,6 +115,16 @@ describe("eventLine", () => {
     expect(line("goal.cancelled")).toBe("cancelled G-7 v2");
   });
 
+  it("names the task a person moved and the milestone it moved to", () => {
+    const moved = eventLine(
+      event("milestone.task_transferred", {
+        task: "T-4",
+        data: { from: "MS-1", milestone: "MS-3", goal: "G-2", version: 1 },
+      }),
+    );
+    expect(moved.text).toBe("moved T-4 to MS-3");
+  });
+
   it("reads review verdicts with the version they reviewed", () => {
     const line = (verdict: unknown) =>
       eventLine(event("review.submitted", { data: { verdict, version: 2 } }));

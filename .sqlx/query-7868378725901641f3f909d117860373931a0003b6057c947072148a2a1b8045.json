@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS(\n               SELECT 1 FROM milestone_task_owners p\n               JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a\n                 ON a.goal_id = p.goal_id\n               WHERE p.task_number = ?\n                 AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = a.goal_id AND o.version = a.version)\n           ) AS \"owned!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "owned!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7868378725901641f3f909d117860373931a0003b6057c947072148a2a1b8045"
+}

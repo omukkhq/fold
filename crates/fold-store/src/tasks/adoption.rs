@@ -16,7 +16,7 @@ pub struct AdoptionRow {
     pub parent: Option<TaskId>,
     pub feature: bool,
     pub archived: bool,
-    /// The milestone that owns the task, by its receipt or its adoption. A task on the receipt of a stand-alone plan has none, and can join a milestone.
+    /// The milestone that owns the task now. A task on the receipt of a stand-alone plan has none, and neither has one whose latest owner's goal a cancellation released: either can join a milestone.
     pub milestone: Option<MilestoneId>,
     pub open_proposal: bool,
     /// An unreleased implementation claim, stale or not.
@@ -30,7 +30,7 @@ pub async fn rows(conn: &mut SqliteConnection) -> Result<Vec<AdoptionRow>, Store
     let costs: BTreeMap<i64, i64> = sqlx::query!(
         r#"SELECT COALESCE(x.task_id, p.task_id) AS "task!: i64", SUM(x.cost_micro_usd) AS "cost!: i64"
            FROM worker_turns x LEFT JOIN proposals p ON p.id = x.proposal_id
-           WHERE COALESCE(x.owner_adoption_task_number, x.owner_via_adoption_task_number) IS NULL
+           WHERE COALESCE(x.owner_adoption_task_number, x.owner_via_adoption_task_number, x.owner_move_id, x.owner_via_move_id) IS NULL
              AND COALESCE(x.task_id, p.task_id) IS NOT NULL
              AND NOT EXISTS (
                  SELECT 1 FROM plan_candidate_tasks r JOIN plan_decisions d ON d.name = r.name AND d.version = r.version

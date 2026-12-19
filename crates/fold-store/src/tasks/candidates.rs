@@ -129,6 +129,9 @@ macro_rules! select_candidates {
                                 UNION ALL
                                 SELECT NULL, task_number, position FROM milestone_adoptions
                                 WHERE name = c.name AND version = c.version
+                                UNION ALL
+                                SELECT NULL, task_number, position FROM milestone_task_moves
+                                WHERE name = c.name AND version = c.version
                                 ORDER BY position) t
                       ) END AS "tasks?: String",
                       (SELECT MAX(version) FROM plan_candidates WHERE name = c.name) AS "latest_version!: i64"
@@ -502,7 +505,7 @@ pub async fn revision(
     count(revision, "plan_decisions.expected_plan_revision")
 }
 
-/// Ownership survives a new goal version or a later plan for the same milestone.
+/// The current owner of each task: ownership survives a new goal version or a later plan for the same milestone, and a cancellation releases it.
 pub async fn owners(conn: &mut SqliteConnection) -> Result<Vec<(TaskId, MilestoneId)>, StoreError> {
     sqlx::query!(
         r#"SELECT task_number AS "task_number!: i64", milestone_number AS "milestone!: i64"
@@ -519,7 +522,7 @@ pub async fn owners(conn: &mut SqliteConnection) -> Result<Vec<(TaskId, Mileston
     .collect()
 }
 
-/// Whether a milestone of a goal owns the task, by its receipt or its adoption, while that goal has an approved version that is not yet achieved.
+/// Whether the task's current owner is a milestone of a goal that has an approved version that is not yet achieved.
 pub async fn owned_by_active_goal(
     conn: &mut SqliteConnection,
     task: TaskId,
@@ -528,9 +531,8 @@ pub async fn owned_by_active_goal(
     Ok(sqlx::query_scalar!(
         r#"SELECT EXISTS(
                SELECT 1 FROM milestone_task_owners p
-               JOIN plan_candidates c ON c.name = p.name AND c.version = p.version
                JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a
-                 ON a.goal_id = c.goal_id
+                 ON a.goal_id = p.goal_id
                WHERE p.task_number = ?
                  AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = a.goal_id AND o.version = a.version)
            ) AS "owned!: bool""#,
@@ -549,9 +551,8 @@ pub async fn active_goal_of(
     let row = sqlx::query!(
         r#"SELECT g.number AS "goal!: i64", a.version AS "version!: i64"
            FROM milestone_task_owners p
-           JOIN plan_candidates c ON c.name = p.name AND c.version = p.version
            JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a
-             ON a.goal_id = c.goal_id
+             ON a.goal_id = p.goal_id
            JOIN goals g ON g.id = a.goal_id
            WHERE p.task_number = ?
              AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = a.goal_id AND o.version = a.version)
@@ -601,16 +602,15 @@ pub async fn active_goals_of_area(
         .collect()
 }
 
-/// Only the tasks on a sealed milestone receipt or adoption belong to it, not their prerequisites.
+/// Only the tasks a milestone currently owns belong to it, not their prerequisites; a task moved to another milestone shows there.
 pub(super) async fn board_owners(
     conn: &mut SqliteConnection,
 ) -> Result<BTreeMap<TaskId, TaskOwner>, StoreError> {
     let rows = sqlx::query!(
         r#"SELECT p.task_number AS "task_number!: i64", g.number AS "goal!: i64",
-                  c.goal_version AS "goal_version!: i64", p.milestone_number AS "milestone!: i64"
+                  p.goal_version AS "goal_version!: i64", p.milestone_number AS "milestone!: i64"
            FROM milestone_task_owners p
-           JOIN plan_candidates c ON c.name = p.name AND c.version = p.version
-           JOIN goals g ON g.id = c.goal_id
+           JOIN goals g ON g.id = p.goal_id
            JOIN tasks t ON t.number = p.task_number
            WHERE t.archived_at IS NULL"#
     )
@@ -744,8 +744,22 @@ pub async fn decide(
     for (position, (key, task)) in (1_i64..).zip(&decision.tasks) {
         let number = task.to_db();
         if candidate.kind == CandidateKind::Adoption {
+            // A task's first owner is an adoption record; a task that already had an owner, whose goal a cancellation released, moves.
             sqlx::query!(
-                "INSERT INTO milestone_adoptions (name, version, position, task_number) VALUES (?, ?, ?, ?)",
+                "INSERT INTO milestone_adoptions (name, version, position, task_number)
+                 SELECT ?1, ?2, ?3, ?4
+                 WHERE NOT EXISTS (SELECT 1 FROM milestone_task_records WHERE task_number = ?4)",
+                candidate.name,
+                version,
+                position,
+                number
+            )
+            .execute(tx.conn())
+            .await?;
+            sqlx::query!(
+                "INSERT INTO milestone_task_moves (task_number, kind, name, version, position)
+                 SELECT ?4, 'adoption', ?1, ?2, ?3
+                 WHERE NOT EXISTS (SELECT 1 FROM milestone_adoptions WHERE name = ?1 AND version = ?2 AND position = ?3)",
                 candidate.name, version, position, number
             )
             .execute(tx.conn())
@@ -848,7 +862,7 @@ pub async fn delegated_spend(
 /// What the store says about a task an amendment names, beside its task row, labels and edges.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubjectRow {
-    /// The milestone that owns the task, by its receipt or its adoption.
+    /// The milestone that owns the task now, by its latest ownership record; none once a cancellation released it.
     pub owner: Option<MilestoneId>,
     /// An unreleased implementation claim, stale or not: its holder may still be working.
     pub live_claim: bool,

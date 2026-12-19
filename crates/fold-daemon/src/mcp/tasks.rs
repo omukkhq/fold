@@ -672,6 +672,7 @@ pub fn tools() -> Vec<Tool> {
     ];
     tools.extend(goals::tools());
     tools.push(adoption::tool());
+    tools.push(adoption::ownership_tool());
     tools.extend(knowledge::tools());
     tools
 }
@@ -911,6 +912,7 @@ async fn run(
         adoption::GET_ADOPTION_PREVIEW => {
             adoption::preview(&server.tasks, actor, arguments).await?
         }
+        adoption::GET_TASK_OWNERSHIP => adoption::ownership(&server.tasks, arguments).await?,
         DISCARD_TASK_PLAN => discard_task_plan(server, actor, arguments).await?,
         UPDATE_TASK => update_task(server, actor, arguments).await?,
         DELETE_TASK => delete_task(server, actor, arguments).await?,

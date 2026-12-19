@@ -1,0 +1,90 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE owned(milestone, task_number, plan_revision) AS (\n               SELECT m.milestone_number, m.task_number, m.plan_revision\n               FROM goals g JOIN milestone_task_latest m ON m.goal_id = g.id\n               WHERE g.number = ? AND m.goal_version = ?\n           ), relevant(milestone, task_number) AS (\n               SELECT milestone, task_number FROM owned\n               UNION\n               SELECT x.milestone, n.number FROM relevant x JOIN tasks t ON t.number = x.task_number\n               JOIN dependencies d ON d.task_id = t.id JOIN tasks n ON n.id = d.needs_task_id\n           )\n           SELECT x.milestone AS \"milestone!: i64\", x.task_number AS \"task_number!: i64\",\n                  COALESCE(m.plan_revision, 0) AS \"plan_revision!: i64\",\n                  m.task_number IS NOT NULL AS \"owned!: bool\",\n                  (t.archived_at IS NULL AND t.status = 'done' AND a.id IS NOT NULL\n                   AND (a.integration_id IS NULL OR r.id IS NOT NULL)) AS \"complete!: bool\",\n                  a.id AS \"completion?: i64\", r.number AS \"revision?: i64\",\n                  CASE WHEN t.archived_at IS NULL THEN t.status END AS \"status?: String\"\n           FROM relevant x LEFT JOIN owned m ON m.milestone = x.milestone AND m.task_number = x.task_number\n           LEFT JOIN tasks t ON t.number = x.task_number\n           LEFT JOIN completions a ON a.id = (SELECT MAX(id) FROM completions WHERE task_id = t.id)\n             AND NOT EXISTS (SELECT 1 FROM task_reopens WHERE completion_id = a.id)\n           LEFT JOIN integrations i ON i.id = a.integration_id AND i.result = 'succeeded'\n           LEFT JOIN revisions r ON r.id = i.revision_id AND r.integration_id = i.id\n           ORDER BY x.task_number, x.milestone",
+  "describe": {
+    "columns": [
+      {
+        "name": "milestone!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "relevant",
+            "name": "milestone"
+          }
+        }
+      },
+      {
+        "name": "task_number!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "plan_revision!: i64",
+        "ordinal": 2,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "owned!: bool",
+        "ordinal": 3,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "complete!: bool",
+        "ordinal": 4,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "completion?: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "completions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "revision?: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "status?: String",
+        "ordinal": 7,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "f0f4274c639bc84fe5e36303262ce048258b266bec2ec6f091bc5e813c16fa76"
+}

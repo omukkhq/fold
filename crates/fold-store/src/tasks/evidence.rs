@@ -65,10 +65,10 @@ pub async fn head(conn: &mut SqliteConnection) -> Result<RevisionId, StoreError>
     revision(number)
 }
 
-/// The immutable publication mapping and adoption records drive this read, even after task deletion.
+/// The latest ownership record of each task drives this read, even after task deletion: a task moved to another milestone leaves this goal's work, and a cancelled goal keeps the tasks it owned last as its history.
 /// A reopened task has no current completion; wall times need not be distinct.
 /// UNION visits each prerequisite once per milestone, including standalone
-/// tasks. A task directly owned by that milestone keeps its plan revision.
+/// tasks. A task directly owned by that milestone keeps the plan revision it joined at.
 pub async fn work(
     conn: &mut SqliteConnection,
     goal: GoalId,
@@ -79,9 +79,8 @@ pub async fn work(
     sqlx::query!(
         r#"WITH RECURSIVE owned(milestone, task_number, plan_revision) AS (
                SELECT m.milestone_number, m.task_number, m.plan_revision
-               FROM goals g JOIN plan_candidates c ON c.goal_id = g.id
-               JOIN milestone_task_owners m ON m.name = c.name AND m.version = c.version
-               WHERE g.number = ? AND c.goal_version = ?
+               FROM goals g JOIN milestone_task_latest m ON m.goal_id = g.id
+               WHERE g.number = ? AND m.goal_version = ?
            ), relevant(milestone, task_number) AS (
                SELECT milestone, task_number FROM owned
                UNION
@@ -90,6 +89,7 @@ pub async fn work(
            )
            SELECT x.milestone AS "milestone!: i64", x.task_number AS "task_number!: i64",
                   COALESCE(m.plan_revision, 0) AS "plan_revision!: i64",
+                  m.task_number IS NOT NULL AS "owned!: bool",
                   (t.archived_at IS NULL AND t.status = 'done' AND a.id IS NOT NULL
                    AND (a.integration_id IS NULL OR r.id IS NOT NULL)) AS "complete!: bool",
                   a.id AS "completion?: i64", r.number AS "revision?: i64",
@@ -112,7 +112,7 @@ pub async fn work(
             milestone: MilestoneId::try_from_db(row.milestone)
                 .ok_or(StoreError::Corrupt("milestones.number"))?,
             task: task_id(row.task_number)?,
-            owned: row.plan_revision != 0,
+            owned: row.owned,
             complete: row.complete,
             completion: row.completion,
             revision: row.revision.map(revision).transpose()?,
@@ -147,11 +147,10 @@ pub async fn affected(
                SELECT t.number FROM impacted x JOIN tasks n ON n.number = x.number
                JOIN dependencies d ON d.needs_task_id = n.id JOIN tasks t ON t.id = d.task_id
            )
-           SELECT DISTINCT g.number, c.goal_version AS "version!: i64"
-           FROM milestone_task_owners m JOIN plan_candidates c ON c.name = m.name AND c.version = m.version
-           JOIN goals g ON g.id = c.goal_id
+           SELECT DISTINCT g.number, m.goal_version AS "version!: i64"
+           FROM milestone_task_owners m JOIN goals g ON g.id = m.goal_id
            WHERE m.task_number IN (SELECT number FROM impacted)
-             AND c.goal_version = (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve')
+             AND m.goal_version = (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve')
            ORDER BY g.number"#,
         numbers
     )

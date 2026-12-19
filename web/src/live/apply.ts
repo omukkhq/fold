@@ -483,10 +483,11 @@ function invalidationKeys(
 
   switch (domain) {
     case "goal":
-      // A submission, a decision, a newer version and a pause, resume or cancellation each start or end a goal item of Needs you.
+      // A submission, a decision, a newer version and a pause, resume or cancellation each start or end a goal item of Needs you; a cancellation also releases the goal's tasks, so the board shows them without its goal.
       return [
         ...goalReads(slug, event.data.goal, type === "goal.drafted"),
         keys.needsYou(slug),
+        ...(type === "goal.cancelled" ? [board, keys.taskList(slug)] : []),
       ];
     case "plan":
     case "milestone":
@@ -498,6 +499,9 @@ function invalidationKeys(
         ...(type === "milestone.plan_published" ||
         (type === "plan.decided" && event.data.action === "approve_and_publish")
           ? [board, keys.taskList(slug), keys.taskPlans(slug)]
+          : []),
+        ...(type === "milestone.task_transferred"
+          ? [board, keys.taskList(slug), keys.milestones(slug), ...taskKey]
           : []),
       ];
     case "agent":

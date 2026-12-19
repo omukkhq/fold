@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT p.task_number AS \"task_number!: i64\", g.number AS \"goal!: i64\",\n                  c.goal_version AS \"goal_version!: i64\", p.milestone_number AS \"milestone!: i64\"\n           FROM milestone_task_owners p\n           JOIN plan_candidates c ON c.name = p.name AND c.version = p.version\n           JOIN goals g ON g.id = c.goal_id\n           JOIN tasks t ON t.number = p.task_number\n           WHERE t.archived_at IS NULL",
+  "query": "SELECT p.task_number AS \"task_number!: i64\", g.number AS \"goal!: i64\",\n                  p.goal_version AS \"goal_version!: i64\", p.milestone_number AS \"milestone!: i64\"\n           FROM milestone_task_owners p\n           JOIN goals g ON g.id = p.goal_id\n           JOIN tasks t ON t.number = p.task_number\n           WHERE t.archived_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "milestone_adoptions",
+            "table": "milestone_task_moves",
             "name": "task_number"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "plan_candidates",
+            "table": "milestone_task_moves",
             "name": "goal_version"
           }
         }
@@ -42,7 +42,7 @@
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "plan_decisions",
+            "table": "milestone_task_moves",
             "name": "milestone_number"
           }
         }
@@ -58,5 +58,5 @@
       true
     ]
   },
-  "hash": "43e6ba8e0db558d0f092c9f88c73498d777aa054e691b29a5506c43e732370b0"
+  "hash": "99c3ce4e6619898f74507fd4fa25a16a3ac3e8d55046a7c4166b2f328aae6a6b"
 }

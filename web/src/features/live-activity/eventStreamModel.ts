@@ -39,6 +39,7 @@ function subjectOf(event: AnyEvent): EventRow["subject"] {
     case "goal.achieved":
     case "goal.regression_reported":
     case "milestone.verified":
+    case "milestone.task_transferred":
       return typeof goal === "string" ? { goal, version } : null;
     case "plan.staged":
     case "plan.decided":

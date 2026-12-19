@@ -96,6 +96,7 @@ INSERT INTO plan_operations(name,version,position,op,task_number) VALUES ('take'
 INSERT INTO plan_candidates(name,version,summary,author,created_at,goal_id,goal_version,milestone_key,expected_plan_revision,command,review_all,request_key,kind,reason) VALUES ('take',1,'s','human:ana',0,1,1,'start',0,'[]',0,'take','adoption','adopt');
 INSERT INTO milestone_adoptions(name,version,position,task_number) VALUES ('take',1,1,1);
 INSERT INTO plan_decisions(name,version,action,actor,created_at,milestone_number,expected_plan_revision) VALUES ('take',1,'approve_and_publish','human:ana',0,1,0);
+INSERT INTO milestone_task_moves(task_number,kind,milestone_number,goal_version,from_milestone_number,plan_revision,actor,reason,request_key,created_at) VALUES (1,'transfer',2,1,1,0,'human:ana','belongs to finish','move-1',0);
 INSERT INTO goal_verification_notices VALUES (1,1,'C1','scope',0);
 INSERT INTO criterion_evidence(goal_id,version,criterion_key,number,actor,created_at,passed,revision_number,note,scope,request_key) VALUES (1,1,'C1',1,'human:ana',0,1,1,'verified','scope','proof');
 INSERT INTO milestone_verifications VALUES (1,1,'finish','scope',0);
@@ -119,8 +120,9 @@ INSERT INTO knowledge_decisions (entry_id,action,superseded_by_id,decided_by,cre
 INSERT INTO knowledge_switches (enabled,set_by,created_at) VALUES (1,'human:ana',0);
 ";
 
-const APPEND_ONLY: [&str; 80] = [
+const APPEND_ONLY: [&str; 81] = [
     "milestone_adoptions",
+    "milestone_task_moves",
     "goal_delegation_providers",
     "goal_delegation_payers",
     "goal_delegation_resources",
@@ -350,6 +352,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "message_recipients",
         "messages",
         "milestone_adoptions",
+        "milestone_task_moves",
         "milestone_criteria",
         "milestone_needs",
         "milestone_verifications",

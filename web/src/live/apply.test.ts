@@ -203,7 +203,6 @@ describe("patch rules", () => {
     "goal.delegation_revoked",
     "goal.paused",
     "goal.resumed",
-    "goal.cancelled",
   ])(
     "%s refreshes decision history, plan eligibility and Needs you without publishing work",
     (type) => {
@@ -222,6 +221,42 @@ describe("patch rules", () => {
       expect(refreshes(keys.tasks(slug))).toBe(false);
     },
   );
+
+  it("goal.cancelled refreshes the goal and the board, which shows its released tasks without it", () => {
+    applyEvent(
+      client,
+      slug,
+      ev("goal.cancelled", { data: { goal: "G-2", version: 3 } }),
+    );
+    expect(refreshes(keys.goal(slug, "G-2"))).toBe(true);
+    expect(refreshes(keys.planCandidates(slug))).toBe(true);
+    expect(refreshes(keys.board(slug))).toBe(true);
+    expect(refreshes(keys.taskList(slug))).toBe(true);
+    expect(refreshes(keys.board("other"))).toBe(false);
+  });
+
+  it("milestone.task_transferred refreshes the board, the task and progress, not plan publications", () => {
+    applyEvent(
+      client,
+      slug,
+      ev("milestone.task_transferred", {
+        task: "T-4",
+        data: {
+          task: "T-4",
+          from: "MS-1",
+          milestone: "MS-3",
+          goal: "G-2",
+          version: 1,
+        },
+      }),
+    );
+    expect(refreshes(keys.board(slug))).toBe(true);
+    expect(refreshes(keys.taskList(slug))).toBe(true);
+    expect(refreshes(keys.task(slug, "T-4"))).toBe(true);
+    expect(refreshes(keys.goalProgress(slug, "G-2", 1))).toBe(true);
+    expect(refreshes(keys.taskPlans(slug))).toBe(false);
+    expect(refreshes(keys.board("other"))).toBe(false);
+  });
 
   it.each([
     ["plan.staged", null, false],

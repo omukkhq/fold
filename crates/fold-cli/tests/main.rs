@@ -19,6 +19,7 @@ pub mod targets;
 
 #[cfg(all(feature = "dev-seed", target_os = "linux"))]
 mod acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdict;
+mod acceptance_114_no_client_widens_a_persons_authority;
 mod account;
 mod adapter;
 mod agents_section;

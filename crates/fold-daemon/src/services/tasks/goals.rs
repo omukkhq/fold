@@ -17,6 +17,7 @@ use crate::services::messages::send_from_fold_in_tx;
 
 mod control;
 mod delegation;
+mod transfer;
 pub use control::{
     ClaimImpactView, ControlCommand, GoalControlOutcome, GoalControlView, GoalImpactView,
     GoalLifecycleView, QueuedImpactView, WorkspaceImpactView,
@@ -25,6 +26,7 @@ pub(crate) use control::{
     ProgressFacts, cancelled, held_tasks, hold_refusal, lifecycle_view, refuse_goal_write,
 };
 pub use delegation::{DelegationView, MAX_REVOKE_REASON_CHARS};
+pub use transfer::{OwnerRecordView, TaskOwnershipView, TaskTransferView, TransferCommand};
 
 impl TaskService {
     /// A draft is a snapshot, not an approval or a plan. The same author's retry returns the

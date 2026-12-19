@@ -45,6 +45,7 @@ mod humans;
 mod integrations_schema;
 mod main_workspaces_schema;
 mod messages_schema;
+mod milestone_task_moves_schema;
 mod model_columns_schema;
 mod notify_outbox;
 mod open_turns;

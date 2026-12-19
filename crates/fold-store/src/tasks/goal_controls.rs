@@ -251,17 +251,13 @@ pub async fn cancelled_with_open_work(
     Ok(goals)
 }
 
-/// Each task that a milestone receipt names, with the goal of the receipt, and each `(parent, child)` link of the project's parent tasks.
+/// Each task that a milestone owns by its latest ownership record (a receipt, an adoption or a move), with that record's goal, and each `(parent, child)` link of the project's parent tasks. An older record of a task that moved owns nothing here.
 async fn ownership(
     conn: &mut SqliteConnection,
 ) -> Result<(Vec<(TaskId, GoalId)>, Vec<(TaskId, TaskId)>), StoreError> {
     let owned = sqlx::query!(
-        r#"SELECT p.task_number, g.number AS "goal!: i64"
-           FROM plan_decisions d
-           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
-           JOIN goals g ON g.id = c.goal_id
-           JOIN plan_candidate_tasks p ON p.name = d.name AND p.version = d.version
-           WHERE d.milestone_number IS NOT NULL"#
+        r#"SELECT l.task_number AS "task_number!: i64", g.number AS "goal!: i64"
+           FROM milestone_task_latest l JOIN goals g ON g.id = l.goal_id"#
     )
     .fetch_all(&mut *conn)
     .await?
@@ -291,7 +287,7 @@ pub async fn held(conn: &mut SqliteConnection) -> Result<BTreeMap<TaskId, Hold>,
     Ok(held_tasks(&owned, &children, &controls))
 }
 
-/// The tasks that a cancellation released to normal tasks ([`released_tasks`]): their milestone receipts stay as the cancelled goal's history, and a task here can be adopted into another goal. Empty, after one read, while no goal is paused or cancelled.
+/// The tasks that a cancellation released to normal tasks ([`released_tasks`]): their ownership records stay as the cancelled goal's history, and a task here can be adopted into another goal. Empty, after one read, while no goal is paused or cancelled.
 pub async fn released(conn: &mut SqliteConnection) -> Result<BTreeSet<TaskId>, StoreError> {
     let controls = held_goals(&mut *conn).await?;
     if controls.is_empty() {
@@ -301,7 +297,7 @@ pub async fn released(conn: &mut SqliteConnection) -> Result<BTreeSet<TaskId>, S
     Ok(released_tasks(&owned, &children, &controls))
 }
 
-/// The tasks of `goal`: those a pause of it would hold, whatever its control is now, as [`held`] reads them: another cancelled goal's receipts own nothing, so a task they released under a task of `goal` is the goal's. For a cancelled `goal` they are its history: the tasks it owned before the cancellation released them.
+/// The tasks of `goal`: those a pause of it would hold, whatever its control is now, as [`held`] reads them: another cancelled goal's records own nothing, so a task they released under a task of `goal` is the goal's. For a cancelled `goal` they are its history: the tasks it owned before the cancellation released them.
 pub async fn goal_tasks(
     conn: &mut SqliteConnection,
     goal: GoalId,

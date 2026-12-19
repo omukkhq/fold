@@ -550,6 +550,11 @@ const SPECS: Record<EventType, Spec> = {
         ? { icon: Check, emphasis: true }
         : { icon: ClipboardCheck, emphasis: false },
   },
+  "milestone.task_transferred": {
+    icon: Milestone,
+    text: (e) =>
+      `moved ${taskOf(e)} to ${text(e.data.milestone) ?? "a milestone"}`,
+  },
   "milestone.plan_published": {
     icon: Milestone,
     text: (e) =>

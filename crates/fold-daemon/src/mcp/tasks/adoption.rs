@@ -12,6 +12,7 @@ use crate::mcp::parse;
 use crate::services::tasks::TaskService;
 
 pub const GET_ADOPTION_PREVIEW: &str = "get_adoption_preview";
+pub const GET_TASK_OWNERSHIP: &str = "get_task_ownership";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -24,6 +25,32 @@ pub(super) struct GetAdoptionPreviewInput {
     /// The tasks you mean to adopt, such as ["T-4", "T-9"]: tasks then describes exactly these. Leave it out to list every task that no milestone owns.
     #[serde(default)]
     tasks: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub(super) struct GetTaskOwnershipInput {
+    /// The task, such as T-4.
+    task: String,
+}
+
+pub(super) fn ownership_tool() -> Tool {
+    Tool::new(
+        GET_TASK_OWNERSHIP,
+        "Read which milestone owns a task now and which owned it before, oldest first: the milestone revision that created it (receipt), an adoption, or a person's move to another milestone (transfer) with its reason. The newest record owns the task unless a person cancelled its goal; then milestone and goal are null and the task is a normal task. Turns keep the owner they were recorded with. Reads only. Only a person moves a task, in Goals or with fld goal transfer; ask one with send_message and asks_human.",
+        schema_for_type::<GetTaskOwnershipInput>(),
+    )
+}
+
+pub(super) async fn ownership(
+    tasks: &TaskService,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: GetTaskOwnershipInput = parse(arguments)?;
+    let task = id(&input.task).map_err(|error| error.with_hint("name a task id such as T-4"))?;
+    let ownership = tasks.task_ownership(task).await.map_err(from_task)?;
+    Ok(json!(ownership))
 }
 
 pub(super) fn tool() -> Tool {

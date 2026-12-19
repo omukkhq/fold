@@ -227,6 +227,7 @@ define_event_types! {
     GOAL_PAUSED = "goal.paused",
     GOAL_RESUMED = "goal.resumed",
     GOAL_CANCELLED = "goal.cancelled",
+    MILESTONE_TASK_TRANSFERRED = "milestone.task_transferred",
 }
 
 /// The event types by which main or a human changes the plan or a decision, which the next main session sees when they follow the newest hand-off note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.
@@ -256,6 +257,7 @@ pub const MAIN_SINCE_NOTE_TYPES: &[EventType] = &[
     types::GOAL_PAUSED,
     types::GOAL_RESUMED,
     types::GOAL_CANCELLED,
+    types::MILESTONE_TASK_TRANSFERRED,
 ];
 
 /// The `kind` in the data of an `integration.succeeded` event of a direct change from the main workspace.

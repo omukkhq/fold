@@ -1003,6 +1003,9 @@ async fn inherited_owners_are_the_nearest_owned_task_and_count_in_one_goal() {
     }
 }
 
+/// The first migration that builds on the turn owner migrations, so no database had it before them.
+const BUILDS_ON_OWNERS: i64 = 144;
+
 /// A database that applied every migration but the turn owner ones, 0128 to 0130, such as one that took 0131 first, gets the owner columns and the one owner trigger on its next open, and its turns keep no owner.
 #[tokio::test]
 async fn the_turn_owner_migrations_apply_after_later_migrations() {
@@ -1023,7 +1026,9 @@ async fn the_turn_owner_migrations_apply_after_later_migrations() {
         without
             .migrations
             .iter()
-            .filter(|migration| !owners.contains(&migration.version))
+            .filter(|migration| {
+                !owners.contains(&migration.version) && migration.version < BUILDS_ON_OWNERS
+            })
             .cloned()
             .collect(),
     );
@@ -1103,7 +1108,9 @@ async fn turns_recorded_before_the_turn_owner_migrations_keep_their_owners_and_t
         without
             .migrations
             .iter()
-            .filter(|migration| ![128, 130].contains(&migration.version))
+            .filter(|migration| {
+                ![128, 130].contains(&migration.version) && migration.version < BUILDS_ON_OWNERS
+            })
             .cloned()
             .collect(),
     );

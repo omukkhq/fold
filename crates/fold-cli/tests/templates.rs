@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 135] = [
+const FOLD_TOOLS: [&str; 136] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -129,6 +129,7 @@ const FOLD_TOOLS: [&str; 135] = [
     "get_milestone",
     "get_goal_cost",
     "get_adoption_preview",
+    "get_task_ownership",
     "create_task",
     "create_task_plan",
     "publish_task_plan",

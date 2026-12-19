@@ -21,6 +21,7 @@ use fold_daemon::http::goals::AdoptionPreviewView;
 use fold_daemon::http::tasks::TaskStatus;
 use fold_daemon::services::tasks::{
     GoalControlOutcome, GoalControlView, GoalEvidenceView, GoalImpactView, GoalProgress,
+    TaskTransferView,
 };
 use hyper::Method;
 use serde::de::DeserializeOwned;
@@ -76,6 +77,8 @@ enum GoalCommand {
     },
     /// Make existing tasks a milestone's own: shows the preview of exactly those tasks and asks before it adopts them; their status, claims and history stay
     Adopt(AdoptArgs),
+    /// Move an open task from the milestone that owns it to another milestone of an active goal, with the reason: the earlier owner stays in its history, turns already recorded keep their owner, and later turns count for the new milestone
+    Transfer(TransferArgs),
     /// Pause a goal: fold starts, restarts and claims none of its work, stages its delegated plans for a person, and stops its task workers with their claims and files kept, so other work takes their places; checks, reviews, integrations and other goals go on
     Pause(ControlTarget),
     /// Resume a paused goal: its stopped task workers wait in the start queue in their old order and run again in their own sessions as places free, and its queued starts are served
@@ -187,6 +190,32 @@ struct AdoptArgs {
     /// Adopt without asking; only for a script a person set up for this
     #[arg(long, conflicts_with = "preview")]
     yes: bool,
+}
+
+#[derive(Args, Debug)]
+struct TransferArgs {
+    /// The open task to move, such as T-4
+    task: TaskId,
+    /// The milestone the task moves to, such as MS-3
+    #[arg(long, value_name = "MILESTONE")]
+    to: MilestoneId,
+    /// Why the task belongs to that milestone (1–1000 characters)
+    #[arg(long)]
+    reason: String,
+    /// Retry key; defaults to a new key for each run
+    #[arg(long, value_name = "KEY")]
+    request_key: Option<String>,
+}
+
+impl TransferArgs {
+    fn body(&self) -> Value {
+        let key = self.request_key.clone().unwrap_or_else(|| {
+            let now = Timestamp::from_system_time(std::time::SystemTime::now())
+                .unwrap_or(Timestamp::EPOCH);
+            format!("fld:{}:transfer:{}:{}", self.task, self.to, now.as_millis())
+        });
+        json!({"task": self.task, "reason": self.reason, "request_key": key})
+    }
 }
 
 #[derive(Args, Debug, Serialize)]
@@ -522,6 +551,12 @@ impl GoalArgs {
             ),
             GoalCommand::Delegation { command } => self.delegation(command, out),
             GoalCommand::Adopt(args) => self.adopt(args, out),
+            GoalCommand::Transfer(args) => self.options.request(
+                &format!("milestones/{}/transfers", args.to),
+                Some(&args.body()),
+                out,
+                transfer_lines,
+            ),
             GoalCommand::Pause(target) => self.options.request(
                 &format!("goals/{}/pause", target.goal),
                 Some(&target.body("pause")),
@@ -1017,6 +1052,20 @@ fn impact_lines(impact: &GoalImpactView) -> Vec<String> {
     item.detail(list("task workers", impact.workers.clone()));
     item.detail(list("needed by other work", impact.needed_by.clone()));
     output::items(vec![item])
+}
+
+fn transfer_lines(transfer: TaskTransferView) -> Result<Vec<String>, RemoteError> {
+    Ok(vec![
+        format!(
+            "Moved {} from {} to {} of {} v{}",
+            transfer.task, transfer.from, transfer.to, transfer.goal, transfer.goal_version
+        ),
+        format!("Reason: {}", transfer.reason),
+        format!(
+            "Turns recorded before the move stay with {}; later turns count for {}",
+            transfer.from, transfer.to
+        ),
+    ])
 }
 
 fn outcome_lines(outcome: GoalControlOutcome) -> Result<Vec<String>, RemoteError> {

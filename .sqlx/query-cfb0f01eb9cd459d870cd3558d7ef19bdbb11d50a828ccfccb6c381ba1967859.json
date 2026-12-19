@@ -1,0 +1,52 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE above(task_id, depth) AS (\n               SELECT COALESCE(w.turn_task_id, p.task_id), 0\n               FROM worker_processes w JOIN worker_turn_subjects b ON b.id = w.id\n               LEFT JOIN proposals p ON p.id = b.proposal_id\n               WHERE w.id = ?1 AND COALESCE(w.turn_task_id, p.task_id) IS NOT NULL\n               UNION\n               SELECT c.task_id, h.depth + 1 FROM above h\n               JOIN checklist_items i ON i.linked_task_id = h.task_id\n               JOIN checklists c ON c.id = i.checklist_id\n               WHERE h.depth < 64\n           )\n           SELECT n.number AS \"number!: i64\", h.depth > 0 AS \"inherited!: bool\",\n                  o.source AS \"source!: String\", o.move_id AS \"move_id?: i64\"\n           FROM above h JOIN tasks n ON n.id = h.task_id\n           JOIN milestone_task_owners o ON o.task_number = n.number\n           ORDER BY h.depth, n.number\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "inherited!: bool",
+        "ordinal": 1,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "source!: String",
+        "ordinal": 2,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "move_id?: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "cfb0f01eb9cd459d870cd3558d7ef19bdbb11d50a828ccfccb6c381ba1967859"
+}
