@@ -429,6 +429,7 @@ pub async fn draft_tasks(
                 checklist: checklist.remove(&row.id).unwrap_or_default(),
                 main_approves: row.main_approves,
                 feature: row.feature,
+                expected_paths: Vec::new(),
                 key: row.key,
             })
         })

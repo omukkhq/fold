@@ -357,6 +357,7 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "get_ready_tasks",
             "get_task",
             "list_decisions",
+            "get_conflict_report",
             "create_task",
             "create_task_plan",
             "publish_task_plan",

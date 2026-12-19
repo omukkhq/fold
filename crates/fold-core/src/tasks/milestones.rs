@@ -114,6 +114,7 @@ mod tests {
             checklist: vec![],
             main_approves: false,
             feature: false,
+            expected_paths: Vec::new(),
         };
         let check = |task: &PlannedTask, edge, owner| {
             check_order(

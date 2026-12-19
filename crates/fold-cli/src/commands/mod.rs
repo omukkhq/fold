@@ -1,6 +1,7 @@
 pub mod account;
 pub mod checks;
 pub mod confirm;
+pub mod conflicts;
 pub mod cost;
 pub mod exclude;
 pub mod experiments;

@@ -236,6 +236,85 @@ pub fn for_the_main_agent(items: Vec<NeedsYouItem>) -> Vec<NeedsYouItem> {
     kept
 }
 
+/// Folds each `Question` into the oldest open ask of the same agent in the same thread to the same people, counting it in that item's `later_asks`: a human's reply in the thread answers them all, so a repeated ask, such as a reminder, waits as the first one and gets no notice of its own. The oldest ask stays the item, so the age shows how long the people have waited. Every other item stays as it is, in its place.
+pub fn without_repeated_asks(items: Vec<NeedsYouItem>) -> Vec<NeedsYouItem> {
+    let mut kept: Vec<NeedsYouItem> = Vec::with_capacity(items.len());
+    let mut first: HashMap<(MessageId, AgentName, Vec<HumanName>), usize> = HashMap::new();
+    for item in items {
+        let key = match (&item.kind, item.message, &item.agent) {
+            (NeedsYouKind::Question, Some((_, thread)), Some(agent)) => {
+                Some((thread, agent.clone(), item.humans.clone()))
+            }
+            _ => None,
+        };
+        let Some(key) = key else {
+            kept.push(item);
+            continue;
+        };
+        match first.get(&key) {
+            Some(&index) => {
+                let earlier = &mut kept[index];
+                if (item.since, item.message) < (earlier.since, earlier.message) {
+                    let later = earlier.later_asks + 1;
+                    *earlier = item;
+                    earlier.later_asks = later;
+                } else {
+                    earlier.later_asks += 1;
+                }
+            }
+            None => {
+                first.insert(key, kept.len());
+                kept.push(item);
+            }
+        }
+    }
+    kept
+}
+
+/// The items one person is responsible for: named people by name, then the items any human may answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonGroup {
+    /// `None` for the items any human may answer.
+    pub human: Option<HumanName>,
+    pub items: usize,
+    /// Of `items`, those that started to wait within [`NEW_WITHIN_MS`] of the read.
+    pub new: usize,
+    /// When the oldest item started to wait.
+    pub oldest: Timestamp,
+}
+
+/// How long an item counts as new work, against an old unanswered one.
+pub const NEW_WITHIN_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Groups `items` by the person responsible: the human an item waits for, each human a `Question` names, or anyone. An item that names two humans counts for each of them.
+pub fn by_person(items: &[NeedsYouItem], now: Timestamp) -> Vec<PersonGroup> {
+    let mut groups: BTreeMap<Option<HumanName>, PersonGroup> = BTreeMap::new();
+    for item in items {
+        let people: Vec<Option<HumanName>> = match (&item.human, item.humans.is_empty()) {
+            (Some(human), _) => vec![Some(human.clone())],
+            (None, false) => item.humans.iter().cloned().map(Some).collect(),
+            (None, true) => vec![None],
+        };
+        let new = now.as_millis() - item.since.as_millis() < NEW_WITHIN_MS;
+        for human in people {
+            let group = groups.entry(human.clone()).or_insert(PersonGroup {
+                human,
+                items: 0,
+                new: 0,
+                oldest: item.since,
+            });
+            group.items += 1;
+            group.new += usize::from(new);
+            group.oldest = group.oldest.min(item.since);
+        }
+    }
+    let (anyone, mut named): (Vec<PersonGroup>, Vec<PersonGroup>) = groups
+        .into_values()
+        .partition(|group| group.human.is_none());
+    named.extend(anyone);
+    named
+}
+
 /// What makes two items one row: the same kind about the same ids.
 fn row_key(item: &NeedsYouItem) -> Vec<Option<String>> {
     vec![
@@ -368,6 +447,8 @@ pub struct NeedsYouItem {
     pub blocked: Option<BlockedReason>,
     /// The current version of the proposal of a `HumanReview` changes `fold-checks.toml` against its base.
     pub changes_checks_file: bool,
+    /// The later open asks of a `Question`'s agent in the same thread to the same people, which the same reply answers: the item stands for them, so a repeated ask is no new item, notice or count.
+    pub later_asks: usize,
 }
 
 impl NeedsYouItem {
@@ -429,6 +510,7 @@ impl NeedsYouItem {
             run: None,
             blocked: None,
             changes_checks_file: false,
+            later_asks: 0,
         }
     }
 
@@ -675,6 +757,7 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         item.header = row.header;
         items.push(item);
     }
+    let mut items = without_repeated_asks(items);
     // A stopped row gives no item of its own; only a stale claim's holder needs its process, ended or not.
     let processes = agents::list_unstopped_worker_processes(&mut conn).await?;
     if processes
@@ -1198,5 +1281,98 @@ mod tests {
             "fold-checks.toml line 12: unknown field `tiemout`"
         );
         assert_eq!(held_title("something else"), "something else");
+    }
+
+    fn ask(since: i64, message: u32, thread: u32, agent: &str, humans: &[&str]) -> NeedsYouItem {
+        let mut item = NeedsYouItem::new(NeedsYouKind::Question, at(since));
+        item.message = Some((
+            MessageId::from_number(message).unwrap(),
+            MessageId::from_number(thread).unwrap(),
+        ));
+        item.agent = Some(AgentName::parse(agent).unwrap());
+        item.humans = humans
+            .iter()
+            .map(|name| HumanName::parse(name).unwrap())
+            .collect();
+        item
+    }
+
+    fn messages(items: &[NeedsYouItem]) -> Vec<(u32, usize)> {
+        items
+            .iter()
+            .map(|item| {
+                (
+                    item.message.map_or(0, |(message, _)| message.number()),
+                    item.later_asks,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_repeated_ask_in_its_thread_waits_as_the_first_one() {
+        let hold = NeedsYouItem::new(NeedsYouKind::Hold, at(1));
+        let items = vec![
+            ask(10, 5, 5, "web-worker", &[]),
+            hold,
+            ask(30, 9, 5, "web-worker", &[]),
+            ask(20, 7, 5, "api-worker", &[]),
+            ask(40, 11, 5, "web-worker", &["ana"]),
+            ask(50, 12, 8, "web-worker", &[]),
+            ask(60, 13, 5, "web-worker", &[]),
+        ];
+        let kept = without_repeated_asks(items);
+        assert_eq!(
+            messages(&kept),
+            [(5, 2), (0, 0), (7, 0), (11, 0), (12, 0)],
+            "another agent, other people and another thread stay apart"
+        );
+        assert_eq!(kept[0].since, at(10));
+        assert_eq!(kept[1].kind, NeedsYouKind::Hold);
+    }
+
+    #[test]
+    fn an_older_ask_read_later_becomes_the_item() {
+        let kept = without_repeated_asks(vec![
+            ask(30, 9, 5, "web-worker", &[]),
+            ask(10, 5, 5, "web-worker", &[]),
+        ]);
+        assert_eq!(messages(&kept), [(5, 1)]);
+        assert_eq!(kept[0].since, at(10));
+    }
+
+    #[test]
+    fn people_get_their_own_items_new_and_old_and_anyone_comes_last() {
+        let day = NEW_WITHIN_MS;
+        let now = at(10 * day);
+        let mut review = NeedsYouItem::new(NeedsYouKind::HumanReview, at(2 * day));
+        review.human = Some(HumanName::parse("bo").unwrap());
+        let items = vec![
+            ask(9 * day + 5, 1, 1, "web-worker", &["ana", "bo"]),
+            review,
+            ask(3 * day, 2, 2, "web-worker", &[]),
+            NeedsYouItem::new(NeedsYouKind::Hold, at(9 * day + 1)),
+        ];
+        let groups = by_person(&items, now);
+        let shown: Vec<(Option<&str>, usize, usize, Timestamp)> = groups
+            .iter()
+            .map(|group| {
+                (
+                    group.human.as_ref().map(HumanName::as_str),
+                    group.items,
+                    group.new,
+                    group.oldest,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Some("ana"), 1, 1, at(9 * day + 5)),
+                (Some("bo"), 2, 1, at(2 * day)),
+                (None, 2, 1, at(3 * day)),
+            ]
+        );
+        assert!(by_person(&[], now).is_empty());
     }
 }

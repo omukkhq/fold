@@ -89,6 +89,7 @@ async fn with_plans(host: &Host) -> RunningDaemon {
             }],
             main_approves: false,
             feature: false,
+            expected_paths: Vec::new(),
         };
         let preview = project
             .tasks
@@ -254,6 +255,7 @@ fn frontend_task(key: &str, parent: Option<TaskId>) -> PlannedTask {
         checklist: Vec::new(),
         main_approves: false,
         feature: false,
+        expected_paths: Vec::new(),
     }
 }
 

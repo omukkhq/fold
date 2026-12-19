@@ -1796,6 +1796,27 @@ describe("invalidation rules", () => {
       expect(refreshes(v3), JSON.stringify(extra)).toBe(false);
     }
   });
+
+  it("refreshes the conflict report when claims, versions, integrations, syncs or expected paths change", () => {
+    for (const [type, extra] of [
+      ["claim.acquired", { task: "T-2" }],
+      ["proposal.version_added", { proposal: "P-3" }],
+      ["integration.conflicted", { proposal: "P-3" }],
+      ["workspace.synced", { workspace: "ws-6" }],
+      ["task.updated", { task: "T-2", data: { fields: ["expected_paths"] } }],
+    ] as const) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, extra));
+      expect(hit(keys.conflicts(slug)), type).toBe(true);
+    }
+    invalidated = [];
+    applyEvent(
+      client,
+      slug,
+      ev("task.updated", { task: "T-2", data: { fields: ["title"] } }),
+    );
+    expect(hit(keys.conflicts(slug))).toBe(false);
+  });
 });
 
 describe("ended workspaces", () => {

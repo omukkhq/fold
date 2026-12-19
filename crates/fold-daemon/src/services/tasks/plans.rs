@@ -157,6 +157,7 @@ pub(crate) async fn insert_plan_in_tx(
             feature: task.feature,
         };
         let id = insert_in_tx(tx, buffer, actor, &input, planned_as, now).await?;
+        tasks::set_expected_paths(tx, id, &task.expected_paths).await?;
         by_key.insert(task.key.as_str(), id);
         created.push((task.key.clone(), id));
         if let Some(review) = &task.human_review {

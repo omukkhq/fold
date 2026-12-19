@@ -604,6 +604,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's read-only conflict report. It reads only. */
+        get: operations["conflict_report"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/cost": {
         parameters: {
             query?: never;
@@ -4772,6 +4789,11 @@ export interface components {
         };
         /** @enum {string} */
         FileWarningReason: "unstable" | "too_large" | "special" | "unreadable" | "changed_during_snapshot";
+        /**
+         * @description The class of fix that stored rows prove: the checks failed, the version only moved a reviewed change onto a newer main, or the review asked for changes, whose class the reviewer would have to give.
+         * @enum {string}
+         */
+        FixClassKind: "failed_check" | "integration_conflict" | "review_requested";
         /** @description One check whose failures a later pass of the same check on the same tree made flaky. */
         FlakyCheck: {
             /**
@@ -4941,6 +4963,8 @@ export interface components {
             area: string | null;
             checklist: components["schemas"]["FrozenStep"][];
             description: string;
+            /** @description Left out when there are none, so a command without them reads as it was frozen before they existed. */
+            expected_paths?: string[];
             feature: boolean;
             hold: string | null;
             key: string;
@@ -5776,6 +5800,25 @@ export interface components {
              */
             started_at: number;
         };
+        /** @description Two live assignments and the paths they share, as `[first's, second's]`. */
+        LivePairView: {
+            first: components["schemas"]["LiveSideView"];
+            /**
+             * Format: int64
+             * @description Shared paths left out of `paths` past its limit.
+             */
+            more_paths: number;
+            paths: string[][];
+            second: components["schemas"]["LiveSideView"];
+        };
+        LiveSideView: {
+            /** @example P-3 */
+            proposal: string | null;
+            /** @example T-12 */
+            task: string;
+            /** @example ws-9 */
+            workspace: string | null;
+        };
         /**
          * @description The role of a place under the worker limits.
          * @enum {string}
@@ -6163,6 +6206,8 @@ export interface components {
             humans: string[];
             integration_reason?: components["schemas"]["IntegrationBlockedReason"] | null;
             kind: components["schemas"]["NeedsYouItemKind"];
+            /** @description The later open asks of a `question`'s agent in the same thread to the same people, which the same reply answers; absent when there are none. */
+            later_asks?: number;
             limit: components["schemas"]["UsageLimitKind"] | null;
             /**
              * @description The end of the setup's log of a `setup_preflight_failed`, or of the cleanup's log of a `cleanup_failed`, at most 30 lines; absent for every other kind.
@@ -6261,6 +6306,24 @@ export interface components {
         /** @description Every item that waits for a human, oldest first. */
         NeedsYouList: {
             items: components["schemas"]["NeedsYouEntry"][];
+            /** @description The items by the person responsible, named people by name and then the items any human may answer; absent when there are no items. */
+            people?: components["schemas"]["NeedsYouPerson"][];
+        };
+        /** @description The items one person is responsible for: the human an item waits for, or each human a `question` names. */
+        NeedsYouPerson: {
+            /**
+             * @description Null for the items any human may answer.
+             * @example ana
+             */
+            human: string | null;
+            items: number;
+            /** @description Of `items`, those that started to wait in the last 24 hours. */
+            new: number;
+            /**
+             * Format: int64
+             * @description UTC milliseconds since the oldest item waits.
+             */
+            oldest: number;
         };
         /**
          * @description The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main and `settings` the project's notice targets.
@@ -6481,6 +6544,31 @@ export interface components {
             /** @example MS-2 */
             milestone: string;
         };
+        /** @description How one file fared at integration. */
+        PathConflictsView: {
+            /**
+             * Format: int64
+             * @description Of `touched`, those that never conflicted on the file.
+             */
+            clean: number;
+            /**
+             * Format: int64
+             * @description Conflicted integrations whose report names the file.
+             */
+            conflicts: number;
+            /** @example web/src/board.ts */
+            path: string;
+            /**
+             * Format: int64
+             * @description Distinct proposals among them.
+             */
+            proposals: number;
+            /**
+             * Format: int64
+             * @description Proposals whose versions changed the file.
+             */
+            touched: number;
+        };
         /** @description Whether the project's agents are paused. While paused, fold runs no worker process; a worker that was working, idle or starting keeps that state and runs again in its own session at the resume. */
         PauseEntry: {
             /** @description Who paused the agents, such as `human:ana` or the main agent's name; null while they are not paused. */
@@ -6681,6 +6769,43 @@ export interface components {
          * @enum {string}
          */
         ProjectAttentionKind: "uncommitted_changes" | "head_moved";
+        /** @description Which proposals and workspaces touch the same paths, from stored ids and paths only. It never blocks, orders or locks work. */
+        ProjectConflictReport: {
+            /**
+             * Format: int64
+             * @description Versions that only moved a reviewed change onto a newer main; a reviewer reviewed each again.
+             */
+            conflict_only_versions: number;
+            /**
+             * Format: int64
+             * @description Conflicted integrations, the early test-merges of the integration queue included.
+             */
+            conflicts: number;
+            /** @description Pairs of tasks with an implementation claim that touch the same paths now, by their expected paths, their open proposal's newest version or their live workspace's conflicts. */
+            live: components["schemas"]["LivePairView"][];
+            /**
+             * Format: int64
+             * @description Pairs left out of `live` past its limit.
+             */
+            more_live: number;
+            /** @description The most conflicted files first. */
+            paths: components["schemas"]["PathConflictsView"][];
+            /**
+             * Format: int64
+             * @description Distinct proposals with a conflicted integration.
+             */
+            proposals: number;
+            /**
+             * Format: int64
+             * @description Proposals with at least one recorded changed file: the denominator of `proposals`.
+             */
+            touched: number;
+            /**
+             * Format: int64
+             * @description The median time in milliseconds from the start of a claim to integration, over every integrated proposal; null when none integrated.
+             */
+            wait_ms: number | null;
+        };
         /** @description What the project's supervised workers cost, in millionths of a US dollar, from the values Claude Code reported. The main agent is the user's own Claude Code session, which fold does not supervise, so its cost is in none of them. */
         ProjectCostTotals: {
             /** Format: int64 */
@@ -8937,6 +9062,8 @@ export interface components {
             description: string;
             /** @description Whether the files of the live workspace differ from the tree of the open proposal's newest version and, while a reviewer made that version in its review checkout, from the tree of the author's own newest version: false while every file is the same as one of them, so the holder sent its work and waits, true from the first file that differs. Null without an open proposal or before the live state compared them. */
             edits_after_version: boolean | null;
+            /** @description The files or folders the task is expected to change, in the planner's order; left out when there are none. */
+            expected_paths?: string[];
             /** @description True for a feature parent: after every child is Done it waits for a flow test that passed. Left out for any other task. */
             feature?: boolean;
             /** @description The flow test state of a feature parent whose children are all Done; left out for any other task. */
@@ -9182,6 +9309,8 @@ export interface components {
              * @description Reports out of `turns + interrupted`.
              */
             cost_reports: number;
+            /** @description The fix class of a `rework` with a recorded cause, or of a `review` of a `conflict_only` version; absent otherwise. */
+            fix_class?: components["schemas"]["FixClassKind"];
             goal: string | null;
             /** Format: int32 */
             goal_version: number | null;
@@ -9325,6 +9454,8 @@ export interface components {
             /** @description True removes the task's model; not with `model`. */
             clear_model?: boolean;
             description?: string | null;
+            /** @description The whole new list of files or folders the task is expected to change, relative to the project root; an empty list removes them. A task worker start warns of an overlap with live work on them; they never block work. */
+            expected_paths?: string[] | null;
             /** @description The whole new label set, by name; at most one of them is the label of an area. */
             labels?: string[] | null;
             /** @description The new model of the task's task worker, a name without spaces; a running worker gets it at its next restart. */
@@ -12932,6 +13063,74 @@ export interface operations {
                 };
             };
             /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    conflict_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conflict report */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectConflictReport"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;

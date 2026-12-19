@@ -151,6 +151,7 @@ export const keys = {
     [slug, "revision-paths", revision] as const,
   git: (slug: string) => [slug, "git"] as const,
   stash: (slug: string) => [slug, "stash"] as const,
+  conflicts: (slug: string) => [slug, "conflicts"] as const,
   /** Every task read of the project, under one prefix. */
   tasks: (slug: string) => [slug, "task"] as const,
   workspaces: (slug: string) => [slug, "workspaces"] as const,

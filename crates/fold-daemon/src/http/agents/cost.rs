@@ -1,9 +1,9 @@
 use axum::Json;
 use axum::extract::Path;
 use fold_core::cost::{
-    Amount, Attribution, CostPart, GoalCostReport, HelperBreakdown, HelperModel, HelperStatus,
-    ReviewKind, ReviewSplit, ReworkCause, ReworkReport, ReworkSplit, TaskCostReport, Tokens,
-    TurnGroup, TurnPhase,
+    Amount, Attribution, CostPart, FixClass, GoalCostReport, HelperBreakdown, HelperModel,
+    HelperStatus, ReviewKind, ReviewSplit, ReworkCause, ReworkReport, ReworkSplit, TaskCostReport,
+    Tokens, TurnGroup, TurnPhase,
 };
 use fold_core::{GoalId, TaskId, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -281,6 +281,25 @@ impl From<ReworkCause> for ReworkCauseKind {
     }
 }
 
+/// The class of fix that stored rows prove: the checks failed, the version only moved a reviewed change onto a newer main, or the review asked for changes, whose class the reviewer would have to give.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FixClassKind {
+    FailedCheck,
+    IntegrationConflict,
+    ReviewRequested,
+}
+
+impl From<FixClass> for FixClassKind {
+    fn from(class: FixClass) -> Self {
+        match class {
+            FixClass::FailedCheck => Self::FailedCheck,
+            FixClass::IntegrationConflict => Self::IntegrationConflict,
+            FixClass::ReviewRequested => Self::ReviewRequested,
+        }
+    }
+}
+
 /// Which version a review reviewed: the first, a later one, or one that only resolved an integration conflict.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -470,6 +489,10 @@ pub struct TurnMeasurement {
     /// Set only for `review` with a recorded version of its own proposal.
     #[schema(required = true)]
     pub review_kind: Option<ReviewKindView>,
+    /// The fix class of a `rework` with a recorded cause, or of a `review` of a `conflict_only` version; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false, nullable = false)]
+    pub fix_class: Option<FixClassKind>,
     pub turns: u64,
     /// Interruptions are not turns, but their reported cost still counts.
     pub interrupted: u64,
@@ -491,6 +514,7 @@ impl From<TurnGroup> for TurnMeasurement {
         let coverage = group.coverage;
         let helpers = group.helpers.clone();
         let review_kind = group.review_kind();
+        let fix_class = group.fix_class();
         let proposal = group
             .proposal
             .or_else(|| coverage.revision.map(|(proposal, _)| proposal));
@@ -515,6 +539,7 @@ impl From<TurnGroup> for TurnMeasurement {
             phase: coverage.phase.into(),
             rework_cause: coverage.rework_cause.map(ReworkCauseKind::from),
             review_kind: review_kind.map(ReviewKindView::from),
+            fix_class: fix_class.map(FixClassKind::from),
             turns: group.turns,
             interrupted: coverage.interrupted,
             cost_micro_usd: (coverage.cost_reports > 0).then_some(group.cost_micro_usd),

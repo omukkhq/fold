@@ -310,6 +310,16 @@ pub enum ReworkCause {
     Both,
 }
 
+/// The class of fix of the rework taxonomy that stored rows prove for a group of turns: the version's checks failed, or the version only moved a reviewed change onto a newer main. The other classes (missing acceptance, wrong implementation, missing test, documentation, repository convention and unnecessary complexity) need the reviewer's own classification, which fold does not record, so a fix the review asked for is `ReviewRequested`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FixClass {
+    FailedCheck,
+    /// Moving a reviewed implementation onto a newer main, not changing it.
+    IntegrationConflict,
+    /// The review asked for changes, with or without failed checks; which class they are is the reviewer's to say.
+    ReviewRequested,
+}
+
 /// What kind of review a review turn did, from the version it reviewed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewKind {
@@ -708,6 +718,19 @@ impl ReviewSplit {
 }
 
 impl TurnGroup {
+    /// The [`FixClass`] of a rework group by its cause, and of a review group that reviewed a version that only resolved an integration conflict; `None` for other turns and for rework recorded before causes were.
+    pub fn fix_class(&self) -> Option<FixClass> {
+        match self.coverage.phase {
+            TurnPhase::Rework => Some(match self.coverage.rework_cause? {
+                ReworkCause::Checks => FixClass::FailedCheck,
+                ReworkCause::Changes | ReworkCause::Both => FixClass::ReviewRequested,
+            }),
+            TurnPhase::Review => (self.review_kind()? == ReviewKind::ConflictOnly)
+                .then_some(FixClass::IntegrationConflict),
+            TurnPhase::Build | TurnPhase::Shared | TurnPhase::Unknown => None,
+        }
+    }
+
     /// The kind of the version a review group reviewed: a group of another phase has none, and a version of another proposal than the group's own is no record of it.
     pub fn review_kind(&self) -> Option<ReviewKind> {
         if self.coverage.phase != TurnPhase::Review {
@@ -1806,6 +1829,33 @@ mod tests {
             reviewer_fix_versions: 1,
         };
         group
+    }
+
+    #[test]
+    fn stored_rows_prove_a_failed_check_or_an_integration_conflict_and_leave_review_fixes_unclassified()
+     {
+        assert_eq!(
+            reworked(Some(ReworkCause::Checks), 1).fix_class(),
+            Some(FixClass::FailedCheck)
+        );
+        for cause in [ReworkCause::Changes, ReworkCause::Both] {
+            assert_eq!(
+                reworked(Some(cause), 1).fix_class(),
+                Some(FixClass::ReviewRequested)
+            );
+        }
+        assert_eq!(reworked(None, 1).fix_class(), None);
+        assert_eq!(
+            review_of(2, true, 1).fix_class(),
+            Some(FixClass::IntegrationConflict)
+        );
+        assert_eq!(review_of(2, false, 1).fix_class(), None);
+        assert_eq!(review_of(1, false, 1).fix_class(), None);
+        let build = phase(
+            built(group("w", Role::TaskWorker, Some("web"), 1), 1, "A"),
+            TurnPhase::Build,
+        );
+        assert_eq!(build.fix_class(), None);
     }
 
     #[test]

@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.number AS \"proposal!: i64\", COUNT(*) AS \"versions!: i64\"\n           FROM proposal_versions v JOIN proposals p ON p.id = v.proposal_id\n           WHERE v.conflict_only = 1\n           GROUP BY p.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "proposal!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "versions!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "effe438bebbbb2ad9b3e9e062d557ac0ff6b43d7172225b1aa4b23e66c35e8fc"
+}

@@ -39,6 +39,7 @@ import {
 } from "./reviews";
 import { getSession } from "./session";
 import { listStash } from "./stash";
+import { getConflictReport } from "./conflicts";
 import {
   listNeedsYou,
   listOmpModels,
@@ -72,6 +73,12 @@ export const stashQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.stash(slug),
     queryFn: ({ signal }) => listStash(slug, signal),
+  });
+
+export const conflictsQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.conflicts(slug),
+    queryFn: ({ signal }) => getConflictReport(slug, signal),
   });
 
 export const sessionQuery = () =>

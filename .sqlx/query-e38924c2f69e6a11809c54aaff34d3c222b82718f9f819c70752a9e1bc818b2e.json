@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.number AS \"task!: i64\", e.path\n           FROM task_expected_paths e JOIN tasks t ON t.id = e.task_id\n           JOIN claims c ON c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL\n           ORDER BY t.number, e.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "task!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_expected_paths",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e38924c2f69e6a11809c54aaff34d3c222b82718f9f819c70752a9e1bc818b2e"
+}

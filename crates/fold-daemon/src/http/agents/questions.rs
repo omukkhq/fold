@@ -14,7 +14,9 @@ use super::super::error::{ApiError, ApiJson, ErrorEnvelope};
 use super::super::messages::MessageChoice;
 use crate::daemon::AppState;
 use crate::live::LiveActivity;
-use crate::services::agents::{NeedsYouAction, NeedsYouItem, NeedsYouKind, Screen};
+use crate::services::agents::{
+    NeedsYouAction, NeedsYouItem, NeedsYouKind, PersonGroup, Screen, by_person,
+};
 use crate::services::reviews::BlockedReason;
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -397,6 +399,14 @@ pub struct NeedsYouEntry {
     /// The current version of the proposal of a `human_review` changes `fold-checks.toml` against its base, whether or not the task had a human review mark before. Always sent; false for every other kind.
     #[schema(required = false)]
     pub changes_checks_file: bool,
+    /// The later open asks of a `question`'s agent in the same thread to the same people, which the same reply answers; absent when there are none.
+    #[serde(skip_serializing_if = "is_zero")]
+    #[schema(required = false)]
+    pub later_asks: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 impl From<NeedsYouItem> for NeedsYouEntry {
@@ -484,6 +494,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             run: item.run.map(|run| run.to_string()),
             integration_reason: item.blocked.map(IntegrationBlockedReason::from),
             changes_checks_file: item.changes_checks_file,
+            later_asks: item.later_asks,
         }
     }
 }
@@ -492,6 +503,35 @@ impl From<NeedsYouItem> for NeedsYouEntry {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct NeedsYouList {
     pub items: Vec<NeedsYouEntry>,
+    /// The items by the person responsible, named people by name and then the items any human may answer; absent when there are no items.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub people: Vec<NeedsYouPerson>,
+}
+
+/// The items one person is responsible for: the human an item waits for, or each human a `question` names.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NeedsYouPerson {
+    /// Null for the items any human may answer.
+    #[schema(required = true, example = "ana")]
+    pub human: Option<String>,
+    pub items: usize,
+    /// Of `items`, those that started to wait in the last 24 hours.
+    pub new: usize,
+    /// UTC milliseconds since the oldest item waits.
+    #[schema(value_type = i64)]
+    pub oldest: fold_core::Timestamp,
+}
+
+impl From<PersonGroup> for NeedsYouPerson {
+    fn from(group: PersonGroup) -> Self {
+        Self {
+            human: group.human.map(|human| human.to_string()),
+            items: group.items,
+            new: group.new,
+            oldest: group.oldest,
+        }
+    }
 }
 
 /// The open permission questions of the project's workers, oldest first. A worker's `AskUserQuestion` call is not among them: it is a question message.
@@ -569,7 +609,12 @@ pub async fn list_needs_you(
     project: Project,
 ) -> Result<Json<NeedsYouList>, ApiError> {
     let items = project.0.needs_you(state.projects.notify()).await?;
+    let people = by_person(&items, project.0.clock.now())
+        .into_iter()
+        .map(Into::into)
+        .collect();
     Ok(Json(NeedsYouList {
         items: items.into_iter().map(Into::into).collect(),
+        people,
     }))
 }

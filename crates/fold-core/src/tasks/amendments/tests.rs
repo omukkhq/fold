@@ -52,6 +52,7 @@ pub(crate) fn task(key: &str) -> PlannedTask {
         checklist: Vec::new(),
         main_approves: false,
         feature: false,
+        expected_paths: Vec::new(),
     }
 }
 

@@ -29,12 +29,14 @@ use crate::http::error::ApiQuery;
 use crate::services::reviews::{IntegrationQueue, QueuedBoard};
 use crate::services::tasks::{self as service, ItemContent};
 
+pub mod conflicts;
 pub mod decisions;
 pub mod plans;
 pub mod requests;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
+        .merge(conflicts::routes())
         .merge(decisions::routes())
         .merge(plans::routes())
         .merge(requests::routes())
@@ -720,6 +722,10 @@ pub struct TaskView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(required = false, nullable = false)]
     pub flow_test_state: Option<FlowTestStateView>,
+    /// The files or folders the task is expected to change, in the planner's order; left out when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub expected_paths: Vec<String>,
 }
 
 /// `ready` when every child is Done and no verdict covers the current work, otherwise
@@ -1237,6 +1243,7 @@ impl From<service::TaskDetail> for TaskView {
                 .map(TaskReopenView::from)
                 .collect(),
             feature: detail.feature,
+            expected_paths: detail.expected_paths,
             flow_test_state: detail.flow_test_state.map(FlowTestStateView::from),
             flow_tests: detail
                 .flow_tests
@@ -1369,6 +1376,9 @@ pub struct UpdateTaskBody {
     /// True removes the task's model; not with `model`.
     #[serde(default)]
     pub clear_model: bool,
+    /// The whole new list of files or folders the task is expected to change, relative to the project root; an empty list removes them. A task worker start warns of an overlap with live work on them; they never block work.
+    #[serde(default)]
+    pub expected_paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1721,6 +1731,12 @@ pub async fn update_task(
         labels: body.labels.as_deref().map(label_names).transpose()?,
         model: fold(service::model_change(body.model, body.clear_model))?,
         feature: None,
+        expected_paths: fold(
+            body.expected_paths
+                .as_deref()
+                .map(fold_core::tasks::overlap::expected_paths)
+                .transpose(),
+        )?,
     };
     let tasks = &project.0.tasks;
     tasks.update_task(&human.actor(), task, patch).await?;

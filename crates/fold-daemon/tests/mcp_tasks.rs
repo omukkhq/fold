@@ -1036,6 +1036,7 @@ async fn a_plan_links_existing_work_and_validates_named_human_review() {
         checklist: Vec::new(),
         main_approves: false,
         feature: false,
+        expected_paths: Vec::new(),
     };
     let base = fx
         .tasks

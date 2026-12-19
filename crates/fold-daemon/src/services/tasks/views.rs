@@ -227,6 +227,8 @@ pub struct TaskDetail {
     pub flow_tests: Vec<FlowTestRow>,
     /// See [`BoardCard::flow_test_state`].
     pub flow_test_state: Option<FlowTestState>,
+    /// The files or folders the task is expected to change, in the planner's order.
+    pub expected_paths: Vec<String>,
 }
 
 /// The task graph as `graph` reads it.
@@ -399,6 +401,7 @@ impl TaskService {
         let feature = loaded.container.feature;
         let state = flow_test_state(&loaded.container);
         let facts = loaded.facts;
+        let expected_paths = tasks::expected_paths(&mut tx, id).await?;
         let flow_tests = if loaded.container.newest_flow_test.is_some() {
             tasks::flow_tests::list(&mut tx, id, state).await?
         } else {
@@ -605,6 +608,7 @@ impl TaskService {
             feature,
             flow_tests,
             flow_test_state: state,
+            expected_paths,
         })
     }
 

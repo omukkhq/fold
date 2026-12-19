@@ -34,6 +34,7 @@ fn planned(key: &str) -> PlannedTask {
         checklist: Vec::new(),
         main_approves: false,
         feature: false,
+        expected_paths: Vec::new(),
     }
 }
 
@@ -64,6 +65,7 @@ fn full(key: &str, other: &str) -> PlannedTask {
             },
         ],
         feature: true,
+        expected_paths: Vec::new(),
         ..planned(key)
     }
 }

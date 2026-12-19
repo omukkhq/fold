@@ -5,6 +5,7 @@ use std::sync::Arc;
 use fold_core::events::types;
 use fold_core::roles::check_model;
 use fold_core::tasks::areas::{areas_conflict, check_one_area, in_main_area};
+use fold_core::tasks::overlap::ExpectedPath;
 use fold_core::{
     Actor, AreaName, ChecklistName, Clock, DependencyOrigin, EventError, FoldError, HoldMark,
     IdKind, LabelColor, LabelName, NewEvent, ProjectPaths, TaskDescription, TaskId, TaskKind,
@@ -33,6 +34,7 @@ mod goals;
 mod hold;
 mod lead_checks;
 mod leases;
+mod overlap;
 mod plans;
 mod ready;
 mod recompute;
@@ -155,6 +157,13 @@ pub struct CreateTask {
     pub labels: Vec<LabelName>,
 }
 
+/// What a new task stores beside its row: the model of its task worker and the files or folders it is expected to change.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewTaskOptions<'a> {
+    pub model: Option<&'a str>,
+    pub expected_paths: &'a [ExpectedPath],
+}
+
 /// Fields left `None` stay as they are. `labels` is the whole new set.
 #[derive(Debug, Clone, Default)]
 pub struct TaskPatch {
@@ -165,6 +174,8 @@ pub struct TaskPatch {
     pub model: Option<Option<String>>,
     /// `Some(true)` marks the task as a feature parent and `Some(false)` takes the mark off.
     pub feature: Option<bool>,
+    /// The whole new list of expected paths; an empty list removes them.
+    pub expected_paths: Option<Vec<ExpectedPath>>,
 }
 
 /// The model change of an `update_task` call from its `model` and `clear_model` inputs: `None` keeps the model, `Some(None)` clears it and `Some(Some(_))` sets a name that `check_model` accepts. Both inputs at once are refused with `invalid_request`.
@@ -356,6 +367,28 @@ impl TaskService {
         parent: Option<TaskId>,
         model: Option<&str>,
     ) -> Result<TaskView, TaskError> {
+        let options = NewTaskOptions {
+            model,
+            expected_paths: &[],
+        };
+        self.create_task_with(actor, input, created_as, needs, parent, options)
+            .await
+    }
+
+    /// [`TaskService::create_task_of_kind`] with the task's expected paths, written in the same transaction.
+    pub async fn create_task_with(
+        &self,
+        actor: &Actor,
+        input: CreateTask,
+        created_as: CreatedAs,
+        needs: &[TaskId],
+        parent: Option<TaskId>,
+        options: NewTaskOptions<'_>,
+    ) -> Result<TaskView, TaskError> {
+        let NewTaskOptions {
+            model,
+            expected_paths,
+        } = options;
         let CreatedAs { kind, .. } = created_as;
         if let Some(model) = model {
             check_model(model)?;
@@ -383,6 +416,7 @@ impl TaskService {
                 if model.is_some() {
                     tasks::set_model(tx, id, model, now).await?;
                 }
+                tasks::set_expected_paths(tx, id, expected_paths).await?;
                 for need in &needs {
                     add_edge_in_tx(
                         tx,
@@ -790,6 +824,14 @@ async fn update_in_tx(
             .collect();
         require_feature_right(tx, actor, on, &own).await?;
     }
+    let expected_paths = match &patch.expected_paths {
+        Some(wanted) => {
+            let current = tasks::expected_paths(tx.conn(), id).await?;
+            let wanted_text: Vec<&str> = wanted.iter().map(ExpectedPath::as_str).collect();
+            (wanted_text != current).then_some(wanted)
+        }
+        None => None,
+    };
     let mut fields = Vec::new();
     if title.is_some() {
         fields.push("title");
@@ -805,6 +847,9 @@ async fn update_in_tx(
     }
     if feature.is_some() {
         fields.push("feature");
+    }
+    if expected_paths.is_some() {
+        fields.push("expected_paths");
     }
     if fields.is_empty() {
         return Ok(());
@@ -832,6 +877,9 @@ async fn update_in_tx(
     }
     if let Some(wanted) = feature {
         tasks::set_feature(tx, id, wanted, now).await?;
+    }
+    if let Some(paths) = expected_paths {
+        tasks::set_expected_paths(tx, id, paths).await?;
     }
     let entering_main = labels_added.contains(&fold_core::MAIN_AREA);
     let event = NewEvent::new(types::TASK_UPDATED, actor.event_actor())?

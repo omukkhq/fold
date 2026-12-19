@@ -354,6 +354,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "sessions",
         "setup_preflights",
         "shared_changes",
+        "task_expected_paths",
         "task_labels",
         "task_plan_draft_checklist_items",
         "task_plan_draft_labels",

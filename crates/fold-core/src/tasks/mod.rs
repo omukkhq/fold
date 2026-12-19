@@ -20,6 +20,7 @@ pub mod evidence;
 pub mod goals;
 pub mod holds;
 pub mod milestones;
+pub mod overlap;
 mod plan;
 mod plan_keys;
 pub mod readiness;

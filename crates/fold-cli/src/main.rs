@@ -115,6 +115,8 @@ enum Command {
     Plan(commands::plans::PlanArgs),
     /// List main's revisions, newest first, as the web app's repository screen shows them: id and title, then the proposal, task and author or what the revision is, and the time in your local time zone with the Git commit
     Log(commands::log::LogArgs),
+    /// Print the project's conflict report from stored ids and paths: conflicted integrations by file against how often each file changed without a conflict, and the live tasks that touch the same paths; it changes nothing
+    Conflicts(commands::conflicts::ConflictsArgs),
     /// Print what the project's supervised workers cost, from the values Claude Code reported: the total of all time, today and the last 7 days, the tokens, by role, by area and the top tasks; --since, --by and --task narrow it
     Cost(commands::cost::CostArgs),
     /// Run an experiment on one launch setting of a role, show each arm's numbers, and record the decision; adopting prints the config change for you to apply
@@ -304,6 +306,9 @@ fn run_as(
         Some(Command::Milestone(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Plan(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Log(args)) => commands::log::run_log(&args, out).map_err(Failure::Remote),
+        Some(Command::Conflicts(args)) => {
+            commands::conflicts::run_conflicts(&args, out).map_err(Failure::Remote)
+        }
         Some(Command::Cost(args)) => commands::cost::run_cost(&args, out).map_err(Failure::Remote),
         Some(Command::Experiment(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Transcript(args)) => {

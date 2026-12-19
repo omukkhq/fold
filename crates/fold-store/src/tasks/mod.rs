@@ -21,6 +21,7 @@ pub mod flow_tests;
 pub mod goals;
 mod hold;
 mod human_review;
+mod overlap;
 pub mod plans;
 mod ready;
 mod recompute;
@@ -38,6 +39,7 @@ pub use hold::{WaitingTask, clear_hold, held_tasks, ready_human_tasks, set_hold}
 pub use human_review::{
     MarkedProposal, clear_human_review, marked_open_proposals, set_human_review,
 };
+pub use overlap::{OverlapFacts, expected_paths, overlap_facts, set_expected_paths};
 pub use ready::{HeldTodoRow, ReadyRow, ReadySnapshot, held_todo, ready_snapshot};
 pub use recompute::{LoadedFacts, feature_facts, load_facts, write_cache};
 pub use removal::{

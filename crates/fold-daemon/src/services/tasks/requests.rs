@@ -1283,6 +1283,7 @@ fn draft_plan(cards: &[DraftCard], edges: &[DraftEdge]) -> Result<Vec<PlannedTas
                 checklist: Vec::new(),
                 main_approves: false,
                 feature: false,
+                expected_paths: Vec::new(),
             })
         })
         .collect()

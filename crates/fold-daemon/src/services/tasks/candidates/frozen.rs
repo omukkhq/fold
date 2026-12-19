@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use fold_core::tasks::overlap::expected_paths;
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask};
 use fold_core::{AreaName, FoldError, HumanName, LabelName, TaskDescription, TaskTitle};
 use fold_store::StoreError;
@@ -37,6 +38,10 @@ pub struct FrozenTask {
     pub checklist: Vec<FrozenStep>,
     pub main_approves: bool,
     pub feature: bool,
+    /// Left out when there are none, so a command without them reads as it was frozen before they existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub expected_paths: Vec<String>,
 }
 
 fn reference(value: &PlanRef) -> String {
@@ -83,6 +88,11 @@ pub(super) fn freeze(
                 .collect(),
             main_approves: task.main_approves,
             feature: task.feature,
+            expected_paths: task
+                .expected_paths
+                .iter()
+                .map(|path| path.as_str().to_owned())
+                .collect(),
         })
         .collect()
 }
@@ -125,6 +135,7 @@ impl FrozenTask {
                 .collect(),
             main_approves: self.main_approves,
             feature: self.feature,
+            expected_paths: expected_paths(&self.expected_paths)?,
         })
     }
 }

@@ -5,8 +5,8 @@ use fold_core::roles::{
 use fold_core::text::shorten;
 use fold_core::turn_errors;
 use fold_core::{
-    AgentName, AreaName, FoldError, LabelName, MessageId, ProposalId, ReviewPlanId, Role, Tag,
-    TaskId, codes,
+    AgentName, AreaName, FoldError, HumanName, LabelName, MessageId, ProposalId, ReviewPlanId,
+    Role, Tag, TaskId, codes,
 };
 use fold_store::agents::{AreaRow, HandoffRow, PreviousSessionRow, WorkerProcessRow};
 use rmcp::handler::server::common::schema_for_type;
@@ -29,7 +29,7 @@ use crate::services::agents::{
     WorkerOverview, WorkspaceSummary,
 };
 use crate::services::agents::{
-    AgentService, HandoffStored, NeedsYouGroup, NeedsYouItem, SessionContext,
+    AgentService, HandoffStored, NeedsYouGroup, NeedsYouItem, SessionContext, by_person,
 };
 
 pub const GET_ACTIVITY: &str = "get_activity";
@@ -452,15 +452,31 @@ pub async fn start_worker(server: &FoldServer, arguments: &JsonObject) -> Result
         instructions: input.instructions,
     };
     let actor = server.actor().await?;
+    let assigned = (role == Role::TaskWorker).then(|| request.tasks.clone());
     let outcome = server
         .agents
         .start_or_queue_worker(&actor, request, input.queue, input.priority)
         .await
         .map_err(from_agent)?;
-    Ok(match outcome {
+    let mut value = match outcome {
         StartOutcome::Started(started) => started_json(&started),
         StartOutcome::Queued(queued) => queued_json(&queued),
-    })
+    };
+    if let Some(assigned) = assigned.filter(|tasks| !tasks.is_empty()) {
+        // The start is done; a failed read of the warning must not report it as refused.
+        match server.tasks.overlap_warnings(&assigned).await {
+            Ok(warnings) if !warnings.is_empty() => {
+                value["overlap"] = super::tasks::overlap_json(&warnings);
+                value["overlap_hint"] = json!(super::tasks::OVERLAP_HINT);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                code = super::error::from_task(error).code(),
+                "could not read the overlap of a task worker start"
+            ),
+        }
+    }
+    Ok(value)
 }
 
 /// A start or restart that waits for a place: where it waits, and what comes next.
@@ -1016,8 +1032,20 @@ pub async fn get_needs_you(
         .needs_you_for(&actor, server.notify.as_ref())
         .await?;
     let now = project.clock.now();
+    let people: Vec<Value> = by_person(&items, now)
+        .iter()
+        .map(|group| {
+            json!({
+                "human": group.human.as_ref().map_or("anyone", HumanName::as_str),
+                "items": group.items,
+                "new": group.new,
+                "oldest": age(group.oldest, now),
+            })
+        })
+        .collect();
     Ok(json!({
-        "items": items.iter().map(|item| needs_you_json(item, now)).collect::<Vec<_>>()
+        "items": items.iter().map(|item| needs_you_json(item, now)).collect::<Vec<_>>(),
+        "people": people,
     }))
 }
 
@@ -1033,6 +1061,24 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     }
     if let Some(id) = needs_you_id(item) {
         object.insert("id".into(), json!(id));
+    }
+    if let Some((message, thread)) = item.message
+        && message != thread
+    {
+        object.insert("thread".into(), json!(thread.to_string()));
+    }
+    if item.later_asks > 0 {
+        object.insert("later_asks".into(), json!(item.later_asks));
+    }
+    match (&item.human, item.humans.as_slice()) {
+        (Some(human), _) => {
+            object.insert("for".into(), json!([human.as_str()]));
+        }
+        (None, []) => {}
+        (None, humans) => {
+            let names: Vec<&str> = humans.iter().map(HumanName::as_str).collect();
+            object.insert("for".into(), json!(names));
+        }
     }
     if let Some(agent) = item.agent.as_ref().or(item.agents.first()) {
         object.insert("agent".into(), json!(agent.as_str()));

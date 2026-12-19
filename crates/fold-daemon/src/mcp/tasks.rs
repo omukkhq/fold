@@ -7,6 +7,7 @@ use fold_core::container::FlowTestState;
 use fold_core::policy::UserWords;
 use fold_core::roles::check_model;
 use fold_core::tasks::decisions::DecisionLine;
+use fold_core::tasks::overlap::{ConflictReport, LiveSide, OverlapWarning, expected_paths};
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask};
 use fold_core::{
     Actor, AreaName, ChecklistItemId, ChecklistName, FoldError, HumanName, IdParseError,
@@ -26,8 +27,8 @@ use super::{full_detail, parse};
 use crate::services::agents::{AgentService, SessionContext};
 use crate::services::tasks::{
     ChecklistItemPatch, ClaimView, Claimed, CreateTask, CreatedAs, DecisionFilter, DetailEdge,
-    FlowTestReport, ItemContent, LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService,
-    WatchNotify, WatchView, item_content, model_change,
+    FlowTestReport, ItemContent, LabelView, NewChecklistItem, NewTaskOptions, TaskDetail,
+    TaskPatch, TaskService, WatchNotify, WatchView, item_content, model_change,
 };
 use crate::services::tasks::{
     PlanContent, PlanSource, PublishMode, Published, RESULT_FAILED, RESULT_PASSED, ReopenFields,
@@ -42,6 +43,7 @@ pub const GET_TASK_GRAPH: &str = "get_task_graph";
 pub const GET_READY_TASKS: &str = "get_ready_tasks";
 pub const GET_TASK: &str = "get_task";
 pub const LIST_DECISIONS: &str = "list_decisions";
+pub const GET_CONFLICT_REPORT: &str = "get_conflict_report";
 pub const CREATE_TASK: &str = "create_task";
 pub const CREATE_TASK_PLAN: &str = "create_task_plan";
 pub const PUBLISH_TASK_PLAN: &str = "publish_task_plan";
@@ -94,6 +96,11 @@ pub struct GetReadyTasksInput {
     #[serde(default)]
     pub area: Option<String>,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct GetConflictReportInput {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -186,6 +193,9 @@ pub struct CreateTaskInput {
     pub feature: bool,
     /// Required for supervised main only. Stages one task with key task; other roles leave this out.
     pub candidate: Option<candidates::CandidateInput>,
+    /// Files or folders the task is expected to change, relative to the project root, such as crates/fold-core/src/tasks or web/src/board.ts; a folder covers what is inside it. At most 20. Optional. start_worker compares them with the live work and warns of an overlap; they never block, order or lock work.
+    #[serde(default)]
+    pub expected_paths: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -305,6 +315,9 @@ pub struct PlannedTaskInput {
     /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model. Not in a draft: a plan with draft and a task with model is refused with invalid_request (details.reason model_in_draft); publish the draft, then call update_task with model.
     #[serde(default)]
     pub model: Option<String>,
+    /// Files or folders the task is expected to change, relative to the project root, such as crates/fold-core/src/tasks or web/src/board.ts; a folder covers what is inside it. At most 20. Optional. start_worker compares them with the live work and warns of an overlap; they never block, order or lock work. Not in a draft (details.reason expected_paths_in_draft): publish the draft, then call update_task with expected_paths.
+    #[serde(default)]
+    pub expected_paths: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -379,6 +392,9 @@ pub struct UpdateTaskInput {
     /// True marks the task as a feature parent, false takes the mark off. A feature parent whose children are all Done waits for a passed flow test (record_flow_test) before it is Done. Only the main agent or a human takes the mark off (main_agent_required for any other agent); the main agent, a human or the lead of the task's area puts it on. Leave it out to keep the mark.
     #[serde(default)]
     pub feature: Option<bool>,
+    /// The whole new list of files or folders the task is expected to change, relative to the project root; a folder covers what is inside it. At most 20; an empty list removes them. Leave it out to keep them. start_worker compares them with the live work and warns of an overlap; they never block, order or lock work.
+    #[serde(default)]
+    pub expected_paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -487,6 +503,11 @@ pub fn tools() -> Vec<Tool> {
             LIST_DECISIONS,
             "List the entries of the Decisions section of every task, archived tasks too, in task order: each with its task, date, decision, by, source and replaces (left out when the entry has none). A line that does not have the entry form comes back as text. query, area and since narrow the list.",
             schema_for_type::<ListDecisionsInput>(),
+        ),
+        Tool::new(
+            GET_CONFLICT_REPORT,
+            "Read the project's conflict report, from stored ids and paths only: conflicts (conflicted integrations), proposals (those that conflicted) out of touched (those with recorded changed files), paths (the most conflicted files with conflicts, proposals, touched and clean, the proposals that changed the file without a conflict), conflict_only_versions (versions that only moved a reviewed change onto a newer main), wait_ms (the median time from claim to integration) and live (pairs of tasks with an implementation claim whose expected paths, newest proposal version or workspace conflicts touch the same paths, with their proposal and workspace). It never blocks, orders or locks work: use it to plan independent tasks.",
+            schema_for_type::<GetConflictReportInput>(),
         ),
         Tool::new(
             CREATE_TASK,
@@ -785,6 +806,9 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
     if task.areas_conflict {
         value["areas_conflict"] = json!(true);
     }
+    if !detail.expected_paths.is_empty() {
+        value["expected_paths"] = json!(detail.expected_paths);
+    }
     if detail.feature {
         value["feature"] = json!(true);
         if let Some(state) = detail.flow_test_state {
@@ -858,6 +882,7 @@ async fn run(
         GET_READY_TASKS => get_ready_tasks(server, arguments).await?,
         GET_TASK => get_task(server, arguments).await?,
         LIST_DECISIONS => list_decisions(server, arguments).await?,
+        GET_CONFLICT_REPORT => get_conflict_report(server, arguments).await?,
         CREATE_TASK => create_task(server, actor, arguments).await?,
         CREATE_TASK_PLAN => create_task_plan(server, actor, arguments).await?,
         PUBLISH_TASK_PLAN => publish_task_plan(server, actor, arguments).await?,
@@ -950,6 +975,117 @@ async fn get_ready_tasks(server: &FoldServer, arguments: &JsonObject) -> Result<
         .collect();
     Ok(json!({"tasks": tasks}))
 }
+
+async fn get_conflict_report(
+    server: &FoldServer,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let _: GetConflictReportInput = parse(arguments)?;
+    let report = server.tasks.conflict_report().await.map_err(from_task)?;
+    Ok(conflict_report_json(&report))
+}
+
+fn live_side_json(side: &LiveSide) -> Value {
+    let mut value = json!({"task": side.task});
+    if let Some(proposal) = side.proposal {
+        value["proposal"] = json!(proposal);
+    }
+    if let Some(workspace) = side.workspace {
+        value["workspace"] = json!(workspace);
+    }
+    value
+}
+
+/// The conflict report as `get_conflict_report` answers it.
+pub(crate) fn conflict_report_json(report: &ConflictReport) -> Value {
+    let paths: Vec<Value> = report
+        .paths
+        .iter()
+        .map(|path| {
+            json!({
+                "path": path.path,
+                "conflicts": path.conflicts,
+                "proposals": path.proposals,
+                "touched": path.touched,
+                "clean": path.clean,
+            })
+        })
+        .collect();
+    let live: Vec<Value> = report
+        .live
+        .iter()
+        .map(|pair| {
+            let mut value = json!({
+                "tasks": [live_side_json(&pair.first), live_side_json(&pair.second)],
+                "paths": pair.paths.iter().map(|(first, second)| json!([first, second])).collect::<Vec<_>>(),
+            });
+            if pair.path_count > pair.paths.len() {
+                value["more_paths"] = json!(pair.path_count - pair.paths.len());
+            }
+            value
+        })
+        .collect();
+    let mut value = json!({
+        "conflicts": report.conflicts,
+        "proposals": report.proposals,
+        "touched": report.touched,
+        "paths": paths,
+        "conflict_only_versions": report.conflict_only_versions,
+        "wait_ms": report.wait_ms,
+        "live": live,
+    });
+    if report.live_pair_count > report.live.len() {
+        value["more_live"] = json!(report.live_pair_count - report.live.len());
+    }
+    value
+}
+
+/// The overlap warnings of a start as `start_worker` answers them: a scheduling preference, never a refusal.
+pub(crate) fn overlap_json(warnings: &[OverlapWarning]) -> Value {
+    let warnings: Vec<Value> = warnings
+        .iter()
+        .map(|warning| {
+            let with: Vec<Value> = warning
+                .with
+                .iter()
+                .map(|overlap| {
+                    let mut value = json!({
+                        "task": overlap.task,
+                        "since": overlap.since,
+                        "paths": overlap.paths.iter().map(|shared| json!({
+                            "path": shared.expected,
+                            "theirs": shared.theirs,
+                            "touch": shared.touch.as_str(),
+                        })).collect::<Vec<_>>(),
+                    });
+                    if let Some(proposal) = overlap.proposal {
+                        value["proposal"] = json!(proposal);
+                    }
+                    if let Some(workspace) = overlap.workspace {
+                        value["workspace"] = json!(workspace);
+                    }
+                    if overlap.path_count > overlap.paths.len() {
+                        value["more_paths"] = json!(overlap.path_count - overlap.paths.len());
+                    }
+                    value
+                })
+                .collect();
+            json!({
+                "task": warning.task,
+                "with": with,
+                "history": {
+                    "touched": warning.history.touched,
+                    "conflicted": warning.history.conflicted,
+                    "wait_ms": warning.history.wait_ms,
+                },
+            })
+        })
+        .collect();
+    json!(warnings)
+}
+
+/// What a starter does about an overlap warning.
+pub(crate) const OVERLAP_HINT: &str = "a warning, not a refusal: the start went on. Prefer a ready task without an overlap when one is ready; else tell the owners of the overlapping tasks with send_message. history counts the earlier proposals that changed these paths (touched), those that conflicted on them (conflicted) and the median time from claim to integration (wait_ms)";
 
 async fn list_decisions(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let input: ListDecisionsInput = parse(arguments)?;
@@ -1071,6 +1207,7 @@ async fn create_task(
             hold: None,
             checklist: Vec::new(),
             main_approves: false,
+            expected_paths: expected_paths(&input.expected_paths)?,
         };
         return candidates::prepare(
             server,
@@ -1081,8 +1218,9 @@ async fn create_task(
         .await;
     }
     let needs = task_ids(&input.needs)?;
+    let paths = expected_paths(&input.expected_paths)?;
     let view = tasks
-        .create_task_of_kind(
+        .create_task_with(
             actor,
             create,
             CreatedAs {
@@ -1091,7 +1229,10 @@ async fn create_task(
             },
             &needs,
             parent,
-            input.model.as_deref(),
+            NewTaskOptions {
+                model: input.model.as_deref(),
+                expected_paths: &paths,
+            },
         )
         .await
         .map_err(candidates::publication_error)?;
@@ -1151,6 +1292,18 @@ fn planned_models(
 ) -> Result<BTreeMap<String, String>, FoldError> {
     let mut models = BTreeMap::new();
     for (index, task) in tasks.iter().enumerate() {
+        if draft && !task.expected_paths.is_empty() {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "a task of a draft plan takes no expected paths",
+            )
+            .with_details([
+                ("reason", json!("expected_paths_in_draft")),
+                ("key", json!(task.key)),
+                ("position", json!(index + 1)),
+            ])
+            .with_hint("publish the draft, then call update_task with expected_paths"));
+        }
         let Some(model) = &task.model else {
             continue;
         };
@@ -1217,6 +1370,7 @@ fn planned_tasks(tasks: Vec<PlannedTaskInput>) -> Result<Vec<PlannedTask>, FoldE
                     .collect(),
                 main_approves: task.main_approves,
                 feature: task.feature,
+                expected_paths: expected_paths(&task.expected_paths)?,
             })
         })
         .collect()
@@ -1375,6 +1529,11 @@ async fn update_task(
         labels: input.labels.as_deref().map(label_names).transpose()?,
         model: model_change(input.model, input.clear_model)?,
         feature: input.feature,
+        expected_paths: input
+            .expected_paths
+            .as_deref()
+            .map(expected_paths)
+            .transpose()?,
     };
     let view = tasks
         .update_task(actor, id(&input.id)?, patch)

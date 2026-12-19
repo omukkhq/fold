@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.number AS \"task!: i64\", f.path AS \"path!: String\"\n           FROM proposals p\n           JOIN tasks t ON t.id = p.task_id\n           JOIN claims c ON c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL\n           JOIN proposal_versions v ON v.proposal_id = p.id\n             AND v.version = (SELECT MAX(version) FROM proposal_versions WHERE proposal_id = p.id)\n           JOIN proposal_intent_files f ON f.version_id = v.id\n           WHERE p.state = 'open'\n           UNION\n           SELECT t.number AS \"task!: i64\", CAST(k.path AS TEXT) AS path\n           FROM workspace_conflicts k\n           JOIN workspaces w ON w.id = k.workspace_id\n           JOIN tasks t ON t.id = w.task_id\n           JOIN claims c ON c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL\n           WHERE w.kind = 'task' AND w.state IN ('active', 'missing')\n           ORDER BY 1, 2",
+  "describe": {
+    "columns": [
+      {
+        "name": "task!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "path!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "proposal_intent_files",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "c98dc45306f1a8c85fe163da6a15b25c2f691b4aa9f305aee8788b07feff2730"
+}

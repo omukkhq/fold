@@ -553,6 +553,12 @@ function invalidationKeys(
             keys.needsYou(slug),
             // The work that waits for main titles each task workspace by its task.
             ...(type === "task.updated" ? [keys.waitingChanges(slug)] : []),
+            // The conflict report compares the expected paths of the tasks with a claim.
+            ...(type === "task.updated" &&
+            Array.isArray(event.data.fields) &&
+            event.data.fields.includes("expected_paths")
+              ? [keys.conflicts(slug)]
+              : []),
           ];
     }
     case "dependency":
@@ -561,19 +567,26 @@ function invalidationKeys(
     case "flow_test":
       return [board, ...taskKey, [slug, "goal-progress"]];
     case "claim":
-      // A review claim names its proposal, whose list row and page say whether a reviewer holds it. A stale claim that waits for a person is an item of Needs you.
+      // A review claim names its proposal, whose list row and page say whether a reviewer holds it. A stale claim that waits for a person is an item of Needs you. The conflict report pairs the tasks with an implementation claim.
       return [
         board,
         keys.workspaces(slug),
         keys.agents(slug),
         keys.needsYou(slug),
+        keys.conflicts(slug),
         ...taskKey,
         ...workspaceKey,
         ...(proposal === null ? [] : [keys.proposals(slug), ...proposalKey]),
       ];
     case "workspace":
-      // A card names its task's live workspace, which opens, closes and moves with these events.
-      return [keys.workspaces(slug), ...workspaceKey, ...taskKey, board];
+      // A card names its task's live workspace, which opens, closes and moves with these events. A sync records the workspace's conflicts, which the conflict report reads.
+      return [
+        keys.workspaces(slug),
+        ...workspaceKey,
+        ...taskKey,
+        board,
+        keys.conflicts(slug),
+      ];
     case "checkpoint":
     case "changeset":
       return [keys.workspaces(slug), ...workspaceKey, ...taskKey];
@@ -586,6 +599,8 @@ function invalidationKeys(
         ...taskKey,
         keys.reviewBatches(slug),
         keys.needsYou(slug),
+        // The conflict report reads the changed files of every version and the integrations.
+        keys.conflicts(slug),
         ...(type === "proposal.integrated" ? [repository] : []),
       ];
     case "review":
@@ -664,6 +679,7 @@ function invalidationKeys(
         ...(event.type === "integration.held" ? [keys.needsYou(slug)] : []),
         // The run list's queued rows include main's direct change, whose integration names no proposal and no batch.
         keys.checkRunLists(slug),
+        keys.conflicts(slug),
       ];
     case "main":
       // Needs you lists main's invalid checks file only while main stays on the revision that holds the integrations. A batch's merged change is built on main's head, and a direct change that main now holds no longer waits.

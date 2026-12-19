@@ -28,6 +28,7 @@ mod dependencies;
 mod ended_proposals_page;
 mod events;
 mod evidence;
+mod expected_paths;
 mod experiments_schema;
 mod flow_tests_schema;
 mod folder_runs;

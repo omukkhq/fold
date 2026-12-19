@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 128] = [
+const FOLD_TOOLS: [&str; 129] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -113,6 +113,7 @@ const FOLD_TOOLS: [&str; 128] = [
     "get_ready_tasks",
     "get_task",
     "list_decisions",
+    "get_conflict_report",
     "draft_goal",
     "submit_goal",
     "get_goal_progress",
@@ -539,8 +540,10 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "adoption_shape",
 ];
 
-const NON_TOOL_NAMES: [&str; 158] = [
+const NON_TOOL_NAMES: [&str; 160] = [
     "expected_scope",
+    "expected_paths",
+    "later_asks",
     "flow_test_state",
     "expected_goal_version",
     "request_key",
