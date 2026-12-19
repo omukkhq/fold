@@ -280,7 +280,7 @@ describe("needsYouGroups", () => {
     expect(new Set(Object.values(GROUP_OF))).toEqual(
       new Set(["ask", "wait", "project"]),
     );
-    expect(Object.keys(GROUP_OF)).toHaveLength(26);
+    expect(Object.keys(GROUP_OF)).toHaveLength(27);
   });
 
   it("drops an empty group and words a missing tool", () => {
@@ -416,6 +416,30 @@ describe("needsYouGroups", () => {
     });
     const [human] = needsYouGroups("demo", [needsItem({ kind: "human_task" })]);
     expect(human?.lines[0]?.href).toBe("/p/demo/t/");
+  });
+
+  it("lists a proposed project rule as waiting, opening the knowledge entries", () => {
+    const [group] = needsYouGroups("demo", [
+      needsItem({
+        kind: "knowledge_rule",
+        screen: "knowledge",
+        knowledge: "K-3",
+        title: "Keep the cache at 80k",
+      }),
+    ]);
+    expect(group?.title).toBe("Waiting for you");
+    expect(group?.lines[0]).toMatchObject({
+      key: "knowledge_rule:K-3",
+      chip: "K-3",
+      person: null,
+      text: "is a proposed project rule, which agents follow only once you verify it",
+      title: "Keep the cache at 80k",
+      href: "/p/demo/knowledge",
+    });
+    const [bare] = needsYouGroups("demo", [
+      needsItem({ kind: "knowledge_rule" }),
+    ]);
+    expect(bare?.lines[0]).toMatchObject({ chip: null, title: null });
   });
 
   it("links a conflicting human change to the history of main", () => {

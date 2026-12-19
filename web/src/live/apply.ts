@@ -515,9 +515,10 @@ function invalidationKeys(
     case "team_mode":
       return [keys.workers(slug)];
     case "knowledge":
+      // Needs you lists the proposed rules that no person decided yet.
       return type === "knowledge.switched"
         ? [keys.knowledge(slug), keys.workers(slug)]
-        : [keys.knowledge(slug)];
+        : [keys.knowledge(slug), keys.needsYou(slug)];
     case "workers":
       // The usage-limit and refused-login items of Needs you offer a switch to every account but the project's.
       return [keys.workers(slug), keys.needsYou(slug)];

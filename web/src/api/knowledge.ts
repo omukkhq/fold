@@ -12,6 +12,7 @@ export type KnowledgeStatus = Schemas["KnowledgeStatusName"];
 export type KnowledgeAction = Schemas["KnowledgeActionName"];
 export type KnowledgeDecisionBody = Schemas["KnowledgeDecisionBody"];
 export type KnowledgeSwitch = Schemas["KnowledgeSwitchEntry"];
+export type KnowledgeCorrectionBody = Schemas["KnowledgeCorrectionBody"];
 
 /** Every entry of the project, newest first, with its origin and decisions. */
 export function listKnowledge(
@@ -34,6 +35,20 @@ export function decideKnowledge(
 ): Promise<KnowledgeEntry> {
   return unwrap(
     api.POST("/api/v1/projects/{slug}/knowledge/{id}/decision", {
+      params: { path: { slug, id } },
+      body,
+    }),
+  );
+}
+
+/** A named human's corrected text of an entry; the answer is the new, verified entry, which supersedes the old one. */
+export function correctKnowledge(
+  slug: string,
+  id: string,
+  body: KnowledgeCorrectionBody,
+): Promise<KnowledgeEntry> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/knowledge/{id}/correction", {
       params: { path: { slug, id } },
       body,
     }),

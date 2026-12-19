@@ -1501,11 +1501,12 @@ describe("invalidation rules", () => {
     }
   });
 
-  it("refreshes the knowledge when an entry is recorded or decided", () => {
+  it("refreshes the knowledge and Needs you when an entry is recorded or decided", () => {
     for (const type of ["knowledge.recorded", "knowledge.decided"]) {
       invalidated = [];
       applyEvent(client, slug, ev(type));
       expect(hit(keys.knowledge(slug)), type).toBe(true);
+      expect(hit(keys.needsYou(slug)), type).toBe(true);
       expect(refreshes(keys.knowledge("other")), type).toBe(false);
       expect(hit(keys.workers(slug)), type).toBe(false);
     }

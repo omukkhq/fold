@@ -177,6 +177,8 @@ pub enum NeedsYouItemKind {
     ContextExhausted,
     /// The automatic integration skips the approved open `proposal` of `task` because fold's own step failed its integration run `run` of `version`: `integration_reason` `fold_failed` when fold could not run the checks, `check_dir_setup` when their setup failed the first time for the version in fold's check directory. With `batch`, the run is the review batch's own `fold_failed` run, which holds every member: `proposal`, `task`, `version` and `title` are then those of the member the run is stored on, the last one that merged. `title` is the proposal title and `reason` what to do: read the run's log, then integrate the proposal or the batch again after the fault is fixed, or clean the check directory on the user's word. Under the automatic integration, fold told the review lead and the main agent once for the run. The item ends when the proposal or the batch integrates, a member's newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run.
     IntegrationBlocked,
+    /// A project rule an agent proposed waits for a person: `knowledge` names the entry and `title` its title. It binds no agent until a person verifies it in Requests → Knowledge; a decision on it, or its correction, ends the item.
+    KnowledgeRule,
 }
 
 /// Why fold's own step holds an `integration_blocked` item: the same value as `details.reason` of the refusal of `integrate_proposal`.
@@ -269,7 +271,7 @@ impl From<NeedsYouAction> for NeedsYouActionEntry {
     }
 }
 
-/// The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main and `settings` the project's notice targets.
+/// The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main, `settings` the project's notice targets and `knowledge` the project's knowledge entries.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsYouScreen {
@@ -280,6 +282,7 @@ pub enum NeedsYouScreen {
     Task,
     Repository,
     Settings,
+    Knowledge,
 }
 
 /// One item that waits for a human. Only the ids its kind has are set.
@@ -324,7 +327,7 @@ pub struct NeedsYouEntry {
     pub header: Option<String>,
     /// How many questions a `question` asks as one set, which a human answers together in one reply; 0 for every other kind.
     pub questions: usize,
-    /// The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
+    /// The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; the entry title of a `knowledge_rule`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
     #[schema(required = true, example = "Database schema for reports")]
     pub title: Option<String>,
     /// The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`; who decides a `request_draft` whose agent requester has stopped.
@@ -400,6 +403,10 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "cr-12")]
     pub run: Option<String>,
+    /// The proposed rule of a `knowledge_rule`; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "K-3")]
+    pub knowledge: Option<String>,
     /// Why fold's own step holds an `integration_blocked`; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub integration_reason: Option<IntegrationBlockedReason>,
@@ -441,6 +448,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             NeedsYouKind::IntegrationBlocked => NeedsYouItemKind::IntegrationBlocked,
             NeedsYouKind::CostCap => NeedsYouItemKind::CostCap,
             NeedsYouKind::ContextExhausted => NeedsYouItemKind::ContextExhausted,
+            NeedsYouKind::KnowledgeRule => NeedsYouItemKind::KnowledgeRule,
         };
         let screen = match item.kind.screen() {
             Screen::Messages => NeedsYouScreen::Messages,
@@ -450,6 +458,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             Screen::Task => NeedsYouScreen::Task,
             Screen::Repository => NeedsYouScreen::Repository,
             Screen::Settings => NeedsYouScreen::Settings,
+            Screen::Knowledge => NeedsYouScreen::Knowledge,
         };
         Self {
             kind,
@@ -498,6 +507,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             version: item.version,
             batch: item.batch.map(|batch| batch.to_string()),
             run: item.run.map(|run| run.to_string()),
+            knowledge: item.knowledge.map(|entry| entry.to_string()),
             integration_reason: item.blocked.map(IntegrationBlockedReason::from),
             changes_checks_file: item.changes_checks_file,
             later_asks: item.later_asks.iter().map(ToString::to_string).collect(),

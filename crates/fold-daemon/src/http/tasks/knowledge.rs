@@ -13,12 +13,15 @@ use super::super::Project;
 use super::super::actor::Human;
 use super::super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope, fold};
 use crate::daemon::AppState;
-use crate::services::tasks::{KnowledgeFilter, KnowledgeSwitch, MAX_KNOWLEDGE_LIMIT};
+use crate::services::tasks::{
+    KnowledgeCorrection, KnowledgeFilter, KnowledgeSwitch, MAX_KNOWLEDGE_LIMIT,
+};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_knowledge))
         .routes(routes!(decide_knowledge))
+        .routes(routes!(correct_knowledge))
         .routes(routes!(set_knowledge_switch))
 }
 
@@ -421,6 +424,66 @@ pub async fn decide_knowledge(
             body.action.into(),
             superseded_by,
             reason,
+        )
+        .await?;
+    Ok(Json(entry.into()))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeCorrectionBody {
+    /// One line that a search lists, 1 to 200 characters.
+    pub title: String,
+    /// The corrected lesson or rule, in Markdown, 1 to 4000 characters.
+    pub body: String,
+    /// The supporting test or review, in at most 2000 characters.
+    #[serde(default)]
+    pub evidence: Option<String>,
+    /// Why the old text no longer holds, kept with the supersession, in at most 2000 characters.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// A named human writes the corrected text of an entry: a new entry of the same kind, scope and sources, verified by that person, supersedes the old one. A corrected rule binds the agents at once.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/knowledge/{id}/correction",
+    operation_id = "correct_knowledge",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The entry to correct, such as K-3"),
+    ),
+    request_body = KnowledgeCorrectionBody,
+    responses(
+        (status = 200, description = "The new entry, which supersedes the old one", body = KnowledgeEntry),
+        (status = 400, description = "`invalid_request` or `invalid_id`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`knowledge_closed`: the entry has ended", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn correct_knowledge(
+    human: Human,
+    project: Project,
+    Path((_, id)): Path<(String, String)>,
+    ApiJson(body): ApiJson<KnowledgeCorrectionBody>,
+) -> Result<Json<KnowledgeEntry>, ApiError> {
+    let id: KnowledgeId = fold(id.parse::<KnowledgeId>().map_err(FoldError::from))?;
+    let optional = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+    let entry = project
+        .0
+        .tasks
+        .correct_knowledge(
+            &human.actor(),
+            id,
+            KnowledgeCorrection {
+                title: body.title,
+                body: body.body,
+                evidence: optional(body.evidence),
+                reason: optional(body.reason),
+            },
         )
         .await?;
     Ok(Json(entry.into()))

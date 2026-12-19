@@ -13,7 +13,7 @@ use fold_core::turn_waits::{
     shows_wait,
 };
 use fold_core::{
-    AddressedAs, AgentName, CheckRunId, Choice, FoldError, HumanName, MessageId,
+    AddressedAs, AgentName, CheckRunId, Choice, FoldError, HumanName, KnowledgeId, MessageId,
     PermissionQuestionId, ProposalId, RequestId, ReviewBatchId, Sender, Target, TaskId, Timestamp,
     WorkerState, codes,
 };
@@ -87,6 +87,8 @@ pub enum NeedsYouKind {
     CostCap,
     /// An idle worker whose newest turn no longer fits the model's context window. A retry in the same session fails the same way, so fold runs no turn again; `reason` says to restart the worker in a new session. The item ends when a turn of the worker ends another way.
     ContextExhausted,
+    /// A project rule an agent proposed, which binds no agent until a person verifies it: `knowledge` names the entry and `title` its title. A person's decision on it, or its correction, ends the item.
+    KnowledgeRule,
 }
 
 /// What a human can do about an item from the item itself.
@@ -112,6 +114,7 @@ pub enum Screen {
     Task,
     Repository,
     Settings,
+    Knowledge,
 }
 
 impl NeedsYouKind {
@@ -142,6 +145,7 @@ impl NeedsYouKind {
             NeedsYouKind::UsageLimit => "usage_limit",
             NeedsYouKind::StaleClaim => "stale_claim",
             NeedsYouKind::LoginRefused => "login_refused",
+            NeedsYouKind::KnowledgeRule => "knowledge_rule",
             NeedsYouKind::IntegrationBlocked => "integration_blocked",
             NeedsYouKind::CostCap => "cost_cap",
             NeedsYouKind::ContextExhausted => "context_exhausted",
@@ -175,6 +179,7 @@ impl NeedsYouKind {
             | NeedsYouKind::CostCap
             | NeedsYouKind::ContextExhausted => Screen::Worker,
             NeedsYouKind::NotifyTargetOff => Screen::Settings,
+            NeedsYouKind::KnowledgeRule => Screen::Knowledge,
         }
     }
 }
@@ -215,7 +220,8 @@ impl NeedsYouKind {
             | NeedsYouKind::LoginRefused
             | NeedsYouKind::CostCap
             | NeedsYouKind::ContextExhausted
-            | NeedsYouKind::IntegrationBlocked => NeedsYouGroup::Waiting,
+            | NeedsYouKind::IntegrationBlocked
+            | NeedsYouKind::KnowledgeRule => NeedsYouGroup::Waiting,
         }
     }
 }
@@ -346,6 +352,7 @@ fn row_key(item: &NeedsYouItem) -> Vec<Option<String>> {
         item.about.clone(),
         item.target.map(|target| target.to_string()),
         item.limit.map(|limit| limit.as_str().to_owned()),
+        item.knowledge.map(|entry| entry.to_string()),
     ]
 }
 
@@ -416,7 +423,7 @@ pub struct NeedsYouItem {
     pub questions: usize,
     /// The first line of a `Question`'s body, for the main agent's list; `None` for every other kind.
     pub first_line: Option<String>,
-    /// The call of a `Permission` (the Bash command, else the tool's input), on one line and shortened; the proposal title of a `HumanReview`; the request title of a `RequestDraft`, which the claim gave it before any draft; the task title of a `HumanTask` or a `Hold`; Claude Code's error of a `WorkerModelUnreachable`; what fold saw of a `WorkerStalled` at the read, in the words of the board's chip.
+    /// The call of a `Permission` (the Bash command, else the tool's input), on one line and shortened; the proposal title of a `HumanReview`; the request title of a `RequestDraft`, which the claim gave it before any draft; the task title of a `HumanTask` or a `Hold`; the entry title of a `KnowledgeRule`; Claude Code's error of a `WorkerModelUnreachable`; what fold saw of a `WorkerStalled` at the read, in the words of the board's chip.
     pub title: Option<String>,
     /// The reason of a `Hold`; the command that brings the branch back for `HeadMoved`, records the folder's changes for `FolderHeld`, ends the conflict for `UnstashConflicted`, or lets a `WorkerUnreachable` worker reach fold again; what to check for a `WorkerModelUnreachable`; who approves a `HumanReview` of a task of Main without the mark.
     pub reason: Option<String>,
@@ -463,6 +470,8 @@ pub struct NeedsYouItem {
     pub batch: Option<ReviewBatchId>,
     /// The integration run of an `IntegrationBlocked`.
     pub run: Option<CheckRunId>,
+    /// The proposed rule of a `KnowledgeRule`.
+    pub knowledge: Option<KnowledgeId>,
     /// Why fold's own step holds an `IntegrationBlocked`.
     pub blocked: Option<BlockedReason>,
     /// The current version of the proposal of a `HumanReview` changes `fold-checks.toml` against its base.
@@ -531,6 +540,7 @@ impl NeedsYouItem {
             version: None,
             batch: None,
             run: None,
+            knowledge: None,
             blocked: None,
             changes_checks_file: false,
             later_asks: Vec::new(),
@@ -967,6 +977,12 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         item.task = Some(waiting.id);
         item.title = Some(waiting.title.as_str().to_owned());
         item.reason = waiting.reason.map(|reason| reason.as_str().to_owned());
+        items.push(item);
+    }
+    for rule in tasks::knowledge::waiting_rules(&mut conn).await? {
+        let mut item = NeedsYouItem::new(NeedsYouKind::KnowledgeRule, rule.recorded_at);
+        item.knowledge = Some(rule.number);
+        item.title = Some(rule.title);
         items.push(item);
     }
     for request in drafts {
@@ -1406,6 +1422,8 @@ mod tests {
         assert_eq!(NeedsYouKind::Question.group(), NeedsYouGroup::Question);
         assert_eq!(NeedsYouKind::Hold.group(), NeedsYouGroup::Held);
         assert_eq!(NeedsYouKind::LoginRefused.group(), NeedsYouGroup::Waiting);
+        assert_eq!(NeedsYouKind::KnowledgeRule.group(), NeedsYouGroup::Waiting);
+        assert_eq!(NeedsYouKind::KnowledgeRule.screen(), Screen::Knowledge);
         assert!(NeedsYouGroup::Question < NeedsYouGroup::Waiting);
         assert!(NeedsYouGroup::Waiting < NeedsYouGroup::Held);
     }

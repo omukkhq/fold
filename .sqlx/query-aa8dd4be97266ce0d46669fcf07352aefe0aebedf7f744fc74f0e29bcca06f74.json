@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.number AS \"number!: i64\", e.title, e.created_at\n           FROM knowledge_entries e\n           WHERE e.kind = 'rule'\n             AND NOT EXISTS (SELECT 1 FROM knowledge_decisions d WHERE d.entry_id = e.id)\n           ORDER BY e.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "aa8dd4be97266ce0d46669fcf07352aefe0aebedf7f744fc74f0e29bcca06f74"
+}

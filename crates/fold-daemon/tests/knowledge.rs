@@ -448,3 +448,183 @@ async fn the_tools_refuse_while_knowledge_is_off_and_the_switch_outlives_a_resta
         "a repeated choice appends no event"
     );
 }
+
+async fn correct(harness: &Harness, entry: &str, body: Value) -> (StatusCode, Value) {
+    harness
+        .socket(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/knowledge/{entry}/correction"),
+            Some(&body),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_person_corrects_an_entry_with_a_verified_one_of_the_same_kind_scope_and_sources() {
+    let harness = project().await;
+    harness
+        .call(
+            "backend",
+            "propose_project_rule",
+            json!({"title": "Keep the cache at 40k", "body": "Reviews asked for it.", "task": "T-1", "area": "web"}),
+        )
+        .await;
+
+    let (status, corrected) = correct(
+        &harness,
+        "K-1",
+        json!({"title": "Keep the cache at 80k", "body": "The decision of T-1 says 80k.", "reason": "The number was wrong."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corrected}");
+    assert_eq!(corrected["id"], "K-2");
+    assert_eq!(corrected["kind"], "rule");
+    assert_eq!(corrected["status"], "verified");
+    assert_eq!(
+        corrected["rule"], true,
+        "a person's corrected rule binds at once"
+    );
+    assert_eq!(corrected["scope"]["area"], "web");
+    assert_eq!(corrected["sources"]["task"], "T-1");
+    assert_eq!(corrected["recorded_by"], "human:ana");
+    assert_eq!(corrected["supersedes"], json!(["K-1"]));
+    let (_, old) = harness
+        .socket(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/knowledge?status=superseded"),
+            None,
+        )
+        .await;
+    assert_eq!(ids(&old), ["K-1"]);
+    assert_eq!(old["entries"][0]["decisions"][0]["superseded_by"], "K-2");
+    assert_eq!(
+        old["entries"][0]["decisions"][0]["reason"],
+        "The number was wrong."
+    );
+    let found = harness
+        .call(MAIN, "search_knowledge", json!({"area": "web"}))
+        .await;
+    assert_eq!(ids(&found), ["K-2"], "the old text no longer shows");
+
+    let (status, closed) =
+        correct(&harness, "K-1", json!({"title": "Again", "body": "Again."})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{closed}");
+    assert_eq!(closed["error"]["code"], "knowledge_closed");
+    let (status, blank) = correct(&harness, "K-2", json!({"title": " ", "body": "Text."})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blank}");
+    assert_eq!(blank["error"]["details"]["field"], "title");
+    let (status, missing) = correct(&harness, "K-9", json!({"title": "T", "body": "B."})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+
+    let refused = harness
+        .handle
+        .tasks
+        .correct_knowledge(
+            &crate::team_modes::agent_actor(MAIN),
+            "K-2".parse().unwrap(),
+            fold_daemon::services::tasks::KnowledgeCorrection {
+                title: "Mine".to_owned(),
+                body: "Mine.".to_owned(),
+                evidence: None,
+                reason: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    let TaskError::Fold(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.code(), codes::HUMAN_REQUIRED);
+    assert!(refused.hint().unwrap().contains("show the user"));
+    let kinds: Vec<(String, Value)> = harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind.starts_with("knowledge."))
+        .map(|event| (event.kind, event.data))
+        .collect();
+    assert_eq!(
+        kinds[kinds.len() - 3..],
+        [
+            (
+                "knowledge.recorded".to_owned(),
+                json!({"entry": "K-2", "kind": "rule", "scope": "area", "task": "T-1"})
+            ),
+            (
+                "knowledge.decided".to_owned(),
+                json!({"entry": "K-1", "action": "supersede", "kind": "rule", "superseded_by": "K-2"})
+            ),
+            (
+                "knowledge.decided".to_owned(),
+                json!({"entry": "K-2", "action": "verify", "kind": "rule"})
+            ),
+        ],
+        "no text of an entry goes into an event"
+    );
+}
+
+async fn waiting_rules(harness: &Harness) -> Vec<Value> {
+    let (status, listed) = harness
+        .socket(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/needs-you"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "knowledge_rule")
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn needs_you_lists_a_proposed_rule_until_a_person_decides_it() {
+    let harness = project().await;
+    harness
+        .call(
+            "backend",
+            "record_observation",
+            observation("Cache warms on start", json!({})),
+        )
+        .await;
+    assert!(
+        waiting_rules(&harness).await.is_empty(),
+        "an observation waits for nobody"
+    );
+    for title in ["Keep the cache at 80k", "Name every cache key"] {
+        harness
+            .call(
+                "backend",
+                "propose_project_rule",
+                json!({"title": title, "body": "Reviews asked for it.", "task": "T-1"}),
+            )
+            .await;
+    }
+    let waiting = waiting_rules(&harness).await;
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+    assert_eq!(waiting[0]["knowledge"], "K-2");
+    assert_eq!(waiting[0]["screen"], "knowledge");
+    assert_eq!(waiting[0]["title"], "Keep the cache at 80k");
+    let listed = harness.call(MAIN, "get_needs_you", json!({})).await;
+    let shown = listed.to_string();
+    assert!(shown.contains("\"knowledge_rule\""), "{shown}");
+    assert!(shown.contains("\"K-3\""), "{shown}");
+
+    let (status, _) = decide(&harness, "K-2", json!({"action": "verify"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = correct(
+        &harness,
+        "K-3",
+        json!({"title": "Name every cache key by its table", "body": "Text."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        waiting_rules(&harness).await.is_empty(),
+        "a decision and a person's correction end the items"
+    );
+}

@@ -158,6 +158,74 @@ describe("KnowledgeScreen", () => {
     ).toEqual([{ action: "supersede", superseded_by: "K-3", reason: null }]);
   });
 
+  it("writes a correction in place of an entry and keeps the form until the daemon answers", async () => {
+    let answer!: () => void;
+    const response = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const corrected = knowledgeEntry({
+      id: "K-3",
+      title: "Cache warms after the first read",
+      status: "verified",
+      supersedes: ["K-1"],
+      recorded_by: "human:ana",
+    });
+    let listed = { entries: [knowledgeEntry()], matched: 1 };
+    const calls = stubFetch({
+      [LIST]: () => ({ body: listed }),
+      [SESSION]: SIGNED_IN,
+      "POST /api/v1/projects/demo/knowledge/K-1/correction": async () => {
+        await response;
+        listed = { entries: [corrected], matched: 1 };
+        return { body: corrected };
+      },
+    });
+    show();
+    const waiting = await screen.findByRole("region", {
+      name: "Waiting for a person",
+    });
+    await userEvent.click(
+      within(waiting).getByRole("button", { name: "Correct" }),
+    );
+    const form = within(screen.getByRole("form", { name: "Correct K-1" }));
+    const title = form.getByLabelText<HTMLInputElement>(/Title/);
+    await userEvent.clear(title);
+    expect(
+      form.getByRole<HTMLButtonElement>("button", {
+        name: "Save the correction",
+      }).disabled,
+    ).toBe(true);
+    await userEvent.type(title, "Cache warms after the first read");
+    await userEvent.type(
+      form.getByLabelText(/Why/),
+      "It never warmed on start.",
+    );
+    await userEvent.click(
+      form.getByRole("button", { name: "Save the correction" }),
+    );
+    expect(
+      (
+        await form.findByRole<HTMLButtonElement>("button", {
+          name: "Saving the correction…",
+        })
+      ).disabled,
+    ).toBe(true);
+    answer();
+    const verified = await screen.findByRole("region", { name: "Verified" });
+    await waitFor(() => {
+      expect(within(verified).getByText("Replaces K-1")).toBeTruthy();
+    });
+    expect(screen.queryByRole("form", { name: "Correct K-1" })).toBeNull();
+    const sent = calls.filter((call) => call.method === "POST");
+    expect(sent.map((call) => call.body)).toEqual([
+      {
+        title: "Cache warms after the first read",
+        body: knowledgeEntry().body,
+        reason: "It never warmed on start.",
+      },
+    ]);
+  });
+
   it("offers no decision without a signed-in person or on an ended entry", async () => {
     stubFetch({
       [LIST]: {

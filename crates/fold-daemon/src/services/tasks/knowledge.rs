@@ -410,6 +410,104 @@ impl TaskService {
         self.bus.publish(buffer);
         self.knowledge_entry(id).await
     }
+
+    /// A named human's corrected text of the entry `id`, in one transaction: a new entry of the same kind, scope and sources that applies from main's head now, with `knowledge.recorded`; the old entry superseded by it; and the new entry verified by the same person, each decision with `knowledge.decided`. The person wrote it, so it needs no second look, and a corrected rule binds the agents at once. The old entry must still hold (`knowledge_closed`).
+    pub async fn correct_knowledge(
+        &self,
+        actor: &Actor,
+        id: KnowledgeId,
+        correction: KnowledgeCorrection,
+    ) -> Result<EntryRow, TaskError> {
+        knowledge::check_text("title", &correction.title, MAX_TITLE_CHARS)?;
+        knowledge::check_text("body", &correction.body, MAX_BODY_CHARS)?;
+        for (field, text) in [
+            ("evidence", &correction.evidence),
+            ("reason", &correction.reason),
+        ] {
+            if let Some(text) = text {
+                knowledge::check_text(field, text, MAX_NOTE_CHARS)?;
+            }
+        }
+        let by = actor.event_actor();
+        let now = self.clock.now();
+        let mut buffer = EventBuffer::new();
+        let number = self
+            .store
+            .write(async |tx| {
+                let starter = starter_of(tx, actor).await?;
+                policy::can_decide_knowledge(&starter).map_err(FoldError::from)?;
+                let old = store::entry(tx.conn(), id)
+                    .await?
+                    .ok_or_else(|| not_found(id))?;
+                knowledge::decide(old.status(), KnowledgeAction::Supersede)
+                    .map_err(|error| error.with_details([("entry", json!(id.to_string()))]))?;
+                let revision = evidence::head(tx.conn()).await?;
+                let (new_id, number) = store::insert_entry(
+                    tx,
+                    &NewEntry {
+                        kind: old.kind,
+                        title: &correction.title,
+                        body: &correction.body,
+                        scope: &old.scope,
+                        revision,
+                        sources: old.sources,
+                        evidence: correction.evidence.as_deref(),
+                        recorded_by: by.as_str(),
+                        now,
+                    },
+                )
+                .await?;
+                let mut data = json!({
+                    "entry": number.to_string(),
+                    "kind": old.kind.as_str(),
+                    "scope": old.scope.kind().as_str(),
+                });
+                if let Some(task) = old.sources.task {
+                    data["task"] = json!(task.to_string());
+                }
+                let event = NewEvent::new(types::KNOWLEDGE_RECORDED, by.clone())?.data(data)?;
+                buffer.append(tx, &event, now).await?;
+                supersede(
+                    tx,
+                    &mut buffer,
+                    &by,
+                    &old,
+                    (new_id, number),
+                    correction.reason.as_deref(),
+                    now,
+                )
+                .await?;
+                store::insert_decision(
+                    tx,
+                    new_id,
+                    KnowledgeAction::Verify,
+                    None,
+                    by.as_str(),
+                    None,
+                    now,
+                )
+                .await?;
+                let event = NewEvent::new(types::KNOWLEDGE_DECIDED, by.clone())?.data(json!({
+                    "entry": number.to_string(),
+                    "action": KnowledgeAction::Verify.as_str(),
+                    "kind": old.kind.as_str(),
+                }))?;
+                buffer.append(tx, &event, now).await?;
+                Ok::<_, TaskError>(number)
+            })
+            .await?;
+        self.bus.publish(buffer);
+        self.knowledge_entry(number).await
+    }
+}
+
+/// A person's corrected text of an entry: the new title and body, optional evidence, and why the old text no longer holds.
+#[derive(Debug, Clone)]
+pub struct KnowledgeCorrection {
+    pub title: String,
+    pub body: String,
+    pub evidence: Option<String>,
+    pub reason: Option<String>,
 }
 
 /// Refuses `actor` while the project has knowledge off.

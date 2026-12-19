@@ -13,6 +13,8 @@ import {
   parseEntryId,
   scopeText,
   viewOf,
+  correctionBody,
+  correctionFailure,
 } from "./knowledgeModel";
 
 const entry = (fields: Partial<KnowledgeEntry> = {}) => knowledgeEntry(fields);
@@ -182,5 +184,36 @@ describe("knowledgeModel", () => {
     expect(decisionFailure("internal_error")).toBe(
       "The daemon refused the decision.",
     );
+  });
+});
+
+describe("correctionBody", () => {
+  it("trims the parts and leaves an empty reason out", () => {
+    expect(
+      correctionBody("  Keep 80k ", " The decision says so. ", " "),
+    ).toEqual({
+      title: "Keep 80k",
+      body: "The decision says so.",
+      reason: null,
+    });
+    expect(correctionBody("T", "B", " Wrong number ")).toEqual({
+      title: "T",
+      body: "B",
+      reason: "Wrong number",
+    });
+  });
+
+  it("gives nothing to send for a blank or too long part", () => {
+    expect(correctionBody(" ", "B", "")).toBeNull();
+    expect(correctionBody("T", "  ", "")).toBeNull();
+    expect(correctionBody("x".repeat(201), "B", "")).toBeNull();
+    expect(correctionBody("T", "x".repeat(4001), "")).toBeNull();
+    expect(correctionBody("T", "B", "x".repeat(2001))).toBeNull();
+  });
+
+  it("words a refused correction by its code", () => {
+    expect(correctionFailure("knowledge_closed")).toContain("has ended");
+    expect(correctionFailure("invalid_request")).toContain("too long");
+    expect(correctionFailure(null)).toContain("did not reach");
   });
 });

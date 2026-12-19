@@ -6,6 +6,7 @@ import { keys } from "@/api/keys";
 import {
   type KnowledgeAction,
   type KnowledgeEntry,
+  correctKnowledge,
   decideKnowledge,
   knowledgeQuery,
 } from "@/api/knowledge";
@@ -14,7 +15,7 @@ import { HrefLink } from "@/app/HrefLink";
 import { Chip, Count } from "@/components/badge/Chip";
 import { Button } from "@/components/button/Button";
 import { Card } from "@/components/card/Card";
-import { TextField } from "@/components/form/controls";
+import { TextField, Textarea } from "@/components/form/controls";
 import { Id } from "@/components/id/Id";
 import { Markdown } from "@/components/text/Markdown";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
@@ -26,6 +27,8 @@ import {
   VIEWS,
   actionLabel,
   actionsOf,
+  correctionBody,
+  correctionFailure,
   countOf,
   decisionFailure,
   entriesOf,
@@ -35,6 +38,94 @@ import {
   parseEntryId,
   scopeText,
 } from "./knowledgeModel";
+
+/** A person's corrected text of an entry, which a new entry of the same kind, scope and sources holds, verified by that person; the old entry ends as superseded. The form keeps its text until the daemon answers. */
+function CorrectionForm({
+  slug,
+  entry,
+  onDone,
+}: {
+  slug: string;
+  entry: KnowledgeEntry;
+  onDone: () => void;
+}) {
+  const client = useQueryClient();
+  const [title, setTitle] = useState(entry.title);
+  const [text, setText] = useState(entry.body);
+  const [reason, setReason] = useState("");
+  const body = correctionBody(title, text, reason);
+  const correct = useMutation({
+    mutationFn: () =>
+      body === null
+        ? Promise.reject(new Error("blank correction"))
+        : correctKnowledge(slug, entry.id, body),
+    onSuccess: onDone,
+    onSettled: () =>
+      client.invalidateQueries({ queryKey: keys.knowledge(slug) }),
+  });
+  return (
+    <form
+      aria-label={`Correct ${entry.id}`}
+      className="flex flex-col gap-8"
+      onSubmit={(event) => {
+        event.preventDefault();
+        correct.mutate();
+      }}
+    >
+      <TextField
+        label="Title"
+        value={title}
+        disabled={correct.isPending}
+        onChange={(event) => {
+          setTitle(event.target.value);
+        }}
+      />
+      <Textarea
+        label="Text"
+        value={text}
+        disabled={correct.isPending}
+        onChange={(event) => {
+          setText(event.target.value);
+        }}
+      />
+      <TextField
+        label="Why"
+        hint="Optional. Kept with the old entry."
+        value={reason}
+        disabled={correct.isPending}
+        onChange={(event) => {
+          setReason(event.target.value);
+        }}
+      />
+      <div className="flex flex-wrap gap-8">
+        <Button
+          type="submit"
+          size="sm"
+          variant="primary"
+          disabled={correct.isPending || body === null}
+          pending={correct.isPending}
+          pendingLabel="Saving the correction…"
+        >
+          Save the correction
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="quiet"
+          disabled={correct.isPending}
+          onClick={onDone}
+        >
+          Cancel
+        </Button>
+      </div>
+      {correct.isError ? (
+        <p role="alert" className="text-14 text-bad">
+          {correctionFailure(apiErrorCode(correct.error))}
+        </p>
+      ) : null}
+    </form>
+  );
+}
 
 /** The buttons keep the saved status until the daemon answers, so a decision never looks taken before it is. */
 function EntryCard({
@@ -49,6 +140,7 @@ function EntryCard({
   const client = useQueryClient();
   const [reason, setReason] = useState("");
   const [replacement, setReplacement] = useState("");
+  const [correcting, setCorrecting] = useState(false);
   const decide = useMutation({
     mutationFn: (action: KnowledgeAction) =>
       decideKnowledge(slug, entry.id, {
@@ -142,7 +234,28 @@ function EntryCard({
                 {actionLabel(entry, action)}
               </Button>
             ))}
+            {correcting ? null : (
+              <Button
+                size="sm"
+                variant="quiet"
+                disabled={decide.isPending}
+                onClick={() => {
+                  setCorrecting(true);
+                }}
+              >
+                Correct
+              </Button>
+            )}
           </div>
+          {correcting ? (
+            <CorrectionForm
+              slug={slug}
+              entry={entry}
+              onDone={() => {
+                setCorrecting(false);
+              }}
+            />
+          ) : null}
           {decide.isError ? (
             <p role="alert" className="text-14 text-bad">
               {decisionFailure(apiErrorCode(decide.error))}

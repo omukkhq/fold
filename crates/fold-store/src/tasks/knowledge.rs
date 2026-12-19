@@ -364,6 +364,37 @@ async fn read(
     Ok(entries)
 }
 
+/// A proposed rule that no person decided yet, which waits for one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingRule {
+    pub number: KnowledgeId,
+    pub title: String,
+    pub recorded_at: Timestamp,
+}
+
+/// The proposed rules without a decision, oldest first: an entry is unverified until its first decision.
+pub async fn waiting_rules(conn: &mut SqliteConnection) -> Result<Vec<WaitingRule>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT e.number AS "number!: i64", e.title, e.created_at
+           FROM knowledge_entries e
+           WHERE e.kind = 'rule'
+             AND NOT EXISTS (SELECT 1 FROM knowledge_decisions d WHERE d.entry_id = e.id)
+           ORDER BY e.number"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(WaitingRule {
+                number: KnowledgeId::try_from_db(row.number)
+                    .ok_or(StoreError::Corrupt("knowledge_entries.number"))?,
+                title: row.title,
+                recorded_at: time(row.created_at, "knowledge_entries.created_at")?,
+            })
+        })
+        .collect()
+}
+
 /// The newest choice of the knowledge switch: whether it is on, by whom and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwitchRow {

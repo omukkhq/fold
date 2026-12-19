@@ -305,7 +305,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_NEEDS_YOU,
-            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, and approved proposals or review batches whose integration fold's own step blocks (integration_blocked, with version, run, blocked: fold_failed or check_dir_setup, and batch for a review batch's own run, where id is the member the run is stored on). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
+            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, project rules that agents proposed and no person decided yet (knowledge_rule, with id K-n: show the user the rule; the user decides it in Requests → Knowledge), and approved proposals or review batches whose integration fold's own step blocks (integration_blocked, with version, run, blocked: fold_failed or check_dir_setup, and batch for a review batch's own run, where id is the member the run is stored on). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
             schema_for_type::<GetNeedsYouInput>(),
         ),
     ]
@@ -1153,7 +1153,7 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     Value::Object(object)
 }
 
-/// The id a person answers the item by: the ask's message, the permission question, the proposal of a review, the request of a draft, else the task.
+/// The id a person answers the item by: the ask's message, the permission question, the proposal of a review, the request of a draft, the proposed rule, else the task.
 fn needs_you_id(item: &NeedsYouItem) -> Option<String> {
     if let Some((message, _)) = item.message {
         return Some(message.to_string());
@@ -1166,6 +1166,9 @@ fn needs_you_id(item: &NeedsYouItem) -> Option<String> {
     }
     if let Some(request) = item.request {
         return Some(request.to_string());
+    }
+    if let Some(entry) = item.knowledge {
+        return Some(entry.to_string());
     }
     item.task.map(|task| task.to_string())
 }

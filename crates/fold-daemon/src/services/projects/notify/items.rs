@@ -10,6 +10,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         NeedsYouKind::Permission => item.question.map(|id| id.to_string()),
         NeedsYouKind::HumanReview => item.proposal.map(|id| id.to_string()),
         NeedsYouKind::RequestDraft => item.request.map(|id| id.to_string()),
+        NeedsYouKind::KnowledgeRule => item.knowledge.map(|id| id.to_string()),
         NeedsYouKind::HumanTask | NeedsYouKind::Hold | NeedsYouKind::WorkerStalled => {
             item.task.map(|id| id.to_string())
         }
@@ -98,6 +99,7 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::RequestDraft => own(&item.title, "A card draft waits for you"),
         NeedsYouKind::HumanTask => own(&item.title, "A task is ready for a person"),
         NeedsYouKind::Hold => own(&item.title, "A task is on hold"),
+        NeedsYouKind::KnowledgeRule => own(&item.title, "A proposed project rule waits for you"),
         NeedsYouKind::HumanChange => "Your change conflicts with main".to_owned(),
         NeedsYouKind::HeadMoved => "The project folder's Git branch moved".to_owned(),
         NeedsYouKind::FolderHeld => "The project folder waits on your changes".to_owned(),
@@ -210,6 +212,7 @@ fn path(item: &NeedsYouItem) -> String {
         | NeedsYouKind::CostCap
         | NeedsYouKind::ContextExhausted => "agents".to_owned(),
         NeedsYouKind::NotifyTargetOff => "settings".to_owned(),
+        NeedsYouKind::KnowledgeRule => "knowledge".to_owned(),
     }
 }
 
@@ -362,6 +365,20 @@ mod tests {
         assert_eq!(
             (shown.path.as_str(), shown.humans.as_slice()),
             ("proposals/P-3", ["ana".to_owned()].as_slice())
+        );
+
+        let mut rule = of(NeedsYouKind::KnowledgeRule);
+        rule.knowledge = "K-3".parse().ok();
+        rule.title = Some("Keep the cache at 80k".to_owned());
+        assert_eq!(item_key(&rule), "knowledge_rule:K-3");
+        let shown = notice_item(&rule);
+        assert_eq!(
+            (
+                shown.item.as_deref(),
+                shown.title.as_str(),
+                shown.path.as_str()
+            ),
+            (Some("K-3"), "Keep the cache at 80k", "knowledge")
         );
 
         let mut hold = of(NeedsYouKind::Hold);

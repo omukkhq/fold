@@ -84,8 +84,8 @@ pub use goals::{DelegationView, MAX_REVOKE_REASON_CHARS};
 pub(crate) use hold::agent_refusal;
 pub use hold::{HOLD_NAMES_TASK_HINT, HumanTaskRights, human_task_rights, reason_names_task};
 pub use knowledge::{
-    DEFAULT_KNOWLEDGE_LIMIT, KnowledgeFilter, KnowledgeSearch, KnowledgeSwitch,
-    MAX_KNOWLEDGE_LIMIT, RecordKnowledge,
+    DEFAULT_KNOWLEDGE_LIMIT, KnowledgeCorrection, KnowledgeFilter, KnowledgeSearch,
+    KnowledgeSwitch, MAX_KNOWLEDGE_LIMIT, RecordKnowledge,
 };
 pub use lead_checks::{MAX_NOTE_CHARS, REPORT_LIMIT, ReportView};
 pub(crate) use lead_checks::{areas_of, proposal_kind_refusal};

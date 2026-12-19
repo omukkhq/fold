@@ -97,6 +97,7 @@ const KIND_ORDER: readonly NeedsYouKind[] = [
   "human_review",
   "request_draft",
   "human_task",
+  "knowledge_rule",
   "blocker",
   "integration_blocked",
   "human_change",
@@ -127,6 +128,7 @@ export const GROUP_OF: Readonly<Record<NeedsYouKind, NeedsYouGroupId>> = {
   human_review: "wait",
   request_draft: "wait",
   human_task: "wait",
+  knowledge_rule: "wait",
   blocker: "wait",
   integration_blocked: "wait",
   human_change: "project",
@@ -710,6 +712,17 @@ function lineOf(
         chip: item.proposal,
         text: "needs your review",
         href: projectPath(slug, "proposals", item.proposal ?? ""),
+      };
+    case "knowledge_rule":
+      return {
+        ...base,
+        key: `${item.kind}:${item.knowledge ?? String(index)}`,
+        person: null,
+        chip: item.knowledge ?? null,
+        task: null,
+        title: titleText(item.title),
+        text: "is a proposed project rule, which agents follow only once you verify it",
+        href: projectPath(slug, "knowledge"),
       };
     case "integration_blocked":
       return {

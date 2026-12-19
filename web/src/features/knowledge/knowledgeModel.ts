@@ -1,5 +1,6 @@
 import type {
   KnowledgeAction,
+  KnowledgeCorrectionBody,
   KnowledgeEntry,
   KnowledgeStatus,
 } from "@/api/knowledge";
@@ -144,5 +145,42 @@ export function decisionFailure(code: string | null): string {
       return "The request did not reach the daemon. Try again.";
     default:
       return commonText(code) ?? "The daemon refused the decision.";
+  }
+}
+
+/** The body of a person's correction, trimmed, or null while the title or the text is blank or longer than the daemon takes, which keeps Save off. An empty reason is left out. */
+export function correctionBody(
+  title: string,
+  text: string,
+  reason: string,
+): KnowledgeCorrectionBody | null {
+  const cleanTitle = title.trim();
+  const cleanText = text.trim();
+  const cleanReason = reason.trim();
+  if (
+    !cleanTitle ||
+    !cleanText ||
+    cleanTitle.length > 200 ||
+    cleanText.length > 4000 ||
+    cleanReason.length > 2000
+  ) {
+    return null;
+  }
+  return {
+    title: cleanTitle,
+    body: cleanText,
+    reason: cleanReason ? cleanReason : null,
+  };
+}
+
+/** A sentence for a refused correction, branched on the code. */
+export function correctionFailure(code: string | null): string {
+  switch (code) {
+    case "knowledge_closed":
+      return "This entry has ended, so it takes no correction. Reload the list.";
+    case "invalid_request":
+      return "The daemon refused this text. Check that the title and the text are not too long.";
+    default:
+      return decisionFailure(code);
   }
 }

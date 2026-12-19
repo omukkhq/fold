@@ -3,6 +3,7 @@ import * as RadixTabs from "@radix-ui/react-tabs";
 import { useQuery } from "@tanstack/react-query";
 import {
   BellOff,
+  BookOpen,
   Bot,
   CircleDollarSign,
   Link2,
@@ -96,6 +97,7 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   human_review: GitPullRequest,
   request_draft: InboxIcon,
   human_task: UserRound,
+  knowledge_rule: BookOpen,
   blocker: Hand,
   integration_blocked: OctagonAlert,
   human_change: GitMerge,

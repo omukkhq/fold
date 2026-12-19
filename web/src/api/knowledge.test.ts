@@ -3,6 +3,7 @@ import { knowledgeEntry } from "@/test/knowledge";
 import { errorReply, stubFetch } from "@/test/stubFetch";
 import { isApiError } from "./errors";
 import {
+  correctKnowledge,
   decideKnowledge,
   listKnowledge,
   setKnowledgeSwitch,
@@ -35,6 +36,21 @@ describe("knowledge", () => {
       superseded_by: null,
       reason: null,
     });
+  });
+
+  it("sends a person's correction and answers with the new entry", async () => {
+    const corrected = knowledgeEntry({ id: "K-2", status: "verified" });
+    const calls = stubFetch({
+      [`POST ${BASE}/K-1/correction`]: { body: corrected },
+    });
+    expect(
+      await correctKnowledge("demo", "K-1", {
+        title: "T",
+        body: "B",
+        reason: null,
+      }),
+    ).toEqual(corrected);
+    expect(calls[0]?.body).toEqual({ title: "T", body: "B", reason: null });
   });
 
   it("turns knowledge on", async () => {
