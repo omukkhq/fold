@@ -198,7 +198,7 @@ pub(super) fn tools() -> [Tool; 8] {
         ),
         Tool::new(
             GET_GOAL_PROGRESS,
-            "Inspect milestone work, current criterion verdicts, evidence history, past achievement and the next action, and for a version with delegation terms their standing, terms and usage against the limits. lifecycle gives the goal's state (draft, awaiting_approval, superseded, active, waiting, paused, verifying, achieved, follow_up or cancelled), since when, the next_actor and the control, a person's latest pause, resume or cancellation with its reason. While a goal is paused or cancelled fold starts none of its work and publishes none of its delegated plans; only a person resumes or cancels it, in Goals or with fld goal, so ask the user. Use the active approved version before linking proof.",
+            "Inspect milestone work, current criterion verdicts, evidence history, past achievement and the next action, and for a version with delegation terms their standing, terms and usage against the limits. lifecycle gives the goal's state (draft, awaiting_approval, superseded, active, waiting, paused, verifying, achieved, follow_up or cancelled), since when, the next_actor and the control, a person's latest pause, resume or cancellation with its reason. While a goal is paused fold starts none of its work and stages its delegated plans for a person; a cancelled goal changes no more and its tasks are normal tasks again. Only a person pauses, resumes or cancels a goal, in Goals or with fld goal, so ask the user. Use the active approved version before linking proof.",
             schema_for_type::<GetGoalProgressInput>(),
         ),
         Tool::new(

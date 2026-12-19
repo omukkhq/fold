@@ -127,7 +127,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Runs a worker whose row kept its state without a process again in its own session with `--resume`, after a daemon start or a pause; a task worker that a paused or cancelled goal holds stays without a process until the goal resumes; a worker whose session is gone starts again in a new one, which also gets `lost` after its own note. A worker with an open question waits without a process until a human answers it. `told` is the own work that `turn` tells; see [`Supervisor::relaunch_told`].
+    /// Runs a worker whose row kept its state without a process again in its own session with `--resume`, after a daemon start or a pause; a task worker that a paused goal holds is stopped instead, and the resume of the goal queues it again; a worker whose session is gone starts again in a new one, which also gets `lost` after its own note. A worker with an open question waits without a process until a human answers it. `told` is the own work that `turn` tells; see [`Supervisor::relaunch_told`].
     pub(super) async fn relaunch(
         &self,
         row: &WorkerProcessRow,
@@ -147,6 +147,9 @@ impl Supervisor {
                 .await
                 .map_err(StoreError::from)?;
             if super::goal_pause::goal_holds(&mut conn, row).await? {
+                drop(conn);
+                // A paused goal's worker gives up its place; the resume of the goal queues it again.
+                self.stop(&row.agent).await?;
                 return Ok(());
             }
         }

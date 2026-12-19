@@ -20,7 +20,7 @@ pub struct ReadyTask {
 }
 
 impl TaskService {
-    /// The Todo tasks that are not archived, that no one holds an implementation claim on and that no paused or cancelled goal holds, the one that frees the most tasks first, then the oldest, then the lowest number.
+    /// The Todo tasks that are not archived, that no one holds an implementation claim on and that no paused goal holds, the one that frees the most tasks first, then the oldest, then the lowest number.
     pub async fn ready(&self) -> Result<Vec<ReadyTask>, TaskError> {
         self.ready_in(None).await
     }

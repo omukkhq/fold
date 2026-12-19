@@ -70,7 +70,7 @@ impl TaskService {
                 }
                 if let Some(id) = goal {
                     require_latest(tx.conn(), id, expected_goal_version).await?;
-                    refuse_goal_write(tx.conn(), &starter, id, false).await?;
+                    refuse_goal_write(tx.conn(), &starter, id).await?;
                 }
                 if let Some(terms) = &draft.delegation {
                     let areas: Vec<_> = fold_store::agents::list_areas(tx.conn())
@@ -196,7 +196,7 @@ impl TaskService {
                     return Ok(saved);
                 }
                 require_latest(tx.conn(), goal, version).await?;
-                refuse_goal_write(tx.conn(), &starter, goal, false).await?;
+                refuse_goal_write(tx.conn(), &starter, goal).await?;
                 let mut saved = load(tx.conn(), goal, Some(version)).await?;
                 if let Some((action, _)) = &decision {
                     action.check_choice(digest_of(&saved))?;

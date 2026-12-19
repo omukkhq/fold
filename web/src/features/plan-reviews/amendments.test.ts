@@ -186,6 +186,11 @@ describe("escalationText", () => {
       "A new task goes under an existing task that no split or retry names (cache)",
     );
     expect(
+      escalationText({ reason: "goal_paused", operation: null, task: null }),
+    ).toBe(
+      "A person paused the goal, so the delegation publishes nothing until a person decides",
+    );
+    expect(
       escalationText({ reason: "new_rule", operation: null, task: null }),
     ).toBe("new rule");
   });

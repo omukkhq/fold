@@ -243,7 +243,7 @@ impl TaskService {
                 let now = self.clock.now();
                 let starter = starter_of(tx, actor).await?;
                 policy::can_grant_delegation(&starter).map_err(FoldError::from)?;
-                super::refuse_goal_write(tx.conn(), &starter, goal, false).await?;
+                super::refuse_goal_write(tx.conn(), &starter, goal).await?;
                 let mut saved = load(tx.conn(), goal, Some(version)).await?;
                 let (Some(terms), Some(state)) = (&saved.draft.delegation, &saved.delegation)
                 else {

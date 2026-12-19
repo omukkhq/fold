@@ -29,6 +29,7 @@ struct Case {
     change: ChangeFacts,
     usage: DelegationUsage,
     words: bool,
+    paused: bool,
 }
 
 impl Case {
@@ -45,6 +46,7 @@ impl Case {
             change: split_of_one(),
             usage: DelegationUsage::default(),
             words: false,
+            paused: false,
         }
     }
 
@@ -60,6 +62,7 @@ impl Case {
             change: &self.change,
             usage: &self.usage,
             terminal_words: self.words,
+            goal_paused: self.paused,
         })
     }
 
@@ -82,6 +85,35 @@ fn granted_terms_that_cover_the_change_route_it_as_delegated_in_both_modes() {
     assert_eq!(case.route(), Ok(PlanRoute::Delegated));
     case.words = true;
     assert_eq!(case.route(), Ok(PlanRoute::Delegated));
+}
+
+#[test]
+fn a_paused_goal_sends_a_covered_change_to_a_person() {
+    let mut case = Case::granted();
+    case.paused = true;
+    let paused = vec![Escalation {
+        reason: EscalationReason::GoalPaused,
+        operation: None,
+        task: None,
+    }];
+    assert_eq!(
+        case.route(),
+        Ok(PlanRoute::Human {
+            escalations: paused.clone()
+        })
+    );
+    case.mode = MainMode::Personal;
+    let refused = case.refused();
+    assert_eq!(refused.code(), codes::GOAL_PAUSED);
+    let hint = refused.hint().unwrap_or_default();
+    assert!(hint.contains("resume the goal"), "{hint}");
+    case.words = true;
+    assert_eq!(case.route(), Ok(PlanRoute::Terminal));
+    // A change the delegation does not cover keeps its own reasons.
+    case.mode = MainMode::Supervised;
+    case.words = false;
+    case.standing = DelegationStanding::Revoked;
+    assert_eq!(case.route(), Ok(human_route()));
 }
 
 #[test]

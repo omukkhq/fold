@@ -891,6 +891,7 @@ impl AgentService {
                                 model: request.model.as_deref(),
                                 instructions: request.instructions.as_deref(),
                                 priority,
+                                resumes_session: false,
                                 queued_by: by.as_str(),
                                 now,
                             },
@@ -1238,6 +1239,11 @@ impl AgentService {
             return self.refused(row, error).await;
         }
         let result = match run {
+            QueuedRun::Restart(agent) if row.resumes_session => {
+                self.supervisor()?
+                    .resume_queued_start(&agent, super::GOAL_PAUSE_TURN.to_owned(), row.id)
+                    .await
+            }
             QueuedRun::Restart(agent) => {
                 let starter = self.starter(&actor).await?;
                 let started_it = existing
@@ -1302,7 +1308,7 @@ impl AgentService {
         }
     }
 
-    /// Ends the waiting `row` without a worker for `reason`, with `worker.queued_start_dropped` and a notice to its starter in the same transaction. `refusal` is the code of the start that failed, when one did. A row that has ended already changes nothing.
+    /// Ends the waiting `row` without a worker for `reason` ([`drop_in_tx`]).
     async fn drop_start(
         &self,
         row: &QueuedStartRow,
@@ -1312,53 +1318,62 @@ impl AgentService {
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         self.store
-            .write(async |tx| {
-                if !agents::drop_queued_start(tx, row.id, reason, now).await? {
-                    return Ok::<_, AgentError>(());
-                }
-                let event =
-                    NewEvent::new(types::WORKER_QUEUED_START_DROPPED, EventActor::fold())?.data(
-                        json!({
-                            "role": row.role.as_str(),
-                            "area": row.area.as_ref().map(AreaName::as_str),
-                            "name": row.name,
-                            "tasks": ids(&row.tasks),
-                            "proposals": ids(&row.proposals),
-                            "reason": reason.as_str(),
-                            "refusal": refusal,
-                        }),
-                    )?;
-                buffer.append(tx, &event, now).await?;
-                if let Ok(by) = EventActor::parse(&row.queued_by) {
-                    let who = row.name.as_deref().map_or_else(
-                        || format!("a {}", row.role.as_str().replace('_', " ")),
-                        |name| format!("@{name}"),
-                    );
-                    let why = match refusal {
-                        Some(code) => format!("its start failed with {code}"),
-                        None => drop_words(reason).to_owned(),
-                    };
-                    let text = format!(
-                        "fold dropped the worker start you queued for {who}{}: {why}. Read the work again before you start a worker for it.",
-                        work_text(&row.tasks, &row.proposals)
-                    );
-                    tell_actor_in_tx(
-                        tx,
-                        &mut buffer,
-                        &by,
-                        row.tasks.first().copied(),
-                        row.proposals.first().copied(),
-                        text,
-                        now,
-                    )
-                    .await?;
-                }
-                Ok(())
-            })
+            .write(async |tx| drop_in_tx(tx, &mut buffer, row, reason, refusal, now).await)
             .await?;
         self.bus.publish(buffer);
         Ok(())
     }
+}
+
+/// Ends the waiting `row` without a worker for `reason` inside `tx`, with `worker.queued_start_dropped` and a notice to its starter. `refusal` is the code of the start that failed or of the command that ended its work, when one did. A row that has ended already changes nothing and gives false.
+pub(crate) async fn drop_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    row: &QueuedStartRow,
+    reason: DropReason,
+    refusal: Option<&'static str>,
+    now: Timestamp,
+) -> Result<bool, AgentError> {
+    if !agents::drop_queued_start(tx, row.id, reason, now).await? {
+        return Ok(false);
+    }
+    let event =
+        NewEvent::new(types::WORKER_QUEUED_START_DROPPED, EventActor::fold())?.data(json!({
+            "role": row.role.as_str(),
+            "area": row.area.as_ref().map(AreaName::as_str),
+            "name": row.name,
+            "tasks": ids(&row.tasks),
+            "proposals": ids(&row.proposals),
+            "reason": reason.as_str(),
+            "refusal": refusal,
+        }))?;
+    buffer.append(tx, &event, now).await?;
+    if let Ok(by) = EventActor::parse(&row.queued_by) {
+        let who = row.name.as_deref().map_or_else(
+            || format!("a {}", row.role.as_str().replace('_', " ")),
+            |name| format!("@{name}"),
+        );
+        let why = match refusal {
+            Some(codes::GOAL_CANCELLED) => "a person cancelled the goal of its work".to_owned(),
+            Some(code) => format!("its start failed with {code}"),
+            None => drop_words(reason).to_owned(),
+        };
+        let text = format!(
+            "fold dropped the worker start you queued for {who}{}: {why}. Read the work again before you start a worker for it.",
+            work_text(&row.tasks, &row.proposals)
+        );
+        tell_actor_in_tx(
+            tx,
+            buffer,
+            &by,
+            row.tasks.first().copied(),
+            row.proposals.first().copied(),
+            text,
+            now,
+        )
+        .await?;
+    }
+    Ok(true)
 }
 
 fn drop_words(reason: DropReason) -> &'static str {
@@ -1861,6 +1876,7 @@ mod tests {
             model: None,
             instructions: None,
             priority: false,
+            resumes_session: false,
             queued_by: "web-lead".to_owned(),
             queued_at: Timestamp::from_millis(id).unwrap(),
             end: None,

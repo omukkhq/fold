@@ -247,6 +247,8 @@ super::define_names!(
         SpendCeiling = "spend_ceiling",
         /// The change names an external resource the terms do not list.
         ExternalResourceNotPermitted = "external_resource_not_permitted",
+        /// A person paused the goal, so main publishes none of its work under the delegation.
+        GoalPaused = "goal_paused",
     }
 );
 

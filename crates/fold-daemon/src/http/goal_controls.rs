@@ -64,7 +64,7 @@ async fn control(
     Ok(Json(outcome))
 }
 
-/// Pause a goal as the signed-in person: fold starts, restarts and claims none of its work and publishes none of its delegated plans until a resume, and stops its task workers with their claims, files, sessions and places under the worker limits kept. Running checks, reviews and integrations go on, and so does the work of other goals.
+/// Pause a goal as the signed-in person: fold starts, restarts and claims none of its work until a resume, and main's delegated plans of it wait for a person's decision. Its task workers stop with their claims, files and sessions kept, and their places under the worker limits go to other work. Running checks, reviews and integrations go on, and so does the work of other goals.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/goals/{goal}/pause",
@@ -101,7 +101,7 @@ async fn pause_goal(
     control(&project, &human, &goal, command).await
 }
 
-/// Resume a paused goal as the signed-in person: its stopped task workers run again in their own sessions, its claims get a full lease and its queued starts are served.
+/// Resume a paused goal as the signed-in person: the task workers its pause stopped go back into the start queue in the order they had and run again in their own sessions as places free, its claims get a full lease and its queued starts are served.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/goals/{goal}/resume",
@@ -138,7 +138,7 @@ async fn resume_goal(
     control(&project, &human, &goal, command).await
 }
 
-/// Cancel a goal as the signed-in person, confirming the impact of the cancel preview by its digest. The goal's work starts no more, its task workers stop, and no plan, amendment, version or evidence of it is written; its tasks, proposals, claims, workspaces and history stay for a person to dispose of through their own commands.
+/// Cancel a goal as the signed-in person, confirming the impact of the cancel preview by its digest. Its task workers stop, its queued starts drop, and no plan, amendment, version or evidence of it is written. Its open tasks become normal tasks again: a person finishes, archives or adopts them into another goal. Its proposals, claims, workspaces and history stay for a person to dispose of through their own commands.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/goals/{goal}/cancel",

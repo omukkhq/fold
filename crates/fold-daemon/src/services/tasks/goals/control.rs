@@ -5,7 +5,11 @@ use fold_core::tasks::goal_control::{
     Control, ControlAction, ControlFacts, Hold, check_action, check_reason, impact_digest,
 };
 use fold_core::tasks::goals::check_request_key;
-use fold_core::{Actor, FoldError, GoalId, NewEvent, TaskId, Timestamp, codes, policy};
+use fold_core::{
+    Actor, EventActor, FoldError, GoalId, NewEvent, Role, TaskId, Timestamp, WorkerState, codes,
+    policy,
+};
+use fold_store::agents::{DropReason, NewQueuedStart};
 use fold_store::tasks::goal_controls::{self as store, ControlRow, NewControl};
 use fold_store::tasks::{claims, evidence, goals};
 use fold_store::{SqliteConnection, StoreError, WriteTx, agents};
@@ -90,7 +94,7 @@ pub struct QueuedImpactView {
     pub queued_by: String,
 }
 
-/// What a pause leaves in place and what a cancellation leaves for a person to dispose of. A cancellation names `digest`, so the person cancels only the impact they read; nothing here is deleted, released or closed by fold.
+/// What a pause leaves in place and what a cancellation leaves for a person to dispose of. A cancellation names `digest`, so the person cancels only the impact they read; it drops the queued starts and releases the tasks to normal tasks, and fold deletes, releases or closes nothing else here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct GoalImpactView {
     pub goal: String,
@@ -107,9 +111,9 @@ pub struct GoalImpactView {
     pub queued_starts: Vec<QueuedImpactView>,
     /// Live task workspaces; their files stay as they are.
     pub workspaces: Vec<WorkspaceImpactView>,
-    /// Task workers of those tasks that have not ended; a pause or cancellation stops their processes and keeps their claims, files and sessions.
+    /// Task workers of those tasks that have not ended; a pause or cancellation stops them and keeps their claims, files and sessions.
     pub workers: Vec<String>,
-    /// Tasks of other work that need a task of this goal, which a pause or cancellation holds back too.
+    /// Tasks of other work that need a task of this goal, which a pause holds back too.
     pub needed_by: Vec<String>,
     /// Names this impact; null for a goal that cannot be cancelled now.
     #[schema(required = true)]
@@ -273,7 +277,7 @@ impl TaskService {
         Ok(impact.view)
     }
 
-    /// Pauses, resumes or cancels `goal` as a person. A pause holds new starts, restarts and claims of the goal's work and its delegated publications, and stops the goal's task workers with their claims, files, sessions and places kept; a resume lets them run again; a cancellation stops them for good, holds the work and every further plan, amendment and evidence link of the goal, and needs the `digest` of the impact the person read. None of them changes a task, proposal, claim or workspace record, and other goals run on. The record, its event and the main agent's notice go in one transaction; a retry with the same request key returns the recorded control.
+    /// Pauses, resumes or cancels `goal` as a person. A pause holds new starts, restarts and claims of the goal's work, stages main's delegated plans of it for a person, and stops the goal's task workers with their claims, files and sessions kept, so their places go to other work; a resume queues those workers to run again in their own sessions; a cancellation stops them, drops the goal's queued starts, releases its tasks to normal tasks and refuses every further plan, amendment and evidence link of the goal, and needs the `digest` of the impact the person read. None of them changes a task, proposal, claim or workspace record, and other goals run on. The record, its event, the queue changes and the main agent's notice go in one transaction; a retry with the same request key returns the recorded control.
     pub async fn control_goal(
         &self,
         actor: &Actor,
@@ -374,14 +378,22 @@ impl TaskService {
                     ControlAction::Cancel => types::GOAL_CANCELLED,
                 };
                 let mut data = json!({"goal": goal, "version": version});
-                if command.action == ControlAction::Resume
-                    && let Some(paused) = &latest
-                {
-                    data["paused_at"] = json!(paused.at.as_millis());
+                let paused_at = match (command.action, &latest) {
+                    (ControlAction::Resume, Some(paused)) => Some(paused.at),
+                    _ => None,
+                };
+                if let Some(paused_at) = paused_at {
+                    data["paused_at"] = json!(paused_at.as_millis());
                     renew_goal_claims(tx, &mut events, goal, now).await?;
                 }
                 let event = NewEvent::new(kind, author.clone())?.data(data)?;
                 events.append(tx, &event, now).await?;
+                if let Some(paused_at) = paused_at {
+                    queue_paused_workers(tx, &mut events, &author, goal, paused_at, now).await?;
+                }
+                if command.action == ControlAction::Cancel {
+                    drop_goal_starts(tx, &mut events, goal, now).await?;
+                }
                 tell_main_text(tx, &mut events, main_text(goal, command.action), now).await?;
                 Ok::<_, TaskError>(())
             })
@@ -411,28 +423,125 @@ async fn renew_goal_claims(
     crate::services::tasks::append_renewed::<TaskError>(tx, events, &renewal, now).await
 }
 
+/// Puts each task worker of `goal` that the goal's pause from `paused_at` stopped back in the start queue as a priority start of `by`, the person who resumed the goal, that resumes the worker's own session, in the order the workers last started, so they run again as places free and before the starts that came during the pause. A worker that a waiting start names already keeps that start.
+async fn queue_paused_workers(
+    tx: &mut WriteTx,
+    events: &mut EventBuffer,
+    by: &EventActor,
+    goal: GoalId,
+    paused_at: Timestamp,
+    now: Timestamp,
+) -> Result<(), TaskError> {
+    let tasks: BTreeSet<TaskId> = store::goal_tasks(tx.conn(), goal)
+        .await?
+        .into_iter()
+        .collect();
+    let waiting = agents::waiting_starts(tx.conn()).await?;
+    let mut stopped: Vec<_> = agents::list_worker_processes(tx.conn())
+        .await?
+        .into_iter()
+        .filter(|row| {
+            row.role == Role::TaskWorker
+                && row.state == WorkerState::Stopped
+                && row.stopped_at.is_some_and(|at| at >= paused_at)
+                && row.tasks.iter().any(|task| tasks.contains(task))
+                && !waiting
+                    .iter()
+                    .any(|start| start.name.as_deref() == Some(row.agent.as_str()))
+        })
+        .collect();
+    stopped.sort_by_key(|row| (row.started_at, row.id));
+    for row in stopped {
+        let own: Vec<TaskId> = row
+            .tasks
+            .iter()
+            .copied()
+            .filter(|task| tasks.contains(task))
+            .collect();
+        agents::insert_queued_start(
+            tx,
+            &NewQueuedStart {
+                role: Role::TaskWorker,
+                area_id: row.area_id,
+                name: Some(row.agent.as_str()),
+                tasks: &own,
+                proposals: &[],
+                review_plan: None,
+                model: None,
+                instructions: None,
+                priority: true,
+                resumes_session: true,
+                queued_by: by.as_str(),
+                now,
+            },
+        )
+        .await?;
+        let event = NewEvent::new(types::WORKER_START_QUEUED, by.clone())?.data(json!({
+            "role": Role::TaskWorker.as_str(),
+            "area": row.area.as_ref().map(ToString::to_string),
+            "name": row.agent.as_str(),
+            "tasks": own.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "proposals": [],
+            "plan": null,
+            "restart": true,
+            "resumes_session": true,
+            "priority": true,
+            "goal": goal,
+        }))?;
+        events.append(tx, &event, now).await?;
+    }
+    Ok(())
+}
+
+/// Ends each waiting start of the tasks of the cancelled `goal`, as the cancel preview listed them, so the cancellation starts no work of the tasks it releases.
+async fn drop_goal_starts(
+    tx: &mut WriteTx,
+    events: &mut EventBuffer,
+    goal: GoalId,
+    now: Timestamp,
+) -> Result<(), TaskError> {
+    let tasks: BTreeSet<TaskId> = store::goal_tasks(tx.conn(), goal)
+        .await?
+        .into_iter()
+        .collect();
+    for row in agents::waiting_starts(tx.conn()).await? {
+        if row.tasks.iter().any(|task| tasks.contains(task)) {
+            crate::services::agents::workers::drop_queued_start_in_tx(
+                tx,
+                events,
+                &row,
+                DropReason::Cancelled,
+                Some(codes::GOAL_CANCELLED),
+                now,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 fn main_text(goal: GoalId, action: ControlAction) -> String {
     match action {
         ControlAction::Pause => format!(
-            "A human paused #{goal}. fold starts, restarts and claims none of its work and publishes none of its delegated plans until a person resumes it; its task workers stopped with their claims and files kept. Plan and start the work of other goals. Read the reason with get_goal_progress."
+            "A human paused #{goal}. fold starts, restarts and claims none of its work until a person resumes it, and a plan of it that the delegation covers waits for a person's decision in Plan reviews. Its task workers stopped with their claims and files kept, and their places went to other work. Plan and start the work of other goals. Read the reason with get_goal_progress."
         ),
         ControlAction::Resume => format!(
-            "A human resumed #{goal}. Its stopped task workers run again and its queued starts are served. Read get_goal_progress for the next step."
+            "A human resumed #{goal}. The task workers its pause stopped wait in the start queue and run again in their own sessions as places free, and its queued starts are served. Read get_goal_progress for the next step."
         ),
         ControlAction::Cancel => format!(
-            "A human cancelled #{goal}. Its task workers stopped and its work starts no more, and no plan, amendment or evidence of it is published; its history stays. Ask a person what to do with its remaining tasks and open proposals, which get_goal_progress lists."
+            "A human cancelled #{goal}. Its task workers stopped, its queued starts dropped, and no plan, amendment or evidence of it is published; its history stays. Its remaining tasks are normal tasks again: ask a person whether to finish, archive or adopt them into another goal. get_goal_progress lists them and the open proposals."
         ),
     }
 }
 
-/// The tasks that a paused or cancelled goal holds now.
+/// The tasks that a paused goal holds now.
 pub(crate) async fn held_tasks(
     conn: &mut SqliteConnection,
 ) -> Result<BTreeMap<TaskId, Hold>, StoreError> {
     store::held(conn).await
 }
 
-/// The refusal of a new start, restart or claim of `tasks` when a paused or cancelled goal holds one of them, with the step for `actor`; `None` when no goal holds them.
+/// The refusal of a new start, restart or claim of `tasks` when a paused goal holds one of them, with the step for `actor`; `None` when no goal holds them.
 pub(crate) async fn hold_refusal(
     conn: &mut SqliteConnection,
     actor: &Actor,
@@ -465,18 +574,18 @@ pub(crate) async fn cancelled(
         .is_some_and(|row| row.action == ControlAction::Cancel))
 }
 
-/// Refuses a write derived from `goal`: every new version, decision, plan, amendment or evidence link of a cancelled goal, and an `autonomous` publication of a paused one, before anything is staged or written.
+/// Refuses a write derived from `goal` once a person cancelled it: every new version, decision, plan, amendment or evidence link, before anything is staged or written. A pause refuses none of them: main's delegated changes go to a person instead (see [`fold_core::policy::plan_route`]).
 pub(crate) async fn refuse_goal_write(
     conn: &mut SqliteConnection,
     starter: &policy::Starter,
     goal: GoalId,
-    autonomous: bool,
 ) -> Result<(), TaskError> {
-    let control = Control::after(store::latest(conn, goal).await?.map(|row| row.action));
-    if control == Control::Cancelled || (autonomous && control == Control::Paused) {
-        return Err(fold_core::tasks::goal_control::held(goal, control, None)
-            .with_hint(policy::goal_hold_step(starter, goal, control))
-            .into());
+    if cancelled(conn, goal).await? {
+        return Err(
+            fold_core::tasks::goal_control::held(goal, Control::Cancelled, None)
+                .with_hint(policy::goal_hold_step(starter, goal, Control::Cancelled))
+                .into(),
+        );
     }
     Ok(())
 }

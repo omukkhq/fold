@@ -46,7 +46,7 @@ fn claim_view_of(row: ClaimRow, now: Timestamp, lease_minutes: u64) -> ClaimView
     }
 }
 
-/// Implementation claims. `policy::can_claim` admits only an agent, and the claim belongs to the agent's acting worker; `policy::can_claim_task` refuses a worker that fold started, which gets its claims from its lead at its start (see [`assign_in_tx`]), and an area lead outside its area. The lease is the project's `lease_minutes`, read before the command's transaction. A human task, a task on hold and a task of a paused or cancelled goal take no new claim.
+/// Implementation claims. `policy::can_claim` admits only an agent, and the claim belongs to the agent's acting worker; `policy::can_claim_task` refuses a worker that fold started, which gets its claims from its lead at its start (see [`assign_in_tx`]), and an area lead outside its area. The lease is the project's `lease_minutes`, read before the command's transaction. A human task, a task on hold and a task of a paused goal take no new claim.
 impl TaskService {
     /// Takes the implementation claim on `task` for the actor's worker, as [`policy::can_claim_task`] admits it. A repeat call by the holder renews the claim and returns it without a second `claim.acquired`. A live workspace of the task that no claim holder owns, left by a worker that released the claim, is adopted with `workspace.adopted`. The command runs `recompute` after the claim and any adoption: it moves a task without a proposal to In Progress, and a task with a proposal moves only for an adopted workspace.
     pub async fn claim_task(&self, actor: &Actor, task: TaskId) -> Result<Claimed, TaskError> {

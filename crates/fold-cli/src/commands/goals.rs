@@ -76,11 +76,11 @@ enum GoalCommand {
     },
     /// Make existing tasks a milestone's own: shows the preview of exactly those tasks and asks before it adopts them; their status, claims and history stay
     Adopt(AdoptArgs),
-    /// Pause a goal: fold starts, restarts and claims none of its work and stops its task workers with their claims and files kept; checks, reviews, integrations and other goals go on
+    /// Pause a goal: fold starts, restarts and claims none of its work, stages its delegated plans for a person, and stops its task workers with their claims and files kept, so other work takes their places; checks, reviews, integrations and other goals go on
     Pause(ControlTarget),
-    /// Resume a paused goal: its stopped task workers run again and its queued starts are served
+    /// Resume a paused goal: its stopped task workers wait in the start queue in their old order and run again in their own sessions as places free, and its queued starts are served
     Resume(ControlTarget),
-    /// Cancel a goal after showing what it leaves for a person: its work starts no more, and its tasks, proposals, claims and history stay
+    /// Cancel a goal after showing what it leaves for a person: its task workers stop and its queued starts drop, its open tasks become normal tasks to finish, archive or adopt into another goal, and its proposals, claims and history stay
     Cancel {
         #[command(flatten)]
         target: ControlTarget,
@@ -674,7 +674,7 @@ impl GoalArgs {
             output::shell_quote(Path::new(&target.reason))
         ));
         let agreed = Consent::of(yes).ask_because(
-            "Cancel this goal? Its work starts no more, and the work above stays for you to dispose of",
+            "Cancel this goal? Its workers stop, its queued starts drop, its tasks become normal tasks, and the work above stays for you to dispose of",
             &command,
             "ends the goal for good",
             &mut io::stdin().lock(),

@@ -11,13 +11,13 @@ pub fn can_control_goal(starter: &Starter) -> Result<(), PolicyDenied> {
     )
 }
 
-/// The step for an actor whose start, restart, claim or publication of goal work a paused or cancelled goal refused. Only a person resumes a goal ([`can_control_goal`]), so a person's step is the resume itself; the main agent asks a person; a lead queues the start or does other work; a worker tells its lead.
+/// The step for an actor that a paused goal refused a start, restart or claim of its work, or that a cancelled goal refused a new version, decision, plan or evidence link. Only a person resumes a goal ([`can_control_goal`]), so a person's step for a pause is the resume itself; the main agent asks a person; a lead queues the start or does other work; a worker tells its lead. A cancellation released the goal's tasks to normal tasks, so the steps name what a person does with them.
 pub fn goal_hold_step(starter: &Starter, goal: GoalId, control: Control) -> String {
     let cancelled = control == Control::Cancelled;
     if can_control_goal(starter).is_ok() {
         return if cancelled {
             format!(
-                "{goal} is cancelled, so its work starts no more; archive its remaining tasks on the board, or draft a new goal for the work that is still wanted"
+                "{goal} is cancelled and changes no more; its tasks are normal tasks now: finish, archive or adopt them into another goal, or draft a new goal for the work that is still wanted"
             )
         } else {
             format!("resume {goal} in Goals or with fld goal resume {goal} to start its work")
@@ -28,16 +28,22 @@ pub fn goal_hold_step(starter: &Starter, goal: GoalId, control: Control) -> Stri
             "ask a person to resume {goal}; until then plan and start the work of other goals"
         ),
         (Starter::MainAgent, true) => format!(
-            "ask a person what to do with the remaining tasks and proposals of the cancelled {goal}"
+            "{goal} is cancelled and changes no more; ask a person whether to finish, archive or adopt its remaining tasks, or to draft a new goal"
         ),
         (Starter::AreaLead(_), false) => format!(
             "call start_worker with queue: true and the start waits until a person resumes {goal}; meanwhile start the work of other goals"
         ),
-        (Starter::AreaLead(_) | Starter::ReviewLead | Starter::Unsupervised, _) => {
+        (Starter::ReviewLead | Starter::Unsupervised, false) => {
             format!("call send_message to tell the main agent; a person decides the work of {goal}")
         }
-        (Starter::ShortLived, _) => format!(
+        (Starter::AreaLead(_) | Starter::ReviewLead | Starter::Unsupervised, true) => format!(
+            "call send_message to tell the main agent; {goal} is cancelled, and its tasks are normal tasks now"
+        ),
+        (Starter::ShortLived, false) => format!(
             "stop work on this task and call send_message to tell your lead that {goal} holds it"
+        ),
+        (Starter::ShortLived, true) => format!(
+            "call send_message to tell your lead that {goal} is cancelled; its tasks are normal tasks now"
         ),
         (Starter::Human | Starter::System, _) => {
             format!("a person decides the work of {goal} in Goals")
@@ -102,21 +108,30 @@ mod tests {
             .map(|starter| goal_hold_step(starter, goal(), Control::Cancelled))
             .collect();
         assert!(
-            cancelled[0].contains("archive its remaining tasks"),
+            cancelled[0].contains("adopt them into another goal"),
             "{}",
             cancelled[0]
         );
         assert!(
-            cancelled[1].starts_with("ask a person what to do"),
+            cancelled[1].contains("ask a person whether to finish, archive or adopt"),
             "{}",
             cancelled[1]
         );
-        assert!(
-            cancelled[3].contains("tell the main agent"),
-            "{}",
-            cancelled[3]
-        );
+        for lead in [2, 3, 4] {
+            assert!(
+                cancelled[lead].contains("tell the main agent")
+                    && cancelled[lead].contains("normal tasks"),
+                "{}",
+                cancelled[lead]
+            );
+        }
         assert!(!cancelled[3].contains("queue"), "{}", cancelled[3]);
         assert!(cancelled[5].contains("tell your lead"), "{}", cancelled[5]);
+        assert!(!cancelled[5].contains("stop work"), "{}", cancelled[5]);
+        assert!(
+            cancelled[6].starts_with("a person decides"),
+            "{}",
+            cancelled[6]
+        );
     }
 }

@@ -660,8 +660,8 @@ pub(super) async fn watch_done(
         if event.event_type == types::WORKER_STOPPED {
             tokio::spawn(supervisor.clone().catch_up_after_stop(event.clone()));
         }
-        if event.event_type == types::GOAL_PAUSED || event.event_type == types::GOAL_CANCELLED {
-            tokio::spawn(supervisor.clone().park_held_workers());
+        if let Some((goal, control)) = super::goal_pause::stopped_goal(&event) {
+            tokio::spawn(supervisor.clone().stop_goal_workers(goal, control));
         }
         if let Some(goal) = super::goal_pause::resumed_goal(&event) {
             tokio::spawn(supervisor.clone().resume_goal_workers(goal));

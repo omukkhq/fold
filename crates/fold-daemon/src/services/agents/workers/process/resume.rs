@@ -246,7 +246,7 @@ impl Supervisor {
             agent: Some(agent),
             tool: "resume_worker",
         };
-        self.resume_in(agent, turn, bind, queue, Tells::Work(told))
+        self.resume_in(agent, turn, bind, queue, Tells::Work(told), None)
             .await
             .map(Resumed::watch)
     }
@@ -267,9 +267,44 @@ impl Supervisor {
                 tool,
             }
         };
-        self.resume_in(agent, turn, &[], queue, Tells::Work(&OwnWork::default()))
-            .await
-            .map(Resumed::watch)
+        self.resume_in(
+            agent,
+            turn,
+            &[],
+            queue,
+            Tells::Work(&OwnWork::default()),
+            None,
+        )
+        .await
+        .map(Resumed::watch)
+    }
+
+    /// Runs the waiting start `queued` that resumes the stopped worker `agent` in its own session with `turn`, as [`Supervisor::resume`] does: the owed resumes go first, and the start ends `started` in the resume's transaction. A worker whose session is gone starts again in a new one.
+    pub(in crate::services::agents::workers) async fn resume_queued_start(
+        &self,
+        agent: &AgentName,
+        turn: String,
+        queued: i64,
+    ) -> Result<(), AgentError> {
+        let queue = Turn::Owed {
+            agent: Some(agent),
+            tool: "restart_worker",
+        };
+        let watch = self
+            .resume_in(
+                agent,
+                turn,
+                &[],
+                queue,
+                Tells::Work(&OwnWork::default()),
+                Some(queued),
+            )
+            .await?
+            .watch();
+        if let Some(watch) = watch {
+            tokio::spawn(self.clone().restart_lost(agent.clone(), watch, None));
+        }
+        Ok(())
     }
 
     /// Starts a stopped or failed worker for a turn that answers its messages. `beyond_limits` starts it with no worker limit, for the answer turn of a task worker that [`fold_core::roles::message_start`] lets start beyond the limits; it binds nothing, and the worker counts as running while it answers. When the start, inside its transaction, finds own work owed to the worker, it starts nothing and gives [`Resumed::Owed`], so the owed resume serves that work and the messages.
@@ -287,10 +322,11 @@ impl Supervisor {
                 tool: "resume_worker",
             }
         };
-        self.resume_in(agent, turn, &[], queue, Tells::Answer).await
+        self.resume_in(agent, turn, &[], queue, Tells::Answer, None)
+            .await
     }
 
-    /// The steps of [`Supervisor::resume`], [`Supervisor::resume_as`] and [`Supervisor::resume_to_answer`]: `queue` is the gate of the limits. The own work is read on the writer, before the start moves `started_at`, so work that commits after an earlier read is never marked served untold. After the launch, the work that committed between the start and the moment the process's stdin took notices is told too.
+    /// The steps of [`Supervisor::resume`], [`Supervisor::resume_as`], [`Supervisor::resume_queued_start`] and [`Supervisor::resume_to_answer`]: `queue` is the gate of the limits, and `queued` the waiting start the resume runs, which ends `started` in its transaction. The own work is read on the writer, before the start moves `started_at`, so work that commits after an earlier read is never marked served untold. After the launch, the work that committed between the start and the moment the process's stdin took notices is told too.
     async fn resume_in(
         &self,
         agent: &AgentName,
@@ -298,6 +334,7 @@ impl Supervisor {
         bind: &[TaskId],
         queue: Turn<'_>,
         tells: Tells<'_>,
+        queued: Option<i64>,
     ) -> Result<Resumed, AgentError> {
         let beyond_limits = matches!(queue, Turn::BeyondLimits);
         self.until_let_go_exited(agent, "resume_worker").await?;
@@ -360,6 +397,10 @@ impl Supervisor {
                 )
                 .await?;
                 let now = crate::services::start_ordered_now(tx, clock).await?;
+                if let Some(queued) = queued {
+                    crate::services::agents::workers::queue::mark_started(tx, queued, row.id, now)
+                        .await?;
+                }
                 agents::restart_worker_process(tx, row.id, now).await?;
                 for task in bind {
                     agents::bind_task(tx, row.id, *task).await?;
@@ -368,13 +409,16 @@ impl Supervisor {
                 for task in rest.tasks(tx).await? {
                     agents::bind_task(tx, row.id, task).await?;
                 }
-                let event =
-                    NewEvent::new(types::WORKER_STARTED, EventActor::fold())?.data(json!({
-                        "agent": agent.as_str(),
-                        "role": row.role.as_str(),
-                        "area": row.area.as_ref().map(AreaName::as_str),
-                        "resumed": true,
-                    }))?;
+                let mut data = json!({
+                    "agent": agent.as_str(),
+                    "role": row.role.as_str(),
+                    "area": row.area.as_ref().map(AreaName::as_str),
+                    "resumed": true,
+                });
+                if queued.is_some() {
+                    data["queued"] = json!(true);
+                }
+                let event = NewEvent::new(types::WORKER_STARTED, EventActor::fold())?.data(data)?;
                 buffer.append(tx, &event, now).await?;
                 let row = agents::find_worker_process(tx.conn(), agent)
                     .await?

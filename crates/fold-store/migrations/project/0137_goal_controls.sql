@@ -1,4 +1,4 @@
--- A person's pause, resume and cancellation of a goal, in the order they happened. The control belongs to the goal, not to a version, so the approval of a newer version keeps a pause. The latest row decides the goal's control: a pause holds new starts of its work until a resume, and a cancellation holds them for good. `version` is the active approved version the person saw. `preview_digest` names the impact a cancellation's person confirmed.
+-- A person's pause, resume and cancellation of a goal, in the order they happened. The control belongs to the goal, not to a version, so the approval of a newer version keeps a pause. The latest row decides the goal's control: a pause holds new starts of its work until a resume, and a cancellation releases the goal's tasks to normal tasks, while its milestone receipts stay as its history. `version` is the active approved version the person saw. `preview_digest` names the impact a cancellation's person confirmed.
 CREATE TABLE goal_controls (
     id INTEGER PRIMARY KEY,
     goal_id INTEGER NOT NULL REFERENCES goals (id),
@@ -59,4 +59,27 @@ END;
 CREATE TRIGGER goal_controls_no_delete BEFORE DELETE ON goal_controls
 BEGIN
     SELECT RAISE(ABORT, 'goal_controls is append-only');
+END;
+
+-- A queued start that runs a stopped task worker again in its own session instead of a new one: a person's resume of a goal queues one for each task worker that the goal's pause stopped, so the workers wait for free places in the order they had.
+ALTER TABLE worker_start_queue ADD COLUMN resumes_session INTEGER NOT NULL DEFAULT 0 CONSTRAINT worker_start_queue_resumes_session_values CHECK (
+    resumes_session IN (0, 1) AND (resumes_session = 0 OR (role = 'task_worker' AND name IS NOT NULL))
+);
+
+DROP TRIGGER worker_start_queue_ends_once;
+
+-- A queued start keeps its starter, place, work and session; while it waits a merge may raise its priority and replace its model or instructions; it ends once.
+CREATE TRIGGER worker_start_queue_ends_once BEFORE UPDATE ON worker_start_queue
+WHEN OLD.ended_at IS NOT NULL
+    OR NEW.id IS NOT OLD.id
+    OR NEW.role IS NOT OLD.role
+    OR NEW.area_id IS NOT OLD.area_id
+    OR NEW.name IS NOT OLD.name
+    OR NEW.review_plan_id IS NOT OLD.review_plan_id
+    OR NEW.queued_by IS NOT OLD.queued_by
+    OR NEW.queued_at IS NOT OLD.queued_at
+    OR NEW.priority < OLD.priority
+    OR NEW.resumes_session IS NOT OLD.resumes_session
+BEGIN
+    SELECT RAISE(ABORT, 'a queued worker start only ends, once');
 END;

@@ -57,6 +57,7 @@ pub use process::{
     GOAL_PAUSE_TURN, Launcher, LoginsApplied, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park, RESTART_TURN,
     ResumeGroups, StopTimeouts, Supervisor,
 };
+pub(crate) use queue::drop_in_tx as drop_queued_start_in_tx;
 pub(crate) use queue::ordered as ordered_starts;
 pub use queue::{
     QUEUE_PASS_EVERY, QueueEntry, QueuePass, QueueRetries, QueuedWorkerStart, RestartOutcome,
@@ -268,7 +269,7 @@ pub(super) async fn refuse_while_paused_on(conn: &mut SqliteConnection) -> Resul
     Ok(())
 }
 
-/// Refuses, inside the transaction that would run the task worker `row` again, a row whose bound tasks a paused or cancelled goal holds: its process stays ended with its claims, files and session, and the resume of the goal runs it again. `actor` chooses the refusal's hint. Every other role runs on, since a goal's pause is no freeze of its reviews or integrations.
+/// Refuses, inside the transaction that would run the task worker `row` again, a row whose bound tasks a paused goal holds: its process stays ended with its claims, files and session, and the resume of the goal queues it to run again. `actor` chooses the refusal's hint. Every other role runs on, since a goal's pause is no freeze of its reviews or integrations.
 pub(super) async fn refuse_while_goal_holds(
     conn: &mut SqliteConnection,
     actor: &Actor,
@@ -285,7 +286,7 @@ pub(super) async fn refuse_while_goal_holds(
 
 /// Whether `error` is the refusal of [`refuse_while_paused`] or of [`refuse_while_goal_holds`]: either leaves a resume that fold owes owed, for the resume of the project or of the goal to serve.
 pub(super) fn is_paused_refusal(error: &AgentError) -> bool {
-    matches!(error, AgentError::Fold(error) if [codes::PROJECT_PAUSED, codes::GOAL_PAUSED, codes::GOAL_CANCELLED].contains(&error.code()))
+    matches!(error, AgentError::Fold(error) if [codes::PROJECT_PAUSED, codes::GOAL_PAUSED].contains(&error.code()))
 }
 
 /// Whether `error` refused a task worker's start because a person paused the goal of its task, so a queued start waits for the goal's resume.

@@ -529,8 +529,7 @@ impl TaskService {
                 None => return Err(invalid("personal main uses candidate for milestone work only; publish a standalone plan without candidate").into()),
             };
             if let Some(scope) = options.scope {
-                let autonomous = matches!(outcome, Outcome::Delegated { .. });
-                match super::refuse_goal_write(tx.conn(), &starter, scope.goal, autonomous).await {
+                match super::refuse_goal_write(tx.conn(), &starter, scope.goal).await {
                     Err(TaskError::Fold(error)) if options.dry_run => problems.push(error),
                     other => other?,
                 }
@@ -704,8 +703,7 @@ impl TaskService {
                     adoption::approve(tx, &mut buffer, &context, &candidate, decision).await?
                 } else if approve {
                     if let Some(scope) = candidate.scope {
-                        super::refuse_goal_write(tx.conn(), &Starter::Human, scope.goal, false)
-                            .await?;
+                        super::refuse_goal_write(tx.conn(), &Starter::Human, scope.goal).await?;
                     }
                     let publisher = publisher(tx, &candidate).await?;
                     let areas = area_labels(tx.conn()).await?;

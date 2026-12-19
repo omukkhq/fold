@@ -125,6 +125,8 @@ const REASONS: Record<string, string> = {
     "The declared spending goes past the delegation's spending ceiling",
   external_resource_not_permitted:
     "The change names an external resource the delegation does not list",
+  goal_paused:
+    "A person paused the goal, so the delegation publishes nothing until a person decides",
 };
 
 /** What a revision brings in beyond the project's own work, one line for each kind it names; empty when it brings in nothing. */

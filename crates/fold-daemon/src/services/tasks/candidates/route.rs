@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use fold_core::policy::{self, MainMode, PlanRoute, RouteInput, Starter};
 use fold_core::tasks::PlannedTask;
 use fold_core::tasks::amendments::{
-    CandidateKind, ChangeFacts, DelegationUsage, Escalation, Exposure, Failure, FailureFacts,
-    Operation, SubjectFacts, covered,
+    CandidateKind, ChangeFacts, DelegationUsage, Escalation, EscalationReason, Exposure, Failure,
+    FailureFacts, Operation, SubjectFacts, covered,
 };
 use fold_core::tasks::delegation::{Delegation, DelegationStanding, standing};
 use fold_core::{
@@ -196,13 +196,25 @@ pub(super) struct Terms {
     pub terms: Option<Delegation>,
     pub digest: Option<String>,
     pub usage: DelegationUsage,
+    /// A person paused the goal, so its delegation publishes nothing.
+    pub paused: bool,
 }
 
 impl Terms {
-    /// Each way the change goes beyond a granted delegation; empty when the version has no granted delegation, since then there are no terms to go beyond.
+    /// Each way the change goes beyond a granted delegation, and `goal_paused` for a change it covers while a person paused the goal; empty when the version has no granted delegation, since then there are no terms to go beyond.
     pub(super) fn escalations(&self, facts: &ChangeFacts) -> Vec<Escalation> {
         match (&self.terms, self.standing) {
-            (Some(terms), DelegationStanding::Granted) => covered(terms, facts, &self.usage),
+            (Some(terms), DelegationStanding::Granted) => {
+                let escalations = covered(terms, facts, &self.usage);
+                if escalations.is_empty() && self.paused {
+                    return vec![Escalation {
+                        reason: EscalationReason::GoalPaused,
+                        operation: None,
+                        task: None,
+                    }];
+                }
+                escalations
+            }
             _ => Vec::new(),
         }
     }
@@ -231,7 +243,11 @@ pub(super) async fn terms(
         Some(record) => (Some(record.terms), Some(record.digest)),
         None => (None, None),
     };
+    let paused = fold_store::tasks::goal_controls::latest(conn, scope.goal)
+        .await?
+        .is_some_and(|row| row.action == fold_core::tasks::goal_control::ControlAction::Pause);
     Ok(Terms {
+        paused,
         active,
         standing,
         terms,
@@ -270,6 +286,7 @@ pub(super) fn route(
         change: facts,
         usage: &terms.usage,
         terminal_words,
+        goal_paused: terms.paused,
     })?;
     let escalations = match &route {
         PlanRoute::Human { escalations } => escalations.clone(),

@@ -49,6 +49,7 @@ fn task_start<'a>(area_id: i64, tasks: &'a [TaskId], now: i64) -> NewQueuedStart
         model: None,
         instructions: None,
         priority: false,
+        resumes_session: false,
         queued_by: "web-lead",
         now: at(now),
     }
@@ -128,6 +129,7 @@ async fn a_priority_start_reads_back_and_a_row_without_it_reads_as_false() {
         &store,
         NewQueuedStart {
             priority: true,
+            resumes_session: false,
             ..task_start(11, &one, 20)
         },
     )
@@ -161,6 +163,7 @@ async fn a_reviewer_start_keeps_its_proposals_and_plan() {
             model: None,
             instructions: None,
             priority: false,
+            resumes_session: false,
             queued_by: "review",
             now: at(30),
         },
@@ -381,6 +384,11 @@ async fn the_schema_holds_the_queue_rules() {
         "UPDATE worker_start_queue SET instructions = ''",
         // Priority is 0 or 1.
         "INSERT INTO worker_start_queue (role, priority, queued_by, queued_at) VALUES ('reviewer', 2, 'x', 0)",
+        // A start that resumes a session names its task worker, and keeps resuming it.
+        "INSERT INTO worker_start_queue (role, resumes_session, queued_by, queued_at) VALUES ('reviewer', 1, 'x', 0)",
+        "INSERT INTO worker_start_queue (role, area_id, resumes_session, queued_by, queued_at) VALUES ('task_worker', 11, 1, 'x', 0)",
+        "INSERT INTO worker_start_queue (role, area_id, name, resumes_session, queued_by, queued_at) VALUES ('task_worker', 11, 'w', 2, 'x', 0)",
+        "UPDATE worker_start_queue SET resumes_session = 1",
         "DELETE FROM worker_start_queue",
         "INSERT INTO worker_start_queue_tasks (queued_start_id, position, task_id) VALUES (1, 1, 1)",
         "UPDATE worker_start_queue_tasks SET task_id = 2",

@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use fold_core::tasks::goal_control::{Control, ControlAction, Hold, held_tasks};
+use fold_core::tasks::goal_control::{Control, ControlAction, Hold, held_tasks, released_tasks};
 use fold_core::{AgentName, GoalId, ProposalId, TaskId, Timestamp, WorkspaceId};
 use sqlx::SqliteConnection;
 
@@ -190,7 +190,7 @@ async fn ownership(
     Ok((owned, children))
 }
 
-/// The tasks whose new starts a paused or cancelled goal holds ([`held_tasks`]); empty, after one read, while no goal is held.
+/// The tasks whose new starts a paused goal holds ([`held_tasks`]); empty, after one read, while no goal is paused or cancelled.
 pub async fn held(conn: &mut SqliteConnection) -> Result<BTreeMap<TaskId, Hold>, StoreError> {
     let controls = held_goals(&mut *conn).await?;
     if controls.is_empty() {
@@ -200,7 +200,17 @@ pub async fn held(conn: &mut SqliteConnection) -> Result<BTreeMap<TaskId, Hold>,
     Ok(held_tasks(&owned, &children, &controls))
 }
 
-/// The tasks of `goal`: those a pause of it would hold, whatever its control is now.
+/// The tasks that a cancellation released to normal tasks ([`released_tasks`]): their milestone receipts stay as the cancelled goal's history, and a task here can be adopted into another goal. Empty, after one read, while no goal is paused or cancelled.
+pub async fn released(conn: &mut SqliteConnection) -> Result<BTreeSet<TaskId>, StoreError> {
+    let controls = held_goals(&mut *conn).await?;
+    if controls.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let (owned, children) = ownership(&mut *conn).await?;
+    Ok(released_tasks(&owned, &children, &controls))
+}
+
+/// The tasks of `goal`: those a pause of it would hold, whatever its control is now. For a cancelled goal they are its history: the tasks it owned before the cancellation released them.
 pub async fn goal_tasks(
     conn: &mut SqliteConnection,
     goal: GoalId,

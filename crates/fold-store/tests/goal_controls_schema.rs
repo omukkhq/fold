@@ -132,3 +132,43 @@ async fn a_cancelled_goal_publishes_no_milestone_plan() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn a_pause_holds_the_goal_tasks_and_a_cancellation_releases_them_with_their_history() {
+    use fold_core::{GoalId, TaskId};
+    use fold_store::tasks::goal_controls;
+    let (_dir, store) = store_with_goal().await;
+    execute(
+        &store,
+        "INSERT INTO tasks (id, number, title, created_by, created_at, updated_at) VALUES (1, 1, 'one', 'main', 0, 0);
+         INSERT INTO plan_candidates (name, version, summary, author, created_at, goal_id, goal_version, milestone_key,
+             expected_plan_revision, command, review_all, request_key)
+             VALUES ('cache', 1, 's', 'main', 0, 1, 1, 'cache', 0, '[{\"key\":\"one\"}]', 0, 'cache');
+         INSERT INTO plan_candidate_tasks (name, version, position, key, task_number) VALUES ('cache', 1, 1, 'one', 1);
+         INSERT INTO plan_decisions (name, version, action, actor, created_at, milestone_number, expected_plan_revision)
+             VALUES ('cache', 1, 'approve_and_publish', 'human:ana', 4, 21, 0);",
+    )
+    .await;
+    let goal = GoalId::try_from_db(11).unwrap();
+    let task = TaskId::try_from_db(1).unwrap();
+    let read = async || {
+        let mut conn = store.read().acquire().await.unwrap();
+        (
+            goal_controls::held(&mut conn).await.unwrap(),
+            goal_controls::released(&mut conn).await.unwrap(),
+            goal_controls::goal_tasks(&mut conn, goal).await.unwrap(),
+        )
+    };
+    let (held, released, tasks) = read().await;
+    assert!(held.is_empty() && released.is_empty());
+    assert_eq!(tasks, [task]);
+    attempt(&store, &control("pause", 1, "p-1")).await.unwrap();
+    let (held, released, _) = read().await;
+    assert_eq!(held.keys().copied().collect::<Vec<_>>(), [task]);
+    assert!(released.is_empty());
+    attempt(&store, &control("cancel", 1, "c-1")).await.unwrap();
+    let (held, released, tasks) = read().await;
+    assert!(held.is_empty(), "a cancellation holds nothing");
+    assert_eq!(released.into_iter().collect::<Vec<_>>(), [task]);
+    assert_eq!(tasks, [task], "the goal keeps its tasks as history");
+}

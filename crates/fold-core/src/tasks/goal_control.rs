@@ -33,9 +33,9 @@ impl Control {
         }
     }
 
-    /// A paused or cancelled goal starts no new work, but its running checks, reviews and integrations go on.
+    /// A paused goal starts no new work, but its running checks, reviews and integrations go on. A cancelled goal holds nothing: its tasks are released ([`released_by_cancel`]).
     pub fn holds_starts(self) -> bool {
-        self != Self::Runs
+        self == Self::Paused
     }
 
     pub fn as_str(self) -> &'static str {
@@ -151,33 +151,24 @@ pub struct Hold {
     pub control: Control,
 }
 
-/// The tasks whose new starts a paused or cancelled goal holds: the tasks on its milestone receipts, `owned`, and the children of those tasks, through `children` as `(parent, child)` pairs, down to any depth. A task that a receipt names belongs only to the goal of that receipt, so a child that another goal owns directly is never held by its parent's goal, and a task needed by another goal's work stays that goal's own.
-pub fn held_tasks(
-    owned: &[(TaskId, GoalId)],
-    children: &[(TaskId, TaskId)],
-    controls: &BTreeMap<GoalId, Control>,
-) -> BTreeMap<TaskId, Hold> {
+/// Whether a goal under `control` released the tasks of its milestone receipts. A cancellation releases them back to normal tasks: the receipts stay as the goal's history, which progress, the board and cost read, but no hold, start gate or ownership of the goal applies to the tasks any more, so a person can finish, archive or adopt them into another goal.
+pub fn released_by_cancel(control: Option<Control>) -> bool {
+    control == Some(Control::Cancelled)
+}
+
+/// The tasks each goal owns: the tasks of its receipts in `owned` and their children through `children`, down to any depth, never through a task that another receipt of `owned` names, since that task belongs to its own goal.
+fn reach(owned: &[(TaskId, GoalId)], children: &[(TaskId, TaskId)]) -> BTreeMap<TaskId, GoalId> {
     let direct: BTreeMap<TaskId, GoalId> = owned.iter().copied().collect();
     let mut below = BTreeMap::<TaskId, Vec<TaskId>>::new();
     for (parent, child) in children {
         below.entry(*parent).or_default().push(*child);
     }
-    let mut held = BTreeMap::new();
+    let mut reached = BTreeMap::new();
     for (task, goal) in &direct {
-        let Some(&control) = controls.get(goal) else {
-            continue;
-        };
-        if !control.holds_starts() {
-            continue;
-        }
-        let hold = Hold {
-            goal: *goal,
-            control,
-        };
         let mut seen = BTreeSet::from([*task]);
         let mut next = vec![*task];
         while let Some(at) = next.pop() {
-            held.entry(at).or_insert(hold);
+            reached.entry(at).or_insert(*goal);
             for child in below.get(&at).into_iter().flatten() {
                 if direct.contains_key(child) || !seen.insert(*child) {
                     continue;
@@ -186,7 +177,53 @@ pub fn held_tasks(
             }
         }
     }
-    held
+    reached
+}
+
+/// The receipts of `owned` whose goal did not release them ([`released_by_cancel`]).
+fn live<'a>(
+    owned: &'a [(TaskId, GoalId)],
+    controls: &'a BTreeMap<GoalId, Control>,
+) -> impl Iterator<Item = (TaskId, GoalId)> + 'a {
+    owned
+        .iter()
+        .copied()
+        .filter(|(_, goal)| !released_by_cancel(controls.get(goal).copied()))
+}
+
+/// The tasks whose new starts a paused goal holds: the tasks on its milestone receipts, `owned`, and the children of those tasks, through `children` as `(parent, child)` pairs, down to any depth. A task that a receipt names belongs only to the goal of that receipt, so a child that another goal owns directly is never held by its parent's goal, and a task needed by another goal's work stays that goal's own. A cancelled goal's receipts own nothing here, so its tasks are normal tasks, which the goal of a parent task can hold.
+pub fn held_tasks(
+    owned: &[(TaskId, GoalId)],
+    children: &[(TaskId, TaskId)],
+    controls: &BTreeMap<GoalId, Control>,
+) -> BTreeMap<TaskId, Hold> {
+    let owned: Vec<_> = live(owned, controls).collect();
+    reach(&owned, children)
+        .into_iter()
+        .filter_map(|(task, goal)| {
+            let control = *controls.get(&goal)?;
+            control
+                .holds_starts()
+                .then_some((task, Hold { goal, control }))
+        })
+        .collect()
+}
+
+/// The tasks that a cancellation released ([`released_by_cancel`]): those a cancelled goal owned by its receipts and their children, less every task that a goal that was not cancelled owns, such as one adopted into another goal since.
+pub fn released_tasks(
+    owned: &[(TaskId, GoalId)],
+    children: &[(TaskId, TaskId)],
+    controls: &BTreeMap<GoalId, Control>,
+) -> BTreeSet<TaskId> {
+    let kept: Vec<_> = live(owned, controls).collect();
+    let kept = reach(&kept, children);
+    reach(owned, children)
+        .into_iter()
+        .filter(|(task, goal)| {
+            released_by_cancel(controls.get(goal).copied()) && !kept.contains_key(task)
+        })
+        .map(|(task, _)| task)
+        .collect()
 }
 
 /// The digest of a cancellation's impact preview: the goal, the version and each named list of public ids, in the order given. A cancellation names it, so the person cancels only the impact they read.
@@ -474,8 +511,46 @@ mod tests {
         let none = held_tasks(&owned, &children, &BTreeMap::new());
         assert!(none.is_empty());
         let cancelled = BTreeMap::from([(running, Control::Cancelled)]);
-        let held = held_tasks(&owned, &children, &cancelled);
-        assert_eq!(held.keys().copied().collect::<Vec<_>>(), [task(5), task(6)]);
+        assert!(held_tasks(&owned, &children, &cancelled).is_empty());
+    }
+
+    #[test]
+    fn a_cancellation_releases_its_tasks_to_the_holds_of_other_goals() {
+        let (paused, cancelled, adopting) = (goal(1), goal(2), goal(3));
+        // T-1 of the paused goal is the parent of T-5, which the cancelled goal owns with its child T-6; the cancelled goal also owned T-7, which another goal adopted.
+        let owned = [
+            (task(1), paused),
+            (task(5), cancelled),
+            (task(7), cancelled),
+            (task(7), adopting),
+            (task(8), cancelled),
+        ];
+        let children = [(task(1), task(5)), (task(5), task(6)), (task(8), task(9))];
+        let controls = BTreeMap::from([(paused, Control::Paused), (cancelled, Control::Cancelled)]);
+        assert!(released_by_cancel(Some(Control::Cancelled)));
+        assert!(!released_by_cancel(Some(Control::Paused)));
+        assert!(!released_by_cancel(None));
+        let held = held_tasks(&owned, &children, &controls);
+        assert_eq!(
+            held.keys().copied().collect::<Vec<_>>(),
+            [task(1), task(5), task(6)],
+            "the paused parent's goal holds the released children"
+        );
+        assert!(held.values().all(|hold| hold.goal == paused));
+        let released = released_tasks(&owned, &children, &controls);
+        assert_eq!(
+            released.into_iter().collect::<Vec<_>>(),
+            [task(8), task(9)],
+            "a task that another goal still owns, by its receipt or its parent, is not released"
+        );
+        let running_parent = BTreeMap::from([(cancelled, Control::Cancelled)]);
+        assert_eq!(
+            released_tasks(&owned, &children, &running_parent)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [task(8), task(9)]
+        );
+        assert!(released_tasks(&owned, &children, &BTreeMap::new()).is_empty());
     }
 
     #[test]

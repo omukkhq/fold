@@ -68,7 +68,7 @@ pub(super) async fn check_running(
     if let Turn::Owed { agent, tool } = turn
         && limits.of(role).is_some()
     {
-        // A resume fold owes a task worker of a paused or cancelled goal waits for its goal, so it takes no place before the starts of other goals. A paused goal's stopped task workers keep their places, as under a pause of the project, so its resume never runs more workers than the limits allow.
+        // A resume fold owes a task worker of a paused goal waits for its goal, so it takes no place before the starts of other goals.
         let held = if role == Role::TaskWorker {
             crate::services::tasks::held_tasks(&mut *conn).await?
         } else {

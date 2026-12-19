@@ -37,11 +37,13 @@ pub struct RouteInput<'a> {
     pub change: &'a ChangeFacts,
     pub usage: &'a DelegationUsage,
     pub terminal_words: bool,
+    /// A person paused the goal: a change the delegation covers goes to a person instead of publishing.
+    pub goal_paused: bool,
 }
 
 /// Chooses the route of a milestone revision, the most restrictive rule first: the actor, then the active goal version, then the rules every route keeps, then the exact approval or the delegation. The plan rules the daemon checks for every publication stay where they are.
 ///
-/// A started target refuses on every route, so supervised main gets `amendment_target_started` and not a staged plan. An adoption always goes to a person. Without a granted delegation, personal main needs the user's words for the exact plan.
+/// A started target refuses on every route, so supervised main gets `amendment_target_started` and not a staged plan. An adoption always goes to a person. Without a granted delegation, personal main needs the user's words for the exact plan. A paused goal publishes nothing under its delegation: a change the delegation covers escalates with `goal_paused`, so supervised main stages it for a person and personal main needs the user's words.
 pub fn plan_route(input: &RouteInput) -> Result<PlanRoute, FoldError> {
     let starter = input.starter;
     can_prepare_plan(starter)?;
@@ -71,10 +73,9 @@ pub fn plan_route(input: &RouteInput) -> Result<PlanRoute, FoldError> {
         (DelegationStanding::Granted, Some(terms)) => Some(terms),
         _ => None,
     };
-    let escalations =
+    let mut escalations =
         granted.map_or_else(Vec::new, |terms| covered(terms, input.change, input.usage));
     if input.change.kind == CandidateKind::Adoption {
-        let mut escalations = escalations;
         if escalations.is_empty() {
             escalations.push(Escalation {
                 reason: EscalationReason::OperationNotPermitted,
@@ -85,7 +86,14 @@ pub fn plan_route(input: &RouteInput) -> Result<PlanRoute, FoldError> {
         return Ok(PlanRoute::Human { escalations });
     }
     if granted.is_some() && escalations.is_empty() {
-        return Ok(PlanRoute::Delegated);
+        if !input.goal_paused {
+            return Ok(PlanRoute::Delegated);
+        }
+        escalations.push(Escalation {
+            reason: EscalationReason::GoalPaused,
+            operation: None,
+            task: None,
+        });
     }
     match input.mode {
         MainMode::Personal if input.terminal_words => Ok(PlanRoute::Terminal),
@@ -108,6 +116,19 @@ fn personal_refusal(standing: DelegationStanding, escalations: &[Escalation]) ->
             )
             .with_hint(
                 "show the corrective plan to the user; the delegation allows no more retries",
+            )
+        }
+        DelegationStanding::Granted
+            if escalations
+                .iter()
+                .all(|e| e.reason == EscalationReason::GoalPaused) =>
+        {
+            FoldError::new(
+                codes::GOAL_PAUSED,
+                "a person paused the goal, so its delegation publishes nothing",
+            )
+            .with_hint(
+                "show the plan to the user and pass their words as approval, or ask the user to resume the goal",
             )
         }
         DelegationStanding::Granted => FoldError::new(
@@ -331,9 +352,20 @@ pub fn escalation_hint(
             R::ExternalResourceNotPermitted => {
                 main_hint!("the delegation does not list this external resource")
             }
+            R::GoalPaused => match mode {
+                MainMode::Supervised => {
+                    "a person paused the goal, so its delegation publishes nothing; a person decides the staged change in Plan reviews"
+                }
+                MainMode::Personal => {
+                    "a person paused the goal, so its delegation publishes nothing; show the plan to the user and pass their words as approval, or ask the user to resume the goal"
+                }
+            },
         },
         Starter::Human if reason.is_boundary() => {
             "approve the exact change only if you may authorize this provider, payer, spending or external resource; otherwise request changes"
+        }
+        Starter::Human if reason == R::GoalPaused => {
+            "approve the exact change or request changes; the goal is paused, so the delegation publishes nothing and its work starts only after you resume it"
         }
         Starter::Human => {
             "approve the exact change or request changes; the delegation does not cover it"

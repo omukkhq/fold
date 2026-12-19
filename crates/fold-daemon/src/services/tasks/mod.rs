@@ -149,6 +149,17 @@ impl From<ProjectError> for TaskError {
     }
 }
 
+impl From<crate::services::agents::AgentError> for TaskError {
+    fn from(error: crate::services::agents::AgentError) -> Self {
+        use crate::services::agents::AgentError;
+        match error {
+            AgentError::Fold(error) => Self::Fold(error),
+            AgentError::Store(error) => Self::Store(error),
+            AgentError::Event(error) => Self::Event(error),
+        }
+    }
+}
+
 impl TaskError {
     /// The stable code of a refusal, `None` for an internal failure.
     pub fn code(&self) -> Option<&'static str> {

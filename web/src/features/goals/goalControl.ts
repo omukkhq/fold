@@ -19,11 +19,11 @@ export const CONTROL_LABEL: Record<ControlAction, string> = {
 
 export const CONTROL_DESCRIPTION: Record<ControlAction, string> = {
   pause:
-    "fold starts, restarts and claims none of this goal's work and publishes none of its delegated plans until you resume it. Its task workers stop and keep their claims, files, sessions and places under the worker limits. Running checks, reviews and integrations go on, and so does the work of other goals.",
+    "fold starts, restarts and claims none of this goal's work until you resume it, and main's delegated plans of it wait for your decision in Plan reviews. Its task workers stop and keep their claims, files and sessions; other work can take their places. Running checks, reviews and integrations go on, and so does the work of other goals.",
   resume:
-    "The goal's stopped task workers run again in their own sessions, its claims get a full lease and its queued starts are served.",
+    "The task workers that the pause stopped go back into the start queue in their old order and run again in their own sessions when places are free. Its claims get a full lease and its queued starts are served.",
   cancel:
-    "The goal's work starts no more, its task workers stop, and no plan, amendment or evidence of it is written. Nothing below is closed, released or deleted: dispose of each item through its own command. A cancellation is final.",
+    "The goal's task workers stop, its queued starts drop, and no plan, amendment or evidence of it is written. Its open tasks become normal tasks: finish, archive or adopt them into another goal. Its proposals, claims and workspaces below stay for you to dispose of through their own commands. A cancellation is final.",
 };
 
 const STATE: Record<GoalLifecycle["state"], string> = {
