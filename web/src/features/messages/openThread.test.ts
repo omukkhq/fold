@@ -4,7 +4,9 @@ import { message, recipient, thread } from "@/test/messages";
 import { groupChats } from "./chats";
 import {
   chatAnchor,
+  isMainChat,
   isMissingThread,
+  mainOffer,
   missingChatTitle,
   openChat,
   visibleChats,
@@ -168,5 +170,59 @@ describe("the held chat of openChat", () => {
     const visible = newer.filter((c) => c.key !== "frontend");
     expect(keyOf(openChat(all, newer, visible, {}, "frontend"))).toBe("docs");
     expect(keyOf(openChat(all, newer, visible, {}, "nobody"))).toBe("docs");
+  });
+});
+
+describe("openChat under supervised main", () => {
+  const shared = thread("m-9", {
+    participants: ["main"],
+    last_at: 5,
+    main: true,
+    messages: [message("m-9", { sender: "human:ana", sent_at: 5 })],
+  });
+  const withMain = [a, b, c, shared];
+  const mainChats = groupChats(withMain);
+  const key = (target: ReturnType<typeof openChat>) =>
+    target.kind === "listed" ? target.chat?.key : target.kind;
+
+  it("opens the newest shared main thread when the address names no chat", () => {
+    expect(key(openChat(withMain, mainChats, mainChats, {}, null, true))).toBe(
+      "main:m-9",
+    );
+    expect(key(openChat(withMain, mainChats, mainChats, {}))).toBe("frontend");
+  });
+
+  it("lets a link and the chat the pane showed win over main", () => {
+    expect(
+      key(
+        openChat(withMain, mainChats, mainChats, { thread: "m-3" }, null, true),
+      ),
+    ).toBe("backend");
+    expect(
+      key(openChat(withMain, mainChats, mainChats, {}, "frontend", true)),
+    ).toBe("frontend");
+  });
+
+  it("opens the newest chat when the filters hide every main thread", () => {
+    const visible = mainChats.filter((chat) => !isMainChat(chat));
+    expect(key(openChat(withMain, mainChats, visible, {}, null, true))).toBe(
+      "frontend",
+    );
+  });
+});
+
+describe("mainOffer", () => {
+  it("offers a composer only under supervised main", () => {
+    expect(mainOffer({ data: { main_supervised: true }, isError: false })).toBe(
+      "compose",
+    );
+    expect(
+      mainOffer({ data: { main_supervised: false }, isError: false }),
+    ).toBe("personal");
+  });
+
+  it("shows nothing before the setting is read, and leaves a failed read to main's own status", () => {
+    expect(mainOffer({ isError: false })).toBe("checking");
+    expect(mainOffer({ isError: true })).toBe("compose");
   });
 });

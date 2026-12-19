@@ -28,6 +28,7 @@ import {
   needsYouQuery,
   sessionQuery,
   threadQuery,
+  workersQuery,
 } from "@/api/queries";
 import { HrefLink } from "@/app/HrefLink";
 import { Count } from "@/components/badge/Chip";
@@ -60,6 +61,7 @@ import { FeedbackDialog } from "./FeedbackDialog";
 import { MainComposer } from "./MainComposer";
 import {
   isMissingThread,
+  mainOffer,
   missingChatTitle,
   openChat,
   visibleChats,
@@ -103,6 +105,7 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
   const data = withShared(listing.items, shared.data?.items);
   const now = Math.max(dataUpdatedAt, shared.dataUpdatedAt);
   const plans = useQuery(pendingPlansQuery(slug)).data;
+  const offer = mainOffer(useQuery(workersQuery(slug)));
   const [feedback, setFeedback] = useState(false);
   const [receipt, setReceipt] = useState<{
     slug: string;
@@ -156,7 +159,14 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
   // The pane keeps the chat it showed while the address and the filters stay the same, so a message in another chat does not move it.
   const scope = messagesHref(slug, search);
   const [pin, setPin] = useState<Pin | null>(null);
-  const target = openChat(all, chats, visible, search, pinnedKey(pin, scope));
+  const target = openChat(
+    all,
+    chats,
+    visible,
+    search,
+    pinnedKey(pin, scope),
+    offer === "compose",
+  );
   const pinned = pinKey(
     pin,
     scope,
@@ -234,18 +244,20 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-8">
-            <HrefLink
-              href={messagesHref(slug, { main: true })}
-              aria-current={composing ? "page" : undefined}
-              className={cn(
-                buttonClasses("primary", "sm"),
-                focusRing,
-                "max-sm:min-h-44",
-              )}
-            >
-              <MessageSquarePlus aria-hidden="true" size={16} />
-              Message main
-            </HrefLink>
+            {offer === "compose" ? (
+              <HrefLink
+                href={messagesHref(slug, { main: true })}
+                aria-current={composing ? "page" : undefined}
+                className={cn(
+                  buttonClasses("primary", "sm"),
+                  focusRing,
+                  "max-sm:min-h-44",
+                )}
+              >
+                <MessageSquarePlus aria-hidden="true" size={16} />
+                Message main
+              </HrefLink>
+            ) : null}
             <HrefLink
               href={projectPath(slug, "plan-reviews")}
               className={cn(
@@ -276,7 +288,9 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
                 }
               >
                 {data.length === 0
-                  ? "Start a thread with main or send feedback on a task."
+                  ? offer === "compose"
+                    ? "Start a thread with main or send feedback on a task."
+                    : "Send feedback on a task to start a thread."
                   : "Change or clear the search and the filters to see more chats."}
               </EmptyPanel>
             </div>
@@ -338,18 +352,34 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
                 Main
               </h2>
             </header>
-            <p className="mb-auto max-w-measure px-16 pb-16 text-15 text-text-2 lg:px-28">
-              Start a project conversation without a task. Anyone on this
-              project can read and reply.
-            </p>
-            <MainComposer
-              slug={slug}
-              thread={null}
-              onSent={({ id, thread }) => {
-                setReceipt({ slug, human: you, id, thread });
-                go({ thread });
-              }}
-            />
+            {offer === "compose" ? (
+              <>
+                <p className="mb-auto max-w-measure px-16 pb-16 text-15 text-text-2 lg:px-28">
+                  Start a project conversation without a task. Anyone on this
+                  project can read and reply.
+                </p>
+                <MainComposer
+                  slug={slug}
+                  thread={null}
+                  onSent={({ id, thread }) => {
+                    setReceipt({ slug, human: you, id, thread });
+                    go({ thread });
+                  }}
+                />
+              </>
+            ) : offer === "personal" ? (
+              <p className="max-w-measure px-16 pb-16 text-15 text-text-2 lg:px-28">
+                This project uses a personal main session. Talk with main in
+                its terminal, or send feedback on a task.
+              </p>
+            ) : (
+              <p
+                role="status"
+                className="px-16 pb-16 text-15 text-text-2 lg:px-28"
+              >
+                Checking main…
+              </p>
+            )}
           </section>
         ) : target.kind === "listed" ? null : (
           <div className="flex min-h-0 flex-1 flex-col gap-8 p-16 lg:p-28">
