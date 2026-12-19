@@ -318,7 +318,7 @@ pub enum SwitchOutcome {
     Pending,
     /// The agent's latest launch bound the selected account; it moved, though an idle lead with no work keeps no process.
     Applied,
-    /// The agent failed after the selection before it bound the selected account, and needs a retry.
+    /// The agent failed after the selection before it moved to the selected account, and needs a retry.
     Failed,
 }
 
@@ -333,24 +333,36 @@ pub enum SwitchResult {
     Failed,
 }
 
-/// The outcome of one agent of the provider, read from its state, the time it stopped or failed, and the account of its latest launch in its session; `None` for an agent the selection no longer concerns: one that is stopping or stopped, one that failed before the selection, and one that failed after it bound the selected account.
+/// The latest launch of an agent in its session on the provider of a selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchLaunch<'a> {
+    /// The account the launch bound.
+    pub account: &'a AccountName,
+    /// A turn of the launch succeeded, so the provider took work on its login.
+    pub proven: bool,
+}
+
+/// The outcome of one agent of the provider, read from its state, the time it stopped or failed, its failure reason and its latest launch in its session; `None` for an agent the selection no longer concerns: one that is stopping or stopped, one that failed before the selection, and one that failed after it moved. An agent moved once a launch on the selected account ran a successful turn, or once it failed for a cause outside the login, such as its fold MCP server ([`crate::roles::needs_restart`]): a launch that bound the selected login and failed before any turn succeeded is a failed activation, as a rejected login exits.
 pub fn switch_outcome(
     state: crate::WorkerState,
     stopped_at: Option<Timestamp>,
-    launched_on: Option<&AccountName>,
+    failed_reason: Option<&str>,
+    launch: Option<SwitchLaunch<'_>>,
     selected: &AccountName,
     selected_at: Timestamp,
 ) -> Option<SwitchOutcome> {
     use crate::WorkerState as S;
+    let on_selected = launch.filter(|launch| launch.account == selected);
     match state {
         S::Stopping | S::Stopped => None,
-        // A failure after the agent bound the selection is no failure of the switch.
-        S::Failed => (launched_on != Some(selected)
-            && stopped_at.is_some_and(|at| at >= selected_at))
-        .then_some(SwitchOutcome::Failed),
-        S::Starting | S::Idle | S::Working if launched_on == Some(selected) => {
-            Some(SwitchOutcome::Applied)
+        S::Failed => {
+            let moved = on_selected.is_some_and(|launch| {
+                launch.proven || failed_reason.is_some_and(crate::roles::needs_restart)
+            });
+            (!moved && stopped_at.is_some_and(|at| at >= selected_at))
+                .then_some(SwitchOutcome::Failed)
         }
+        S::Starting | S::Idle | S::Working if on_selected.is_some() => Some(SwitchOutcome::Applied),
         S::Starting | S::Idle | S::Working => Some(SwitchOutcome::Pending),
     }
 }
@@ -584,40 +596,60 @@ mod tests {
             AccountName::parse("work-a").unwrap(),
             AccountName::parse("work-b").unwrap(),
         );
+        let on = |account, proven| Some(SwitchLaunch { account, proven });
         let at = Timestamp::from_millis(1_000).unwrap();
         let before = Some(Timestamp::from_millis(999).unwrap());
         let after = Some(at);
         for state in [S::Starting, S::Idle, S::Working] {
+            for proven in [false, true] {
+                assert_eq!(
+                    switch_outcome(state, None, None, on(&b, proven), &b, at),
+                    Some(SwitchOutcome::Applied)
+                );
+                assert_eq!(
+                    switch_outcome(state, None, None, on(&a, proven), &b, at),
+                    Some(SwitchOutcome::Pending)
+                );
+            }
             assert_eq!(
-                switch_outcome(state, None, Some(&b), &b, at),
-                Some(SwitchOutcome::Applied)
-            );
-            assert_eq!(
-                switch_outcome(state, None, Some(&a), &b, at),
-                Some(SwitchOutcome::Pending)
-            );
-            assert_eq!(
-                switch_outcome(state, None, None, &b, at),
+                switch_outcome(state, None, None, None, &b, at),
                 Some(SwitchOutcome::Pending)
             );
         }
+        let failed =
+            |reason, launch| switch_outcome(S::Failed, after, Some(reason), launch, &b, at);
+        assert_eq!(failed("spawn", on(&a, true)), Some(SwitchOutcome::Failed));
+        assert_eq!(failed("spawn", None), Some(SwitchOutcome::Failed));
         assert_eq!(
-            switch_outcome(S::Failed, after, Some(&a), &b, at),
-            Some(SwitchOutcome::Failed)
+            failed("exited", on(&b, false)),
+            Some(SwitchOutcome::Failed),
+            "the selected login was rejected before any turn"
         );
         assert_eq!(
-            switch_outcome(S::Failed, after, None, &b, at),
-            Some(SwitchOutcome::Failed)
+            failed(crate::roles::MCP_UNAVAILABLE, on(&a, false)),
+            Some(SwitchOutcome::Failed),
+            "it never reached the selected login"
         );
         assert_eq!(
-            switch_outcome(S::Failed, after, Some(&b), &b, at),
+            failed("exited", on(&b, true)),
             None,
-            "it failed after it moved"
+            "it failed after a turn on the selected login"
         );
-        assert_eq!(switch_outcome(S::Failed, before, None, &b, at), None);
-        assert_eq!(switch_outcome(S::Failed, None, None, &b, at), None);
-        assert_eq!(switch_outcome(S::Stopped, after, None, &b, at), None);
-        assert_eq!(switch_outcome(S::Stopping, None, Some(&a), &b, at), None);
+        assert_eq!(
+            failed(crate::roles::MCP_UNAVAILABLE, on(&b, false)),
+            None,
+            "its fold MCP server failed, not the login"
+        );
+        assert_eq!(
+            switch_outcome(S::Failed, before, Some("exited"), None, &b, at),
+            None
+        );
+        assert_eq!(switch_outcome(S::Failed, None, None, None, &b, at), None);
+        assert_eq!(switch_outcome(S::Stopped, after, None, None, &b, at), None);
+        assert_eq!(
+            switch_outcome(S::Stopping, None, None, on(&a, true), &b, at),
+            None
+        );
     }
 
     #[test]

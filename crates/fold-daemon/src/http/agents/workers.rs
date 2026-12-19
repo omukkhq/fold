@@ -250,7 +250,7 @@ pub enum SwitchOutcomeEntry {
     Pending,
     /// Moved: its latest launch bound the selected account. An idle lead with no work keeps no process until work comes.
     Applied,
-    /// Failed after the selection before it bound the selected account; a retry starts it again.
+    /// Failed after the selection before it moved: before a launch on the selected account, or on it before any turn succeeded, as a refused login does. A retry starts it again.
     Failed,
 }
 
@@ -291,12 +291,12 @@ pub struct SwitchAgentEntry {
     #[schema(example = "web-worker")]
     pub name: String,
     pub outcome: SwitchOutcomeEntry,
-    /// Why a failed agent failed, such as `spawn` or `account_not_found`; null otherwise.
+    /// Why a failed agent failed, such as `spawn`, `account_not_found` or `exited`; null otherwise.
     #[schema(required = true)]
     pub reason: Option<String>,
 }
 
-/// The latest selection a person saved for a provider and where each agent on the provider stands. The selection is no proof that each agent moved: only an `applied` agent's latest launch bound it, and only a running process proves the login in use.
+/// The latest selection a person saved for a provider and where each agent on the provider stands. The selection is no proof that each agent moved: only an `applied` agent's latest launch bound it, and only a running process proves the login in use. An agent that failed after a turn succeeded on the selected login, or because its fold MCP server did not connect, moved and is left out.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AccountSwitchEntry {
     /// The account the selection replaced, which Switch back selects again; null when it was no account name.

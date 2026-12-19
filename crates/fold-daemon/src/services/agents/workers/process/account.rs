@@ -32,7 +32,7 @@ fn moved() -> AgentError {
         codes::WORKER_BUSY,
         "the assignment, selection or safe restart boundary changed",
     )
-    .with_hint("refresh Agents, wait for an idle worker and confirm the current destination")
+    .with_hint("refresh Agents, wait until the worker is idle, stopped or failed, and confirm the current destination")
     .into()
 }
 

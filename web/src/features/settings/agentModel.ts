@@ -286,7 +286,7 @@ export function settingsFailure(error: unknown): Failure {
     case "worker_busy":
       return {
         code,
-        text: "The assignment, selection, pause or worker state changed. Refresh Agents, wait for an idle worker and confirm the current destination.",
+        text: "The assignment, selection, pause or worker state changed. Refresh Agents, wait until the worker is idle, stopped or failed, and confirm the current destination.",
       };
     case "review_claim_required":
       return {

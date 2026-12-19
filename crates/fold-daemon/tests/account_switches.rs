@@ -8,7 +8,9 @@ use fold_core::{ManualClock, WorkerState, codes};
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
-use crate::accounts::{TOKEN_B, accounts_with_two, host_accounts, ran_with, until_started};
+use crate::accounts::{
+    TOKEN_A, TOKEN_B, accounts_with_two, host_accounts, ran_with, until_started,
+};
 use crate::common::acceptance::{HUMAN, Harness, WAIT};
 use crate::project_pause::{LEAD, lead_running};
 use crate::worker_resume::{MAIN, until_state};
@@ -152,4 +154,94 @@ async fn a_selection_is_pending_for_a_working_worker_and_switch_back_selects_the
     )
     .unwrap();
     assert!(anthropic(&harness).await["switch"].is_null());
+}
+
+#[tokio::test]
+async fn a_login_refused_after_the_launch_bound_it_is_a_failed_activation_until_a_retry_moves_the_agent()
+ {
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result").rejecting_tokens();
+    host_accounts(&mut fake, &dir, true);
+    let harness = lead_running(&fake, WorkerState::Idle).await;
+    fake.reject_token(Some(TOKEN_A));
+
+    let (status, body) = select(&harness, "work-a", "default").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let failed = until_result(&harness, "failed").await;
+    assert_eq!(
+        failed["switch"]["agents"],
+        json!([{"name": LEAD, "outcome": "failed", "reason": "exited"}]),
+        "the launch bound work-a, but no turn ran on it"
+    );
+    let (_, list) = harness.http(Method::GET, WORKERS, None, HUMAN).await;
+    assert_eq!(list["workers"][0]["route"]["account"], "work-a");
+    let runs = fake.runs_of(LEAD).len();
+
+    // The login is repaired on the host; a retry starts the agent again on it.
+    fake.reject_token(None);
+    let retry = json!({"provider": "anthropic", "expected_account": "work-a", "agents": [LEAD]});
+    let (status, body) = harness
+        .http(
+            Method::POST,
+            "/api/v1/projects/demo/account/retry",
+            Some(&retry),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started = until_started(&fake, LEAD, runs + 1).await;
+    assert!(ran_with(started.last().unwrap(), Some(TOKEN_A)));
+    let applied = until_result(&harness, "applied").await;
+    assert_eq!(
+        applied["switch"]["agents"],
+        json!([{"name": LEAD, "outcome": "applied", "reason": null}])
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_ran_a_turn_on_the_selected_login_and_crashed_later_is_no_failure_of_the_switch()
+ {
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = lead_running(&fake, WorkerState::Idle).await;
+    assert_eq!(
+        select(&harness, "work-a", "default").await.0,
+        StatusCode::OK
+    );
+    until_started(&fake, LEAD, 2).await;
+    until_result(&harness, "applied").await;
+    let turns = crate::worker_resume::worker(&harness, LEAD).await.turns;
+    harness
+        .call(
+            MAIN,
+            "send_message",
+            json!({"to": [LEAD], "body": "look at T-1"}),
+        )
+        .await;
+    let row = eventually(WAIT, async || {
+        let row = crate::worker_resume::worker(&harness, LEAD).await;
+        if row.turns > turns && row.state == WorkerState::Idle {
+            Ok(row)
+        } else {
+            Err(row.turns)
+        }
+    })
+    .await;
+
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &row.pid.unwrap().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    until_state(&harness, LEAD, WorkerState::Failed).await;
+    let view = anthropic(&harness).await;
+    assert_eq!(view["switch"]["result"], "applied", "{view}");
+    assert_eq!(
+        view["switch"]["agents"],
+        json!([]),
+        "it moved before it failed"
+    );
 }

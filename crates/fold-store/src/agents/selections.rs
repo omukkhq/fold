@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use fold_core::Timestamp;
 use fold_core::accounts::AccountName;
 use sqlx::SqliteExecutor;
@@ -70,4 +72,25 @@ pub async fn latest_selections(
             })
         })
         .collect()
+}
+
+/// The workers whose latest launch in their current session ran a turn that succeeded, which proves that the provider took work on the login it bound.
+pub async fn proven_launches(
+    executor: impl SqliteExecutor<'_>,
+) -> Result<HashSet<i64>, StoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT w.id AS "id!" FROM worker_processes w
+           WHERE EXISTS (
+               SELECT 1 FROM worker_turns t
+               WHERE t.worker_process_id = w.id AND t.failed = 0
+                 AND t.launch_id = (
+                     SELECT max(r.id) FROM worker_session_routes r
+                     WHERE r.worker_process_id = w.id AND r.session_id = w.session_id
+                 )
+           )"#
+    )
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .collect())
 }

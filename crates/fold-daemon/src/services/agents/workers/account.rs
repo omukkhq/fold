@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use fold_core::accounts::{
-    AccountName, DEFAULT_ACCOUNT, SwitchOutcome, SwitchResult, switch_result,
+    AccountName, DEFAULT_ACCOUNT, SwitchLaunch, SwitchOutcome, SwitchResult, switch_result,
 };
 use fold_core::config::{
     ACCOUNT_KEY, ACCOUNTS_SECTION, ANTHROPIC, ROLES_SECTION, Runtime, is_provider,
@@ -13,6 +13,7 @@ use fold_core::profiles::looks_like_credential;
 use fold_core::{
     Actor, AgentName, FoldError, NewEvent, ProjectConfig, Role, Timestamp, codes, policy,
 };
+use fold_store::agents::routes::Route;
 use fold_store::agents::{self, WorkerProcessRow};
 use fold_vcs::atomic::EditLock;
 use serde_json::{Value, json};
@@ -76,41 +77,56 @@ pub struct AccountSwitch {
     pub agents: Vec<SwitchAgent>,
 }
 
-/// The provider of a worker's latest launch in its session, or the one its assignment plans before a launch.
-fn worker_provider(row: &WorkerProcessRow, facts: &WorkerFacts<'_>) -> Option<String> {
-    match facts.route_of(row) {
-        Some((route, _)) => route.runtime.provider_of(route.model.as_deref()),
-        None => row
-            .planned_runtime
-            .provider_of(row.planned_model.as_deref()),
-    }
-    .map(str::to_owned)
+fn planned_provider(row: &WorkerProcessRow) -> Option<&str> {
+    row.planned_runtime
+        .provider_of(row.planned_model.as_deref())
 }
 
-/// Each provider's [`AccountSwitch`], read from its latest saved selection and the workers' rows and launches. A provider whose config names another account than its latest saved selection, as after a hand edit, has none.
+/// The provider a worker's selection is: the one of its latest launch in its session while it runs, and the one its assignment plans when it has no process, since its next start launches the plan, which Continue with current role settings can have moved to another provider.
+fn worker_provider<'a>(row: &'a WorkerProcessRow, route: Option<&'a Route>) -> Option<&'a str> {
+    match route {
+        Some(route) if row.state.is_running() => route.runtime.provider_of(route.model.as_deref()),
+        _ => planned_provider(row),
+    }
+}
+
+/// Each provider's [`AccountSwitch`], read from its latest saved selection, the workers' rows and launches, and `proven`, the workers whose latest launch ran a successful turn. A provider whose config names another account than its latest saved selection, as after a hand edit, has none.
 pub(crate) fn account_switches(
     config: &ProjectConfig,
     selections: Vec<agents::AccountSelectionRow>,
     workers: &[WorkerProcessRow],
     facts: &WorkerFacts<'_>,
+    proven: &HashSet<i64>,
 ) -> BTreeMap<String, AccountSwitch> {
     let mut switches = BTreeMap::new();
     for selection in selections {
         if account_name(config, &selection.provider) != selection.new_account.as_str() {
             continue;
         }
+        let provider = Some(selection.provider.as_str());
         let mut members: Vec<SwitchAgent> = workers
             .iter()
-            .filter(|row| {
-                worker_provider(row, facts).as_deref() == Some(selection.provider.as_str())
-            })
             .filter_map(|row| {
+                let route = facts.route_of(row).map(|(route, _)| route);
+                if worker_provider(row, route) != provider {
+                    return None;
+                }
+                let on_provider =
+                    |route: &&Route| route.runtime.provider_of(route.model.as_deref()) == provider;
+                // A worker whose assignment Continue moved here after it failed on another provider never launched on this one: its failure is none of this selection's.
+                if route.is_some_and(|route| !on_provider(&route)) {
+                    return None;
+                }
                 // An idle lead with no work keeps no process; its latest launch still names the login it moved to.
-                let launched_on = facts.route_of(row).map(|(route, _)| &route.account);
+                let launch = route.filter(on_provider).map(|route| SwitchLaunch {
+                    account: &route.account,
+                    proven: proven.contains(&row.id),
+                });
                 let outcome = fold_core::accounts::switch_outcome(
                     row.state,
                     row.stopped_at,
-                    launched_on,
+                    row.failed_reason.as_deref(),
+                    launch,
                     &selection.new_account,
                     selection.selected_at,
                 )?;
@@ -651,7 +667,13 @@ impl AgentService {
         facts: &WorkerFacts<'_>,
     ) -> Result<BTreeMap<String, AccountSwitch>, AgentError> {
         let selections = agents::latest_selections(self.store.read()).await?;
-        Ok(account_switches(config, selections, workers, facts))
+        if selections.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let proven = agents::proven_launches(self.store.read()).await?;
+        Ok(account_switches(
+            config, selections, workers, facts, &proven,
+        ))
     }
 
     /// Starts again, in its own session, each of `agents` that failed after the provider's latest saved selection, which must still be `expected_account`; an agent that is no longer failed, as after a retry whose answer was lost, is left as it is. Each start reads the selection again, so an agent whose login is still broken fails again and stays in the list.
@@ -692,6 +714,14 @@ impl AgentService {
                 .resume_worker(actor, agent, SWITCH_RETRY_TURN.to_owned())
                 .await
             {
+                // A retry sent twice at once finds the agent started by the other one: the agent is served, so this retry did no wrong.
+                if self
+                    .get_worker(agent)
+                    .await
+                    .is_ok_and(|row| row.state != fold_core::WorkerState::Failed)
+                {
+                    continue;
+                }
                 tracing::warn!(%agent, code = super::code_of(&error), "could not start a worker again on the selected account");
                 first_error.get_or_insert(error);
             }
@@ -1154,6 +1184,131 @@ mod tests {
 
     fn name(text: &str) -> AccountName {
         AccountName::parse(text).unwrap()
+    }
+
+    const CODEX: &str = "openai-codex/gpt-6.3-astra";
+
+    fn failed_row(id: i64, agent: &str) -> WorkerProcessRow {
+        WorkerProcessRow {
+            id,
+            agent_id: id,
+            agent: AgentName::parse(agent).unwrap(),
+            role: Role::Reviewer,
+            area_id: None,
+            area: None,
+            model: None,
+            requested_model: None,
+            planned_runtime: Runtime::Omp,
+            planned_model: Some(CODEX.to_owned()),
+            planned_destination: None,
+            omp_registered_session: None,
+            session_id: agent.to_owned(),
+            pid: None,
+            state: fold_core::WorkerState::Failed,
+            started_by: "review-lead".to_owned(),
+            started_at: Timestamp::from_millis(5).unwrap(),
+            stopped_at: Some(Timestamp::from_millis(20).unwrap()),
+            idle_since: None,
+            turns: 0,
+            cost_micro_usd: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            context_tokens: 0,
+            exit_code: Some(1),
+            failed_reason: Some("exited".to_owned()),
+            last_error: None,
+            last_error_at: None,
+            failed_turns: 0,
+            fold_fingerprint: None,
+            wait: None,
+            park: None,
+            tasks: Vec::new(),
+            proposals: Vec::new(),
+        }
+    }
+
+    fn launch(
+        row: &WorkerProcessRow,
+        runtime: Runtime,
+        model: Option<&str>,
+        account: &str,
+    ) -> Route {
+        Route {
+            runtime,
+            account: name(account),
+            account_added_at: Some(Timestamp::from_millis(1).unwrap()),
+            native: false,
+            native_key: None,
+            model: model.map(str::to_owned),
+            advisor: None,
+            advisor_disabled: false,
+            effort: None,
+            experiment_arm: None,
+            prompt_fingerprint: None,
+            session_id: row.session_id.clone(),
+            started_at: row.started_at,
+            pid: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_worker_counts_against_the_selection_of_the_provider_its_next_start_launches() {
+        let config = ProjectConfig::from_toml(
+            "account = \"work-a\"\n[accounts]\nopenai-codex = \"gpt-1\"\n",
+        )
+        .unwrap();
+        let at = Timestamp::from_millis(10).unwrap();
+        let selection = |provider: &str, new: &str| agents::AccountSelectionRow {
+            provider: provider.to_owned(),
+            old_account: None,
+            new_account: name(new),
+            actor: "human:ana".to_owned(),
+            selected_at: at,
+        };
+        // Continue moved it from Claude Code on Anthropic to omp on openai-codex after it failed.
+        let moved = failed_row(1, "moved");
+        let refused = failed_row(2, "refused");
+        let proven = failed_row(3, "proven");
+        let routes = [
+            launch(&moved, Runtime::Claude, None, "work-a"),
+            launch(&refused, Runtime::Omp, Some(CODEX), "gpt-1"),
+            launch(&proven, Runtime::Omp, Some(CODEX), "gpt-1"),
+        ]
+        .into_iter()
+        .map(|route| (route.session_id.clone(), route))
+        .collect();
+        let facts = WorkerFacts {
+            supervisor: None,
+            generations: HashMap::new(),
+            routes,
+            previous: HashMap::new(),
+        };
+        let switches = account_switches(
+            &config,
+            vec![
+                selection(ANTHROPIC, "work-a"),
+                selection("openai-codex", "gpt-1"),
+            ],
+            &[moved, refused, proven],
+            &facts,
+            &HashSet::from([3]),
+        );
+        assert_eq!(
+            switches[ANTHROPIC].agents,
+            [],
+            "its next start is not on Anthropic"
+        );
+        assert_eq!(switches[ANTHROPIC].result, SwitchResult::Applied);
+        assert_eq!(
+            switches["openai-codex"].agents,
+            [SwitchAgent {
+                agent: AgentName::parse("refused").unwrap(),
+                outcome: SwitchOutcome::Failed,
+                reason: Some("exited".to_owned()),
+            }],
+            "only the launch on gpt-1 that ran no turn failed its activation"
+        );
+        assert_eq!(switches["openai-codex"].result, SwitchResult::Failed);
     }
 
     fn edit(

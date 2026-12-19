@@ -28,7 +28,17 @@ In **Settings → Accounts**, choose one account for each provider. The selected
 
 Only a single-proposal reviewer can use omp. This route can inspect the assigned proposal, read its diffs, exchange fold messages and submit its decision. It cannot run commands, edit a checkout or review a batch. For those reviews select Claude Code before assignment. The first launch of an assignment records the wire API and address that omp reports for the model; a later launch of the same assignment that reports another one does not run (`omp_route_changed`). When omp knows no price for the model, the cost of its turns stays unknown. A Claude-only project needs no omp setup.
 
-A role change affects new assignments. Use **Continue with current role settings** on an eligible idle worker to move it explicitly. Review the destination first. The same human login, assignment, workspaces, decisions and pending messages remain with fold. A new provider starts with fold's current records, not another provider's conversation. Switching an account does not change the configured model or move sessions on the other provider.
+A role change affects new assignments. Use **Continue with current role settings** on an eligible idle, stopped or failed worker to move it explicitly. Review the old and the new route in the dialog first. An idle worker moves at once. A stopped or failed worker keeps no process: fold records the new route for its next start and starts nothing. The same human login, assignment, workspaces, decisions and pending messages remain with fold. A new provider starts with fold's current records, not another provider's conversation. Switching an account does not change the configured model or move sessions on the other provider.
+
+## Check the result of a switch
+
+**Settings → Accounts** shows, for the latest selection a person saved for each provider, where each managed agent on that provider stands. **Pending** means that the agent still runs on another login and moves at its next safe boundary. **Moved** means that its latest launch bound the selected login. **Failed** means that it failed after the selection before it moved, for example because the provider refused the new login before a turn ran. When some agents moved and some failed, the result is **Partially applied**: the new selection holds for the provider, and the agents that moved keep their processes. fold reads this result from the saved selection and the launch records, so a daemon restart shows the same result. A hand edit of `.fold/config.toml` saves no selection, and Settings then shows no result.
+
+After you repair the login, use **Retry failed**. It starts again, each in its own session, only the agents that are still failed on the current selection. A retry that you send again after a lost answer starts nothing twice. If the selection changed after you saw it, fold refuses the retry (`stale_version`). Refresh Settings and look at the result again.
+
+**Switch back to NAME** selects the login that the latest selection replaced, while that login is still a usable choice. It is a new selection: agents move at safe boundaries, and fold does not undo the turns, messages, checks or other effects of the time on the other login.
+
+A selection of the account that is already selected changes nothing, so a client that lost the answer to its selection can send it again. `fld account use NAME` sends the selection that it read first, so fold refuses it as stale when another person changed the selection in the meantime.
 
 ## Named setup tokens
 

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT w.id AS \"id!\" FROM worker_processes w\n           WHERE EXISTS (\n               SELECT 1 FROM worker_turns t\n               WHERE t.worker_process_id = w.id AND t.failed = 0\n                 AND t.launch_id = (\n                     SELECT max(r.id) FROM worker_session_routes r\n                     WHERE r.worker_process_id = w.id AND r.session_id = w.session_id\n                 )\n           )",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6eba80482ab5caaa3a38c42e5b82b27b0cea8cd99a9fb4633fcd0d4127e4578e"
+}

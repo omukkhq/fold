@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use fold_daemon::services::agents::Launcher;
 use tempfile::TempDir;
 
-/// A stand-in for `claude -p` in stream-json mode, so no test needs Claude Code. It records its arguments, environment, `nice` value, working directory and every stdin line under `FOLD_FAKE_CLAUDE_DIR`, answers `initialize` and `interrupt` as Claude Code does, replays the fixture `FOLD_FAKE_CLAUDE_TURN` for each user turn, waits after a `can_use_tool` request until fold answers it, and exits when stdin closes. With `FOLD_FAKE_CLAUDE_STUBBORN` set it ignores SIGINT and a closed stdin, so only SIGTERM or SIGKILL ends it. With `FOLD_FAKE_CLAUDE_RESUME_TURN` naming a fixture, a run with `--resume` replays that one for each user turn instead, so a resumed session can go on with the running total of the session. With `FOLD_FAKE_CLAUDE_HOLD` naming a folder, user turn n of a run with `--resume` waits until the file `n` is in that folder and replays the fixture that the file names, or the run's own when the file is empty, so a test can write a line to stdin while a turn is under way. With `FOLD_FAKE_CLAUDE_LOST` naming a fixture, a run with `--resume` answers its first user turn with that fixture and exits with code 1, as Claude Code does for a session it cannot find. With `FOLD_FAKE_CLAUDE_STDERR` set it answers its first user turn by writing a line and that text in red to stderr and exits with code 1, as a process that cannot run does. With `FOLD_FAKE_CLAUDE_WARN` set it writes that text to stderr when it starts and runs on. With `FOLD_FAKE_CLAUDE_TOUCH` naming a relative path it creates that empty file in its working directory when it starts, as a tool's shell command with a relative redirect target does. With `FOLD_FAKE_CLAUDE_TOOL_RUN` naming a script that exists, it runs the script after each `tool_use` line it writes and before the next line, as the tool itself would. With `FOLD_FAKE_CLAUDE_CHILD` set it starts a background `sleep` first, as a tool's command would, and records its pid; with `FOLD_FAKE_CLAUDE_NOISE` set it writes a line that is not UTF-8 and a line over the supervisor's length cap before each turn. Once its stdin closes it records that.
+/// A stand-in for `claude -p` in stream-json mode, so no test needs Claude Code. It records its arguments, environment, `nice` value, working directory and every stdin line under `FOLD_FAKE_CLAUDE_DIR`, answers `initialize` and `interrupt` as Claude Code does, replays the fixture `FOLD_FAKE_CLAUDE_TURN` for each user turn, waits after a `can_use_tool` request until fold answers it, and exits when stdin closes. With `FOLD_FAKE_CLAUDE_STUBBORN` set it ignores SIGINT and a closed stdin, so only SIGTERM or SIGKILL ends it. With `FOLD_FAKE_CLAUDE_RESUME_TURN` naming a fixture, a run with `--resume` replays that one for each user turn instead, so a resumed session can go on with the running total of the session. With `FOLD_FAKE_CLAUDE_HOLD` naming a folder, user turn n of a run with `--resume` waits until the file `n` is in that folder and replays the fixture that the file names, or the run's own when the file is empty, so a test can write a line to stdin while a turn is under way. With `FOLD_FAKE_CLAUDE_LOST` naming a fixture, a run with `--resume` answers its first user turn with that fixture and exits with code 1, as Claude Code does for a session it cannot find. With `FOLD_FAKE_CLAUDE_STDERR` set it answers its first user turn by writing a line and that text in red to stderr and exits with code 1, as a process that cannot run does. With `FOLD_FAKE_CLAUDE_WARN` set it writes that text to stderr when it starts and runs on. With `FOLD_FAKE_CLAUDE_REJECT` naming a file that holds the run's account token, the run exits with code 1 once it reads its first line, as Claude Code does on a login the provider refuses. With `FOLD_FAKE_CLAUDE_TOUCH` naming a relative path it creates that empty file in its working directory when it starts, as a tool's shell command with a relative redirect target does. With `FOLD_FAKE_CLAUDE_TOOL_RUN` naming a script that exists, it runs the script after each `tool_use` line it writes and before the next line, as the tool itself would. With `FOLD_FAKE_CLAUDE_CHILD` set it starts a background `sleep` first, as a tool's command would, and records its pid; with `FOLD_FAKE_CLAUDE_NOISE` set it writes a line that is not UTF-8 and a line over the supervisor's length cap before each turn. Once its stdin closes it records that.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 dir="$FOLD_FAKE_CLAUDE_DIR"
 for arg in "$@"; do printf '%s\n' "$arg"; done > "$dir/$$.args"
@@ -33,6 +33,10 @@ for arg in "$@"; do
 done
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$dir/$$.stdin"
+  if [ -n "$FOLD_FAKE_CLAUDE_REJECT" ] && [ -s "$FOLD_FAKE_CLAUDE_REJECT" ] && [ "$(cat "$FOLD_FAKE_CLAUDE_REJECT")" = "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+    printf 'Invalid API key\n' >&2
+    exit 1
+  fi
   id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"subtype":"initialize"'*)
@@ -214,6 +218,26 @@ impl FakeClaude {
             .env
             .push(("FOLD_FAKE_CLAUDE_WARN".to_owned(), text.to_owned()));
         self
+    }
+
+    /// A run on the account token that [`FakeClaude::reject_token`] names exits with code 1 once it reads its first line.
+    #[must_use]
+    pub fn rejecting_tokens(mut self) -> Self {
+        let file = self.dir.path().join("reject");
+        self.launcher.env.push((
+            "FOLD_FAKE_CLAUDE_REJECT".to_owned(),
+            file.to_string_lossy().into_owned(),
+        ));
+        self
+    }
+
+    /// Makes later runs on `token` fail as a refused login, or none with `None`.
+    pub fn reject_token(&self, token: Option<&str>) {
+        let file = self.dir.path().join("reject");
+        match token {
+            Some(token) => std::fs::write(file, token).unwrap(),
+            None => std::fs::write(file, "").unwrap(),
+        }
     }
 
     /// Each user turn of a run with `--resume` waits for [`FakeClaude::release`].

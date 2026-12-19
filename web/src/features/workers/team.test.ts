@@ -580,6 +580,7 @@ describe("steps", () => {
             runtime: "claude",
             model: "opus",
             cache_ttl: "1h",
+            effort: null,
           },
         ],
       }),
