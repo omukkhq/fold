@@ -440,9 +440,9 @@ pub struct NeedsYouItem {
     pub questions: usize,
     /// The first line of a `Question`'s body, for the main agent's list; `None` for every other kind.
     pub first_line: Option<String>,
-    /// The call of a `Permission` (the Bash command, else the tool's input), on one line and shortened; the proposal title of a `HumanReview`; the request title of a `RequestDraft`, which the claim gave it before any draft; the task title of a `HumanTask` or a `Hold`; the entry title of a `KnowledgeRule`; Claude Code's error of a `WorkerModelUnreachable`; what fold saw of a `WorkerStalled` at the read, in the words of the board's chip.
+    /// The call of a `Permission` (the Bash command, else the tool's input), on one line and shortened; the proposal title of a `HumanReview`; the request title of a `RequestDraft`, which the claim gave it before any draft; the task title of a `HumanTask` or a `Hold`; the entry title of a `KnowledgeRule`; the goal version's outcome of a `GoalApproval`, a `GoalPaused` or a `GoalCancelled`; Claude Code's error of a `WorkerModelUnreachable`; what fold saw of a `WorkerStalled` at the read, in the words of the board's chip.
     pub title: Option<String>,
-    /// The reason of a `Hold`; the command that brings the branch back for `HeadMoved`, records the folder's changes for `FolderHeld`, ends the conflict for `UnstashConflicted`, or lets a `WorkerUnreachable` worker reach fold again; what to check for a `WorkerModelUnreachable`; who approves a `HumanReview` of a task of Main without the mark.
+    /// The reason of a `Hold`; the command that brings the branch back for `HeadMoved`, records the folder's changes for `FolderHeld`, ends the conflict for `UnstashConflicted`, or lets a `WorkerUnreachable` worker reach fold again; what to check for a `WorkerModelUnreachable`; who approves a `HumanReview` of a task of Main without the mark; the active version a `GoalApproval` replaces; the person's reason of a `GoalPaused`.
     pub reason: Option<String>,
     /// The human's Git commit of a `HumanChange`.
     pub commit: Option<String>,
