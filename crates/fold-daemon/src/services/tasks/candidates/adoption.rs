@@ -4,7 +4,7 @@ use fold_core::events::types;
 use fold_core::policy::{self, Starter, with_actor_hint};
 use fold_core::tasks::MAX_DRAFT_TASKS;
 use fold_core::tasks::adoption::{AdoptionFact, AdoptionGroup, preview_digest, suggest};
-use fold_core::tasks::amendments::{CandidateKind, Operation, check_amendment};
+use fold_core::tasks::amendments::{CandidateKind, Exposure, Operation, check_amendment};
 use fold_core::tasks::goals::check_request_key;
 use fold_core::{Actor, FoldError, GoalId, MilestoneId, NewEvent, TaskId, codes};
 use fold_store::tasks::adoption::{self as rows, AdoptionRow};
@@ -174,6 +174,7 @@ async fn check(
         models: &models,
         operations: &candidate.operations,
         criteria: &candidate.criteria,
+        exposure: &candidate.exposure,
     };
     let facts = route::facts(tx.conn(), &change, &areas).await?;
     if let Some(problem) = check_amendment(&facts).into_iter().next() {
@@ -329,6 +330,7 @@ impl TaskService {
                     reason: Some(adoption.reason.clone()),
                     criteria: Vec::new(),
                     operations: operations.clone(),
+                    exposure: Exposure::default(),
                     decision: None,
                 };
                 // The rules of the milestone and of each task come first, so an owned or closed task gives its own refusal; a task that changed in another way since the preview gives a conflict.
