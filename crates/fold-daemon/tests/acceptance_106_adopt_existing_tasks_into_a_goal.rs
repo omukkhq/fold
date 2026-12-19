@@ -13,7 +13,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use crate::common::acceptance::{HUMAN, Harness, WAIT};
 use crate::common::intents::WHOLE_CHANGE;
 use crate::common::invariants::assert_consistent;
-use crate::delegation_support::{BASE, GOAL, MAIN, approve_and_grant, digest, submit};
+use crate::delegation_support::{
+    self, BASE, GOAL, MAIN, approve_and_grant, digest, submit, supervised_with_areas,
+};
+use crate::workers_support::FakeClaude;
 
 /// The first migration after the released schema that had no goals: the fixture is written before it, as a project of that release left it.
 const GOALS_ARRIVE: &str = "goal drafts";
@@ -263,6 +266,13 @@ async fn acceptance_106_tasks_from_before_goals_join_a_milestone_and_keep_their_
     let (status, again) = adopt(&h, "MS-1", &chosen, "adopt-export").await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again, adopted);
+    let (status, stale) = adopt(&h, "MS-1", &chosen, "adopt-export-again").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale}");
+    assert_eq!(stale["error"]["code"], "plan_version_stale");
+    assert_eq!(
+        stale["error"]["details"]["hint"],
+        "open a new adoption preview; another change of the milestone was published"
+    );
     let (status, history) = h
         .http(
             Method::GET,
@@ -437,6 +447,15 @@ async fn acceptance_106_main_stages_an_adoption_and_a_person_decides_it() {
         .await;
     assert_eq!(staged["state"], "awaiting_approval", "{staged}");
     assert_eq!(staged["route"], "human", "{staged}");
+    let steps = staged["escalations"].as_array().unwrap();
+    assert!(!steps.is_empty(), "{staged}");
+    for step in steps {
+        assert_eq!(
+            step["hint"],
+            "a person decides an adoption in Plan reviews or in Goals; the user's words do not publish it",
+            "{staged}"
+        );
+    }
     let read = h
         .call(MAIN, "get_plan_candidate", json!({"name": "adopt-export"}))
         .await;
@@ -494,4 +513,110 @@ async fn acceptance_106_main_stages_an_adoption_and_a_person_decides_it() {
     );
     assert_consistent(&h.project).await;
     h.stop().await;
+}
+
+/// A task on the receipt of a stand-alone plan a person decided cannot join a milestone, for a person or for main, and a task joins no milestone whose order its needs contradict.
+#[tokio::test]
+async fn acceptance_106_a_planned_task_or_one_out_of_milestone_order_stays_out() {
+    let fake = FakeClaude::new("result");
+    let h = supervised_with_areas(&fake).await;
+    let staged = h
+        .call(
+            MAIN,
+            "create_task",
+            json!({
+                "title": "Search everything", "description": "Match all fields.",
+                "labels": Harness::work_labels_of("frontend"),
+                "candidate": {"name": "search", "expected_version": 0, "request_key": "search", "summary": "Add a search box."}
+            }),
+        )
+        .await;
+    assert_eq!(staged["state"], "awaiting_approval", "{staged}");
+    let (status, decided) = h
+        .http(
+            Method::POST,
+            &format!("{BASE}/main/plans/search/versions/1/decision"),
+            Some(&json!({"action": "approve_and_publish", "expected_human": HUMAN})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    let store = h
+        .create_task_for("frontend", "frontend", "Keep the store")
+        .await;
+    let user = h
+        .call(
+            "frontend",
+            "create_task",
+            json!({"title": "Use the store", "labels": Harness::work_labels_of("frontend"), "needs": [store]}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    submit(
+        &h,
+        MAIN,
+        1,
+        delegation_support::outline(delegation_support::terms()),
+    )
+    .await;
+    let (status, goal) = h
+        .http(
+            Method::POST,
+            &format!("{GOAL}/versions/1/decision"),
+            Some(&json!({"action": "approve_without_delegation", "request_key": "approve-1"})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{goal}");
+
+    let planned = preview(&h, "MS-1", "T-1").await;
+    assert_eq!(planned["tasks"][0]["owned"], true, "{planned}");
+    assert_eq!(planned["tasks"][0]["milestone"], Value::Null);
+    assert!(
+        planned["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|group| !group["tasks"].as_array().unwrap().contains(&json!("T-1"))),
+        "{planned}"
+    );
+    let (status, refused) = adopt(&h, "MS-1", &planned, "adopt-search").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], "adoption_conflict");
+    assert_eq!(refused["error"]["details"]["reason"], "standalone_plan");
+    assert_eq!(
+        refused["error"]["details"]["hint"],
+        "open a new adoption preview"
+    );
+    let refused = h
+        .refused(
+            MAIN,
+            "propose_replan",
+            json!({
+                "goal": "G-1", "expected_goal_version": 1, "milestone": "MS-1", "expected_plan_revision": 0,
+                "name": "adopt-search", "expected_version": 0, "request_key": "adopt-search",
+                "summary": "Adopt the search", "reason": "Search serves the editor.",
+                "operations": [{"op": "adopt", "task": "T-1"}]
+            }),
+        )
+        .await;
+    assert_eq!(refused["code"], "adoption_conflict", "{refused}");
+    assert_eq!(refused["details"]["reason"], "standalone_plan");
+    assert_eq!(refused["hint"], "call get_adoption_preview again");
+
+    // The user of the store joins MS-1; the store cannot then join MS-2, which comes after MS-1.
+    let first = preview(&h, "MS-1", &user).await;
+    let (status, joined) = adopt(&h, "MS-1", &first, "adopt-user").await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    let later = preview(&h, "MS-2", &store).await;
+    let (status, refused) = adopt(&h, "MS-2", &later, "adopt-store").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], "dependency_cycle");
+    assert_eq!(
+        refused["error"]["details"]["hint"],
+        "adopt the task into a milestone whose order fits the milestones of the tasks it needs and that need it, or remove the dependency on the board"
+    );
+    assert_consistent(&h.project).await;
 }

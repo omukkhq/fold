@@ -32,6 +32,16 @@ export function toggled(selection: string[], task: string): string[] {
     : ordered([...selection, task]);
 }
 
+/** The selected tasks that the current preview still offers: a task that a milestone took meanwhile leaves the groups, and so the selection, where no box could take it out. */
+export function offered(
+  selection: string[],
+  all: AdoptionPreview | undefined,
+): string[] {
+  if (!all) return selection;
+  const open = new Set(all.groups.flatMap((group) => group.tasks));
+  return selection.filter((task) => open.has(task));
+}
+
 /** A group is checked when each of its tasks is selected, mixed when only some are. */
 export function groupState(
   group: AdoptionGroup,

@@ -473,18 +473,28 @@ async fn adopting_tasks_shows_their_preview_and_asks_first() {
     let project = daemon.state().projects.handles().pop().unwrap();
     lead_frontend_area(&project.store).await;
     let ana = Actor::human(HumanName::parse("ana").unwrap());
-    project
-        .tasks
-        .create_task(
-            &ana,
-            fold_daemon::services::tasks::CreateTask {
-                title: TaskTitle::parse("Write the export").unwrap(),
-                description: TaskDescription::new("Export the edits."),
-                labels: work_labels_of("frontend"),
-            },
-        )
-        .await
-        .unwrap();
+    // Thirty tasks, so the list of their ids is longer than a request key may be.
+    for part in 1..=30 {
+        let title = if part == 1 {
+            "Write the export".to_owned()
+        } else {
+            format!("Write export part {part}")
+        };
+        project
+            .tasks
+            .create_task(
+                &ana,
+                fold_daemon::services::tasks::CreateTask {
+                    title: TaskTitle::parse(&title).unwrap(),
+                    description: TaskDescription::new("Export the edits."),
+                    labels: work_labels_of("frontend"),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let all: Vec<String> = (1..=30).map(|n| format!("T-{n}")).collect();
+    let all = all.join(",");
     let draft: GoalDraft = serde_json::from_value(json!({
         "outcome": "Export the edits", "rationale": "", "constraints": [], "exclusions": [],
         "criteria": [{"key": "export", "required": true, "proof": "human", "expect": "The file opens", "target": "export"}],
@@ -513,13 +523,14 @@ async fn adopting_tasks_shows_their_preview_and_asks_first() {
         "adopt",
         "MS-1",
         "--tasks",
-        "T-1",
+        &all,
         "--revision",
         "0",
         "--reason",
         "The export serves the goal.",
     ];
     let mut preview = adopt.to_vec();
+    preview[4] = "T-1";
     preview.push("--preview");
     let shown = success(&host, &preview).await;
     assert!(
@@ -545,11 +556,13 @@ async fn adopting_tasks_shows_their_preview_and_asks_first() {
     yes.push("--yes");
     let adopted = success(&host, &yes).await;
     for text in [
-        "approved and published  Adopt T-1 into MS-1",
+        "approved and published  Adopt T-1, T-2, T-3, T-4, T-5 and 25 more tasks into MS-1",
         "adoption · route: a person decides",
         "why: The export serves the goal.",
         "1. adopt T-1",
+        "30. adopt T-30",
         "T-1 → T-1",
+        "T-30 → T-30",
     ] {
         assert!(adopted.contains(text), "{text}: {adopted}");
     }

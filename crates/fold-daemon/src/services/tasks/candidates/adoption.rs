@@ -341,12 +341,7 @@ impl TaskService {
                 let version = store::get(tx.conn(), &name, None)
                     .await?
                     .map_or(1, |previous| previous.version + 1);
-                let listed_tasks = adoption
-                    .tasks
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let listed_tasks = summary_of(&adoption.tasks);
                 let mut candidate = PlanCandidate {
                     name,
                     version,
@@ -368,7 +363,7 @@ impl TaskService {
                     decision: None,
                 };
                 // The rules of the milestone and of each task come first, so an owned or closed task gives its own refusal; a task that changed in another way since the preview gives a conflict.
-                check(tx, &context, &candidate).await?;
+                check(tx, &context, &candidate).await.map_err(for_person)?;
                 let all = rows::rows(tx.conn()).await?;
                 let revision = store::revision(tx.conn(), adoption.milestone).await?;
                 let (_, digest) =
@@ -400,6 +395,46 @@ impl TaskService {
         self.bus.publish(buffer);
         Ok(adopted)
     }
+}
+
+/// The first five tasks by id, and how many more.
+fn summary_of(tasks: &[TaskId]) -> String {
+    const NAMED: usize = 5;
+    let named = tasks
+        .iter()
+        .take(NAMED)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match tasks.len().saturating_sub(NAMED) {
+        0 => named,
+        1 => format!("{named} and 1 more task"),
+        more => format!("{named} and {more} more tasks"),
+    }
+}
+
+/// A person who adopts tasks directly reads the refusals of the milestone's own rules with a step they take in Goals or with fld goal adopt.
+fn for_person(error: TaskError) -> TaskError {
+    let TaskError::Fold(error) = error else {
+        return error;
+    };
+    let hint = match error.code() {
+        codes::PLAN_VERSION_STALE => {
+            "open a new adoption preview; another change of the milestone was published"
+        }
+        codes::MILESTONE_BLOCKED
+            if error
+                .details()
+                .is_some_and(|d| d.get("milestone").is_some()) =>
+        {
+            "adopt the tasks once the milestone's prerequisites are verified, or into a milestone whose prerequisites are"
+        }
+        codes::DEPENDENCY_CYCLE => {
+            "adopt the task into a milestone whose order fits the milestones of the tasks it needs and that need it, or remove the dependency on the board"
+        }
+        _ => return TaskError::Fold(error),
+    };
+    TaskError::Fold(error.with_hint(hint))
 }
 
 fn replay(

@@ -416,7 +416,7 @@ fn every_escalation_has_a_step_for_each_actor_and_mode() {
     for starter in all_starters() {
         for mode in [MainMode::Personal, MainMode::Supervised] {
             for reason in EscalationReason::ALL {
-                let hint = escalation_hint(&starter, mode, reason);
+                let hint = escalation_hint(&starter, mode, CandidateKind::Plan, reason);
                 assert!(!hint.is_empty());
                 match (&starter, mode) {
                     (Starter::MainAgent, MainMode::Supervised) => {
@@ -439,13 +439,43 @@ fn every_escalation_has_a_step_for_each_actor_and_mode() {
     }
     let reasons: std::collections::BTreeSet<&str> = EscalationReason::ALL
         .into_iter()
-        .map(|r| escalation_hint(&Starter::MainAgent, MainMode::Supervised, r))
+        .map(|r| {
+            escalation_hint(
+                &Starter::MainAgent,
+                MainMode::Supervised,
+                CandidateKind::Amendment,
+                r,
+            )
+        })
         .collect();
     assert_eq!(
         reasons.len(),
         EscalationReason::ALL.len(),
         "each reason says what is outside"
     );
+}
+
+#[test]
+fn an_adoption_is_a_persons_decision_for_every_reason_and_mode() {
+    for starter in all_starters() {
+        for mode in [MainMode::Personal, MainMode::Supervised] {
+            for reason in EscalationReason::ALL {
+                let hint = escalation_hint(&starter, mode, CandidateKind::Adoption, reason);
+                match &starter {
+                    Starter::MainAgent => assert_eq!(
+                        hint,
+                        "a person decides an adoption in Plan reviews or in Goals; the user's words do not publish it"
+                    ),
+                    Starter::Human => assert_eq!(hint, "approve the adoption or request changes"),
+                    other => assert_eq!(
+                        hint,
+                        escalation_hint(other, mode, CandidateKind::Plan, reason),
+                        "{other:?}"
+                    ),
+                }
+            }
+        }
+    }
 }
 
 fn any_standing() -> impl Strategy<Value = DelegationStanding> {
@@ -523,7 +553,7 @@ fn a_boundary_names_who_may_authorize_it_for_each_actor() {
     {
         for starter in all_starters() {
             for mode in [MainMode::Supervised, MainMode::Personal] {
-                let hint = escalation_hint(&starter, mode, reason);
+                let hint = escalation_hint(&starter, mode, CandidateKind::Plan, reason);
                 let expected: &[&str] = match (&starter, mode) {
                     (Starter::Human, _) => &["only if you may authorize"],
                     (Starter::MainAgent, MainMode::Supervised) => {
@@ -550,6 +580,7 @@ fn a_boundary_names_who_may_authorize_it_for_each_actor() {
         escalation_hint(
             &Starter::MainAgent,
             MainMode::Supervised,
+            CandidateKind::Plan,
             EscalationReason::ProviderNotPermitted
         )
         .contains("a fallback model never stands in for it")

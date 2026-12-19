@@ -691,10 +691,9 @@ impl GoalArgs {
         if !agreed {
             return output::line(out, "nothing adopted").map_err(Into::into);
         }
-        let request_key = args
-            .request_key
-            .clone()
-            .unwrap_or_else(|| format!("fld:{milestone}:r{}:{}", args.revision, tasks.join(",")));
+        let request_key = args.request_key.clone().unwrap_or_else(|| {
+            fold_core::tasks::adoption::request_key(milestone, args.revision, &args.tasks)
+        });
         let body = json!({
             "tasks": tasks,
             "expected_plan_revision": args.revision,

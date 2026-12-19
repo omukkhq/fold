@@ -511,7 +511,7 @@ impl TaskService {
                     match route::route(&starter, mode, scope, &facts, &terms, words) {
                         Ok(routing) => {
                             escalations = routing.escalations.into_iter()
-                                .map(|e| { let hint = policy::escalation_hint(&starter, mode, e.reason); (e, hint) })
+                                .map(|e| { let hint = policy::escalation_hint(&starter, mode, options.kind, e.reason); (e, hint) })
                                 .collect();
                             route = Some(routing.route);
                         }

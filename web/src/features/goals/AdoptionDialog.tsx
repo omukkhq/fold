@@ -25,6 +25,7 @@ import {
   adoptionFailure,
   groupState,
   needsNewPreview,
+  offered,
   readyToAdopt,
   reasonProblem,
   taskNotes,
@@ -47,10 +48,11 @@ export function AdoptionDialog({
   human: string;
   close: () => void;
 }) {
-  const [selection, setSelection] = useState<string[]>([]);
+  const [chosenTasks, setSelection] = useState<string[]>([]);
   const [reason, setReason] = useState("");
   const client = useQueryClient();
   const all = useQuery(adoptionPreviewQuery(slug, goal, milestone));
+  const selection = offered(chosenTasks, all.data);
   const chosen = useQuery({
     ...adoptionPreviewQuery(slug, goal, milestone, selection),
     enabled: selection.length > 0,

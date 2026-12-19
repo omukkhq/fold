@@ -262,13 +262,23 @@ pub fn can_set_goal_model(
     })
 }
 
-/// The step for a change the delegation does not cover: for supervised main a person decides the staged change, for personal main the user's words approve it, and for a person the decision is theirs.
+/// The step for a change the delegation does not cover: for supervised main a person decides the staged change, for personal main the user's words approve it, and for a person the decision is theirs. An adoption is a person's decision on every route, so main's step for it is to wait for that decision whatever the reason.
 pub fn escalation_hint(
     starter: &Starter,
     mode: MainMode,
+    kind: CandidateKind,
     reason: EscalationReason,
 ) -> &'static str {
     use EscalationReason as R;
+    if kind == CandidateKind::Adoption {
+        match starter {
+            Starter::MainAgent => {
+                return "a person decides an adoption in Plan reviews or in Goals; the user's words do not publish it";
+            }
+            Starter::Human => return "approve the adoption or request changes",
+            _ => {}
+        }
+    }
     macro_rules! main_hint {
         ($what:literal) => {
             match mode {

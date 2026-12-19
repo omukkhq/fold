@@ -7,6 +7,7 @@ import {
   adoptionFailure,
   groupState,
   needsNewPreview,
+  offered,
   ordered,
   readyToAdopt,
   reasonProblem,
@@ -69,6 +70,13 @@ describe("choosing tasks", () => {
     expect(groupState(group, ["T-3", "T-2", "T-7"])).toBe("all");
     expect(toggledGroup(["T-7", "T-3"], group)).toEqual(["T-2", "T-3", "T-7"]);
     expect(toggledGroup(["T-2", "T-3", "T-7"], group)).toEqual(["T-7"]);
+  });
+
+  it("keeps only the selected tasks that the current preview still offers", () => {
+    const all = preview([task("T-2"), task("T-3")]);
+    expect(offered(["T-2", "T-9"], undefined)).toEqual(["T-2", "T-9"]);
+    expect(offered(["T-2", "T-9"], all)).toEqual(["T-2"]);
+    expect(offered([], all)).toEqual([]);
   });
 
   it("lets any status join, but no owned or archived task", () => {

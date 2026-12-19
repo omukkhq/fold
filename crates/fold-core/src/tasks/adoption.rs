@@ -146,6 +146,20 @@ pub fn preview_digest(milestone: MilestoneId, revision: u32, tasks: &[AdoptionFa
     hash.finalize().to_hex().to_string()
 }
 
+/// A request key for a person's adoption of `tasks` into `milestone` at `revision` that a retry of the same command gives again. Its length is fixed whatever the number of tasks, so it stays within the limit of a request key.
+pub fn request_key(milestone: MilestoneId, revision: u32, tasks: &[TaskId]) -> String {
+    let named: BTreeSet<TaskId> = tasks.iter().copied().collect();
+    let mut hash = blake3::Hasher::new_derive_key("fold adoption request v1");
+    hash.update(&milestone.number().to_le_bytes());
+    hash.update(&revision.to_le_bytes());
+    hash.update(&(named.len() as u64).to_le_bytes());
+    for task in named {
+        hash.update(&task.number().to_le_bytes());
+    }
+    let hex = hash.finalize().to_hex();
+    format!("adopt:{milestone}:r{revision}:{}", &hex[..24])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +284,26 @@ mod tests {
             change(&mut changed[1]);
             assert_ne!(digest, preview_digest(milestone, 1, &changed));
         }
+    }
+
+    #[test]
+    fn a_request_key_names_the_set_of_tasks_in_a_fixed_length() {
+        let milestone = MilestoneId::from_number(4_294_967_295).unwrap();
+        let many: Vec<TaskId> = (4_294_966_296..=4_294_967_295).map(t).collect();
+        let key = request_key(milestone, u32::MAX, &many);
+        assert!(key.len() <= 128, "{key}");
+        assert!(crate::tasks::goals::check_request_key(&key).is_ok());
+        let one = MilestoneId::from_number(2).unwrap();
+        assert_eq!(
+            request_key(one, 3, &[t(9), t(4)]),
+            request_key(one, 3, &[t(4), t(9), t(4)])
+        );
+        assert_ne!(
+            request_key(one, 3, &[t(4)]),
+            request_key(one, 3, &[t(4), t(9)])
+        );
+        assert_ne!(request_key(one, 3, &[t(4)]), request_key(one, 4, &[t(4)]));
+        assert!(request_key(one, 3, &[t(4)]).starts_with("adopt:MS-2:r3:"));
     }
 
     proptest! {
