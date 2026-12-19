@@ -22,7 +22,7 @@ pub use control::{
     GoalLifecycleView, QueuedImpactView, WorkspaceImpactView,
 };
 pub(crate) use control::{
-    ProgressFacts, held_tasks, hold_refusal, lifecycle_view, refuse_goal_write,
+    ProgressFacts, cancelled, held_tasks, hold_refusal, lifecycle_view, refuse_goal_write,
 };
 pub use delegation::{DelegationView, MAX_REVOKE_REASON_CHARS};
 

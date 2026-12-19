@@ -62,30 +62,18 @@ pub(super) async fn check_running(
     if let Turn::BeyondLimits = turn {
         return Ok(());
     }
-    let (mut running, mut in_area) =
+    let (running, in_area) =
         agents::running_counts(&mut *conn, role, area.map(|(id, _)| id)).await?;
-    // A paused or cancelled goal's task workers keep their rows but no process, so they leave their places to the work of other goals, and a resume fold owes one of them waits for its goal.
-    let held = if role == Role::TaskWorker {
-        crate::services::tasks::held_tasks(&mut *conn).await?
-    } else {
-        BTreeMap::new()
-    };
-    if !held.is_empty() {
-        for parked in agents::list_running_worker_processes(&mut *conn)
-            .await?
-            .into_iter()
-            .filter(|row| row.role == role && row.tasks.iter().any(|task| held.contains_key(task)))
-        {
-            running = running.saturating_sub(1);
-            if area.is_some_and(|(id, _)| parked.area_id == Some(id)) {
-                in_area = in_area.saturating_sub(1);
-            }
-        }
-    }
     let area = area.map(|(_, name)| (name, in_area));
     if let Turn::Owed { agent, tool } = turn
         && limits.of(role).is_some()
     {
+        // A resume fold owes a task worker of a paused or cancelled goal waits for its goal, so it takes no place before the starts of other goals. A paused goal's stopped task workers keep their places, as under a pause of the project, so its resume never runs more workers than the limits allow.
+        let held = if role == Role::TaskWorker {
+            crate::services::tasks::held_tasks(&mut *conn).await?
+        } else {
+            BTreeMap::new()
+        };
         let owed: Vec<OwedResume> = agents::owed_starts(&mut *conn)
             .await?
             .into_iter()

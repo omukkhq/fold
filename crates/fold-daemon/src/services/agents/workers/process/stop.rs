@@ -668,7 +668,7 @@ impl Supervisor {
         }
     }
 
-    /// Stops every short-lived worker that has been idle for its role's `idle_minutes` at `now`, except one whose turn waits for the network, a usage limit or a working login, and except while the project's agents are paused: a resume gives each worker a new idle time. A worker is stopped only while it is still idle since the same moment, so one that took a turn after the rows were read keeps running. A worker that cannot be stopped is logged and the sweep goes on. Returns the agents it stopped.
+    /// Stops every short-lived worker that has been idle for its role's `idle_minutes` at `now`, except one whose turn waits for the network, a usage limit or a working login, a task worker that a paused goal holds, and except while the project's agents are paused: a resume gives each worker a new idle time. A worker is stopped only while it is still idle since the same moment, so one that took a turn after the rows were read keeps running. A worker that cannot be stopped is logged and the sweep goes on. Returns the agents it stopped.
     pub async fn sweep_idle(
         &self,
         now: fold_core::Timestamp,
@@ -685,12 +685,17 @@ impl Supervisor {
             .await
             .map_err(StoreError::from)?;
         let rows = agents::list_running_worker_processes(&mut conn).await?;
+        let held = fold_store::tasks::goal_controls::held(&mut conn).await?;
         drop(conn);
         let mut stopped = Vec::new();
         for row in rows {
             let Some(minutes) = config.role(row.role).idle_minutes else {
                 continue;
             };
+            if row.role == Role::TaskWorker && row.tasks.iter().any(|task| held.contains_key(task))
+            {
+                continue;
+            }
             // A worker whose turn waits is idle only until fold runs that turn again.
             let Some(since) = row
                 .idle_since

@@ -532,6 +532,10 @@ pub(super) async fn settle_goal(
     published: Option<MilestoneId>,
     now: Timestamp,
 ) -> Result<(), TaskError> {
+    // A cancelled goal takes no derived write: no verification, achievement or notice.
+    if goals::cancelled(tx.conn(), goal).await? {
+        return Ok(());
+    }
     let subject = goals::load(tx.conn(), goal, Some(version)).await?;
     let status = assessment(tx.conn(), &subject).await?;
     open_obligations(tx, &subject, &status.progress, published, now).await?;

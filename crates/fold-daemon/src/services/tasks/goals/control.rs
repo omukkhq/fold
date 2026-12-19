@@ -273,7 +273,7 @@ impl TaskService {
         Ok(impact.view)
     }
 
-    /// Pauses, resumes or cancels `goal` as a person. A pause holds new starts, restarts and claims of the goal's work and its delegated publications, and stops the goal's task workers with their claims, files and sessions kept; a resume lets them run again; a cancellation holds the work for good and every further plan, amendment and evidence link of the goal, and needs the `digest` of the impact the person read. None of them changes a task, proposal, claim or workspace record, and other goals run on. The record, its event and the main agent's notice go in one transaction; a retry with the same request key returns the recorded control.
+    /// Pauses, resumes or cancels `goal` as a person. A pause holds new starts, restarts and claims of the goal's work and its delegated publications, and stops the goal's task workers with their claims, files, sessions and places kept; a resume lets them run again; a cancellation stops them for good, holds the work and every further plan, amendment and evidence link of the goal, and needs the `digest` of the impact the person read. None of them changes a task, proposal, claim or workspace record, and other goals run on. The record, its event and the main agent's notice go in one transaction; a retry with the same request key returns the recorded control.
     pub async fn control_goal(
         &self,
         actor: &Actor,
@@ -420,7 +420,7 @@ fn main_text(goal: GoalId, action: ControlAction) -> String {
             "A human resumed #{goal}. Its stopped task workers run again and its queued starts are served. Read get_goal_progress for the next step."
         ),
         ControlAction::Cancel => format!(
-            "A human cancelled #{goal}. Its work starts no more, and no plan, amendment or evidence of it is published; its history stays. Ask a person what to do with its remaining tasks and open proposals, which get_goal_progress lists."
+            "A human cancelled #{goal}. Its task workers stopped and its work starts no more, and no plan, amendment or evidence of it is published; its history stays. Ask a person what to do with its remaining tasks and open proposals, which get_goal_progress lists."
         ),
     }
 }
@@ -453,6 +453,16 @@ pub(crate) async fn hold_refusal(
         fold_core::tasks::goal_control::held(hold.goal, hold.control, Some(task))
             .with_hint(policy::goal_hold_step(&starter, hold.goal, hold.control)),
     ))
+}
+
+/// Whether a person cancelled `goal`.
+pub(crate) async fn cancelled(
+    conn: &mut SqliteConnection,
+    goal: GoalId,
+) -> Result<bool, StoreError> {
+    Ok(store::latest(conn, goal)
+        .await?
+        .is_some_and(|row| row.action == ControlAction::Cancel))
 }
 
 /// Refuses a write derived from `goal`: every new version, decision, plan, amendment or evidence link of a cancelled goal, and an `autonomous` publication of a paused one, before anything is staged or written.

@@ -64,7 +64,7 @@ async fn control(
     Ok(Json(outcome))
 }
 
-/// Pause a goal as the signed-in person: fold starts, restarts and claims none of its work and publishes none of its delegated plans until a resume, and stops its task workers with their claims, files and sessions kept. Running checks, reviews and integrations go on, and so does the work of other goals.
+/// Pause a goal as the signed-in person: fold starts, restarts and claims none of its work and publishes none of its delegated plans until a resume, and stops its task workers with their claims, files, sessions and places under the worker limits kept. Running checks, reviews and integrations go on, and so does the work of other goals.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/goals/{goal}/pause",
@@ -138,7 +138,7 @@ async fn resume_goal(
     control(&project, &human, &goal, command).await
 }
 
-/// Cancel a goal as the signed-in person, confirming the impact of the cancel preview by its digest. The goal's work starts no more and no plan, amendment, version or evidence of it is written; its tasks, proposals, claims, workspaces and history stay for a person to dispose of through their own commands.
+/// Cancel a goal as the signed-in person, confirming the impact of the cancel preview by its digest. The goal's work starts no more, its task workers stop, and no plan, amendment, version or evidence of it is written; its tasks, proposals, claims, workspaces and history stay for a person to dispose of through their own commands.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/goals/{goal}/cancel",

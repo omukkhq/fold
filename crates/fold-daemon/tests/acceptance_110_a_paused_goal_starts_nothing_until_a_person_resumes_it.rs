@@ -20,21 +20,21 @@ const LEAD: &str = "web-lead";
 const WORKER: &str = "web-worker";
 const BASE: &str = "/api/v1/projects/demo";
 
-fn outline(outcome: &str) -> Value {
+fn outline(outcome: &str, proof: &str) -> Value {
     json!({
         "outcome": outcome, "rationale": "Users asked for it.", "constraints": [], "exclusions": [],
-        "criteria": [{"key": "works", "required": true, "proof": "human", "expect": "A person sees it work", "target": "the app"}],
+        "criteria": [{"key": "works", "required": true, "proof": proof, "expect": "A person sees it work", "target": "the app"}],
         "milestones": [{"key": "build", "outcome": "Build it", "criteria": ["works"], "needs": []}]
     })
 }
 
-/// Main drafts and submits `goal`, and a person approves version 1 of it.
-async fn approve_goal(h: &Harness, goal: &str, outcome: &str) {
+/// Main drafts and submits `goal`, whose one criterion takes `proof`, and a person approves version 1 of it.
+async fn approve_goal(h: &Harness, goal: &str, outcome: &str, proof: &str) {
     let drafted = h
         .call(
             MAIN,
             "draft_goal",
-            json!({"request_key": format!("draft-{goal}"), "expected_goal_version": 0, "draft": outline(outcome)}),
+            json!({"request_key": format!("draft-{goal}"), "expected_goal_version": 0, "draft": outline(outcome, proof)}),
         )
         .await;
     assert_eq!(drafted["summary"]["goal"], goal, "{drafted}");
@@ -74,37 +74,29 @@ fn plan(goal: &str, milestone: &str, titles: &[&str]) -> Value {
     })
 }
 
-/// Area `web` with one place for a task worker. G-1 owns `T-1` and `T-2`, G-2 owns `T-3`. `web-worker` works on `T-1` in its workspace, which holds one unrecorded file.
-async fn two_goals(fake: &FakeClaude) -> (Harness, Work) {
+/// Area `web` with two places for task workers. G-1 owns a task for each title of `first`, from T-1, and G-2 one for each title of `second` after them. `web-worker` works on `T-1` in its workspace, which holds one unrecorded file.
+async fn two_goals(fake: &FakeClaude, first: &[&str], second: &[&str]) -> (Harness, Work) {
     let mut h = Harness::start_with_launcher(fake.launcher.clone()).await;
     h.make_main(MAIN).await;
     std::fs::write(
         std::path::Path::new(h.root()).join(".fold/config.toml"),
-        "[workers]\ntask_worker = 1\n",
+        "[workers]\ntask_worker = 2\n",
     )
     .unwrap();
     h.call(MAIN, "create_label", json!({"name": "ui", "color": "sage"}))
         .await;
     h.call(MAIN, "define_area", json!({"name": "web", "label": "ui"}))
         .await;
-    approve_goal(&h, "G-1", "Save drafts offline").await;
-    approve_goal(&h, "G-2", "Search the notes").await;
-    let first = h
-        .call(
-            MAIN,
-            "create_task_plan",
-            plan("G-1", "MS-1", &["Store drafts", "Sync drafts"]),
-        )
+    approve_goal(&h, "G-1", "Save drafts offline", "human").await;
+    approve_goal(&h, "G-2", "Search the notes", "human").await;
+    let published = h
+        .call(MAIN, "create_task_plan", plan("G-1", "MS-1", first))
         .await;
-    assert_eq!(first["tasks"][1]["id"], "T-2", "{first}");
-    let second = h
-        .call(
-            MAIN,
-            "create_task_plan",
-            plan("G-2", "MS-2", &["Index notes"]),
-        )
+    assert_eq!(published["tasks"][0]["id"], "T-1", "{published}");
+    let published = h
+        .call(MAIN, "create_task_plan", plan("G-2", "MS-2", second))
         .await;
-    assert_eq!(second["tasks"][0]["id"], "T-3", "{second}");
+    assert!(published["tasks"].is_array(), "{published}");
     h.call(
         MAIN,
         "start_worker",
@@ -112,19 +104,41 @@ async fn two_goals(fake: &FakeClaude) -> (Harness, Work) {
     )
     .await;
     h.connect(LEAD).await;
-    let started = h
-        .call(
-            LEAD,
-            "start_worker",
-            json!({"role": "task_worker", "tasks": ["T-1"]}),
-        )
-        .await;
-    assert_eq!(started["worker"]["name"], WORKER, "{started}");
-    until_state(&h, WORKER, WorkerState::Idle).await;
+    let started = start(&h, "T-1").await;
+    assert_eq!(started, WORKER);
     h.connect(WORKER).await;
     let work = h.start_work(WORKER, "T-1").await;
     work.write(&[("drafts.txt", "kept offline\n")]);
     (h, work)
+}
+
+/// The lead starts a task worker for `task`; gives its name once it is idle.
+async fn start(h: &Harness, task: &str) -> String {
+    let started = h
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": [task]}),
+        )
+        .await;
+    let name = started["worker"]["name"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_owned();
+    until_state(h, &name, WorkerState::Idle).await;
+    name
+}
+
+/// The task worker processes that run now.
+fn running_task_workers(h: &Harness, names: &[&str]) -> usize {
+    names
+        .iter()
+        .filter(|name| {
+            h.handle
+                .workers
+                .is_running(&AgentName::parse(name).unwrap())
+        })
+        .count()
 }
 
 async fn control(h: &Harness, goal: &str, action: &str, body: Value) -> (StatusCode, Value) {
@@ -190,15 +204,29 @@ fn task(number: i64) -> TaskId {
     TaskId::try_from_db(number).unwrap()
 }
 
-/// A paused goal starts none of its work across a daemon restart while an unrelated goal runs on; its worker keeps one claim and its files, and the resume runs the same worker again and gives the queued start its place in the queue.
+/// A paused goal starts none of its work across a daemon restart while an unrelated goal runs on; its worker keeps one claim, its files and its place, and the resume runs the same worker again within the limits and gives the queued start its place in the queue.
 #[tokio::test]
 async fn acceptance_110_a_paused_goal_holds_its_queue_across_a_restart_and_the_resume_restores_it()
 {
     let fake = FakeClaude::new("result");
-    let (mut h, work) = two_goals(&fake).await;
+    let (mut h, work) = two_goals(
+        &fake,
+        &["Store drafts", "Sync drafts"],
+        &["Index notes", "Rank notes"],
+    )
+    .await;
     let session = worker(&h, WORKER).await.session_id;
+    let index = start(&h, "T-3").await;
     queue(&h, "T-2").await;
-    queue(&h, "T-3").await;
+    queue(&h, "T-4").await;
+    until_waiting(
+        &h,
+        vec![
+            (json!(["T-2"]), json!("role_limit")),
+            (json!(["T-4"]), json!("role_limit")),
+        ],
+    )
+    .await;
 
     let (status, paused) = control(
         &h,
@@ -219,10 +247,15 @@ async fn acceptance_110_a_paused_goal_holds_its_queue_across_a_restart_and_the_r
     let parked = worker(&h, WORKER).await;
     assert_eq!(parked.state, WorkerState::Idle, "the row keeps its state");
     assert_eq!(parked.session_id, session);
-
-    // The parked worker leaves its place to the other goal; the paused goal's start waits.
-    let other = until_started_for(&h, "T-3").await;
-    until_waiting(&h, vec![(json!(["T-2"]), json!("goal_paused"))]).await;
+    // The paused goal's start waits for the goal; the other goal's start waits only for a place.
+    until_waiting(
+        &h,
+        vec![
+            (json!(["T-2"]), json!("goal_paused")),
+            (json!(["T-4"]), json!("role_limit")),
+        ],
+    )
+    .await;
     let ready: Vec<TaskId> = h
         .handle
         .tasks
@@ -265,24 +298,41 @@ async fn acceptance_110_a_paused_goal_holds_its_queue_across_a_restart_and_the_r
     assert_eq!(unrelated["lifecycle"]["state"], "active", "{unrelated}");
     assert_eq!(unrelated["lifecycle"]["control"]["control"], "runs");
 
+    // Past the idle and stall times the other goal's idle worker stops and its place passes to the other goal's queued start; the parked worker neither stops nor stalls.
+    h.project
+        .clock()
+        .advance(std::time::Duration::from_secs(30 * 60))
+        .unwrap();
+    fold_daemon::services::workspaces::check_stalls(&h.handle, h.project.now())
+        .await
+        .unwrap();
+    let swept = h.handle.workers.sweep_idle(h.project.now()).await.unwrap();
+    assert_eq!(swept, [AgentName::parse(&index).unwrap()]);
+    assert_eq!(worker(&h, WORKER).await.state, WorkerState::Idle);
+    assert!(
+        !h.events()
+            .await
+            .iter()
+            .any(|event| event.kind == "worker.stalled"),
+        "the parked worker never stalls"
+    );
+    let rank = until_started_for(&h, "T-4").await;
+    until_waiting(&h, vec![(json!(["T-2"]), json!("goal_paused"))]).await;
+
     // A restart runs the other goal's worker again, never the parked one, and keeps the queue.
     let runs = fake.runs_of(WORKER).len();
-    let other_runs = fake.runs_of(&other).len();
+    let rank_runs = fake.runs_of(&rank).len();
     h.restart().await;
     h.connect(LEAD).await;
     // The other goal's worker was idle, so its new process gets no turn.
     eventually(WAIT, async || {
-        let now = fake.runs_of(&other).len();
-        if now > other_runs { Ok(()) } else { Err(now) }
+        let now = fake.runs_of(&rank).len();
+        if now > rank_runs { Ok(()) } else { Err(now) }
     })
     .await;
     until_waiting(&h, vec![(json!(["T-2"]), json!("goal_paused"))]).await;
     assert_eq!(fake.runs_of(WORKER).len(), runs, "no new process");
-    assert!(
-        !h.handle
-            .workers
-            .is_running(&AgentName::parse(WORKER).unwrap())
-    );
+    assert_eq!(running_task_workers(&h, &[WORKER, &rank]), 1);
     let held = h.call(MAIN, "get_task", json!({"id": "T-1"})).await;
     assert_eq!(held["claim"]["holder"], WORKER, "{held}");
     assert_eq!(
@@ -303,6 +353,11 @@ async fn acceptance_110_a_paused_goal_holds_its_queue_across_a_restart_and_the_r
     let last = again.last().unwrap();
     assert_eq!(last.flag("--resume"), Some(session.as_str()));
     assert!(last.stdin[1].contains(GOAL_PAUSE_TURN), "{}", last.stdin[1]);
+    assert_eq!(
+        running_task_workers(&h, &[WORKER, &rank]),
+        2,
+        "the resumed worker takes the place it kept, within the limit"
+    );
     until_waiting(&h, vec![(json!(["T-2"]), json!("role_limit"))]).await;
     h.call(MAIN, "set_worker_limits", json!({"task_worker": 3}))
         .await;
@@ -325,13 +380,19 @@ async fn acceptance_110_a_paused_goal_holds_its_queue_across_a_restart_and_the_r
     assert_consistent(&h.project).await;
 }
 
-/// The cancel preview lists the open proposal, the claim and the queued start; a cancellation confirms that exact impact, starts the goal's work no more and keeps every record.
+/// The cancel preview lists the open proposal, the claims, the queued start and the stopped worker; a cancellation confirms that exact impact, ends the goal's task workers with their claims kept, starts the goal's work no more and keeps every record.
 #[tokio::test]
 async fn acceptance_110_a_cancellation_confirms_its_preview_and_keeps_the_history() {
     let fake = FakeClaude::new("result");
-    let (h, work) = two_goals(&fake).await;
+    let (h, work) = two_goals(
+        &fake,
+        &["Store drafts", "Sync drafts", "Export drafts"],
+        &["Index notes"],
+    )
+    .await;
     assert_eq!(h.propose(WORKER, &work, "Store drafts").await, "P-1");
     until_state(&h, WORKER, WorkerState::Stopped).await;
+    let sync = start(&h, "T-2").await;
     let (status, _) = control(
         &h,
         "G-1",
@@ -340,8 +401,9 @@ async fn acceptance_110_a_cancellation_confirms_its_preview_and_keeps_the_histor
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    queue(&h, "T-2").await;
-    until_waiting(&h, vec![(json!(["T-2"]), json!("goal_paused"))]).await;
+    until_not_running(&h, &sync).await;
+    queue(&h, "T-3").await;
+    until_waiting(&h, vec![(json!(["T-3"]), json!("goal_paused"))]).await;
 
     let (status, preview) = h
         .http(
@@ -355,10 +417,11 @@ async fn acceptance_110_a_cancellation_confirms_its_preview_and_keeps_the_histor
     assert_eq!(preview["proposals"], json!(["P-1"]));
     assert_eq!(
         preview["claims"],
-        json!([{"task": "T-1", "holder": WORKER}])
+        json!([{"task": "T-1", "holder": WORKER}, {"task": "T-2", "holder": sync}])
     );
-    assert_eq!(preview["queued_starts"][0]["tasks"], json!(["T-2"]));
+    assert_eq!(preview["queued_starts"][0]["tasks"], json!(["T-3"]));
     assert_eq!(preview["workspaces"][0]["task"], "T-1");
+    assert_eq!(preview["workers"], json!([sync]));
     let digest = preview["digest"].as_str().unwrap().to_owned();
 
     let (status, stale) = control(
@@ -384,10 +447,13 @@ async fn acceptance_110_a_cancellation_confirms_its_preview_and_keeps_the_histor
     assert_eq!(cancelled["impact"]["proposals"], json!(["P-1"]));
     assert_eq!(cancelled["impact"]["digest"], Value::Null);
 
-    // Nothing is archived, closed or released; the person disposes of it through the existing commands.
-    let kept = h.call(MAIN, "get_task", json!({"id": "T-1"})).await;
-    assert_eq!(kept["claim"]["holder"], WORKER, "{kept}");
-    assert_eq!(kept["archived"], false, "{kept}");
+    // The goal's worker ends and gives up its place; nothing is archived, closed or released.
+    until_state(&h, &sync, WorkerState::Stopped).await;
+    for (task, holder) in [("T-1", WORKER), ("T-2", sync.as_str())] {
+        let kept = h.call(MAIN, "get_task", json!({"id": task})).await;
+        assert_eq!(kept["claim"]["holder"], holder, "{kept}");
+        assert_eq!(kept["archived"], false, "{kept}");
+    }
     let proposal = h.call(MAIN, "get_proposal", json!({"id": "P-1"})).await;
     assert_eq!(proposal["state"], "open", "{proposal}");
     let goal = h.call(MAIN, "get_goal", json!({"id": "G-1"})).await;
@@ -411,7 +477,11 @@ async fn acceptance_110_a_cancellation_confirms_its_preview_and_keeps_the_histor
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{resumed}");
     assert_eq!(resumed["error"]["code"], codes::GOAL_CANCELLED);
-    let mut more = plan("G-1", "MS-1", &["Export drafts"]);
+    let restart = h
+        .refused(LEAD, "restart_worker", json!({"name": sync}))
+        .await;
+    assert_eq!(restart["code"], codes::GOAL_CANCELLED, "{restart}");
+    let mut more = plan("G-1", "MS-1", &["Import drafts"]);
     more["candidate"]["name"] = json!("plan-G-1-more");
     more["candidate"]["request_key"] = json!("plan-G-1-more");
     more["candidate"]["scope"]["expected_plan_revision"] = json!(1);
@@ -423,16 +493,71 @@ async fn acceptance_110_a_cancellation_confirms_its_preview_and_keeps_the_histor
     assert_eq!(progress["lifecycle"]["state"], "cancelled", "{progress}");
     assert_eq!(progress["lifecycle"]["next_actor"], "person");
 
-    // The other goal runs on.
-    let started = h
-        .call(
-            LEAD,
-            "start_worker",
-            json!({"role": "task_worker", "tasks": ["T-3"]}),
+    // The other goal runs on in the freed places.
+    let other = start(&h, "T-4").await;
+    assert_eq!(running_task_workers(&h, &[WORKER, &sync, &other]), 1);
+    assert_consistent(&h.project).await;
+}
+
+/// A cancelled goal takes no derived write: completing its last task neither asks main to verify it nor verifies a milestone, while the same completion in a running goal does.
+#[tokio::test]
+async fn acceptance_110_a_cancelled_goal_derives_no_verification_from_completed_work() {
+    let fake = FakeClaude::new("result");
+    let h = Harness::start_with_launcher(fake.launcher.clone()).await;
+    h.make_main(MAIN).await;
+    approve_goal(&h, "G-1", "Save drafts offline", "check").await;
+    approve_goal(&h, "G-2", "Search the notes", "check").await;
+    for (goal, milestone) in [("G-1", "MS-1"), ("G-2", "MS-2")] {
+        let human = json!({
+            "candidate": {
+                "name": format!("plan-{goal}"), "summary": format!("Build {goal}"), "request_key": format!("plan-{goal}"),
+                "expected_version": 0, "approval": "Proceed with this milestone plan.",
+                "scope": {"goal": goal, "goal_version": 1, "milestone": milestone, "expected_plan_revision": 0}
+            },
+            "tasks": [{"key": "switch", "title": "Turn it on", "description": "Turn the setting on.", "kind": "human"}]
+        });
+        h.call(MAIN, "create_task_plan", human).await;
+    }
+    let (status, preview) = h
+        .http(
+            Method::GET,
+            &format!("{BASE}/goals/G-1/cancel-preview"),
+            None,
+            HUMAN,
         )
         .await;
-    assert!(started["worker"]["name"].is_string(), "{started}");
-    assert_consistent(&h.project).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let (status, cancelled) = control(
+        &h,
+        "G-1",
+        "cancel",
+        json!({"request_key": "cancel-1", "reason": "Dropped.", "preview_digest": preview["digest"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    let before = h.events().await.len();
+    h.call(MAIN, "complete_task", json!({"id": "T-1"})).await;
+    h.call(MAIN, "complete_task", json!({"id": "T-2"})).await;
+    let derived: Vec<(String, Value)> = h
+        .events()
+        .await
+        .into_iter()
+        .skip(before)
+        .filter(|event| {
+            [
+                "goal.verification_needed",
+                "milestone.verified",
+                "goal.achieved",
+            ]
+            .contains(&event.kind.as_str())
+        })
+        .map(|event| (event.kind, event.data["goal"].clone()))
+        .collect();
+    assert_eq!(
+        derived,
+        [("goal.verification_needed".to_owned(), json!("G-2"))],
+        "only the running goal asks for proof"
+    );
 }
 
 /// A pause holds main's delegated publications too: the plan is refused with the step main can take, a dry run shows the refusal as a problem, and the same plan publishes after the resume.
