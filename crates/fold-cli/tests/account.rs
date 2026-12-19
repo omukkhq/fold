@@ -167,15 +167,17 @@ case "$*" in
     if [ -f "$HOME/api-key" ]; then more=",{\"provider\":\"$provider\",\"type\":\"api_key\",\"credentialId\":3}"; fi
     printf '{"type":"response","command":"get_logout_accounts","id":"preflight","success":true,"data":{"accounts":[{"provider":"%s","type":"oauth","credentialId":%s,"label":"%s","detail":"account private-id"}%s]}}\n' "$provider" "$id" "$label" "$more" ;;
   "login "*)
-    [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ "$profile" = fold-work ] || exit 3
+    # The profile fold-work, or the fresh profile of a new sign-in of the login work.
+    case "$profile" in fold-work|fold-work-????????) ;; *) exit 3 ;; esac
+    [ -t 0 ] && [ -t 1 ] && [ -t 2 ] || exit 3
     echo operator@example.invalid
-    echo 'authorized' > "$HOME/.omp/profiles/fold-work/native-login" ;;
+    echo 'authorized' > "$HOME/.omp/profiles/$profile/native-login" ;;
   "usage accounts --json --provider "*" --no-extensions")
     provider=$5
     if [ -t 0 ]; then exit 4; fi
     echo 'operator@example.invalid' >&2
     case "$profile" in
-      fold-work) [ -f "$HOME/.omp/profiles/fold-work/native-login" ] || exit 5 ;;
+      fold-work|fold-work-????????) [ -f "$HOME/.omp/profiles/$profile/native-login" ] || exit 5 ;;
       ""|office) ;;
       *) exit 6 ;;
     esac
@@ -622,6 +624,108 @@ fn omp_link_rejects_ambiguous_and_mismatched_logins_and_ignores_personal_setting
     let unsafe_index = host.fold(&["account", "list", "--provider", "openai-codex"]);
     assert!(!unsafe_index.status.success());
     assert!(stdout(&unsafe_index).is_empty());
+}
+
+/// `fld <args>` on a new pseudo-terminal whose first line of input is `answer`, as a person types it.
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+fn at_terminal(host: &Sandbox, args: &[&str], answer: &str) -> Output {
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    let controller = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&controller).unwrap();
+    unlockpt(&controller).unwrap();
+    let name = ptsname(&controller, Vec::new()).unwrap();
+    let terminal = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NOCTTY.bits() as i32)
+            .open(name.to_str().unwrap())
+            .unwrap()
+    };
+    rustix::io::write(&controller, format!("{answer}\n").as_bytes()).unwrap();
+    let output = host.command(args).stdin(terminal).output().unwrap();
+    holds_no_token(&output);
+    output
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_omp_login_signed_in_again_keeps_its_identity_or_needs_a_yes_and_never_keeps_a_refused_profile()
+ {
+    let mut host = Sandbox::new();
+    host.fake_omp();
+    let add = ["account", "login", "work", "--provider", "openai-codex"];
+    assert!(at_terminal(&host, &add, "").status.success());
+    let again = [
+        "account",
+        "login",
+        "work",
+        "--provider",
+        "openai-codex",
+        "--again",
+    ];
+    let index = host.accounts().join("omp.json");
+    let record =
+        || -> Value { serde_json::from_str(&fs::read_to_string(&index).unwrap()).unwrap() };
+    let profiles = || {
+        let mut names: Vec<String> = fs::read_dir(host.path("home/.omp/profiles"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let first = record()["accounts"][0].clone();
+
+    let same = at_terminal(&host, &again, "");
+    assert!(same.status.success(), "{}", stderr(&same));
+    assert!(
+        stdout(&same).contains("the same identity"),
+        "{}",
+        stdout(&same)
+    );
+    let kept = record()["accounts"][0].clone();
+    let fresh = kept["profile"].as_str().unwrap().to_owned();
+    assert!(fresh.starts_with("fold-work-"), "a fresh profile: {fresh}");
+    assert_eq!(kept["identity"], first["identity"]);
+    assert_ne!(kept["key"], first["key"], "its agents start new sessions");
+
+    // Another identity is refused at the terminal's no: nothing changes and the new profile is gone.
+    fs::write(
+        host.path("home/response"),
+        r#"{"accounts":[{"provider":"openai-codex","identityKey":"someone-else"}]}"#,
+    )
+    .unwrap();
+    let before = profiles();
+    let refused = at_terminal(&host, &again, "n");
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("account_identity_changed"),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(!stderr(&refused).contains("someone-else"));
+    assert_eq!(record()["accounts"][0], kept, "fold kept the old login");
+    assert_eq!(profiles(), before, "the refused sign-in's profile is gone");
+
+    let accepted = at_terminal(
+        &host,
+        &[&again[..], &["--accept-new-identity"]].concat(),
+        "",
+    );
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    assert!(stdout(&accepted).contains("another identity"));
+    let moved = record()["accounts"][0].clone();
+    assert_ne!(moved["identity"], kept["identity"]);
+    assert_ne!(moved["profile"], kept["profile"]);
+    let listed = stdout(&host.fold(&["account", "list", "--provider", "openai-codex"]));
+    assert!(listed.contains("Not verified"), "{listed}");
+    let registered = fs::read_to_string(&index).unwrap();
+    assert!(
+        !registered.contains("someone-else") && !registered.contains("operator@example.invalid")
+    );
 }
 
 #[test]

@@ -16,7 +16,7 @@ use crate::accounts::{
 };
 use crate::common::acceptance::{HUMAN, Harness, WAIT};
 use crate::project_pause::{LEAD, lead_running};
-use crate::worker_resume::{until_state, worker};
+use crate::worker_resume::{MAIN, until_state, worker};
 use crate::workers_support::FakeClaude;
 
 const USE: &str = "/api/v1/accounts/use?provider=anthropic&account=work-a&runtime=claude";
@@ -202,6 +202,115 @@ async fn acceptance_ac07_a_drained_login_keeps_its_running_agent_and_takes_no_ne
     );
     let (_, used) = harness.socket(Method::GET, USE, None).await;
     assert_eq!(used["uses"], json!([]), "nothing depends on work-a now");
+}
+
+#[tokio::test]
+async fn a_new_task_worker_is_refused_on_a_held_login_before_it_takes_a_place() {
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result");
+    let mut harness = lead_on_work_a(&mut fake, &dir).await;
+    harness
+        .call(
+            MAIN,
+            "create_task",
+            json!({"title": "Page", "labels": ["ui"]}),
+        )
+        .await;
+    harness.connect(LEAD).await;
+    for (state, code) in [
+        (LoginState::Draining, codes::ACCOUNT_DRAINING),
+        (LoginState::Disabled, codes::ACCOUNT_DISABLED),
+    ] {
+        lifecycle::set_state(&dir, &work_a(), state, clock.now()).unwrap();
+        let refused = harness
+            .refused(
+                LEAD,
+                "start_worker",
+                json!({"role": "task_worker", "tasks": ["T-1"]}),
+            )
+            .await;
+        assert_eq!(refused["code"], code, "{refused}");
+        assert!(
+            refused["hint"]
+                .as_str()
+                .unwrap()
+                .starts_with("ask a human to run `fld account enable work-a` on the host"),
+            "an agent asks a human: {refused}"
+        );
+        let task = harness.call(MAIN, "get_task", json!({"id": "T-1"})).await;
+        assert!(
+            task["claim"].is_null(),
+            "a refused start gives no claim: {task}"
+        );
+    }
+    let listed = harness.call(MAIN, "list_workers", json!({})).await;
+    assert_eq!(
+        listed["workers"].as_array().map(Vec::len),
+        Some(1),
+        "no row holds a place: {listed}"
+    );
+
+    let (status, body) = choose(&harness, Some("work-b")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let started = harness
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"]}),
+        )
+        .await;
+    let name = started["worker"]["name"].as_str().unwrap().to_owned();
+    let runs = until_started(&fake, &name, 1).await;
+    assert!(ran_with(&runs[0], Some(TOKEN_B)), "only the selected login");
+}
+
+#[tokio::test]
+async fn a_disabled_login_takes_no_paid_check_from_settings() {
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let marker = dir.parent().unwrap().join("checked");
+    let wrapper = dir.parent().unwrap().join("claude-check");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ntouch {}\nprintf '%s\\n' '{{\"type\":\"result\",\"is_error\":false,\"result\":\"ok\",\"usage\":{{\"input_tokens\":3}}}}'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake.launcher.claude = wrapper;
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    fold_daemon::services::projects::ensure_human(
+        harness.project.registry(),
+        harness.project.clock(),
+        &fold_core::HumanName::parse(HUMAN).unwrap(),
+    )
+    .await
+    .unwrap();
+    lifecycle::set_state(&dir, &work_a(), LoginState::Disabled, clock.now()).unwrap();
+    let confirmed = json!({"provider": "anthropic", "account": "work-a", "runtime": "claude", "confirm_paid": true});
+    let (status, refused) = harness
+        .http(Method::POST, VERIFY, Some(&confirmed), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], codes::ACCOUNT_DISABLED);
+    assert!(
+        refused["error"]["details"]["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("run `fld account enable work-a` on the host"),
+        "a person runs the enable: {refused}"
+    );
+    assert!(!marker.exists(), "no check ran on the disabled login");
+    assert_eq!(
+        choice_of(&harness, "work-a").await["logins"][0]["status"]["state"],
+        "disabled"
+    );
 }
 
 #[tokio::test]

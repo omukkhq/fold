@@ -55,6 +55,32 @@ impl Supervisor {
         }
     }
 
+    /// The refusal of a new agent's start on the login its project selects for `runtime` and `model`, when the host drains or disabled that login: a new agent's session never ran on it, so its launch would only wait for the login and hold a place under the worker limits. `None` when the start may bind the login. A lifecycle file that cannot be read refuses as a disable does. `step` makes the hint for whoever starts.
+    pub(in crate::services::agents::workers) async fn new_binding_refusal(
+        &self,
+        config: &fold_core::ProjectConfig,
+        runtime: fold_core::config::Runtime,
+        model: Option<&str>,
+        step: impl FnOnce(&str) -> String,
+    ) -> Option<fold_core::FoldError> {
+        let dir = self.accounts_dir()?;
+        let provider = runtime.provider_of(model)?;
+        let name = config.account_for(provider)?.clone();
+        let key = LoginKey::new(runtime, provider, &name);
+        let state =
+            match tokio::task::spawn_blocking(move || lifecycle::gate(&dir, &key, false)).await {
+                Ok(Ok(Ok(()))) => return None,
+                Ok(Ok(Err(state))) => state,
+                _ => LoginState::Disabled,
+            };
+        Some(login_refused(
+            state,
+            provider,
+            &name,
+            &step(&lifecycle::enable_step(&name)),
+        ))
+    }
+
     /// Leaves `row` idle without a process in a login wait that names `login`, as the launch that `state` refused. It waits there, visible in Agents and Needs you, until the login may be bound again or the project selects another one; fold never runs it on another login meanwhile. Returns whether the row was still there to park.
     pub(super) async fn park_for_login(
         &self,

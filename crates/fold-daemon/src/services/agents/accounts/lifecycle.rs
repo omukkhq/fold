@@ -43,7 +43,7 @@ struct Record {
     verified_stamp: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verified_at: Option<Timestamp>,
-    /// BLAKE3 of the identity and billing scope that the latest sign-in showed.
+    /// The keyed digest of the identity and billing scope that the latest sign-in of a Claude Code login showed (see [`claude_identity`]). An omp login keeps its identity in the omp index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<String>,
 }
@@ -117,6 +117,16 @@ impl Statuses {
             .unwrap_or_default()
     }
 
+    /// The state of `key` and the time it last changed, which [`set_state_if`] compares.
+    pub fn seen(&self, key: &LoginKey) -> (LoginState, Option<Timestamp>) {
+        self.0
+            .iter()
+            .find(|record| record.key == *key)
+            .map_or((LoginState::Active, None), |record| {
+                (record.state, record.state_at)
+            })
+    }
+
     pub fn state(&self, key: &LoginKey) -> LoginState {
         self.0
             .iter()
@@ -184,6 +194,28 @@ pub fn set_state(
     Ok(old)
 }
 
+/// [`set_state`] only while `key` is still as [`Statuses::seen`] showed it before a long check: a drain or a disable that came during the check wins, and the state it set is the error. Blocking.
+pub fn set_state_if(
+    dir: &Path,
+    key: &LoginKey,
+    seen: (LoginState, Option<Timestamp>),
+    state: LoginState,
+    now: Timestamp,
+) -> Result<Result<(), LoginState>, FoldError> {
+    let _lock = lock(dir)?;
+    let current = Statuses(read(dir)?.logins).seen(key);
+    if current != seen {
+        return Ok(Err(current.0));
+    }
+    change_locked(dir, key, |record| {
+        if record.state != state {
+            record.state = state;
+            record.state_at = Some(now);
+        }
+    })?;
+    Ok(Ok(()))
+}
+
 /// Records that the registration of `key` with the time `added_at` passed a check at `now`, and the identity the check saw, when it saw one. Blocking.
 pub fn mark_verified(
     dir: &Path,
@@ -234,26 +266,64 @@ pub(super) fn forget_locked(dir: &Path, key: &LoginKey) -> Result<(), FoldError>
 /// The step that makes a disabled or draining login usable again, or moves its work to another login.
 pub fn enable_step(name: &AccountName) -> String {
     format!(
-        "after the provider-side check, run `fld account enable {name}` on the host, which verifies the login first, or select another login in Settings → Accounts"
+        "run `fld account enable {name}` on the host once the login is safe to use, which checks it before fold uses it again, or select another login in Settings → Accounts"
     )
 }
 
-/// The digest of the identity and billing scope that `claude auth status --json` names, `None` when it names neither.
-pub fn claude_identity(email: Option<&str>, organization: Option<&str>) -> Option<String> {
-    if email.is_none() && organization.is_none() {
-        return None;
+/// The host's key of the identity digests, in its own file beside `logins.json`: a digest without it cannot be matched with a guessed email, so a copy of `logins.json` alone shows no identity.
+const IDENTITY_KEY_FILE: &str = "identity.key";
+
+fn read_identity_key(dir: &Path) -> Result<Option<[u8; 32]>, FoldError> {
+    match read_private(&dir.join(IDENTITY_KEY_FILE)).map_err(|error| io_error(&error))? {
+        None => Ok(None),
+        Some(bytes) => <[u8; 32]>::try_from(bytes.as_slice())
+            .map(Some)
+            .map_err(|_| accounts_io(io::ErrorKind::InvalidData)),
     }
-    let mut hasher = blake3::Hasher::new();
+}
+
+/// The host's identity key, made under the accounts lock when there is none yet, so two sign-ins never digest with different keys. The caller holds no accounts lock. Blocking.
+fn identity_key(dir: &Path) -> Result<[u8; 32], FoldError> {
+    if let Some(key) = read_identity_key(dir)? {
+        return Ok(key);
+    }
+    let _lock = lock(dir)?;
+    if let Some(key) = read_identity_key(dir)? {
+        return Ok(key);
+    }
+    let mut key = [0_u8; 32];
+    getrandom::fill(&mut key).map_err(|_| {
+        FoldError::new(
+            fold_core::codes::INTERNAL_ERROR,
+            "the system could not give random bytes",
+        )
+    })?;
+    write_private_here(dir, IDENTITY_KEY_FILE, &key).map_err(|error| io_error(&error))?;
+    Ok(key)
+}
+
+/// The keyed digest of the identity and billing scope that `claude auth status --json` names, `None` when it names neither. Blocking.
+pub fn claude_identity(
+    dir: &Path,
+    email: Option<&str>,
+    organization: Option<&str>,
+) -> Result<Option<String>, FoldError> {
+    if email.is_none() && organization.is_none() {
+        return Ok(None);
+    }
+    let mut hasher = blake3::Hasher::new_keyed(&identity_key(dir)?);
     hasher.update(email.unwrap_or_default().as_bytes());
     hasher.update(b"\0");
     hasher.update(organization.unwrap_or_default().as_bytes());
-    Some(hasher.finalize().to_hex().to_string())
+    Ok(Some(hasher.finalize().to_hex().to_string()))
 }
 
-/// The identity digest of the answer of `claude auth status --json`, read from its `email` and `orgId` and dropped at once, so neither value reaches a log, a message or a file.
-pub fn claude_identity_of(status: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(status.trim()).ok()?;
-    claude_identity(value["email"].as_str(), value["orgId"].as_str())
+/// The identity digest of the answer of `claude auth status --json`, read from its `email` and `orgId` and dropped at once, so neither value reaches a log, a message or a file. Blocking.
+pub fn claude_identity_of(dir: &Path, status: &[u8]) -> Result<Option<String>, FoldError> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(status) else {
+        return Ok(None);
+    };
+    claude_identity(dir, value["email"].as_str(), value["orgId"].as_str())
 }
 
 #[cfg(test)]
@@ -314,6 +384,33 @@ mod tests {
     }
 
     #[test]
+    fn an_enable_never_undoes_a_change_that_came_during_its_check() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("accounts");
+        let work = key("work-a");
+        set_state(&dir, &work, LoginState::Disabled, at(3)).unwrap();
+        let seen = statuses(&dir).unwrap().seen(&work);
+        assert_eq!(seen, (LoginState::Disabled, Some(at(3))));
+        set_state(&dir, &work, LoginState::Draining, at(4)).unwrap();
+        set_state(&dir, &work, LoginState::Disabled, at(5)).unwrap();
+        assert_eq!(
+            set_state_if(&dir, &work, seen, LoginState::Active, at(6)).unwrap(),
+            Err(LoginState::Disabled),
+            "a new disable during the check"
+        );
+        assert_eq!(statuses(&dir).unwrap().state(&work), LoginState::Disabled);
+        let seen = statuses(&dir).unwrap().seen(&work);
+        assert_eq!(
+            set_state_if(&dir, &work, seen, LoginState::Active, at(7)).unwrap(),
+            Ok(())
+        );
+        assert_eq!(
+            statuses(&dir).unwrap().seen(&work),
+            (LoginState::Active, Some(at(7)))
+        );
+    }
+
+    #[test]
     fn a_broken_file_refuses_every_launch() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("accounts");
@@ -322,19 +419,57 @@ mod tests {
     }
 
     #[test]
-    fn an_identity_digest_hides_the_email_and_names_the_scope() {
-        let one = claude_identity(Some("ana@example.com"), Some("org-1")).unwrap();
+    fn an_identity_digest_is_keyed_by_the_host_and_names_the_scope() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("accounts");
+        let one = claude_identity(&dir, Some("ana@example.com"), Some("org-1"))
+            .unwrap()
+            .unwrap();
         assert_eq!(one.len(), 64);
-        assert!(!one.contains("ana"));
+        let mut plain = blake3::Hasher::new();
+        plain.update(b"ana@example.com\0org-1");
         assert_ne!(
-            Some(one.clone()),
-            claude_identity(Some("ana@example.com"), Some("org-2"))
+            one,
+            plain.finalize().to_hex().to_string(),
+            "a guessed email alone does not give the digest"
         );
-        assert_eq!(claude_identity(None, None), None);
+        let key = std::fs::read(dir.join(IDENTITY_KEY_FILE)).unwrap();
+        assert_eq!(key.len(), 32);
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir.join(IDENTITY_KEY_FILE)), 0o600);
+        assert_eq!(mode(&dir), 0o700);
         assert_eq!(
-            claude_identity_of(r#"{"loggedIn":true,"email":"ana@example.com","orgId":"org-1"}"#),
+            claude_identity(&dir, Some("ana@example.com"), Some("org-1"))
+                .unwrap()
+                .as_deref(),
+            Some(one.as_str()),
+            "the same key for every sign-in of the host"
+        );
+        assert_ne!(
+            claude_identity(&dir, Some("ana@example.com"), Some("org-2")).unwrap(),
+            Some(one.clone())
+        );
+        let other = temp.path().join("other");
+        assert_ne!(
+            claude_identity(&other, Some("ana@example.com"), Some("org-1")).unwrap(),
+            Some(one.clone()),
+            "another host's key gives another digest"
+        );
+        assert_eq!(claude_identity(&dir, None, None).unwrap(), None);
+        assert_eq!(
+            claude_identity_of(
+                &dir,
+                br#"{"loggedIn":true,"email":"ana@example.com","orgId":"org-1"}"#
+            )
+            .unwrap(),
             Some(one)
         );
-        assert_eq!(claude_identity_of("not json"), None);
+        assert_eq!(claude_identity_of(&dir, b"not json").unwrap(), None);
+        std::fs::write(dir.join(IDENTITY_KEY_FILE), b"short").unwrap();
+        assert!(
+            claude_identity(&dir, Some("ana@example.com"), None).is_err(),
+            "a broken key is never replaced, which would lose every recorded identity"
+        );
     }
 }

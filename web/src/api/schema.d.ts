@@ -11888,7 +11888,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `account_token_rejected` when the provider refused the login, or `account_runtime_mismatch` */
+            /** @description `account_token_rejected` when the provider refused the login, `account_disabled` when the host disabled it, or `account_runtime_mismatch` */
             409: {
                 headers: {
                     [name: string]: unknown;

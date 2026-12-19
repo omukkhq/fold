@@ -108,7 +108,7 @@ impl AgentService {
         Ok(())
     }
 
-    /// Checks the login `name` of `runtime` and `provider` now, for a person's Verify, and records it as verified when the check passed. A Claude Code check is one small paid model turn, so it runs only with `confirm_paid`; an omp check reads omp's status and its RPC credential, which sends no prompt. Only a named human verifies. The check runs without a store transaction.
+    /// Checks the login `name` of `runtime` and `provider` now, for a person's Verify, and records it as verified when the check passed. A Claude Code check is one small paid model turn, so it runs only with `confirm_paid`; an omp check reads omp's status and its RPC credential, which sends no prompt. Only a named human verifies, and never a disabled login. The check runs without a store transaction.
     pub async fn verify_login(
         &self,
         actor: &Actor,
@@ -124,6 +124,19 @@ impl AgentService {
             .accounts_dir()
             .ok_or_else(|| accounts::not_found(name))?;
         let key = LoginKey::new(runtime, provider, name);
+        // A disabled login takes no call, a check included: only the host's enable checks it again.
+        let state = {
+            let (dir, key) = (dir.clone(), key.clone());
+            joined(
+                tokio::task::spawn_blocking(move || {
+                    lifecycle::statuses(&dir).map(|found| found.state(&key))
+                })
+                .await,
+            )?
+        };
+        if state == LoginState::Disabled {
+            return Err(login_refused(state, provider, name, &lifecycle::enable_step(name)).into());
+        }
         let now = self.clock.now();
         let unchecked = match runtime {
             Runtime::Claude => {
@@ -168,7 +181,7 @@ impl AgentService {
                 let (dir, key, added_at) = (dir.clone(), key.clone(), stamp.added_at);
                 joined(
                     tokio::task::spawn_blocking(move || {
-                        lifecycle::mark_verified(&dir, &key, added_at, now, binding.identity)
+                        lifecycle::mark_verified(&dir, &key, added_at, now, None)
                     })
                     .await,
                 )?;

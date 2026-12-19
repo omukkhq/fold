@@ -183,7 +183,7 @@ fn verify_one(
                 .as_ref()
                 .map(|stamp| stamp.added_at)
                 .ok_or_else(|| accounts::not_found(name))?;
-            lifecycle::mark_verified(dir, key, added_at, SystemClock.now(), binding.identity)?;
+            lifecycle::mark_verified(dir, key, added_at, SystemClock.now(), None)?;
             output::line(
                 out,
                 &format!("verified the omp login {name} for {}", key.provider),
@@ -231,6 +231,7 @@ pub(super) fn enable(
 ) -> Result<(), AccountError> {
     let dir = host_paths(dirs)?.accounts_dir();
     for (key, _) in logins(&dir, &args.login)? {
+        let seen = lifecycle::statuses(&dir)?.seen(&key);
         if !verify_one(&dir, &key, args.yes, terminal, out)? {
             return Err(FoldError::new(
                 fold_core::codes::ACCOUNT_DISABLED,
@@ -246,7 +247,23 @@ pub(super) fn enable(
             ))
             .into());
         }
-        lifecycle::set_state(&dir, &key, LoginState::Active, SystemClock.now())?;
+        // A drain or a disable that came during the check wins over this enable.
+        if let Err(state) =
+            lifecycle::set_state_if(&dir, &key, seen, LoginState::Active, SystemClock.now())?
+        {
+            return Err(fold_core::accounts::login_refused(
+                state,
+                &key.provider,
+                &key.name,
+                &format!(
+                    "the state of the {} {} changed during its check, so fold kept the new state; run `fld account enable {}` again to make it active",
+                    label(key.runtime),
+                    key.name,
+                    key.name
+                ),
+            )
+            .into());
+        }
         output::line(
             out,
             &format!("the {} {} is active", label(key.runtime), key.name),

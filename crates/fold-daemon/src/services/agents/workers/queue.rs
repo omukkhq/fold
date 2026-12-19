@@ -568,12 +568,14 @@ enum Ran {
     Retries,
 }
 
-/// Whether a start failed for a cause that passes, such as a config file that does not parse for a moment or a file system error, so its queued start waits instead of dropping.
+/// Whether a start failed for a cause that passes, such as a config file that does not parse for a moment, a file system error, or a login that the host drains or disabled until an enable or another selection, so its queued start waits instead of dropping.
 fn passing(error: &FoldError) -> bool {
     [
         codes::INVALID_CONFIG,
         codes::WORKSPACE_IO,
         codes::INTERNAL_ERROR,
+        codes::ACCOUNT_DISABLED,
+        codes::ACCOUNT_DRAINING,
     ]
     .contains(&error.code())
 }
@@ -1905,5 +1907,22 @@ mod tests {
         let proposal = ProposalId::from_number(4).unwrap();
         assert_eq!(work_text(&[task], &[proposal]), " for T-3, P-4");
         assert_eq!(work_text(&[], &[]), "");
+    }
+
+    #[test]
+    fn a_queued_start_on_a_held_login_waits_for_it_instead_of_dropping() {
+        let name = fold_core::accounts::AccountName::parse("work-a").unwrap();
+        for state in [
+            fold_core::accounts::LoginState::Draining,
+            fold_core::accounts::LoginState::Disabled,
+        ] {
+            let refused = fold_core::accounts::login_refused(state, "anthropic", &name, "x");
+            assert!(
+                matches!(refusal(refused.into()), Ok(Refusal::Passing(_))),
+                "{state:?}"
+            );
+        }
+        let gone = FoldError::new(codes::ACCOUNT_NOT_FOUND, "gone");
+        assert!(matches!(refusal(gone.into()), Ok(Refusal::Drops(_))));
     }
 }

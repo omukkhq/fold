@@ -93,22 +93,23 @@ pub(super) fn relogin(
         ))
     };
     let linked = match relink(accept) {
-        Err(refused)
-            if refused.code() == fold_core::codes::ACCOUNT_IDENTITY_CHANGED
-                && super::lifecycle::confirm(&format!(
-                    "{} Use the new sign-in for {name}? Its agents start new sessions [y/N]",
-                    refused.message()
-                ))? =>
-        {
-            relink(true)
+        Err(refused) if refused.code() == fold_core::codes::ACCOUNT_IDENTITY_CHANGED => {
+            match super::lifecycle::confirm(&format!(
+                "{} Use the new sign-in for {name}? Its agents start new sessions [y/N]",
+                refused.message()
+            )) {
+                Ok(true) => relink(true).map_err(AccountError::from),
+                Ok(false) => Err(refused.into()),
+                Err(unread) => Err(unread),
+            }
         }
-        other => other,
+        other => other.map_err(AccountError::from),
     };
     let check = match linked {
         Ok(check) => check,
         Err(refused) => {
             forget_profile(&profile);
-            return Err(refused.into());
+            return Err(refused);
         }
     };
     let effect = if check == fold_core::accounts::IdentityCheck::Same {

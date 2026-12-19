@@ -662,6 +662,21 @@ impl AgentService {
             }
             .into());
         }
+        // A new task worker or reviewer never ran on a login, so a drain refuses it as a disable does; a lead's start can resume a session that a drain lets go on, and its launch decides.
+        if matches!(role, Role::TaskWorker | Role::Reviewer) {
+            let starter = self.starter(actor).await?;
+            if let Some(refusal) = supervisor
+                .new_binding_refusal(
+                    &config,
+                    role_config.runtime,
+                    role_config.model.as_deref(),
+                    |step| policy::account_step(&starter, step),
+                )
+                .await
+            {
+                return Err(refusal.into());
+            }
+        }
         let session = new_session()?;
         let by = actor.event_actor();
         let clock = &*self.clock;

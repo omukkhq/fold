@@ -244,7 +244,7 @@ pub struct VerifiedLoginEntry {
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 403, description = "`human_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`account_token_rejected` when the provider refused the login, or `account_runtime_mismatch`", body = ErrorEnvelope),
+        (status = 409, description = "`account_token_rejected` when the provider refused the login, `account_disabled` when the host disabled it, or `account_runtime_mismatch`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )

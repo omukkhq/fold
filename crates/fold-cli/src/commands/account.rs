@@ -431,7 +431,11 @@ fn login(dir: &Path, name: &AccountName) -> Result<(), AccountError> {
             "Claude Code did not complete sign-in. fold did not add the account.",
         ));
     }
-    let Some(identity) = signed_in(auth().args(["status", "--json"]), Duration::from_secs(10))
+    let Some(identity) = signed_in(
+        dir,
+        auth().args(["status", "--json"]),
+        Duration::from_secs(10),
+    )?
     else {
         return Err(AccountError::Login(
             "`claude auth status` did not confirm a Claude.ai login. fold did not add the account. Sign in again with `fld account login <name>`.",
@@ -454,10 +458,18 @@ fn relogin(dir: &Path, name: &AccountName, accept: bool) -> Result<IdentityCheck
     let result = auth().arg("login").status().map_err(|_| {
         AccountError::Login("cannot run `claude auth login`; check that Claude Code is on PATH")
     })?;
-    let identity = result
-        .success()
-        .then(|| signed_in(auth().args(["status", "--json"]), Duration::from_secs(10)))
-        .flatten();
+    let identity = if result.success() {
+        signed_in(
+            dir,
+            auth().args(["status", "--json"]),
+            Duration::from_secs(10),
+        )
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&staging);
+        })?
+    } else {
+        None
+    };
     let Some(identity) = identity else {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(AccountError::Login(
@@ -499,8 +511,20 @@ fn not_verified_line(name: &AccountName) -> String {
     )
 }
 
-/// Keep status output off disk and out of diagnostics. A helper can hold the pipe open even after Claude Code exits, so the deadline covers both EOF and exit. `Some` with the digest of the login's identity, when the status names one, once Claude Code confirms a Claude.ai login.
-fn signed_in(command: &mut Command, timeout: Duration) -> Option<Option<String>> {
+/// Keep status output off disk and out of diagnostics. A helper can hold the pipe open even after Claude Code exits, so the deadline covers both EOF and exit. `Some` with the host-keyed digest of the login's identity in `dir`, when the status names one, once Claude Code confirms a Claude.ai login.
+fn signed_in(
+    dir: &Path,
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<Option<Option<String>>, AccountError> {
+    let Some(status) = confirmed_status(command, timeout) else {
+        return Ok(None);
+    };
+    Ok(Some(login_states::claude_identity_of(dir, &status)?))
+}
+
+/// The output of `claude auth status --json` when it confirms a Claude.ai login.
+fn confirmed_status(command: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
     use std::os::unix::process::CommandExt as _;
 
     let Ok(mut child) = command
@@ -521,10 +545,7 @@ fn signed_in(command: &mut Command, timeout: Duration) -> Option<Option<String>>
     }
 }
 
-fn read_status(
-    child: &mut std::process::Child,
-    timeout: Duration,
-) -> io::Result<Option<Option<String>>> {
+fn read_status(child: &mut std::process::Child, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
     const MAX_STATUS: u64 = 64 * 1024;
     let stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
     rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK)?;
@@ -545,9 +566,7 @@ fn read_status(
                         .is_ok_and(|status| {
                             status.logged_in && status.auth_method.as_deref() == Some("claude.ai")
                         });
-                    return Ok(confirmed.then(|| {
-                        login_states::claude_identity_of(&String::from_utf8_lossy(&bytes))
-                    }));
+                    return Ok(confirmed.then_some(bytes));
                 }
             }
         }
@@ -861,7 +880,7 @@ mod tests {
             let mut probe = Command::new("sh");
             probe.args(["-c", script]);
             let started = Instant::now();
-            assert!(signed_in(&mut probe, Duration::from_millis(250)).is_none());
+            assert!(confirmed_status(&mut probe, Duration::from_millis(250)).is_none());
             assert!(started.elapsed() < Duration::from_secs(5));
         }
     }
