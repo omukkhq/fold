@@ -1,6 +1,6 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ChevronRight, Target } from "lucide-react";
-import { goalsQuery } from "@/api/goals";
+import { goalProgressQuery, goalsQuery, type GoalVersion } from "@/api/goals";
 import { HrefLink } from "@/app/HrefLink";
 import { Button } from "@/components/button/Button";
 import { Id } from "@/components/id/Id";
@@ -12,8 +12,52 @@ import { focusRing } from "@/lib/focus";
 import { PersonName } from "@/people/PersonName";
 import { goalPath, projectPath } from "@/routes/paths";
 import { GoalEditor } from "./GoalEditor";
-import { ActiveProgress } from "./Verification";
+import { goalCardLinks } from "./card";
+import { GoalControls } from "./GoalControls";
+import { ProgressSummary } from "./Verification";
 import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
+
+const ACTION = cn(
+  "inline-flex items-center rounded-s text-14 font-semibold text-accent hover:underline max-sm:min-h-44",
+  focusRing,
+);
+
+/** The card of a goal with an active version: its verification, its place in its life with a person's pause, resume and cancel, and its shortcuts, all from one read of the active version's progress. */
+function ActiveGoal({
+  slug,
+  item,
+  version,
+}: {
+  slug: string;
+  item: GoalVersion["summary"];
+  version: number;
+}) {
+  const read = useQuery(goalProgressQuery(slug, item.goal, version));
+  const links = goalCardLinks(slug, item, read.data);
+  return (
+    <>
+      <ProgressSummary slug={slug} read={read} />
+      <GoalControls slug={slug} read={read} plain />
+      {links.length ? (
+        <nav
+          aria-label={`Shortcuts for ${item.goal}`}
+          className="flex flex-wrap gap-x-16 gap-y-4"
+        >
+          {links.map((link) => (
+            <HrefLink
+              key={link.label}
+              href={link.href}
+              aria-label={link.name}
+              className={ACTION}
+            >
+              {link.label}
+            </HrefLink>
+          ))}
+        </nav>
+      ) : null}
+    </>
+  );
+}
 
 export function GoalsScreen({ slug }: { slug: string }) {
   const list = useInfiniteQuery(goalsQuery(slug));
@@ -84,11 +128,11 @@ export function GoalsScreen({ slug }: { slug: string }) {
                     aria-hidden="true"
                   />
                 </HrefLink>
-                <div className="px-16 pb-16 text-14 wrap-anywhere">
+                <div className="flex flex-col gap-8 px-16 pb-16 text-14 wrap-anywhere">
                   {item.review.active_version !== null ? (
-                    <ActiveProgress
+                    <ActiveGoal
                       slug={slug}
-                      goal={item.goal}
+                      item={item}
                       version={item.review.active_version}
                     />
                   ) : (

@@ -2114,6 +2114,34 @@ describe("goal tabs", () => {
     expect(await revisions.findByText("Could not load goal data")).toBeTruthy();
   });
 
+  it("gives an active goal's card its state, controls and shortcuts", async () => {
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${base}/goals`]: {
+        body: { goals: [approved.summary], next: null },
+      },
+      [`GET ${subject}/progress`]: { body: progress },
+    });
+    open("goals");
+    const shortcuts = within(
+      await screen.findByRole("navigation", { name: "Shortcuts for G-7" }),
+    );
+    expect(
+      shortcuts
+        .getAllByRole("link")
+        .map((link) => [link.textContent, link.getAttribute("href")]),
+    ).toEqual([
+      ["View board", "/p/demo/board?goal=G-7&goalVersion=1"],
+      ["Cost", "/p/demo/goals/G-7?tab=cost"],
+    ]);
+    expect(
+      await screen.findByText("0 of 1 required criteria verified"),
+    ).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Verifying" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Pause goal" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel goal" })).toBeTruthy();
+  });
+
   it("opens the overview for a tab the page does not have", async () => {
     stub();
     open("goals/G-7?tab=nowhere");

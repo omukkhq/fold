@@ -195,9 +195,12 @@ function Confirm({
 export function GoalControls({
   slug,
   read,
+  plain = false,
 }: {
   slug: string;
   read: UseQueryResult<GoalProgress>;
+  /** Without its own card, for a goal's card in the list. */
+  plain?: boolean;
 }) {
   const human = useQuery(sessionQuery()).data?.human;
   const [action, setAction] = useState<ControlAction>();
@@ -207,9 +210,11 @@ export function GoalControls({
   const line = lifecycleLine(lifecycle);
   const done = controlDone(lifecycle);
   const actions = human ? controlActions(data) : [];
+  const Frame = plain ? "div" : Card;
+  const Heading = plain ? "h3" : "h2";
   return (
-    <Card>
-      <h2 className="font-title text-16 font-semibold">
+    <Frame className={cn(plain && "flex flex-col gap-8")}>
+      <Heading className="font-title text-16 font-semibold">
         <span className={cn(line.attention && "rounded-s bg-warn-soft px-4")}>
           {line.state}
         </span>
@@ -219,7 +224,7 @@ export function GoalControls({
             since {formatDateTime(lifecycle.since)}
           </span>
         )}
-      </h2>
+      </Heading>
       <p className={NOTE}>{line.next}</p>
       {done && lifecycle.control.by && lifecycle.control.at !== null && (
         <p className={NOTE}>
@@ -259,6 +264,6 @@ export function GoalControls({
           }}
         />
       )}
-    </Card>
+    </Frame>
   );
 }

@@ -1,10 +1,6 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
-import {
-  goalProgressQuery,
-  type GoalDraft,
-  type GoalProgress,
-} from "@/api/goals";
+import type { GoalDraft, GoalProgress } from "@/api/goals";
 import { Button } from "@/components/button/Button";
 import { Id } from "@/components/id/Id";
 import { formatDateTime } from "@/format/time";
@@ -56,19 +52,6 @@ function State({ value }: { value: string }) {
       {STATUS[value] ?? value}
     </strong>
   );
-}
-
-export function ActiveProgress({
-  slug,
-  goal,
-  version,
-}: {
-  slug: string;
-  goal: string;
-  version: number;
-}) {
-  const read = useQuery(goalProgressQuery(slug, goal, version));
-  return <ProgressSummary slug={slug} read={read} />;
 }
 
 export function ProgressSummary({
