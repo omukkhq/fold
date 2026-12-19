@@ -92,7 +92,7 @@ pub(super) fn relogin(
             SystemClock.now(),
         ))
     };
-    let check = match relink(accept) {
+    let linked = match relink(accept) {
         Err(refused)
             if refused.code() == fold_core::codes::ACCOUNT_IDENTITY_CHANGED
                 && super::lifecycle::confirm(&format!(
@@ -100,9 +100,16 @@ pub(super) fn relogin(
                     refused.message()
                 ))? =>
         {
-            relink(true)?
+            relink(true)
         }
-        other => other?,
+        other => other,
+    };
+    let check = match linked {
+        Ok(check) => check,
+        Err(refused) => {
+            forget_profile(&profile);
+            return Err(refused.into());
+        }
     };
     let effect = if check == fold_core::accounts::IdentityCheck::Same {
         "the same identity"
@@ -116,6 +123,13 @@ pub(super) fn relogin(
         ),
     )?;
     Ok(())
+}
+
+/// Deletes the profile of a new sign-in that fold did not take: it holds a credential that no registration names. Only a profile that [`omp::relogin_command`] made for this sign-in comes here.
+fn forget_profile(profile: &str) {
+    if let Some(home) = std::env::var_os("HOME") {
+        let _ = std::fs::remove_dir_all(Path::new(&home).join(".omp/profiles").join(profile));
+    }
 }
 
 /// The login reserved `~/.omp/profiles/<profile>`; left empty, it would refuse a retry under the same name. A profile that holds any file stays, because it can hold a login.
@@ -169,6 +183,7 @@ pub(super) fn list(dirs: &Dirs, provider: &str, out: &mut impl Write) -> Result<
             ),
         )?;
     }
+    let dir = host.accounts_dir();
     for account in listed
         .into_iter()
         .filter(|login| login.provider == provider)
@@ -177,11 +192,19 @@ pub(super) fn list(dirs: &Dirs, provider: &str, out: &mut impl Write) -> Result<
         output::line(
             out,
             &format!(
-                "{} (omp login for {}) linked {} used by {}",
+                "{} (omp login for {}) linked {} used by {}; {}",
                 account.name,
                 account.provider,
                 output::local_time(account.added_at),
                 used_by(projects),
+                super::lifecycle::list_words(
+                    &dir,
+                    fold_core::config::Runtime::Omp,
+                    &account.provider,
+                    &account.name,
+                    account.added_at,
+                    "omp profile login",
+                ),
             ),
         )?;
     }

@@ -89,6 +89,17 @@ impl Supervisor {
                 let new =
                     agents::record_login_hold(tx, current.id, &code, &login.name, now).await?;
                 if new == Some(true) {
+                    // A full lease from the start of the wait, as a wait that a turn met gets.
+                    let renewal =
+                        fold_store::tasks::claims::renew_of_agent(tx, current.agent_id, now)
+                            .await?;
+                    crate::services::tasks::append_renewed::<AgentError>(
+                        tx,
+                        &mut buffer,
+                        &renewal,
+                        now,
+                    )
+                    .await?;
                     let event =
                         NewEvent::new(types::WORKER_WAITING, EventActor::fold())?.data(json!({
                             "agent": row.agent.as_str(),

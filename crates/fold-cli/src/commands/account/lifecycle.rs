@@ -255,11 +255,28 @@ pub(super) fn enable(
     apply(dirs, out)
 }
 
-/// Tells a running daemon to apply the host's login states now, and prints what changed. Without a daemon no agent runs, and the next start applies them.
+/// Tells a running daemon to apply the host's login states now, and prints what changed. Without a daemon no agent runs, and the next start applies them. A daemon that cannot be told is a warning, since the host's state changed already.
 pub(super) fn apply(dirs: &Dirs, out: &mut impl Write) -> Result<(), AccountError> {
-    let Some(body) = host_request(dirs, Method::POST, "/api/v1/accounts/apply")? else {
-        return Ok(());
+    let body = match host_request(dirs, Method::POST, "/api/v1/accounts/apply") {
+        Ok(Some(body)) => body,
+        Ok(None) => {
+            output::line(
+                out,
+                "fold found no running daemon on this host, so no agent runs now; its next start applies the change",
+            )?;
+            return Ok(());
+        }
+        Err(error) => {
+            output::line(
+                out,
+                &format!(
+                    "warning: fold could not tell the running daemon about the change ({error}); agents keep their processes until it is told. Restart the daemon to apply the change"
+                ),
+            )?;
+            return Ok(());
+        }
     };
+    output::line(out, "the running daemon applied the change")?;
     for project in body["projects"].as_array().into_iter().flatten() {
         let slug = project["project"].as_str().unwrap_or_default();
         for (key, words) in [
@@ -271,6 +288,16 @@ pub(super) fn apply(dirs: &Dirs, out: &mut impl Write) -> Result<(), AccountErro
                 output::line(out, &format!("{slug}: {} {words}", agents.join(", ")))?;
             }
         }
+    }
+    let failed = names(&body["failed"]);
+    if !failed.is_empty() {
+        output::line(
+            out,
+            &format!(
+                "warning: the projects {} could not apply the change; restart the daemon to apply it there",
+                failed.join(", ")
+            ),
+        )?;
     }
     Ok(())
 }
@@ -287,6 +314,7 @@ fn names(value: &Value) -> Vec<String> {
 
 /// A request to the daemon that runs now over its socket, never starting one: `None` when none runs. Account administration goes only to the owner's socket.
 fn host_request(dirs: &Dirs, method: Method, path: &str) -> Result<Option<Value>, AccountError> {
+    // Without a socket location, as without XDG_RUNTIME_DIR, no daemon of the default place can run.
     let Ok(config) = crate::serve::client_config(None, dirs) else {
         return Ok(None);
     };
@@ -464,9 +492,19 @@ pub(super) fn inspect(
     let mut any = false;
     let mut daemon = true;
     for (key, _) in &keys {
-        let Some(uses) = login_use(dirs, key)? else {
-            daemon = false;
-            continue;
+        let uses = match login_use(dirs, key) {
+            Ok(Some(uses)) => uses,
+            Ok(None) => {
+                daemon = false;
+                continue;
+            }
+            Err(error) => {
+                output::line(
+                    out,
+                    &format!("  fold could not ask the running daemon about its agents ({error})"),
+                )?;
+                return Ok(());
+            }
         };
         for found in uses.iter().filter(|found| !found.is_empty()) {
             any = true;

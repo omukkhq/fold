@@ -280,3 +280,56 @@ async fn a_failed_activation_is_partial_and_a_retry_starts_only_the_failed_agent
     assert_eq!(body["error"]["code"], codes::STALE_VERSION);
     scenario.teardown();
 }
+
+/// A disable that lands after a launch passed the login gate, before its process runs, ends that process and holds the worker in a login wait; no turn of it runs on the disabled login.
+#[tokio::test]
+async fn acceptance_ac07_a_disable_during_a_launch_holds_the_new_process() {
+    use fold_core::config::{ANTHROPIC, Runtime};
+    use fold_core::turn_waits::WaitReason;
+    use fold_daemon::services::agents::accounts::lifecycle::{self, LoginKey};
+
+    let scenario = fail::FailScenario::setup();
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("result");
+    crate::accounts::host_accounts(&mut fake, &dir, true);
+    let harness = lead_running(&fake, WorkerState::Idle).await;
+    let key = LoginKey::new(Runtime::Claude, ANTHROPIC, &name("work-a"));
+    let (gate_dir, gate_key, now) = (dir.clone(), key.clone(), clock.now());
+    fail::cfg_callback("launch_after_login_gate", move || {
+        lifecycle::set_state(
+            &gate_dir,
+            &gate_key,
+            fold_core::accounts::LoginState::Disabled,
+            now,
+        )
+        .unwrap();
+    })
+    .unwrap();
+    let (status, body) = choose(&harness, Some("work-a")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let lead = fold_core::AgentName::parse(crate::project_pause::LEAD).unwrap();
+    let row = fold_store::testing::eventually(crate::common::acceptance::WAIT, async || {
+        let row = crate::worker_resume::worker(&harness, crate::project_pause::LEAD).await;
+        let held = row
+            .wait
+            .as_ref()
+            .is_some_and(|wait| wait.reason == WaitReason::Login);
+        if held && !harness.handle.workers.is_running(&lead) {
+            Ok(row)
+        } else {
+            Err((row.state, row.wait.is_some()))
+        }
+    })
+    .await;
+    fail::remove("launch_after_login_gate");
+    assert_eq!(row.state, WorkerState::Idle);
+    assert_eq!(row.last_error.as_deref(), Some(codes::ACCOUNT_DISABLED));
+    for run in fake.runs_of(crate::project_pause::LEAD).iter().skip(1) {
+        assert!(
+            run.stdin.len() <= 1,
+            "the process on the disabled login got no turn beyond its initialize line"
+        );
+    }
+    scenario.teardown();
+}

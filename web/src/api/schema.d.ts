@@ -5997,6 +5997,8 @@ export interface components {
             resumed: string[];
         };
         LoginsAppliedList: {
+            /** @description The open projects that could not apply the states, in slug order; their agents keep what they had until a later apply or the daemon's next start. */
+            failed: string[];
             /** @description The open projects where something changed, in slug order. */
             projects: components["schemas"]["LoginsAppliedEntry"][];
         };
@@ -6311,7 +6313,7 @@ export interface components {
             /** @description The options of a `question` with choices; empty otherwise. */
             choices: components["schemas"]["MessageChoice"][];
             /**
-             * @description The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; absent for every other kind.
+             * @description The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; of a `login_refused` that fold holds because the host disabled or drains the login: `account_disabled` or `account_draining`; absent for every other kind.
              * @example workspace_cleanup_failed
              */
             code?: string | null;

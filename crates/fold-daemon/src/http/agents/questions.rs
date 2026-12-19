@@ -377,7 +377,7 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "ws-12")]
     pub folder: Option<String>,
-    /// The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; absent for every other kind.
+    /// The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; of a `login_refused` that fold holds because the host disabled or drains the login: `account_disabled` or `account_draining`; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "workspace_cleanup_failed")]
     pub code: Option<String>,

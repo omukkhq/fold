@@ -35,6 +35,7 @@ use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
 use crate::support::lower_priority;
+use fold_core::accounts::LoginState;
 
 impl Supervisor {
     /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. Each launch reads the model again with [`resolve_model`], from the row's requested model, the model of a task worker's tasks, the area's profile and the role's settings, never from the model the row shows, and gives the advisor of [`launch_advisor`] for that model only to a Claude Code that takes one; an advisor that is the model itself turns the advisor tool off. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
@@ -246,7 +247,7 @@ impl Supervisor {
             },
         };
         // A drained or disabled login never binds, and no other login takes its place: the row waits for it without a process.
-        let login = match (&account, &openai) {
+        let bound_login = match (&account, &openai) {
             (Some((stamp, _)), _) => Some(LoginKey::new(
                 Runtime::Claude,
                 fold_core::config::ANTHROPIC,
@@ -258,14 +259,16 @@ impl Supervisor {
                 .map(|stamp| LoginKey::new(Runtime::Omp, &binding.provider, &stamp.name)),
             (None, None) => None,
         };
-        if let Some(login) = login
-            && let Some(state) = self.login_refusal(row, &login).await
+        if let Some(login) = &bound_login
+            && let Some(state) = self.login_refusal(row, login).await
         {
-            if !self.park_for_login(row, &login, state).await? {
+            if !self.park_for_login(row, login, state).await? {
                 tracing::warn!(agent = %row.agent, "a worker changed while fold kept it from its login");
             }
             return Ok(None);
         }
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("launch_after_login_gate");
         let native_key = account
             .as_ref()
             .and_then(|(_, binding)| binding.native_dir())
@@ -534,6 +537,33 @@ impl Supervisor {
             );
             let supervisor = self.clone();
             tokio::spawn(async move { supervisor.terminate(&run, false).await });
+            return Ok(None);
+        }
+        // A disable that came after the gate above either finds this process in `running` or is found here; the launch that bound the login lets only a disable refuse it now.
+        if let Some(held) = &bound_login
+            && self.login_refusal(row, held).await == Some(LoginState::Disabled)
+        {
+            run.detached.store(true, Ordering::SeqCst);
+            tokio::spawn(
+                self.clone()
+                    .feed(stdin, inputs, process.clone(), None, None),
+            );
+            tokio::spawn(
+                self.clone()
+                    .drive(child, stdout, process, exit, detached, reaped),
+            );
+            let supervisor = self.clone();
+            let (row, held) = (row.clone(), held.clone());
+            tokio::spawn(async move {
+                supervisor.terminate(&run, false).await;
+                supervisor.until_exit_done(&row.agent).await;
+                if let Err(error) = supervisor
+                    .park_for_login(&row, &held, LoginState::Disabled)
+                    .await
+                {
+                    tracing::warn!(agent = %row.agent, code = code_of(&error), "could not hold a worker whose login was disabled at its start");
+                }
+            });
             return Ok(None);
         }
         if runtime == Runtime::Omp {

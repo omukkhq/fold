@@ -682,9 +682,10 @@ fn omp_selection_rechecks_the_linked_identity_and_guards_removal_for_that_provid
     let config = read();
     assert_eq!(config.account_for("openai-codex").unwrap().as_str(), "work");
     assert!(config.account.is_none());
+    let listed = stdout(&host.fold(&["account", "list", "--provider", "openai-codex"]));
     assert!(
-        stdout(&host.fold(&["account", "list", "--provider", "openai-codex"]))
-            .ends_with(" used by app\n")
+        listed.ends_with(" used by app; omp profile login · Not verified\n"),
+        "{listed}"
     );
     let refused = host.fold(&["account", "remove", "work", "--provider", "openai-codex"]);
     assert!(!refused.status.success());

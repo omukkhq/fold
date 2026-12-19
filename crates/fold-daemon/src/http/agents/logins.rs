@@ -159,6 +159,8 @@ pub struct LoginsAppliedEntry {
 pub struct LoginsAppliedList {
     /// The open projects where something changed, in slug order.
     pub projects: Vec<LoginsAppliedEntry>,
+    /// The open projects that could not apply the states, in slug order; their agents keep what they had until a later apply or the daemon's next start.
+    pub failed: Vec<String>,
 }
 
 /// Applies the host's login states to every open project at once, after `fld account drain`, `disable`, `enable` or a new sign-in changed them: each process on a disabled login ends and its agent waits for a login without a process, cancelling a turn in flight, and each agent that waited for a login that may be bound again runs again. Over the daemon's socket only, and never for an agent's process tree.
@@ -182,17 +184,26 @@ pub async fn apply_logins(
     let mut handles = state.projects.handles();
     handles.sort_by(|a, b| a.slug.cmp(&b.slug));
     let mut projects = Vec::new();
+    let mut failed = Vec::new();
+    // One project that cannot apply the states must not keep the others on a disabled login.
     for handle in handles {
-        let applied = handle.agents().apply_logins().await?;
-        if !applied.parked.is_empty() || !applied.resumed.is_empty() {
-            projects.push(LoginsAppliedEntry {
-                project: handle.slug.clone(),
-                parked: applied.parked.iter().map(ToString::to_string).collect(),
-                resumed: applied.resumed.iter().map(ToString::to_string).collect(),
-            });
+        match handle.agents().apply_logins().await {
+            Ok(applied) => {
+                if !applied.parked.is_empty() || !applied.resumed.is_empty() {
+                    projects.push(LoginsAppliedEntry {
+                        project: handle.slug.clone(),
+                        parked: applied.parked.iter().map(ToString::to_string).collect(),
+                        resumed: applied.resumed.iter().map(ToString::to_string).collect(),
+                    });
+                }
+            }
+            Err(error) => {
+                tracing::warn!(project = %handle.slug, code = crate::services::agents::code_of(&error), "could not apply the host's login states");
+                failed.push(handle.slug.clone());
+            }
         }
     }
-    Ok(Json(LoginsAppliedList { projects }))
+    Ok(Json(LoginsAppliedList { projects, failed }))
 }
 
 /// The login a person verifies.
