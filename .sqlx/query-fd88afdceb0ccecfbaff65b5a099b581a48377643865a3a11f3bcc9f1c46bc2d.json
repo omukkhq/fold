@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT g.name AS \"agent!: String\", x.role AS \"role!: String\", a.name AS \"area?: String\",\n                  r.runtime AS \"runtime?: String\", x.phase AS \"phase?: String\",\n                  goal.number AS \"goal?: i64\", c.goal_version AS \"goal_version?: i64\",\n                  sg.number AS \"subject_goal?: i64\",\n                  d.milestone_number AS \"milestone?: i64\",\n                  vp.number AS \"revision_proposal?: i64\", v.version AS \"version?: i64\",\n                  SUM(x.interrupted) AS \"interrupted!: i64\",\n                  SUM(COALESCE(x.cost_reported, x.cost_micro_usd > 0)) AS \"cost_reports!: i64\",\n                  SUM((1 - x.interrupted) * COALESCE(x.tokens_reported,\n                      x.input_tokens > 0 OR x.output_tokens > 0 OR x.cache_read_tokens > 0 OR x.cache_write_tokens > 0))\n                      AS \"token_reports!: i64\",\n                  COUNT(x.advisor_calls) FILTER (WHERE NOT x.interrupted) AS \"advisors!: i64\",\n                  SUM(IFNULL(x.advisor_calls, 0) * (1 - x.interrupted)) AS \"advisor_calls!: i64\",\n                  SUM(IFNULL(x.advisor_input, 0) * (1 - x.interrupted)) AS \"advisor_input!: i64\",\n                  SUM(IFNULL(x.advisor_output, 0) * (1 - x.interrupted)) AS \"advisor_output!: i64\",\n                  SUM(IFNULL(x.advisor_read, 0) * (1 - x.interrupted)) AS \"advisor_read!: i64\",\n                  SUM(IFNULL(x.advisor_write, 0) * (1 - x.interrupted)) AS \"advisor_write!: i64\",\n                  SUM(IFNULL(r.advisor_disabled, 0) * (1 - x.interrupted)) AS \"advisor_off!: i64\",\n                  COUNT(*) FILTER (WHERE NOT x.interrupted AND (x.subagent_calls IS NOT NULL OR EXISTS (\n                      SELECT 1 FROM worker_turn_helper_models h WHERE h.turn_id = x.id AND h.kind = 'subagent'\n                  ))) AS \"subagents!: i64\",\n                  COUNT(*) FILTER (WHERE NOT x.interrupted AND x.subagent_calls IS NULL AND EXISTS (\n                      SELECT 1 FROM worker_turn_helper_models h WHERE h.turn_id = x.id AND h.kind = 'subagent'\n                  )) AS \"subagents_untokened!: i64\",\n                  SUM(COALESCE(x.subagent_calls, (\n                      SELECT SUM(h.calls) FROM worker_turn_helper_models h WHERE h.turn_id = x.id AND h.kind = 'subagent'\n                  ), 0) * (1 - x.interrupted)) AS \"subagent_calls!: i64\",\n                  SUM(IFNULL(x.subagent_input, 0) * (1 - x.interrupted)) AS \"subagent_input!: i64\",\n                  SUM(IFNULL(x.subagent_output, 0) * (1 - x.interrupted)) AS \"subagent_output!: i64\",\n                  SUM(IFNULL(x.subagent_read, 0) * (1 - x.interrupted)) AS \"subagent_read!: i64\",\n                  SUM(IFNULL(x.subagent_write, 0) * (1 - x.interrupted)) AS \"subagent_write!: i64\",\n                  w.state AS \"state!: String\", x.model AS \"model?: String\",\n                  t.number AS \"task?: i64\", p.number AS \"proposal?: i64\",\n                  COALESCE(t.number, pt.number) AS \"subject?: i64\",\n                  COALESCE(t.title, pt.title) AS \"title?: String\",\n                  SUM(1 - x.interrupted) AS \"turns!: i64\", SUM(x.cost_micro_usd) AS \"cost!: i64\",\n                  SUM(x.input_tokens * (1 - x.interrupted)) AS \"input!: i64\",\n                  SUM(x.output_tokens * (1 - x.interrupted)) AS \"output!: i64\",\n                  SUM(x.cache_read_tokens * (1 - x.interrupted)) AS \"cache_read!: i64\",\n                  SUM(x.cache_write_tokens * (1 - x.interrupted)) AS \"cache_write!: i64\",\n                  MIN(x.created_at) AS \"first_at!: i64\", MAX(x.created_at) AS \"last_at!: i64\",\n                  x.rework_cause AS \"rework_cause?: String\", v.conflict_only AS \"conflict_only?: bool\",\n                  (SELECT COUNT(*) FROM proposal_versions f\n                   WHERE f.proposal_id = v.proposal_id AND f.fixed_in_checkout_id IS NOT NULL) AS \"fixes!: i64\",\n                  json_group_array(x.id) AS \"turn_ids!: String\"\n           FROM worker_turns x\n           JOIN worker_processes w ON w.id = x.worker_process_id\n           JOIN agents g ON g.id = w.agent_id\n           LEFT JOIN areas a ON a.id = x.area_id\n           LEFT JOIN tasks t ON t.id = x.task_id\n           LEFT JOIN proposals p ON p.id = x.proposal_id\n           LEFT JOIN tasks pt ON pt.id = p.task_id\n           LEFT JOIN worker_session_routes r ON r.id = x.launch_id\n           LEFT JOIN milestone_adoptions adopted\n             ON adopted.task_number = COALESCE(x.owner_adoption_task_number, x.owner_via_adoption_task_number)\n           LEFT JOIN plan_candidate_tasks receipt\n             ON receipt.task_number = COALESCE(x.owner_task_number, x.owner_via_task_number)\n             AND adopted.task_number IS NULL\n           LEFT JOIN plan_candidates c ON c.name = COALESCE(adopted.name, receipt.name)\n             AND c.version = COALESCE(adopted.version, receipt.version)\n           LEFT JOIN plan_decisions d ON d.name = c.name AND d.version = c.version\n           LEFT JOIN goals goal ON goal.id = c.goal_id\n           LEFT JOIN proposal_versions v ON v.id = x.version_id\n           LEFT JOIN proposals vp ON vp.id = v.proposal_id\n           LEFT JOIN milestone_task_owners sr ON sr.task_number = COALESCE(t.number, pt.number)\n           LEFT JOIN plan_candidates sc ON sc.name = sr.name AND sc.version = sr.version\n           LEFT JOIN goals sg ON sg.id = sc.goal_id\n           WHERE x.created_at >= ?1 AND (?2 IS NULL OR t.number = ?2 OR pt.number = ?2)\n             AND (?3 IS NULL OR goal.number = ?3 OR (goal.id IS NULL AND sg.number = ?3))\n           GROUP BY x.worker_process_id, x.model, x.task_id, x.proposal_id,\n                    r.runtime, c.name, c.version, x.version_id, x.phase, x.rework_cause\n           ORDER BY x.worker_process_id, MIN(x.created_at), MIN(x.id)",
+  "query": "SELECT g.name AS \"agent!: String\", x.role AS \"role!: String\", a.name AS \"area?: String\",\n                  r.runtime AS \"runtime?: String\", r.model AS \"launch_model?: String\",\n                  x.phase AS \"phase?: String\",\n                  goal.number AS \"goal?: i64\", c.goal_version AS \"goal_version?: i64\",\n                  sg.number AS \"subject_goal?: i64\",\n                  d.milestone_number AS \"milestone?: i64\",\n                  vp.number AS \"revision_proposal?: i64\", v.version AS \"version?: i64\",\n                  SUM(x.interrupted) AS \"interrupted!: i64\",\n                  SUM(COALESCE(x.cost_reported, x.cost_micro_usd > 0)) AS \"cost_reports!: i64\",\n                  SUM((1 - x.interrupted) * COALESCE(x.tokens_reported,\n                      x.input_tokens > 0 OR x.output_tokens > 0 OR x.cache_read_tokens > 0 OR x.cache_write_tokens > 0))\n                      AS \"token_reports!: i64\",\n                  COUNT(x.advisor_calls) FILTER (WHERE NOT x.interrupted) AS \"advisors!: i64\",\n                  SUM(IFNULL(x.advisor_calls, 0) * (1 - x.interrupted)) AS \"advisor_calls!: i64\",\n                  SUM(IFNULL(x.advisor_input, 0) * (1 - x.interrupted)) AS \"advisor_input!: i64\",\n                  SUM(IFNULL(x.advisor_output, 0) * (1 - x.interrupted)) AS \"advisor_output!: i64\",\n                  SUM(IFNULL(x.advisor_read, 0) * (1 - x.interrupted)) AS \"advisor_read!: i64\",\n                  SUM(IFNULL(x.advisor_write, 0) * (1 - x.interrupted)) AS \"advisor_write!: i64\",\n                  SUM(IFNULL(r.advisor_disabled, 0) * (1 - x.interrupted)) AS \"advisor_off!: i64\",\n                  COUNT(*) FILTER (WHERE NOT x.interrupted AND (x.subagent_calls IS NOT NULL OR EXISTS (\n                      SELECT 1 FROM worker_turn_helper_models h WHERE h.turn_id = x.id AND h.kind = 'subagent'\n                  ))) AS \"subagents!: i64\",\n                  COUNT(*) FILTER (WHERE NOT x.interrupted AND x.subagent_calls IS NULL AND EXISTS (\n                      SELECT 1 FROM worker_turn_helper_models h WHERE h.turn_id = x.id AND h.kind = 'subagent'\n                  )) AS \"subagents_untokened!: i64\",\n                  SUM(COALESCE(x.subagent_calls, (\n                      SELECT SUM(h.calls) FROM worker_turn_helper_models h WHERE h.turn_id = x.id AND h.kind = 'subagent'\n                  ), 0) * (1 - x.interrupted)) AS \"subagent_calls!: i64\",\n                  SUM(IFNULL(x.subagent_input, 0) * (1 - x.interrupted)) AS \"subagent_input!: i64\",\n                  SUM(IFNULL(x.subagent_output, 0) * (1 - x.interrupted)) AS \"subagent_output!: i64\",\n                  SUM(IFNULL(x.subagent_read, 0) * (1 - x.interrupted)) AS \"subagent_read!: i64\",\n                  SUM(IFNULL(x.subagent_write, 0) * (1 - x.interrupted)) AS \"subagent_write!: i64\",\n                  w.state AS \"state!: String\", x.model AS \"model?: String\",\n                  t.number AS \"task?: i64\", p.number AS \"proposal?: i64\",\n                  COALESCE(t.number, pt.number) AS \"subject?: i64\",\n                  COALESCE(t.title, pt.title) AS \"title?: String\",\n                  SUM(1 - x.interrupted) AS \"turns!: i64\", SUM(x.cost_micro_usd) AS \"cost!: i64\",\n                  SUM(x.input_tokens * (1 - x.interrupted)) AS \"input!: i64\",\n                  SUM(x.output_tokens * (1 - x.interrupted)) AS \"output!: i64\",\n                  SUM(x.cache_read_tokens * (1 - x.interrupted)) AS \"cache_read!: i64\",\n                  SUM(x.cache_write_tokens * (1 - x.interrupted)) AS \"cache_write!: i64\",\n                  MIN(x.created_at) AS \"first_at!: i64\", MAX(x.created_at) AS \"last_at!: i64\",\n                  x.rework_cause AS \"rework_cause?: String\", v.conflict_only AS \"conflict_only?: bool\",\n                  (SELECT COUNT(*) FROM proposal_versions f\n                   WHERE f.proposal_id = v.proposal_id AND f.fixed_in_checkout_id IS NOT NULL) AS \"fixes!: i64\",\n                  json_group_array(x.id) AS \"turn_ids!: String\"\n           FROM worker_turns x\n           JOIN worker_processes w ON w.id = x.worker_process_id\n           JOIN agents g ON g.id = w.agent_id\n           LEFT JOIN areas a ON a.id = x.area_id\n           LEFT JOIN tasks t ON t.id = x.task_id\n           LEFT JOIN proposals p ON p.id = x.proposal_id\n           LEFT JOIN tasks pt ON pt.id = p.task_id\n           LEFT JOIN worker_session_routes r ON r.id = x.launch_id\n           LEFT JOIN milestone_adoptions adopted\n             ON adopted.task_number = COALESCE(x.owner_adoption_task_number, x.owner_via_adoption_task_number)\n           LEFT JOIN plan_candidate_tasks receipt\n             ON receipt.task_number = COALESCE(x.owner_task_number, x.owner_via_task_number)\n             AND adopted.task_number IS NULL\n           LEFT JOIN plan_candidates c ON c.name = COALESCE(adopted.name, receipt.name)\n             AND c.version = COALESCE(adopted.version, receipt.version)\n           LEFT JOIN plan_decisions d ON d.name = c.name AND d.version = c.version\n           LEFT JOIN goals goal ON goal.id = c.goal_id\n           LEFT JOIN proposal_versions v ON v.id = x.version_id\n           LEFT JOIN proposals vp ON vp.id = v.proposal_id\n           LEFT JOIN milestone_task_owners sr ON sr.task_number = COALESCE(t.number, pt.number)\n           LEFT JOIN plan_candidates sc ON sc.name = sr.name AND sc.version = sr.version\n           LEFT JOIN goals sg ON sg.id = sc.goal_id\n           WHERE x.created_at >= ?1 AND (?2 IS NULL OR t.number = ?2 OR pt.number = ?2)\n             AND (?3 IS NULL OR goal.number = ?3 OR (goal.id IS NULL AND sg.number = ?3))\n           GROUP BY x.worker_process_id, x.model, x.task_id, x.proposal_id,\n                    r.runtime, r.model, c.name, c.version, x.version_id, x.phase, x.rework_cause\n           ORDER BY x.worker_process_id, MIN(x.created_at), MIN(x.id)",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,19 @@
         }
       },
       {
-        "name": "phase?: String",
+        "name": "launch_model?: String",
         "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "phase?: String",
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "goal?: i64",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "goal_version?: i64",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "subject_goal?: i64",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "milestone?: i64",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "revision_proposal?: i64",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "version?: i64",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,109 +137,109 @@
       },
       {
         "name": "interrupted!: i64",
-        "ordinal": 11,
-        "type_info": "Null",
-        "origin": "Expression"
-      },
-      {
-        "name": "cost_reports!: i64",
         "ordinal": 12,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "token_reports!: i64",
+        "name": "cost_reports!: i64",
         "ordinal": 13,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "advisors!: i64",
+        "name": "token_reports!: i64",
         "ordinal": 14,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "advisor_calls!: i64",
+        "name": "advisors!: i64",
         "ordinal": 15,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "advisor_input!: i64",
+        "name": "advisor_calls!: i64",
         "ordinal": 16,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "advisor_output!: i64",
+        "name": "advisor_input!: i64",
         "ordinal": 17,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "advisor_read!: i64",
+        "name": "advisor_output!: i64",
         "ordinal": 18,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "advisor_write!: i64",
+        "name": "advisor_read!: i64",
         "ordinal": 19,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "advisor_off!: i64",
+        "name": "advisor_write!: i64",
         "ordinal": 20,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "subagents!: i64",
+        "name": "advisor_off!: i64",
         "ordinal": 21,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "subagents_untokened!: i64",
+        "name": "subagents!: i64",
         "ordinal": 22,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "subagent_calls!: i64",
+        "name": "subagents_untokened!: i64",
         "ordinal": 23,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "subagent_input!: i64",
+        "name": "subagent_calls!: i64",
         "ordinal": 24,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "subagent_output!: i64",
+        "name": "subagent_input!: i64",
         "ordinal": 25,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "subagent_read!: i64",
+        "name": "subagent_output!: i64",
         "ordinal": 26,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "subagent_write!: i64",
+        "name": "subagent_read!: i64",
         "ordinal": 27,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "state!: String",
+        "name": "subagent_write!: i64",
         "ordinal": 28,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "state!: String",
+        "ordinal": 29,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -239,7 +250,7 @@
       },
       {
         "name": "model?: String",
-        "ordinal": 29,
+        "ordinal": 30,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -250,7 +261,7 @@
       },
       {
         "name": "task?: i64",
-        "ordinal": 30,
+        "ordinal": 31,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -261,7 +272,7 @@
       },
       {
         "name": "proposal?: i64",
-        "ordinal": 31,
+        "ordinal": 32,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -272,67 +283,67 @@
       },
       {
         "name": "subject?: i64",
-        "ordinal": 32,
-        "type_info": "Null",
-        "origin": "Expression"
-      },
-      {
-        "name": "title?: String",
         "ordinal": 33,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "turns!: i64",
+        "name": "title?: String",
         "ordinal": 34,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "cost!: i64",
+        "name": "turns!: i64",
         "ordinal": 35,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "input!: i64",
+        "name": "cost!: i64",
         "ordinal": 36,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "output!: i64",
+        "name": "input!: i64",
         "ordinal": 37,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "cache_read!: i64",
+        "name": "output!: i64",
         "ordinal": 38,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "cache_write!: i64",
+        "name": "cache_read!: i64",
         "ordinal": 39,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "first_at!: i64",
+        "name": "cache_write!: i64",
         "ordinal": 40,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "last_at!: i64",
+        "name": "first_at!: i64",
         "ordinal": 41,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
-        "name": "rework_cause?: String",
+        "name": "last_at!: i64",
         "ordinal": 42,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "rework_cause?: String",
+        "ordinal": 43,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -343,7 +354,7 @@
       },
       {
         "name": "conflict_only?: bool",
-        "ordinal": 43,
+        "ordinal": 44,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -354,13 +365,13 @@
       },
       {
         "name": "fixes!: i64",
-        "ordinal": 44,
+        "ordinal": 45,
         "type_info": "Null",
         "origin": "Expression"
       },
       {
         "name": "turn_ids!: String",
-        "ordinal": 45,
+        "ordinal": 46,
         "type_info": "Null",
         "origin": "Expression"
       }
@@ -373,6 +384,7 @@
       false,
       false,
       false,
+      true,
       true,
       false,
       true,
@@ -417,5 +429,5 @@
       null
     ]
   },
-  "hash": "be690abfe48ec4837d6e0ecf288c18370f2c55ad2e7505369b7406f21b59b2dd"
+  "hash": "fd88afdceb0ccecfbaff65b5a099b581a48377643865a3a11f3bcc9f1c46bc2d"
 }
