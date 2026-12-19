@@ -569,6 +569,109 @@ async fn the_approved_owner_and_revision_at_turn_start_survive_corrections_and_n
     );
 }
 
+/// T-3 is split off T-2, the task of G-7's milestone MS-8. Its build and review turns store T-2's receipt when they are recorded, so removing the link and the parent's checklist leaves them in the goal. A turn of T-2 keeps its own receipt and inherits none.
+#[tokio::test]
+async fn a_split_childs_turns_keep_the_parent_receipt_they_were_recorded_with() {
+    let (_dir, store) = seeded().await;
+    let author = process(&store, 4, Role::TaskWorker, Some(21)).await;
+    let reviewer = process(&store, 3, Role::Reviewer, None).await;
+    let parent = process(&store, 2, Role::TaskWorker, Some(21)).await;
+    let child = TaskId::from_number(3).unwrap();
+    store
+        .write(async |tx| {
+            sqlx::raw_sql(
+                r#"INSERT INTO goals(id,number,owner,created_at) VALUES(5,7,'human:ana',0);
+                   INSERT INTO milestones(number,goal_id,key,created_at) VALUES(8,5,'first',0);
+                   INSERT INTO goal_criteria(goal_id,version,key,position,required,proof,expect,target)
+                     VALUES(5,1,'C1',1,1,'human','works','');
+                   INSERT INTO milestone_versions VALUES(5,1,'first',1,'works');
+                   INSERT INTO goal_versions(goal_id,version,outcome,rationale,created_by,created_at,request_key)
+                     VALUES(5,1,'works','','human:ana',0,'v1');
+                   INSERT INTO goal_submissions VALUES(5,1,'main',0);
+                   INSERT INTO goal_decisions VALUES(5,1,'approve','human:ana',0,NULL);
+                   INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key,
+                                               goal_id,goal_version,milestone_key,expected_plan_revision)
+                     VALUES('one',1,'s','main',0,'[{"key":"two"}]',0,'publish',5,1,'first',0);
+                   INSERT INTO plan_candidate_tasks VALUES('one',1,1,'two',2);
+                   INSERT INTO plan_decisions(name,version,action,actor,created_at,milestone_number,expected_plan_revision)
+                     VALUES('one',1,'approve_and_publish','human:ana',0,8,0);
+                   INSERT INTO checklists (id,task_id,name,position,created_at) VALUES (1,2,'Subtasks',1,0);
+                   INSERT INTO checklist_items (number,checklist_id,linked_task_id,position,created_at) VALUES (1,1,3,1,0);"#,
+            )
+            .execute(tx.conn())
+            .await?;
+            agents::bind_task(tx, author, child).await?;
+            agents::bind_proposal(tx, reviewer, ProposalId::from_number(5).unwrap()).await?;
+            agents::bind_task(tx, parent, TaskId::from_number(2).unwrap()).await
+        })
+        .await
+        .unwrap();
+    turn(&store, author, 40, 20).await;
+    turn(&store, reviewer, 15, 21).await;
+    turn(&store, parent, 7, 22).await;
+    let owners = sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
+        "SELECT owner_task_number, owner_via_task_number FROM worker_turns ORDER BY id",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    assert_eq!(owners, [(None, Some(2)), (None, Some(2)), (Some(2), None)]);
+
+    let goal = GoalId::from_number(7).unwrap();
+    let owner = Some((goal, 1, MilestoneId::from_number(8).unwrap()));
+    let in_goal = async || {
+        agents::cost_groups(store.read(), None, None, Some(goal))
+            .await
+            .unwrap()
+            .iter()
+            .map(|g| (g.coverage.phase, g.coverage.owner, g.cost_micro_usd))
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        (TurnPhase::Build, owner, 40),
+        (TurnPhase::Review, owner, 15),
+        (TurnPhase::Build, owner, 7),
+    ];
+    assert_eq!(in_goal().await, expected);
+    exec(&store, "DELETE FROM checklist_items WHERE number = 1")
+        .await
+        .unwrap();
+    assert_eq!(
+        in_goal().await,
+        expected,
+        "the link's removal moves no turn"
+    );
+    exec(&store, "DELETE FROM checklists WHERE id = 1")
+        .await
+        .unwrap();
+    assert_eq!(
+        in_goal().await,
+        expected,
+        "nor the removal of the parent's checklist"
+    );
+
+    for (task, owner, via, refusal) in [
+        (3, "NULL", 3, "worker_turns owner via"),
+        (2, "NULL", 2, "worker_turns owner via"),
+        (3, "3", 2, "worker_turns_owner_via"),
+    ] {
+        let refused = exec(
+            &store,
+            &format!(
+                "INSERT INTO worker_turns(worker_process_id,role,area_id,task_id,cost_micro_usd,input_tokens,output_tokens,
+                     cache_read_tokens,cache_write_tokens,failed,interrupted,created_at,phase,owner_task_number,owner_via_task_number)
+                 VALUES({author},'task_worker',21,{task},0,0,0,0,0,0,0,30,'build',{owner},{via})"
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{refused:?}").contains(refusal),
+            "{task} {via}: {refused:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn helper_dollars_come_from_reconciled_model_rows_and_a_known_subagent_count() {
     let (_dir, store) = seeded().await;

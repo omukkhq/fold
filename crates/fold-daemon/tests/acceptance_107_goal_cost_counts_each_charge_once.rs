@@ -317,5 +317,45 @@ async fn acceptance_107_two_goals_a_shared_batch_and_a_split_child_add_up_to_the
     assert_eq!(micro(&later["unattributed_total"]), 0);
     let after = get(&h, "/cost").await;
     assert_eq!(micro(&after["attribution"]["unattributed"]), footer);
+
+    // The owner of a turn is fixed when the turn is recorded: removing the split child's link, then deleting its parent, moves none of its turns. The leads may take more turns meanwhile, so only the shared work grows.
+    let parent = h.call(LEAD, "get_task", json!({"id": "T-2"})).await;
+    let link = parent["checklists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|list| list["items"].as_array().unwrap())
+        .find(|item| item["linked_task"] == "T-4")
+        .unwrap_or_else(|| panic!("{parent}"))["id"]
+        .clone();
+    h.call(LEAD, "remove_checklist_item", json!({"id": link}))
+        .await;
+    let unlinked = get(&h, "/goals/G-2/cost").await;
+    assert_eq!(micro(&unlinked["total"]), header, "{unlinked}");
+    assert_eq!(unlinked["owned"], two["owned"]);
+    assert_eq!(micro(&unlinked["unattributed_total"]), 0);
+    let project = get(&h, "/cost").await;
+    assert_eq!(
+        project["attribution"]["owned"],
+        after["attribution"]["owned"]
+    );
+    assert_eq!(
+        project["attribution"]["unattributed"],
+        after["attribution"]["unattributed"]
+    );
+    h.call(MAIN, "delete_task", json!({"id": "T-2"})).await;
+    let deleted = get(&h, "/goals/G-2/cost").await;
+    assert_eq!(micro(&deleted["total"]), header, "{deleted}");
+    assert_eq!(deleted["owned"], two["owned"]);
+    assert_eq!(micro(&deleted["unattributed_total"]), 0);
+    let project = get(&h, "/cost").await;
+    assert_eq!(
+        project["attribution"]["owned"],
+        after["attribution"]["owned"]
+    );
+    assert_eq!(
+        project["attribution"]["unattributed"],
+        after["attribution"]["unattributed"]
+    );
     assert_consistent(&h.project).await;
 }

@@ -54,6 +54,7 @@ pub(super) async fn insert_turn(
     });
     let write_5m = cache_writes.map(|split| db_count(split.five_minutes));
     let write_1h = cache_writes.map(|split| db_count(split.one_hour));
+    let inherited = inherited_owner(tx, id).await?;
     // The cause is copied only on the CASE branch that makes the phase `rework`, which the column's constraint requires.
     let turn = sqlx::query_scalar!(
         r#"INSERT INTO worker_turns (
@@ -63,7 +64,7 @@ pub(super) async fn insert_turn(
                advisor_calls, advisor_input, advisor_output, advisor_read, advisor_write,
                subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write,
                thinking_tokens, rework_cause, first_context_tokens, peak_context_tokens,
-               cache_write_5m_tokens, cache_write_1h_tokens
+               cache_write_5m_tokens, cache_write_1h_tokens, owner_via_task_number
            )
            SELECT w.id, w.role, w.area_id, w.turn_task_id, b.proposal_id, w.model, ?2, ?3, ?4, ?5, ?6, ?7,
                   ?21 OR (?7 AND w.state NOT IN ('starting', 'working', 'idle')), ?8,
@@ -79,7 +80,9 @@ pub(super) async fn insert_turn(
                   ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22,
                   CASE WHEN b.proposal_id IS NOT NULL OR w.turn_task_id IS NULL THEN NULL
                        WHEN v.id IS NOT NULL THEN w.turn_rework_cause END,
-                  ?23, ?24, ?25, ?26
+                  ?23, ?24, ?25, ?26,
+                  CASE WHEN receipt.task_number IS NULL AND (b.proposal_id IS NOT NULL OR w.turn_task_id IS NOT NULL)
+                       THEN ?27 END
            FROM worker_processes w
            JOIN worker_turn_subjects b ON b.id = w.id
            LEFT JOIN proposals p ON p.id = b.proposal_id
@@ -114,7 +117,8 @@ pub(super) async fn insert_turn(
         first_context,
         peak_context,
         write_5m,
-        write_1h
+        write_1h,
+        inherited
     )
     .fetch_optional(tx.conn())
     .await?;
@@ -156,6 +160,34 @@ pub(super) async fn insert_turn(
         }
     }
     Ok(())
+}
+
+/// The receipt that owns a turn of worker `id` whose subject task has none: that of the nearest published task above the subject through parent links, fewest links first and then the lowest number. It is stored with the turn, so a link or a parent removed later never moves the turn.
+async fn inherited_owner(tx: &mut WriteTx, id: i64) -> Result<Option<i64>, StoreError> {
+    let owner = sqlx::query_scalar!(
+        r#"WITH RECURSIVE above(task_id, depth) AS (
+               SELECT COALESCE(w.turn_task_id, p.task_id), 0
+               FROM worker_processes w JOIN worker_turn_subjects b ON b.id = w.id
+               LEFT JOIN proposals p ON p.id = b.proposal_id
+               WHERE w.id = ?1 AND COALESCE(w.turn_task_id, p.task_id) IS NOT NULL
+               UNION
+               SELECT c.task_id, h.depth + 1 FROM above h
+               JOIN checklist_items i ON i.linked_task_id = h.task_id
+               JOIN checklists c ON c.id = i.checklist_id
+               WHERE h.depth < 64
+           )
+           SELECT n.number AS "number!: i64"
+           FROM above h JOIN tasks n ON n.id = h.task_id
+           JOIN plan_candidate_tasks r ON r.task_number = n.number
+           JOIN plan_decisions d ON d.name = r.name AND d.version = r.version
+           WHERE h.depth > 0
+           ORDER BY h.depth, n.number
+           LIMIT 1"#,
+        id
+    )
+    .fetch_optional(tx.conn())
+    .await?;
+    Ok(owner)
 }
 
 /// Whether per-model helper rows may be stored beside the turn's helper columns: the rows with tokens must add up to those columns exactly, and rows without tokens leave the columns unmeasured. Repeated models would break the one row per model.
@@ -354,7 +386,7 @@ async fn turn_helpers(
 
 /// The turns that ended at or after `since`, every turn without it, in groups of one worker, launch model, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals. With `goal`, only the turns whose owner is the goal, and those of the goal's tasks with no owner; [`TurnGroup::in_goal`] then leaves out the shared work among them. The queries read one snapshot.
 ///
-/// A turn's owner is the receipt recorded with it. A turn recorded without one, of a task that a lead split off a published task, takes the receipt of the nearest task above its subject through parent links, fewest links first and then the lowest number, counting only links and publications older than the turn, so a receipt or link that comes later never moves a turn already counted.
+/// A turn's owner is the receipt recorded with it: its subject's own, or for a task that a lead split off a published task, the receipt of the nearest published task above it, found when the turn was recorded. A receipt, link or deletion that comes later never moves a turn already counted.
 pub async fn cost_groups<'c>(
     executor: impl Acquire<'c, Database = Sqlite>,
     since: Option<Timestamp>,
@@ -377,27 +409,7 @@ async fn read_cost_groups(
     let task = task.map(TaskId::to_db);
     let goal = goal.map(GoalId::to_db);
     let rows = sqlx::query!(
-        r#"WITH RECURSIVE above(turn_id, task_id, depth, at) AS (
-               SELECT u.id, COALESCE(u.task_id, up.task_id), 0, u.created_at
-               FROM worker_turns u LEFT JOIN proposals up ON up.id = u.proposal_id
-               WHERE u.created_at >= ?1 AND u.owner_task_number IS NULL AND u.phase IS NOT 'shared'
-                 AND COALESCE(u.task_id, up.task_id) IS NOT NULL
-               UNION
-               SELECT h.turn_id, c.task_id, h.depth + 1, h.at FROM above h
-               JOIN checklist_items i ON i.linked_task_id = h.task_id AND i.created_at <= h.at
-               JOIN checklists c ON c.id = i.checklist_id
-               WHERE h.depth < 64
-           ), inherited(turn_id, task_number) AS (
-               SELECT turn_id, task_number FROM (
-                   SELECT h.turn_id, n.number AS task_number,
-                          ROW_NUMBER() OVER (PARTITION BY h.turn_id ORDER BY h.depth, n.number) AS nearest
-                   FROM above h JOIN tasks n ON n.id = h.task_id
-                   JOIN plan_candidate_tasks hr ON hr.task_number = n.number
-                   JOIN plan_decisions hd ON hd.name = hr.name AND hd.version = hr.version
-                   WHERE h.depth > 0 AND hd.created_at <= h.at
-               ) WHERE nearest = 1
-           )
-           SELECT g.name AS "agent!: String", x.role AS "role!: String", a.name AS "area?: String",
+        r#"SELECT g.name AS "agent!: String", x.role AS "role!: String", a.name AS "area?: String",
                   r.runtime AS "runtime?: String", r.model AS "launch_model?: String",
                   x.phase AS "phase?: String",
                   goal.number AS "goal?: i64", c.goal_version AS "goal_version?: i64",
@@ -451,9 +463,8 @@ async fn read_cost_groups(
            LEFT JOIN proposals p ON p.id = x.proposal_id
            LEFT JOIN tasks pt ON pt.id = p.task_id
            LEFT JOIN worker_session_routes r ON r.id = x.launch_id
-           LEFT JOIN inherited h ON h.turn_id = x.id
            LEFT JOIN plan_candidate_tasks receipt
-             ON receipt.task_number = COALESCE(x.owner_task_number, h.task_number)
+             ON receipt.task_number = COALESCE(x.owner_task_number, x.owner_via_task_number)
            LEFT JOIN plan_candidates c ON c.name = receipt.name AND c.version = receipt.version
            LEFT JOIN plan_decisions d ON d.name = receipt.name AND d.version = receipt.version
            LEFT JOIN goals goal ON goal.id = c.goal_id
