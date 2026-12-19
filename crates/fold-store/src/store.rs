@@ -375,6 +375,12 @@ impl Store {
         (self.writer.size(), self.readers.size())
     }
 
+    /// Whether a write holds the writer connection, so a test that holds the database lock from another connection sees a command reach its write.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn writer_in_use(&self) -> bool {
+        usize::try_from(self.writer.size()).is_ok_and(|size| size > self.writer.num_idle())
+    }
+
     /// The read pool. Its connections are opened read-only, so a write through them fails. A connection it opens after the database file was deleted or replaced fails the file check, so a read then fails with `PoolTimedOut` at the acquire timeout instead of reading the other file.
     pub fn read(&self) -> &SqlitePool {
         &self.readers

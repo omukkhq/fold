@@ -917,3 +917,110 @@ async fn expired_terms_are_neither_submitted_nor_granted() {
         "expired"
     );
 }
+
+/// Holds the database lock from another connection while `command` queues for the writer, moves the clock two minutes on once the command holds the writer, and releases the lock: the command's write runs after the move.
+async fn past_the_expiry_in_the_queue<T>(
+    project: &TestProject,
+    command: impl std::future::Future<Output = T>,
+) -> T {
+    use sqlx::Connection;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+    use std::time::Duration;
+    let options = SqliteConnectOptions::new()
+        .filename(project.paths().db())
+        .busy_timeout(Duration::from_secs(30));
+    let mut holder = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let expire = async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !project.store().writer_in_use() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the command reaches its write");
+        project.clock().advance(Duration::from_secs(120)).unwrap();
+        sqlx::query("COMMIT").execute(&mut holder).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(command, expire);
+    holder.close().await.unwrap();
+    result
+}
+
+/// A grant or a withdrawal is judged at the time of its write: one that waited for the writer past the expiry finds the terms expired, though they held when the call arrived.
+#[tokio::test]
+async fn a_grant_or_withdrawal_that_waits_for_the_writer_past_the_expiry_finds_the_terms_expired() {
+    use fold_core::tasks::goals::GoalDecisionAction::{
+        ApproveWithDelegation, ApproveWithoutDelegation,
+    };
+    let project = TestProject::plain().await;
+    web_area(&project).await;
+    let tasks = service(&project, &EventBus::new());
+    let ana = human("ana");
+    let at =
+        |millis| fold_core::Timestamp::from_millis(project.now().as_millis() + millis).unwrap();
+    let mut goals = Vec::new();
+    for (key, expiry) in [("plain", at(60_000)), ("granted", at(180_000))] {
+        let drafted = tasks
+            .draft_goal(&ana, None, 0, key, &bounded(Some(expiry)))
+            .await
+            .unwrap();
+        let goal = drafted.summary.goal;
+        tasks
+            .submit_goal(&ana, goal, 1, &format!("submit-{key}"))
+            .await
+            .unwrap();
+        goals.push((goal, drafted.delegation.unwrap().digest));
+    }
+    let (plain, digest) = goals[0].clone();
+    tasks
+        .decide_goal(
+            &ana,
+            plain,
+            1,
+            "approve-plain",
+            ApproveWithoutDelegation,
+            None,
+        )
+        .await
+        .unwrap();
+    let (granted, granted_digest) = goals[1].clone();
+    tasks
+        .decide_goal(
+            &ana,
+            granted,
+            1,
+            "approve-granted",
+            ApproveWithDelegation {
+                digest: granted_digest,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let grant =
+        past_the_expiry_in_the_queue(&project, tasks.grant_delegation(&ana, plain, 1, &digest))
+            .await;
+    let (code, details) = refusal(grant);
+    assert_eq!(
+        (code.as_str(), &details["standing"]),
+        (codes::DELEGATION_INACTIVE, &json!("expired"))
+    );
+    let after_grant = tasks.goal(plain, None).await.unwrap();
+    assert!(after_grant.delegation.unwrap().grant.is_none());
+
+    let revoke =
+        past_the_expiry_in_the_queue(&project, tasks.revoke_delegation(&ana, granted, 1, "Stop"))
+            .await;
+    let (code, details) = refusal(revoke);
+    assert_eq!(
+        (code.as_str(), &details["standing"]),
+        (codes::DELEGATION_INACTIVE, &json!("expired"))
+    );
+    let after_revoke = tasks.goal(granted, None).await.unwrap();
+    assert!(after_revoke.delegation.unwrap().revocation.is_none());
+}

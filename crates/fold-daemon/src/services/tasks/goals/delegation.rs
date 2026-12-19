@@ -236,10 +236,11 @@ impl TaskService {
     ) -> Result<GoalVersion, TaskError> {
         let author = actor.event_actor();
         let mut events = EventBuffer::new();
-        let now = self.clock.now();
         let saved = self
             .store
             .write(async |tx| {
+                // The expiry is judged at the time of the write: a grant can wait for the writer past it.
+                let now = self.clock.now();
                 let starter = starter_of(tx, actor).await?;
                 policy::can_grant_delegation(&starter).map_err(FoldError::from)?;
                 let mut saved = load(tx.conn(), goal, Some(version)).await?;
@@ -309,10 +310,11 @@ impl TaskService {
         check_revoke_reason(reason)?;
         let author = actor.event_actor();
         let mut events = EventBuffer::new();
-        let now = self.clock.now();
         let saved = self
             .store
             .write(async |tx| {
+                // As in a grant: a withdrawal can wait for the writer past the expiry.
+                let now = self.clock.now();
                 let starter = starter_of(tx, actor).await?;
                 policy::can_revoke_delegation(&starter).map_err(FoldError::from)?;
                 let mut saved = load(tx.conn(), goal, Some(version)).await?;
