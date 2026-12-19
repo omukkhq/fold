@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 129] = [
+const FOLD_TOOLS: [&str; 130] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -123,6 +123,7 @@ const FOLD_TOOLS: [&str; 129] = [
     "get_goal",
     "list_goals",
     "get_milestone",
+    "get_goal_cost",
     "create_task",
     "create_task_plan",
     "publish_task_plan",
@@ -224,7 +225,7 @@ const FOLD_TOOLS: [&str; 129] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 1] = ["propose_replan"];
+const PENDING_TOOLS: [&str; 0] = [];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 248] = [
@@ -540,7 +541,8 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "adoption_shape",
 ];
 
-const NON_TOOL_NAMES: [&str; 160] = [
+const NON_TOOL_NAMES: [&str; 161] = [
+    "awaiting_approval",
     "expected_scope",
     "expected_paths",
     "later_asks",
@@ -752,6 +754,8 @@ fn role_steps(role: Role) -> &'static [&'static str] {
             "get_goal_progress",
             "link_goal_evidence",
             "get_plan_candidate",
+            "propose_replan",
+            "get_goal_cost",
             "get_goal",
             "list_goals",
             "get_milestone",
@@ -2252,7 +2256,9 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 55] = [
+const REFERENCE_NAMES: [&str; 57] = [
+    "in_progress",
+    "turns_without_cost",
     "repeated_failure",
     "plan_by_plan",
     "add_prerequisite",

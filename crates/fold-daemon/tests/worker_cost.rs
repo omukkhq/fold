@@ -506,6 +506,26 @@ async fn a_goals_cost_holds_its_tasks_turns_and_the_project_attributes_them() {
         row["advisor"]["cost_micro_usd"].is_null(),
         "unknown is never $0"
     );
+    let compact = harness
+        .call("web-lead", "get_goal_cost", json!({"goal": "G-7"}))
+        .await;
+    assert_eq!(
+        compact,
+        json!({
+            "goal": "G-7", "total_micro_usd": built, "turns": 1, "turns_without_cost": 0,
+            "owned_micro_usd": built,
+            "owned": [{"version": 1, "milestone": "MS-8", "phase": "build", "cost_micro_usd": built}],
+            "unattributed_micro_usd": 0, "unattributed": [], "rework_micro_usd": 0
+        })
+    );
+    let unknown = harness
+        .refused("web-lead", "get_goal_cost", json!({"goal": "G-99"}))
+        .await;
+    assert_eq!(unknown["code"], "not_found");
+    assert_eq!(
+        unknown["hint"],
+        "call list_goals for the goal id and latest version, then get_goal for an existing version"
+    );
 
     let project = get(&harness, &format!("/api/v1/projects/{SLUG}/cost")).await;
     let attribution = &project["attribution"];

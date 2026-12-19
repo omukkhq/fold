@@ -395,6 +395,7 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "link_goal_evidence",
             "list_goals",
             "get_milestone",
+            "get_goal_cost",
             "create_request",
             "list_requests",
             "get_request",

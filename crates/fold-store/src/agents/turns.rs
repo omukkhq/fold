@@ -352,7 +352,9 @@ async fn turn_helpers(
         .collect())
 }
 
-/// The turns that ended at or after `since`, every turn without it, in groups of one worker, launch model, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals. With `goal`, only the turns whose recorded owner is the goal, and those of the goal's tasks with no recorded owner; [`TurnGroup::in_goal`] then leaves out the shared work among them. The queries read one snapshot.
+/// The turns that ended at or after `since`, every turn without it, in groups of one worker, launch model, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals. With `goal`, only the turns whose owner is the goal, and those of the goal's tasks with no owner; [`TurnGroup::in_goal`] then leaves out the shared work among them. The queries read one snapshot.
+///
+/// A turn's owner is the receipt recorded with it. A turn recorded without one, of a task that a lead split off a published task, takes the receipt of the nearest task above its subject through parent links, fewest links first and then the lowest number, counting only links and publications older than the turn, so a receipt or link that comes later never moves a turn already counted.
 pub async fn cost_groups<'c>(
     executor: impl Acquire<'c, Database = Sqlite>,
     since: Option<Timestamp>,
@@ -375,7 +377,27 @@ async fn read_cost_groups(
     let task = task.map(TaskId::to_db);
     let goal = goal.map(GoalId::to_db);
     let rows = sqlx::query!(
-        r#"SELECT g.name AS "agent!: String", x.role AS "role!: String", a.name AS "area?: String",
+        r#"WITH RECURSIVE above(turn_id, task_id, depth, at) AS (
+               SELECT u.id, COALESCE(u.task_id, up.task_id), 0, u.created_at
+               FROM worker_turns u LEFT JOIN proposals up ON up.id = u.proposal_id
+               WHERE u.created_at >= ?1 AND u.owner_task_number IS NULL AND u.phase IS NOT 'shared'
+                 AND COALESCE(u.task_id, up.task_id) IS NOT NULL
+               UNION
+               SELECT h.turn_id, c.task_id, h.depth + 1, h.at FROM above h
+               JOIN checklist_items i ON i.linked_task_id = h.task_id AND i.created_at <= h.at
+               JOIN checklists c ON c.id = i.checklist_id
+               WHERE h.depth < 64
+           ), inherited(turn_id, task_number) AS (
+               SELECT turn_id, task_number FROM (
+                   SELECT h.turn_id, n.number AS task_number,
+                          ROW_NUMBER() OVER (PARTITION BY h.turn_id ORDER BY h.depth, n.number) AS nearest
+                   FROM above h JOIN tasks n ON n.id = h.task_id
+                   JOIN plan_candidate_tasks hr ON hr.task_number = n.number
+                   JOIN plan_decisions hd ON hd.name = hr.name AND hd.version = hr.version
+                   WHERE h.depth > 0 AND hd.created_at <= h.at
+               ) WHERE nearest = 1
+           )
+           SELECT g.name AS "agent!: String", x.role AS "role!: String", a.name AS "area?: String",
                   r.runtime AS "runtime?: String", r.model AS "launch_model?: String",
                   x.phase AS "phase?: String",
                   goal.number AS "goal?: i64", c.goal_version AS "goal_version?: i64",
@@ -429,7 +451,9 @@ async fn read_cost_groups(
            LEFT JOIN proposals p ON p.id = x.proposal_id
            LEFT JOIN tasks pt ON pt.id = p.task_id
            LEFT JOIN worker_session_routes r ON r.id = x.launch_id
-           LEFT JOIN plan_candidate_tasks receipt ON receipt.task_number = x.owner_task_number
+           LEFT JOIN inherited h ON h.turn_id = x.id
+           LEFT JOIN plan_candidate_tasks receipt
+             ON receipt.task_number = COALESCE(x.owner_task_number, h.task_number)
            LEFT JOIN plan_candidates c ON c.name = receipt.name AND c.version = receipt.version
            LEFT JOIN plan_decisions d ON d.name = receipt.name AND d.version = receipt.version
            LEFT JOIN goals goal ON goal.id = c.goal_id
@@ -439,9 +463,9 @@ async fn read_cost_groups(
            LEFT JOIN plan_candidates sc ON sc.name = sr.name AND sc.version = sr.version
            LEFT JOIN goals sg ON sg.id = sc.goal_id
            WHERE x.created_at >= ?1 AND (?2 IS NULL OR t.number = ?2 OR pt.number = ?2)
-             AND (?3 IS NULL OR goal.number = ?3 OR (x.owner_task_number IS NULL AND sg.number = ?3))
+             AND (?3 IS NULL OR goal.number = ?3 OR (receipt.task_number IS NULL AND sg.number = ?3))
            GROUP BY x.worker_process_id, x.model, x.task_id, x.proposal_id,
-                    r.runtime, r.model, x.owner_task_number, x.version_id, x.phase, x.rework_cause
+                    r.runtime, r.model, receipt.task_number, x.version_id, x.phase, x.rework_cause
            ORDER BY x.worker_process_id, MIN(x.created_at), MIN(x.id)"#,
         since,
         task,

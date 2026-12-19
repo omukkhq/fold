@@ -1,3 +1,4 @@
+use fold_core::cost::{GoalCostReport, TurnGroup, TurnPhase};
 use fold_core::tasks::goals::{GoalDraft, Object};
 use fold_core::{Actor, FoldError, GoalId, codes};
 use rmcp::handler::server::common::schema_for_type;
@@ -8,8 +9,9 @@ use serde_json::{Value, json};
 
 use super::id;
 use crate::goal_wire::{GoalDraftBody, GoalPageView, GoalVersionView};
-use crate::mcp::error::from_task;
+use crate::mcp::error::{from_agent, from_task};
 use crate::mcp::parse;
+use crate::services::agents::AgentService;
 use crate::services::tasks::{EvidenceSource, LinkEvidence, TaskService};
 
 const DRAFT_GOAL: &str = "draft_goal";
@@ -19,6 +21,7 @@ const GET_GOAL_PROGRESS: &str = "get_goal_progress";
 const LINK_GOAL_EVIDENCE: &str = "link_goal_evidence";
 const LIST_GOALS: &str = "list_goals";
 const GET_MILESTONE: &str = "get_milestone";
+const GET_GOAL_COST: &str = "get_goal_cost";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -89,6 +92,14 @@ struct GetGoalProgressInput {
     /// Exact version to inspect. Defaults to the latest, which may not be active.
     #[serde(default, deserialize_with = "crate::mcp::args::optional_version")]
     version: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+struct GetGoalCostInput {
+    /// The goal, such as G-1.
+    goal: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -168,7 +179,7 @@ impl LinkGoalEvidenceInput {
     }
 }
 
-pub(super) fn tools() -> [Tool; 7] {
+pub(super) fn tools() -> [Tool; 8] {
     [
         Tool::new(
             DRAFT_GOAL,
@@ -205,7 +216,65 @@ pub(super) fn tools() -> [Tool; 7] {
             "Read the most recent goal version containing this milestone, even if a later draft omits it. Match the id in milestone_ids to the key in draft.milestones.",
             schema_for_type::<GetMilestoneInput>(),
         ),
+        Tool::new(
+            GET_GOAL_COST,
+            "Read the reported cost equivalents of a goal's work in all time, in millionths of a US dollar: owned, the turns whose recorded owner is a milestone of the goal, by goal version, milestone and phase; unattributed, the turns of the goal's tasks that have no recorded owner, by task; and total, both added up. Shared work of leads, main and review batches is in no goal, and a turn counts in one goal at most. turns_without_cost counts turns that reported no cost: their cost is unknown, not zero. Not a bill.",
+            schema_for_type::<GetGoalCostInput>(),
+        ),
     ]
+}
+
+/// Runs `get_goal_cost`. `None` for other tools.
+pub(super) async fn run_cost(
+    agents: &AgentService,
+    tool: &str,
+    arguments: &JsonObject,
+) -> Result<Option<Value>, FoldError> {
+    if tool != GET_GOAL_COST {
+        return Ok(None);
+    }
+    let input: GetGoalCostInput = parse(arguments)?;
+    let goal = goal_id(&input.goal)?;
+    let (report, groups) = agents
+        .goal_cost(goal)
+        .await
+        .map_err(|error| version_error(from_agent(error), tool))?;
+    Ok(Some(goal_cost(goal, &report, &groups)))
+}
+
+fn phase(phase: TurnPhase) -> &'static str {
+    match phase {
+        TurnPhase::Build => "build",
+        TurnPhase::Rework => "rework",
+        TurnPhase::Review => "review",
+        TurnPhase::Shared => "shared",
+        TurnPhase::Unknown => "unknown",
+    }
+}
+
+fn goal_cost(goal: GoalId, report: &GoalCostReport, groups: &[TurnGroup]) -> Value {
+    let turns_without_cost: u64 = groups
+        .iter()
+        .map(|group| {
+            (group.turns + group.coverage.interrupted).saturating_sub(group.coverage.cost_reports)
+        })
+        .sum();
+    json!({
+        "goal": goal,
+        "total_micro_usd": report.total.cost_micro_usd,
+        "turns": report.total.turns,
+        "turns_without_cost": turns_without_cost,
+        "owned_micro_usd": report.owned_total.cost_micro_usd,
+        "owned": report.owned.iter().map(|((version, milestone, part), amount)| json!({
+            "version": version, "milestone": milestone, "phase": phase(*part),
+            "cost_micro_usd": amount.cost_micro_usd,
+        })).collect::<Vec<_>>(),
+        "unattributed_micro_usd": report.unattributed_total.cost_micro_usd,
+        "unattributed": report.unattributed.iter().map(|(task, _, amount)| json!({
+            "task": task, "cost_micro_usd": amount.cost_micro_usd,
+        })).collect::<Vec<_>>(),
+        "rework_micro_usd": report.rework.rework.total(),
+    })
 }
 
 fn goal_id(text: &str) -> Result<GoalId, FoldError> {

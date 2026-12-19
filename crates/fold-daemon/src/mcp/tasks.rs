@@ -867,6 +867,9 @@ pub async fn call(
     if let Some(value) = goals::run(&server.tasks, tool, &actor, arguments).await? {
         return Ok(Some(value));
     }
+    if let Some(value) = goals::run_cost(&server.agents, tool, arguments).await? {
+        return Ok(Some(value));
+    }
     if let Some(value) = requests::run(server, tool, &actor, arguments).await? {
         return Ok(Some(value));
     }
