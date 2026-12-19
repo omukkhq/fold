@@ -21,6 +21,9 @@ export const keys = {
       ? ([slug, "goal-progress", goal] as const)
       : ([slug, "goal-progress", goal, version] as const),
   goal: (slug: string, goal: string) => [slug, "goal", goal] as const,
+  /** Under the goal's progress, so every goal event refreshes it too. */
+  goalCancelPreview: (slug: string, goal: string) =>
+    [slug, "goal-progress", goal, "cancel-preview"] as const,
   /** The draft is immutable, but its decision and the currently active version can change. */
   goalVersions: (slug: string, goal: string) =>
     [slug, "goal-version", goal] as const,

@@ -22,6 +22,11 @@ export type AdoptionTask = Schemas["AdoptionTaskView"];
 export type AdoptionGroup = Schemas["AdoptionGroupView"];
 export type AdoptTasks = Schemas["AdoptTasksBody"];
 type PlanCandidate = Schemas["PlanCandidateView"];
+export type GoalLifecycle = Schemas["GoalLifecycleView"];
+export type GoalImpact = Schemas["GoalImpactView"];
+export type GoalControlOutcome = Schemas["GoalControlOutcome"];
+export type GoalControlBody = Schemas["GoalControlBody"];
+export type CancelGoalBody = Schemas["CancelGoalBody"];
 type GoalPage = Schemas["GoalPageView"];
 
 export const goalsQuery = (slug: string) =>
@@ -200,6 +205,59 @@ export function adoptTasks(
   return unwrap(
     api.POST("/api/v1/projects/{slug}/milestones/{id}/adoptions", {
       params: { path: { slug, id: milestone } },
+      body,
+    }),
+  );
+}
+
+/** What a cancellation would leave for a person, with the digest the cancellation confirms; always read fresh. */
+export const goalCancelPreviewQuery = (slug: string, goal: string) =>
+  queryOptions({
+    queryKey: keys.goalCancelPreview(slug, goal),
+    queryFn: ({ signal }) =>
+      unwrap<GoalImpact>(
+        api.GET("/api/v1/projects/{slug}/goals/{goal}/cancel-preview", {
+          signal,
+          params: { path: { slug, goal } },
+        }),
+      ),
+    staleTime: 0,
+  });
+
+export function pauseGoal(
+  slug: string,
+  goal: string,
+  body: GoalControlBody,
+): Promise<GoalControlOutcome> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/goals/{goal}/pause", {
+      params: { path: { slug, goal } },
+      body,
+    }),
+  );
+}
+
+export function resumeGoal(
+  slug: string,
+  goal: string,
+  body: GoalControlBody,
+): Promise<GoalControlOutcome> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/goals/{goal}/resume", {
+      params: { path: { slug, goal } },
+      body,
+    }),
+  );
+}
+
+export function cancelGoal(
+  slug: string,
+  goal: string,
+  body: CancelGoalBody,
+): Promise<GoalControlOutcome> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/goals/{goal}/cancel", {
+      params: { path: { slug, goal } },
       body,
     }),
   );

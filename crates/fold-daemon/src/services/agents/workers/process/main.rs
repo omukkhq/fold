@@ -377,6 +377,9 @@ impl Supervisor {
                 | types::PLAN_DECIDED
                 | types::GOAL_DELEGATION_GRANTED
                 | types::GOAL_DELEGATION_REVOKED
+                | types::GOAL_PAUSED
+                | types::GOAL_RESUMED
+                | types::GOAL_CANCELLED
         ) && event.actor.is_human())
             || matches!(
                 event.event_type,

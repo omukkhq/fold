@@ -159,6 +159,20 @@ const progress: GoalProgress = {
   next: "Verify restart on the phone.",
   delegation: null,
   obligations: [],
+  lifecycle: {
+    state: "verifying",
+    since: null,
+    next_actor: "main",
+    control: {
+      goal: "G-7",
+      control: "runs",
+      action: null,
+      by: null,
+      reason: null,
+      at: null,
+      version: null,
+    },
+  },
   criteria: [
     {
       key: "restart",

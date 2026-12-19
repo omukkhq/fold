@@ -15,7 +15,15 @@ use crate::services::agents::starter_of;
 use crate::services::events::EventBuffer;
 use crate::services::messages::send_from_fold_in_tx;
 
+mod control;
 mod delegation;
+pub use control::{
+    ClaimImpactView, ControlCommand, GoalControlOutcome, GoalControlView, GoalImpactView,
+    GoalLifecycleView, QueuedImpactView, WorkspaceImpactView,
+};
+pub(crate) use control::{
+    ProgressFacts, held_tasks, hold_refusal, lifecycle_view, refuse_goal_write,
+};
 pub use delegation::{DelegationView, MAX_REVOKE_REASON_CHARS};
 
 impl TaskService {
@@ -62,6 +70,7 @@ impl TaskService {
                 }
                 if let Some(id) = goal {
                     require_latest(tx.conn(), id, expected_goal_version).await?;
+                    refuse_goal_write(tx.conn(), &starter, id, false).await?;
                 }
                 if let Some(terms) = &draft.delegation {
                     let areas: Vec<_> = fold_store::agents::list_areas(tx.conn())
@@ -187,6 +196,7 @@ impl TaskService {
                     return Ok(saved);
                 }
                 require_latest(tx.conn(), goal, version).await?;
+                refuse_goal_write(tx.conn(), &starter, goal, false).await?;
                 let mut saved = load(tx.conn(), goal, Some(version)).await?;
                 if let Some((action, _)) = &decision {
                     action.check_choice(digest_of(&saved))?;

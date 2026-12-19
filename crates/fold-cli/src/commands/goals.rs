@@ -19,7 +19,9 @@ use fold_daemon::http::candidates::{
 };
 use fold_daemon::http::goals::AdoptionPreviewView;
 use fold_daemon::http::tasks::TaskStatus;
-use fold_daemon::services::tasks::{GoalEvidenceView, GoalProgress};
+use fold_daemon::services::tasks::{
+    GoalControlOutcome, GoalControlView, GoalEvidenceView, GoalImpactView, GoalProgress,
+};
 use hyper::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,18 @@ enum GoalCommand {
     },
     /// Make existing tasks a milestone's own: shows the preview of exactly those tasks and asks before it adopts them; their status, claims and history stay
     Adopt(AdoptArgs),
+    /// Pause a goal: fold starts, restarts and claims none of its work and stops its task workers with their claims and files kept; checks, reviews, integrations and other goals go on
+    Pause(ControlTarget),
+    /// Resume a paused goal: its stopped task workers run again and its queued starts are served
+    Resume(ControlTarget),
+    /// Cancel a goal after showing what it leaves for a person: its work starts no more, and its tasks, proposals, claims and history stay
+    Cancel {
+        #[command(flatten)]
+        target: ControlTarget,
+        /// Cancel without asking; only for a script a person set up for this
+        #[arg(long)]
+        yes: bool,
+    },
     /// Return a submitted version for revision, explaining what must change
     Return {
         #[command(flatten)]
@@ -285,6 +299,29 @@ impl ReviewTarget {
 }
 
 #[derive(Args, Debug)]
+struct ControlTarget {
+    /// The goal, such as G-1
+    goal: GoalId,
+    /// Why, in 1 to 1000 characters
+    #[arg(long)]
+    reason: String,
+    /// Retry key; defaults to a new key for each run
+    #[arg(long, value_name = "KEY")]
+    request_key: Option<String>,
+}
+
+impl ControlTarget {
+    fn body(&self, action: &str) -> Value {
+        let key = self.request_key.clone().unwrap_or_else(|| {
+            let now = Timestamp::from_system_time(std::time::SystemTime::now())
+                .unwrap_or(Timestamp::EPOCH);
+            format!("fld:{}:{action}:{}", self.goal, now.as_millis())
+        });
+        json!({"request_key": key, "reason": self.reason})
+    }
+}
+
+#[derive(Args, Debug)]
 struct Input {
     /// Read the complete JSON request from FILE, or - for standard input
     #[arg(long, value_name = "FILE", default_value = "-")]
@@ -485,6 +522,19 @@ impl GoalArgs {
             ),
             GoalCommand::Delegation { command } => self.delegation(command, out),
             GoalCommand::Adopt(args) => self.adopt(args, out),
+            GoalCommand::Pause(target) => self.options.request(
+                &format!("goals/{}/pause", target.goal),
+                Some(&target.body("pause")),
+                out,
+                outcome_lines,
+            ),
+            GoalCommand::Resume(target) => self.options.request(
+                &format!("goals/{}/resume", target.goal),
+                Some(&target.body("resume")),
+                out,
+                outcome_lines,
+            ),
+            GoalCommand::Cancel { target, yes } => self.cancel(target, *yes, out),
             GoalCommand::Show { goal, version } => {
                 let action = match version {
                     Some(version) => format!("goals/{goal}?version={version}"),
@@ -580,6 +630,67 @@ impl GoalArgs {
             Some(&body),
             out,
             goal_lines,
+        )
+    }
+
+    /// Shows the impact of the cancellation and asks the person, so a goal is never cancelled from a shell with no terminal, such as an agent's, nor for an impact no one read: the cancellation names the digest of the impact shown.
+    fn cancel(
+        &self,
+        target: &ControlTarget,
+        yes: bool,
+        out: &mut impl Write,
+    ) -> Result<(), RemoteError> {
+        let goal = target.goal;
+        let response = request_project_with(
+            self.options.socket.as_deref(),
+            self.options.project.as_deref(),
+            Method::GET,
+            &format!("goals/{goal}/cancel-preview"),
+            None,
+        )?;
+        refusal(&response)?;
+        let impact: GoalImpactView =
+            serde_json::from_value(response.body).map_err(|_| RemoteError::Answer)?;
+        let Some(digest) = impact.digest.clone() else {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                format!("{goal} cannot be cancelled now"),
+            )
+            .with_hint(format!(
+                "run `fld goal progress {goal}` to see whether it is approved, achieved or cancelled already"
+            ))
+            .into());
+        };
+        let mut prompt: Box<dyn Write + '_> = if self.options.json {
+            Box::new(io::stderr())
+        } else {
+            Box::new(&mut *out)
+        };
+        for line in impact_lines(&impact) {
+            output::line(&mut prompt, &line)?;
+        }
+        let command = self.options.with_paths(format!(
+            "fld goal cancel {goal} --reason {}",
+            output::shell_quote(Path::new(&target.reason))
+        ));
+        let agreed = Consent::of(yes).ask_because(
+            "Cancel this goal? Its work starts no more, and the work above stays for you to dispose of",
+            &command,
+            "ends the goal for good",
+            &mut io::stdin().lock(),
+            &mut prompt,
+        )?;
+        drop(prompt);
+        if !agreed {
+            return output::line(out, "nothing cancelled").map_err(Into::into);
+        }
+        let mut body = target.body("cancel");
+        body["preview_digest"] = json!(digest);
+        self.options.request(
+            &format!("goals/{goal}/cancel"),
+            Some(&body),
+            out,
+            outcome_lines,
         )
     }
 
@@ -839,6 +950,79 @@ fn evidence_source(entry: &GoalEvidenceView) -> Result<String, RemoteError> {
     }
 }
 
+fn control_line(control: &GoalControlView) -> String {
+    match (&control.action, &control.by, control.at) {
+        (Some(action), Some(by), Some(at)) => {
+            let done = match action.as_str() {
+                "pause" => "paused",
+                "resume" => "resumed",
+                _ => "cancelled",
+            };
+            let at = Timestamp::from_millis(at).map_or_else(|_| at.to_string(), output::local_time);
+            format!("{done} by {} · {at}", output::person(&escape_control(by)))
+        }
+        _ => "never paused or cancelled".to_owned(),
+    }
+}
+
+fn impact_lines(impact: &GoalImpactView) -> Vec<String> {
+    let mut item = Item::new(format!(
+        "{} {}",
+        escape_control(&impact.goal),
+        escape_control(&impact.control.control)
+    ));
+    item.detail(control_line(&impact.control));
+    if let Some(reason) = &impact.control.reason {
+        item.detail(format_args!("reason: {}", escape_control(reason)));
+    }
+    let list = |name: &str, ids: Vec<String>| {
+        if ids.is_empty() {
+            format!("{name}: none")
+        } else {
+            format!("{name}: {}", escape_control(&ids.join(", ")))
+        }
+    };
+    item.detail(list("tasks", impact.tasks.clone()));
+    item.detail(list("open proposals", impact.proposals.clone()));
+    item.detail(list(
+        "claims",
+        impact
+            .claims
+            .iter()
+            .map(|claim| format!("{} by {}", claim.task, claim.holder))
+            .collect(),
+    ));
+    item.detail(list(
+        "queued starts",
+        impact
+            .queued_starts
+            .iter()
+            .map(|start| {
+                format!(
+                    "{} for {}",
+                    start.role.replace('_', " "),
+                    start.tasks.join(" ")
+                )
+            })
+            .collect(),
+    ));
+    item.detail(list(
+        "workspaces",
+        impact
+            .workspaces
+            .iter()
+            .map(|space| format!("{} of {}", space.workspace, space.task))
+            .collect(),
+    ));
+    item.detail(list("task workers", impact.workers.clone()));
+    item.detail(list("needed by other work", impact.needed_by.clone()));
+    output::items(vec![item])
+}
+
+fn outcome_lines(outcome: GoalControlOutcome) -> Result<Vec<String>, RemoteError> {
+    Ok(impact_lines(&outcome.impact))
+}
+
 fn progress_lines(progress: GoalProgress) -> Result<Vec<String>, RemoteError> {
     let time = |millis| {
         Timestamp::from_millis(millis)
@@ -865,6 +1049,22 @@ fn progress_lines(progress: GoalProgress) -> Result<Vec<String>, RemoteError> {
             escape_control(&revision),
             time(at)?
         ));
+    }
+    let lifecycle = &progress.lifecycle;
+    let since = match lifecycle.since {
+        Some(at) => format!(" since {}", time(at)?),
+        None => String::new(),
+    };
+    goal.detail(format_args!(
+        "state: {}{since} · next actor: {}",
+        escape_control(&lifecycle.state).replace('_', " "),
+        escape_control(&lifecycle.next_actor)
+    ));
+    if lifecycle.control.action.is_some() {
+        goal.detail(control_line(&lifecycle.control));
+        if let Some(reason) = &lifecycle.control.reason {
+            goal.detail(format_args!("reason: {}", escape_control(reason)));
+        }
     }
     goal.detail(format_args!("next: {}", escape_control(&progress.next)));
     for obligation in &progress.obligations {

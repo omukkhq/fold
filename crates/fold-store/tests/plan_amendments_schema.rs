@@ -1122,6 +1122,7 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
         "trigger plan_candidates_operations",
         "trigger plan_decisions_adoption_human",
         "trigger plan_decisions_delegated",
+        "trigger plan_decisions_goal_cancelled",
         "trigger plan_decisions_retry_limit",
         "trigger plan_operations_sealed",
         "view milestone_task_owners",

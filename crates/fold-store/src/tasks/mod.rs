@@ -19,6 +19,7 @@ pub mod completions;
 mod dependencies;
 pub mod evidence;
 pub mod flow_tests;
+pub mod goal_controls;
 pub mod goals;
 mod hold;
 mod human_review;

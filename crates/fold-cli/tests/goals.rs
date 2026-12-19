@@ -433,3 +433,69 @@ async fn a_grant_shows_the_terms_names_their_digest_and_needs_a_terminal_or_yes(
     refused(run(&host, &grant, None).await, "delegation_inactive");
     drop(guard);
 }
+
+#[tokio::test]
+async fn a_person_pauses_resumes_and_cancels_a_goal_after_reading_the_impact() {
+    let mut host = Host::new().await;
+    let initialized = host
+        .fold(&["init", "controlled"], host.dir.path())
+        .env("FOLD_HUMAN", "ana")
+        .output()
+        .await
+        .unwrap();
+    success(initialized);
+    host.root = host.dir.path().join("controlled");
+    let request = json!({
+        "request_key": "draft", "expected_goal_version": 0,
+        "draft": {
+            "outcome": "Recover edits", "rationale": "", "constraints": [], "exclusions": [],
+            "criteria": [{"key":"C1", "required":true, "proof":"check", "expect":"Edits survive restart", "target":"disk"}],
+            "milestones": [{"key":"save", "outcome":"Save edits", "criteria":["C1"], "needs":[]}]
+        }
+    });
+    let new = run(&host, &["goal", "new"], Some(&request)).await;
+    let guard = DaemonGuard(daemons(&host.default_socket()));
+    success(new);
+    let pause = ["goal", "pause", "G-1", "--reason", "Wait for the review"];
+    let refused = run(&host, &pause, None).await;
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("goal_not_approved"),
+        "{refused:?}"
+    );
+    success(run(&host, &["goal", "submit", "G-1", "--version", "1"], None).await);
+    success(run(&host, &["goal", "approve", "G-1", "--version", "1"], None).await);
+
+    let paused = success(run(&host, &pause, None).await);
+    assert!(paused.contains("G-1 paused"), "{paused}");
+    assert!(paused.contains("paused by @ana"), "{paused}");
+    assert!(paused.contains("reason: Wait for the review"), "{paused}");
+    assert!(paused.contains("open proposals: none"), "{paused}");
+    let progress = success(run(&host, &["goal", "progress", "G-1"], None).await);
+    assert!(progress.contains("state: paused since"), "{progress}");
+    assert!(progress.contains("next actor: person"), "{progress}");
+    let resume = ["goal", "resume", "G-1", "--reason", "Reviewed"];
+    let resumed = success(run_as(&host, "bea", &resume, None).await);
+    assert!(resumed.contains("G-1 runs"), "{resumed}");
+    assert!(resumed.contains("resumed by @bea"), "{resumed}");
+
+    let cancel = ["goal", "cancel", "G-1", "--reason", "Dropped"];
+    let unasked = run(&host, &cancel, None).await;
+    assert!(!unasked.status.success());
+    let error = String::from_utf8_lossy(&unasked.stderr);
+    assert!(error.contains("no terminal can answer"), "{error}");
+    assert!(error.contains("ends the goal for good"), "{error}");
+    let mut confirmed = cancel.to_vec();
+    confirmed.push("--yes");
+    let cancelled = success(run(&host, &confirmed, None).await);
+    assert!(cancelled.contains("tasks: none"), "{cancelled}");
+    assert!(cancelled.contains("G-1 cancelled"), "{cancelled}");
+    assert!(cancelled.contains("cancelled by @ana"), "{cancelled}");
+    let again = run(&host, &confirmed, None).await;
+    assert!(!again.status.success());
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("cannot be cancelled now"),
+        "{again:?}"
+    );
+    drop(guard);
+}

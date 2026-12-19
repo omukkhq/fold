@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.number, c.action FROM goal_controls c JOIN goals g ON g.id = c.goal_id\n           WHERE c.id = (SELECT MAX(x.id) FROM goal_controls x WHERE x.goal_id = c.goal_id)\n             AND c.action IN ('pause', 'cancel')",
+  "describe": {
+    "columns": [
+      {
+        "name": "number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "action",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "action"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "85473071330ef4de79f64b8ebf0a5525c7795c36c21090f1fdf522c33e01506e"
+}

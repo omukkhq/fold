@@ -54,7 +54,7 @@ pub use pause::PauseState;
 #[cfg(feature = "dev-launcher")]
 pub use process::{DEV_STUB_COMMAND, DEV_STUB_DIR};
 pub use process::{
-    Launcher, LoginsApplied, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park, RESTART_TURN,
+    GOAL_PAUSE_TURN, Launcher, LoginsApplied, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park, RESTART_TURN,
     ResumeGroups, StopTimeouts, Supervisor,
 };
 pub(crate) use queue::ordered as ordered_starts;
@@ -268,9 +268,29 @@ pub(super) async fn refuse_while_paused_on(conn: &mut SqliteConnection) -> Resul
     Ok(())
 }
 
-/// Whether `error` is the refusal of [`refuse_while_paused`].
+/// Refuses, inside the transaction that would run the task worker `row` again, a row whose bound tasks a paused or cancelled goal holds: its process stays ended with its claims, files and session, and the resume of the goal runs it again. `actor` chooses the refusal's hint. Every other role runs on, since a goal's pause is no freeze of its reviews or integrations.
+pub(super) async fn refuse_while_goal_holds(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+    row: &WorkerProcessRow,
+) -> Result<(), AgentError> {
+    if row.role != Role::TaskWorker {
+        return Ok(());
+    }
+    match crate::services::tasks::hold_refusal(conn, actor, &row.tasks).await? {
+        Some(refusal) => Err(refusal.into()),
+        None => Ok(()),
+    }
+}
+
+/// Whether `error` is the refusal of [`refuse_while_paused`] or of [`refuse_while_goal_holds`]: either leaves a resume that fold owes owed, for the resume of the project or of the goal to serve.
 pub(super) fn is_paused_refusal(error: &AgentError) -> bool {
-    matches!(error, AgentError::Fold(error) if error.code() == codes::PROJECT_PAUSED)
+    matches!(error, AgentError::Fold(error) if [codes::PROJECT_PAUSED, codes::GOAL_PAUSED, codes::GOAL_CANCELLED].contains(&error.code()))
+}
+
+/// Whether `error` refused a task worker's start because a person paused the goal of its task, so a queued start waits for the goal's resume.
+pub(super) fn is_goal_pause_refusal(error: &AgentError) -> bool {
+    matches!(error, AgentError::Fold(error) if error.code() == codes::GOAL_PAUSED)
 }
 
 /// Whether `error` is a task worker start that the setup preflight of main refused: it failed, or its result is not there yet.
@@ -1255,6 +1275,11 @@ pub(super) async fn check_start(
                 )
                 .await?;
             }
+        }
+        if let Some(refusal) =
+            crate::services::tasks::hold_refusal(&mut *conn, actor, &request.tasks).await?
+        {
+            return Err(refusal.into());
         }
         if let Some(task) = outside_area(&label, &facts) {
             return Err(FoldError::new(

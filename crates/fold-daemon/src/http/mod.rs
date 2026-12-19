@@ -6,6 +6,7 @@ pub mod candidates;
 pub mod diff;
 pub mod error;
 pub mod events;
+mod goal_controls;
 pub mod goals;
 pub mod hooks;
 pub mod host;
@@ -45,6 +46,7 @@ fn guarded_routes() -> OpenApiRouter<AppState> {
         .merge(candidates::routes())
         .merge(diff::routes())
         .merge(events::routes())
+        .merge(goal_controls::routes())
         .merge(goals::routes())
         .merge(hooks::routes())
         .merge(messages::routes())

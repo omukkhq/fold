@@ -80,7 +80,14 @@ pub use flow_tests::{
     RESULT_PASSED, follow_ready_features,
 };
 pub use fold_core::reviews::HumanReviewMark;
-pub use goals::{DelegationView, MAX_REVOKE_REASON_CHARS};
+pub use goals::{
+    ClaimImpactView, ControlCommand, DelegationView, GoalControlOutcome, GoalControlView,
+    GoalImpactView, GoalLifecycleView, MAX_REVOKE_REASON_CHARS, QueuedImpactView,
+    WorkspaceImpactView,
+};
+pub(crate) use goals::{
+    ProgressFacts, held_tasks, hold_refusal, lifecycle_view, refuse_goal_write,
+};
 pub(crate) use hold::agent_refusal;
 pub use hold::{HOLD_NAMES_TASK_HINT, HumanTaskRights, human_task_rights, reason_names_task};
 pub use knowledge::{

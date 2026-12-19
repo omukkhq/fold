@@ -10,6 +10,7 @@ use crate::tasks::LabelName;
 mod batches;
 mod delegation;
 mod experiments;
+mod goal_control;
 mod human_review;
 mod integrate;
 mod knowledge;
@@ -30,6 +31,7 @@ pub use delegation::{
     with_actor_hint,
 };
 pub use experiments::can_run_experiments;
+pub use goal_control::{can_control_goal, goal_hold_step};
 pub use human_review::{
     CHECKS_FILE_REASON, HUMAN_REVIEW_ALL_REASON, MAIN_AREA_REASON, MarkChange,
     can_clear_human_review, can_edit_as_human, can_human_approve, can_set_human_review,

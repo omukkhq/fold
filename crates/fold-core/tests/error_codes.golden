@@ -270,3 +270,5 @@ account_disabled
 account_draining
 account_identity_changed
 paid_check_unconfirmed
+goal_paused
+goal_cancelled

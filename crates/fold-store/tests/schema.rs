@@ -80,6 +80,7 @@ INSERT INTO goal_delegation_review_areas VALUES (1, 1, 'backend');
 INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key) VALUES (1, 1, 'works offline', '', 'human:ana', 0, 'first');
 INSERT INTO goal_submissions VALUES (1, 1, 'main', 0);
 INSERT INTO goal_decisions VALUES (1, 1, 'approve', 'human:ana', 0, NULL);
+INSERT INTO goal_controls (goal_id, action, version, actor, reason, request_key, created_at) VALUES (1, 'pause', 1, 'human:ana', 'wait', 'pause-1', 0);
 INSERT INTO goal_review_receipts VALUES ('main', 'submit', 1, 1, NULL, 0), ('human:ana', 'approve', 1, 1, 'approve', 0);
 INSERT INTO goal_delegation_grants (goal_id, version, digest, granted_by, created_at) VALUES (1, 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'human:ana', 0);
 INSERT INTO goal_delegation_revocations VALUES (1, 1, 'human:ana', 'stop', 0);
@@ -118,7 +119,7 @@ INSERT INTO knowledge_decisions (entry_id,action,superseded_by_id,decided_by,cre
 INSERT INTO knowledge_switches (enabled,set_by,created_at) VALUES (1,'human:ana',0);
 ";
 
-const APPEND_ONLY: [&str; 79] = [
+const APPEND_ONLY: [&str; 80] = [
     "milestone_adoptions",
     "goal_delegation_providers",
     "goal_delegation_payers",
@@ -131,6 +132,7 @@ const APPEND_ONLY: [&str; 79] = [
     "team_modes",
     "knowledge_entries",
     "knowledge_decisions",
+    "goal_controls",
     "goal_delegations",
     "goal_delegation_areas",
     "goal_delegation_kinds",
@@ -304,6 +306,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "folder_unstashes",
         "git_sync",
         "goal_boundaries",
+        "goal_controls",
         "goal_criteria",
         "goal_decisions",
         "goal_delegation_areas",

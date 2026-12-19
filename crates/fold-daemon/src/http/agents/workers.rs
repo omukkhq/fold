@@ -87,6 +87,7 @@ pub struct WorkerList {
 /// - `role_limit`: the running workers fill the limit of the start's role.
 /// - `area_limit`: the running workers fill the limit of the start's area.
 /// - `project_paused`: the agents of the project are paused.
+/// - `goal_paused`: a person paused the goal of one of its tasks; the starts of other goals go on.
 /// - `drops`: its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold; the next pass drops it.
 /// - `retry`: its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `.fold/config.toml` that does not parse; a later pass tries it again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -99,6 +100,7 @@ pub enum QueueWaitReason {
     RoleLimit,
     AreaLimit,
     ProjectPaused,
+    GoalPaused,
     Drops,
     Retry,
 }
@@ -113,6 +115,7 @@ impl From<&WaitingFor> for QueueWaitReason {
             WaitingFor::RoleLimit => Self::RoleLimit,
             WaitingFor::AreaLimit => Self::AreaLimit,
             WaitingFor::ProjectPaused => Self::ProjectPaused,
+            WaitingFor::GoalPaused => Self::GoalPaused,
             WaitingFor::Drops => Self::Drops,
             WaitingFor::Retry => Self::Retry,
         }

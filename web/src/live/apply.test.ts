@@ -199,6 +199,9 @@ describe("patch rules", () => {
     "goal.decided",
     "goal.delegation_granted",
     "goal.delegation_revoked",
+    "goal.paused",
+    "goal.resumed",
+    "goal.cancelled",
   ])(
     "%s refreshes decision history and plan eligibility without publishing work",
     (type) => {

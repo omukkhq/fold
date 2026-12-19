@@ -31,6 +31,9 @@ function subjectOf(event: AnyEvent): EventRow["subject"] {
     case "goal.decided":
     case "goal.delegation_granted":
     case "goal.delegation_revoked":
+    case "goal.paused":
+    case "goal.resumed":
+    case "goal.cancelled":
     case "goal.evidence_linked":
     case "goal.verification_needed":
     case "goal.achieved":

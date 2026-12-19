@@ -27,6 +27,7 @@ import { GoalCostSection } from "../cost/GoalCostSection";
 import { MilestonePlans } from "../plan-reviews/MilestonePlans";
 import { AdoptionDialog } from "./AdoptionDialog";
 import { GoalActions } from "./GoalActions";
+import { GoalControls } from "./GoalControls";
 import { GoalDiff } from "./GoalDiff";
 import { GoalEditor } from "./GoalEditor";
 import {
@@ -477,6 +478,7 @@ function Goal({
           ))}
         </ul>
       )}
+      <GoalControls slug={slug} read={progress.read} />
       <History slug={slug} value={value} pinned={pinned} latest={last} />
       {pinned && <GoalLoadState read={latest} />}
       {last !== undefined &&

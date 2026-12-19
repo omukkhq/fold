@@ -37,6 +37,7 @@ mod dormant;
 mod experiment;
 mod fresh;
 mod gate;
+mod goal_pause;
 mod groups;
 mod launch;
 mod lines;
@@ -58,6 +59,7 @@ mod stop;
 mod waits;
 mod watch;
 
+pub use goal_pause::GOAL_PAUSE_TURN;
 pub use groups::ResumeGroups;
 pub use restart::{MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, RESTART_TURN};
 pub use stop::Park;

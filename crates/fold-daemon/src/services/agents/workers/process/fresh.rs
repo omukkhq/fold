@@ -12,7 +12,9 @@ use super::own_work::OwnWork;
 use super::stop::stopped_event;
 use super::{Supervisor, knowledge_on, lock, resume, reviewer_batch, turn_area};
 use crate::services::agents::workers::limits::{Turn, check_running};
-use crate::services::agents::workers::{new_session, not_supervised, refuse_while_paused};
+use crate::services::agents::workers::{
+    new_session, not_supervised, refuse_while_goal_holds, refuse_while_paused,
+};
 use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, Told, assignment_text};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
@@ -181,11 +183,13 @@ impl Supervisor {
                         return Err(changed(agent));
                     }
                     refuse_while_paused(tx).await?;
+                    refuse_while_goal_holds(tx.conn(), &fold_core::Actor::System, &current).await?;
                 } else {
                     if current.state.is_running() {
                         return Err(changed(agent));
                     }
                     refuse_while_paused(tx).await?;
+                    refuse_while_goal_holds(tx.conn(), &fold_core::Actor::System, &current).await?;
                     let queue = if by.is_human() && queued.is_none() {
                         Turn::Limits
                     } else {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_controls (goal_id, action, version, actor, reason, request_key, preview_digest, created_at)\n         SELECT id, ?, ?, ?, ?, ?, ?, ? FROM goals WHERE number = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "ff6ce07bbe8d7c2e446c830b1591d0c3e6fc8b0dc6cc7f3c74a75934bdf27a17"
+}

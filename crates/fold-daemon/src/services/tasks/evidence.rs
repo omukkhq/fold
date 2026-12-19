@@ -134,6 +134,7 @@ impl TaskService {
             let starter = starter_of(tx,actor).await?;
             policy::can_link_goal_evidence(&starter,false).map_err(FoldError::from)?;
             let subject = goals::load(tx.conn(),goal,Some(version)).await?;
+            super::refuse_goal_write(tx.conn(),&starter,goal,false).await?;
             let criterion = subject.draft.criteria.iter().find(|c| c.key == input.key)
                 .ok_or_else(|| invalid("choose a criterion from this exact goal version"))?;
             policy::can_link_goal_evidence(&starter,criterion.proof == ProofKind::Human).map_err(FoldError::from)?;

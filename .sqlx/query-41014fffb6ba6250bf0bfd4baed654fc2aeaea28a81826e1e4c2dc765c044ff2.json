@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(c.created_at) AS \"at?: i64\" FROM plan_candidates c JOIN goals g ON g.id = c.goal_id\n           WHERE g.number = ?\n             AND c.version = (SELECT MAX(version) FROM plan_candidates x WHERE x.name = c.name)\n             AND NOT EXISTS (SELECT 1 FROM plan_decisions d WHERE d.name = c.name AND d.version = c.version)",
+  "describe": {
+    "columns": [
+      {
+        "name": "at?: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "41014fffb6ba6250bf0bfd4baed654fc2aeaea28a81826e1e4c2dc765c044ff2"
+}

@@ -46,6 +46,11 @@ export function queueReason(entry: QueuedStartEntry): QueueReason {
       };
     case "project_paused":
       return { text: "Waits because the agents are paused", tone: "neutral" };
+    case "goal_paused":
+      return {
+        text: "Waits until a person resumes the goal of its task",
+        tone: "person",
+      };
     case "drops":
       return {
         text: "The next pass drops it: its work is taken or has ended, or a refusal of its own stops it",

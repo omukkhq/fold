@@ -71,7 +71,7 @@ pub use takeover::{
     LOST_WINDOW_KEEP, LOST_WINDOWS_KEPT, MainConnection, MainLink, MainSessions, taken_over_notice,
 };
 pub use workers::{
-    AccountSwitch, DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, Launcher, LoginsApplied,
+    AccountSwitch, DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, GOAL_PAUSE_TURN, Launcher, LoginsApplied,
     MAX_PARK_TASKS, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, PauseState, ProjectAccount,
     QUEUE_PASS_EVERY, QueueEntry, QueuePass, QueueRetries, QueuedWorkerStart, RESTART_TURN,
     RestartOutcome, ResumeGroups, SentBackToTodo, StartOutcome, StartWorker, StartedWorker,

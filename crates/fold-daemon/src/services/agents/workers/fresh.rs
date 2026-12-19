@@ -33,6 +33,17 @@ impl AgentService {
             Actor::Human { .. } | Actor::System => false,
         };
         policy::can_restart_worker(&starter, started_it).map_err(FoldError::from)?;
+        {
+            let mut conn = self
+                .store
+                .read()
+                .acquire()
+                .await
+                .map_err(StoreError::from)?;
+            if let Some(row) = agents::find_worker_process(&mut conn, agent).await? {
+                super::refuse_while_goal_holds(&mut conn, actor, &row).await?;
+            }
+        }
         supervisor
             .restart_fresh(agent, &actor.event_actor(), instructions, None)
             .await?;

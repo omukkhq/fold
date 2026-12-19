@@ -233,7 +233,7 @@ const FOLD_TOOLS: [&str; 135] = [
 const PENDING_TOOLS: [&str; 2] = ["get_replan", "get_adoption_preview"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 250] = [
+const FOLD_ERROR_CODES: [&str; 252] = [
     "knowledge_off",
     "knowledge_closed",
     "invalid_id",
@@ -295,6 +295,8 @@ const FOLD_ERROR_CODES: [&str; 250] = [
     "retry_limit_reached",
     "amendment_target_started",
     "adoption_conflict",
+    "goal_paused",
+    "goal_cancelled",
     "task_not_found",
     "task_closed",
     "label_exists",

@@ -21,7 +21,8 @@ use super::{Input, Supervisor, knowledge_on, lock, reviewer_batch, turn_area};
 use crate::services::agents::claude::{ClaudeMessage, SystemMessage};
 use crate::services::agents::workers::limits::{Turn, check_running};
 use crate::services::agents::workers::{
-    is_limit_refusal, is_paused_refusal, new_session, not_supervised, refuse_while_paused,
+    is_limit_refusal, is_paused_refusal, new_session, not_supervised, refuse_while_goal_holds,
+    refuse_while_paused,
 };
 use crate::services::agents::{AgentError, Told};
 use crate::services::events::EventBuffer;
@@ -335,6 +336,7 @@ impl Supervisor {
                     .into());
                 }
                 refuse_while_paused(tx).await?;
+                refuse_while_goal_holds(tx.conn(), &fold_core::Actor::System, &row).await?;
                 if row.role == Role::Main
                     && !matches!(queue, Turn::Limits)
                     && agents::worker_held(tx.conn(), row.id).await?
@@ -1129,6 +1131,7 @@ impl Supervisor {
                     return Ok(None);
                 }
                 refuse_while_paused(tx).await?;
+                refuse_while_goal_holds(tx.conn(), &fold_core::Actor::System, &row).await?;
                 // The resume this session continues was served already, so only the limits apply.
                 check_running(
                     tx.conn(),

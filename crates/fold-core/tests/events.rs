@@ -195,6 +195,9 @@ fn all_equals_the_plans_event_types() {
         "knowledge.recorded",
         "knowledge.decided",
         "knowledge.switched",
+        "goal.paused",
+        "goal.resumed",
+        "goal.cancelled",
     ]);
     assert_eq!(declared, expected);
 }

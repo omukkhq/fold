@@ -528,6 +528,13 @@ impl TaskService {
                 None if supervised || options.dry_run => Outcome::Stage,
                 None => return Err(invalid("personal main uses candidate for milestone work only; publish a standalone plan without candidate").into()),
             };
+            if let Some(scope) = options.scope {
+                let autonomous = matches!(outcome, Outcome::Delegated { .. });
+                match super::refuse_goal_write(tx.conn(), &starter, scope.goal, autonomous).await {
+                    Err(TaskError::Fold(error)) if options.dry_run => problems.push(error),
+                    other => other?,
+                }
+            }
             if problems.is_empty() && (options.dry_run || matches!(outcome, Outcome::Stage)) {
                 let result = tx.preview(async |preview| {
                     let mut discarded = EventBuffer::new();
@@ -696,6 +703,10 @@ impl TaskService {
                 let decision = if approve && candidate.kind == CandidateKind::Adoption {
                     adoption::approve(tx, &mut buffer, &context, &candidate, decision).await?
                 } else if approve {
+                    if let Some(scope) = candidate.scope {
+                        super::refuse_goal_write(tx.conn(), &Starter::Human, scope.goal, false)
+                            .await?;
+                    }
                     let publisher = publisher(tx, &candidate).await?;
                     let areas = area_labels(tx.conn()).await?;
                     let (plan, models) = restore(&candidate, &areas, context.review_all)?;

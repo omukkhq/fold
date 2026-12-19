@@ -491,6 +491,18 @@ const SPECS: Record<EventType, Spec> = {
     icon: X,
     text: (e) => `withdrew the delegation of ${subjectOf(e, "goal")}`,
   },
+  "goal.paused": {
+    icon: Pause,
+    text: (e) => `paused ${subjectOf(e, "goal")}`,
+  },
+  "goal.resumed": {
+    icon: Play,
+    text: (e) => `resumed ${subjectOf(e, "goal")}`,
+  },
+  "goal.cancelled": {
+    icon: X,
+    text: (e) => `cancelled ${subjectOf(e, "goal")}`,
+  },
   "goal.verification_needed": {
     icon: ClipboardCheck,
     text: (e) => `requested verification for ${subjectOf(e, "goal")}`,

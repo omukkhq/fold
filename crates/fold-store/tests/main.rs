@@ -35,6 +35,7 @@ mod flow_tests_schema;
 mod folder_runs;
 mod folder_stashes_schema;
 mod gc;
+mod goal_controls_schema;
 mod goal_delegations_schema;
 mod goals;
 mod handoffs_schema;

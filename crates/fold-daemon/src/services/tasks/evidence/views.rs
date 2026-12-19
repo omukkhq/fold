@@ -33,6 +33,8 @@ pub struct GoalProgress {
     /// The delegation this version proposes, where it stands and how much of it main has used; null when the version is planned plan by plan.
     #[schema(required = true)]
     pub delegation: Option<DelegationProgress>,
+    /// Where the goal stands in its life, since when and who acts next, with a person's latest pause, resume or cancellation.
+    pub lifecycle: crate::services::tasks::GoalLifecycleView,
     /// The verification jobs of this version in criterion key order: who establishes each criterion's proof, where, and whether evidence satisfies it now.
     pub obligations: Vec<ObligationView>,
 }
@@ -262,6 +264,7 @@ pub(super) async fn present(
     } else {
         BTreeMap::new()
     };
+    let lifecycle = lifecycle(conn, &subject, &progress, &history, outcome.as_ref()).await?;
     let mut by_key = BTreeMap::<_, Vec<_>>::new();
     for row in history.into_iter().rev() {
         let used_for_achievement = proof.get(&row.key) == Some(&row.number);
@@ -402,7 +405,36 @@ pub(super) async fn present(
         next,
         delegation,
         obligations,
+        lifecycle,
     })
+}
+
+async fn lifecycle(
+    conn: &mut SqliteConnection,
+    subject: &GoalVersion,
+    progress: &Progress,
+    history: &[store::EvidenceRow],
+    outcome: Option<&store::OutcomeRow>,
+) -> Result<crate::services::tasks::GoalLifecycleView, TaskError> {
+    let achieved_at = outcome.map(|row| row.created_at);
+    let follow_up_at = achieved_at.and_then(|at| {
+        history
+            .iter()
+            .filter(|row| !row.passed && row.created_at > at)
+            .map(|row| row.created_at)
+            .min()
+    });
+    let person_verifies = subject.draft.criteria.iter().any(|c| {
+        let state = &progress.criteria[&c.key];
+        c.required && c.proof == ProofKind::Human && state.ready && state.state != Verdict::Passed
+    });
+    let facts = crate::services::tasks::ProgressFacts {
+        stages: progress.milestones.values().map(|m| m.stage).collect(),
+        person_verifies,
+        achieved_at,
+        follow_up_at,
+    };
+    crate::services::tasks::lifecycle_view(conn, subject, facts).await
 }
 
 async fn delegation(

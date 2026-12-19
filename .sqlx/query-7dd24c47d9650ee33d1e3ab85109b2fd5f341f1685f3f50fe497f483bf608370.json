@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT c.worker_id AS \"worker!: i64\" FROM claims c JOIN tasks t ON t.id = c.task_id\n           WHERE c.released_at IS NULL AND t.number IN (SELECT value FROM json_each(?))\n           ORDER BY c.worker_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "worker!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "claims",
+            "name": "worker_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7dd24c47d9650ee33d1e3ab85109b2fd5f341f1685f3f50fe497f483bf608370"
+}

@@ -127,7 +127,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Runs a worker whose row kept its state without a process again in its own session with `--resume`, after a daemon start or a pause; a worker whose session is gone starts again in a new one, which also gets `lost` after its own note. A worker with an open question waits without a process until a human answers it. `told` is the own work that `turn` tells; see [`Supervisor::relaunch_told`].
+    /// Runs a worker whose row kept its state without a process again in its own session with `--resume`, after a daemon start or a pause; a task worker that a paused or cancelled goal holds stays without a process until the goal resumes; a worker whose session is gone starts again in a new one, which also gets `lost` after its own note. A worker with an open question waits without a process until a human answers it. `told` is the own work that `turn` tells; see [`Supervisor::relaunch_told`].
     pub(super) async fn relaunch(
         &self,
         row: &WorkerProcessRow,
@@ -137,6 +137,18 @@ impl Supervisor {
     ) -> Result<(), AgentError> {
         if self.waits_for_answer(row).await? {
             return Ok(());
+        }
+        {
+            let mut conn = self
+                .inner
+                .store
+                .read()
+                .acquire()
+                .await
+                .map_err(StoreError::from)?;
+            if super::goal_pause::goal_holds(&mut conn, row).await? {
+                return Ok(());
+            }
         }
         if row.role == Role::Main {
             let config = load_config(&self.inner.paths).await?;
@@ -164,7 +176,10 @@ impl Supervisor {
                 else {
                     return Ok::<_, AgentError>(None);
                 };
-                if current.id != row.id || current.state != row.state {
+                if current.id != row.id
+                    || current.state != row.state
+                    || super::goal_pause::goal_holds(tx.conn(), &current).await?
+                {
                     return Ok(None);
                 }
                 let rest = OwnWork::read(tx.conn(), &current, std::slice::from_ref(&current.state))

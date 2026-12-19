@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.task_number, g.number AS \"goal!: i64\"\n           FROM plan_decisions d\n           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version\n           JOIN goals g ON g.id = c.goal_id\n           JOIN plan_candidate_tasks p ON p.name = d.name AND p.version = d.version\n           WHERE d.milestone_number IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "task_number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidate_tasks",
+            "name": "task_number"
+          }
+        }
+      },
+      {
+        "name": "goal!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "00cc38866738d5be237c84132706d702f62f87536258d611d770a6167342891d"
+}

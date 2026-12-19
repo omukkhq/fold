@@ -140,6 +140,8 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::RETRY_LIMIT_REACHED
         | codes::AMENDMENT_TARGET_STARTED
         | codes::ADOPTION_CONFLICT
+        | codes::GOAL_PAUSED
+        | codes::GOAL_CANCELLED
         | codes::CHANGES_REQUESTED
         | codes::NOT_APPROVED
         | codes::HUMAN_APPROVAL_MISSING
@@ -408,6 +410,8 @@ mod tests {
             (codes::RETRY_LIMIT_REACHED, StatusCode::CONFLICT),
             (codes::AMENDMENT_TARGET_STARTED, StatusCode::CONFLICT),
             (codes::ADOPTION_CONFLICT, StatusCode::CONFLICT),
+            (codes::GOAL_PAUSED, StatusCode::CONFLICT),
+            (codes::GOAL_CANCELLED, StatusCode::CONFLICT),
             (codes::CHECK_RUN_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::CHECK_RUN_ENDED, StatusCode::CONFLICT),
             (codes::CHECK_CANCEL_DENIED, StatusCode::FORBIDDEN),

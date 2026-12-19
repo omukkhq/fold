@@ -24,6 +24,7 @@ const REASONS: Record<QueueWaitReason, string> = {
   role_limit: "Waits for a free place in the limit of task workers",
   area_limit: "Waits for a free place in the limit of its area",
   project_paused: "Waits because the agents are paused",
+  goal_paused: "Waits until a person resumes the goal of its task",
   drops: "The next pass drops it",
   retry: "Tries again on a later pass",
 };
@@ -56,11 +57,11 @@ describe("queueReason", () => {
     expect(text).toContain("fold cannot read the settings that decide it");
   });
 
-  it("is gold only for the setup that failed", () => {
+  it("is gold only for what waits for a person: a failed setup or a paused goal", () => {
     const tones = (Object.keys(REASONS) as QueueWaitReason[]).filter(
       (waiting_for) => queueReason(entry({ waiting_for })).tone === "person",
     );
-    expect(tones).toEqual(["setup_of_main_failed"]);
+    expect(tones).toEqual(["setup_of_main_failed", "goal_paused"]);
   });
 });
 

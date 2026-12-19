@@ -19,7 +19,7 @@ use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 use super::limits::{Turn, check_running};
 use super::{
     AgentError, AgentService, Binding, StartWorker, StartedWorker, binding_area, check_start,
-    direct_area, is_limit_refusal, is_preflight_refusal,
+    direct_area, is_goal_pause_refusal, is_limit_refusal, is_preflight_refusal,
 };
 use crate::services::events::{BusMessage, EventBuffer, EventBus};
 use crate::services::messages::tell_actor_in_tx;
@@ -94,6 +94,8 @@ pub enum WaitingFor {
     AreaLimit,
     /// The agents of the project are paused.
     ProjectPaused,
+    /// A person paused the goal of one of its tasks: it waits for the goal's resume, and the starts of other goals go on.
+    GoalPaused,
     /// Its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold: the next pass drops it.
     Drops,
     /// Its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `config.toml` that does not parse: a later pass tries it again.
@@ -110,6 +112,7 @@ impl WaitingFor {
             Self::RoleLimit => "role_limit",
             Self::AreaLimit => "area_limit",
             Self::ProjectPaused => "project_paused",
+            Self::GoalPaused => "goal_paused",
             Self::Drops => "drops",
             Self::Retry => "retry",
         }
@@ -121,6 +124,7 @@ impl WaitingFor {
             self,
             Self::AreaLimit
                 | Self::OwedResume { area: Some(_), .. }
+                | Self::GoalPaused
                 | Self::Next
                 | Self::Drops
                 | Self::Retry
@@ -147,6 +151,7 @@ fn waiting_for(error: &AgentError) -> Option<WaitingFor> {
     let detail = |key: &str| error.details().and_then(|details| details.get(key));
     match error.code() {
         codes::PROJECT_PAUSED => Some(WaitingFor::ProjectPaused),
+        codes::GOAL_PAUSED => Some(WaitingFor::GoalPaused),
         codes::SETUP_PREFLIGHT_PENDING => Some(WaitingFor::SetupOfMain),
         codes::SETUP_PREFLIGHT_FAILED => Some(WaitingFor::SetupOfMainFailed),
         codes::WORKER_LIMIT_REACHED => Some(
@@ -729,7 +734,12 @@ impl AgentService {
             {
                 Err(with_limit_hint(AgentError::Fold(error), call))
             }
-            Err(error) if queue && (is_limit_refusal(&error) || is_preflight_refusal(&error)) => {
+            Err(error)
+                if queue
+                    && (is_limit_refusal(&error)
+                        || is_preflight_refusal(&error)
+                        || is_goal_pause_refusal(&error)) =>
+            {
                 self.queue_start(actor, &request, None, priority)
                     .await
                     .map(StartOutcome::Queued)
@@ -755,7 +765,7 @@ impl AgentService {
         }
         match self.restart_worker(actor, agent, instructions).await {
             Ok(row) => Ok(RestartOutcome::Restarted(Box::new(row))),
-            Err(error) if queue && is_limit_refusal(&error) => {
+            Err(error) if queue && (is_limit_refusal(&error) || is_goal_pause_refusal(&error)) => {
                 let row = self.get_worker(agent).await?;
                 let request = StartWorker {
                     role: Some(row.role),
@@ -1361,7 +1371,7 @@ fn drop_words(reason: DropReason) -> &'static str {
     }
 }
 
-/// The stored events after which a queued start may run or drop: a worker that started, resumed or restarted outside the queue, which can make a queued restart drop or leave a place an owed resume did not take, a worker process that ended, new limits, a new team mode, the end of a pause, a new queued start, a task or proposal that a start waits for that was claimed, Done, archived or ended, and a setup preflight of main that ended or that a human let pass.
+/// The stored events after which a queued start may run or drop: a worker that started, resumed or restarted outside the queue, which can make a queued restart drop or leave a place an owed resume did not take, a worker process that ended, new limits, a new team mode, the end of a pause of the project or of a goal, a goal's pause, which leaves its task workers' places to other work, a goal's cancellation, which drops its starts, a new queued start, a task or proposal that a start waits for that was claimed, Done, archived or ended, and a setup preflight of main that ended or that a human let pass.
 fn moves_the_queue(event: &fold_core::Event) -> bool {
     [
         types::WORKER_STARTED,
@@ -1372,6 +1382,9 @@ fn moves_the_queue(event: &fold_core::Event) -> bool {
         types::WORKERS_LIMITS_CHANGED,
         types::TEAM_MODE_CHANGED,
         types::PROJECT_RESUMED,
+        types::GOAL_PAUSED,
+        types::GOAL_RESUMED,
+        types::GOAL_CANCELLED,
         types::WORKER_START_QUEUED,
         types::CLAIM_ACQUIRED,
         types::TASK_COMPLETED,
@@ -1452,6 +1465,21 @@ mod tests {
         assert_eq!(
             shown_refusal(refused(codes::PROJECT_PAUSED)).unwrap(),
             WaitingFor::ProjectPaused
+        );
+        assert!(matches!(
+            refusal(refused(codes::GOAL_PAUSED)),
+            Ok(Refusal::Waits(WaitingFor::GoalPaused))
+        ));
+        assert_eq!(
+            shown_refusal(refused(codes::GOAL_PAUSED)).unwrap(),
+            WaitingFor::GoalPaused
+        );
+        assert!(
+            matches!(
+                refusal(refused(codes::GOAL_CANCELLED)),
+                Ok(Refusal::Drops(_))
+            ),
+            "a cancelled goal starts its work no more, so its queued start drops"
         );
         assert!(matches!(refusal(queued_start_ended()), Ok(Refusal::Ended)));
         assert_eq!(
@@ -1649,6 +1677,7 @@ mod tests {
         assert_eq!(reason(area), Some(WaitingFor::AreaLimit));
         for (code, expected) in [
             (codes::PROJECT_PAUSED, WaitingFor::ProjectPaused),
+            (codes::GOAL_PAUSED, WaitingFor::GoalPaused),
             (codes::SETUP_PREFLIGHT_PENDING, WaitingFor::SetupOfMain),
             (codes::SETUP_PREFLIGHT_FAILED, WaitingFor::SetupOfMainFailed),
         ] {
@@ -1661,6 +1690,17 @@ mod tests {
         ] {
             assert_eq!(reason(FoldError::new(code, "other")), None);
         }
+    }
+
+    #[test]
+    fn a_paused_goal_holds_only_its_own_start() {
+        let mut held = Held::default();
+        held.note(Role::TaskWorker, &WaitingFor::GoalPaused);
+        assert_eq!(
+            held.of(Role::TaskWorker, Some(&area("web")), &QueuedRun::Start),
+            None,
+            "a start of another goal in the same role and area goes on"
+        );
     }
 
     #[test]

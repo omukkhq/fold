@@ -358,6 +358,17 @@ fn change_item(event: &Event) -> Option<String> {
         };
         return Some(format!("{goal} version {version}: {change}"));
     }
+    let control = match event.event_type {
+        types::GOAL_PAUSED => Some("paused"),
+        types::GOAL_RESUMED => Some("resumed"),
+        types::GOAL_CANCELLED => Some("cancelled"),
+        _ => None,
+    };
+    if let Some(control) = control {
+        let goal = event.data.get("goal")?.as_str()?;
+        let version = event.data.get("version")?.as_u64()?;
+        return Some(format!("{goal} version {version}: {control}"));
+    }
     if let Some(task) = event.task {
         return Some(task.to_string());
     }

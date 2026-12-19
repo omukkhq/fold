@@ -286,6 +286,8 @@ define_codes! {
     EXPERIMENT_DECIDED = "experiment_decided",
     KNOWLEDGE_CLOSED = "knowledge_closed",
     KNOWLEDGE_OFF = "knowledge_off",
+    GOAL_PAUSED = "goal_paused",
+    GOAL_CANCELLED = "goal_cancelled",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

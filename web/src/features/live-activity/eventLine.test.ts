@@ -107,6 +107,14 @@ describe("eventLine", () => {
     );
   });
 
+  it("names the goal a person paused, resumed or cancelled", () => {
+    const line = (type: string) =>
+      eventLine(event(type, { data: { goal: "G-7", version: 2 } })).text;
+    expect(line("goal.paused")).toBe("paused G-7 v2");
+    expect(line("goal.resumed")).toBe("resumed G-7 v2");
+    expect(line("goal.cancelled")).toBe("cancelled G-7 v2");
+  });
+
   it("reads review verdicts with the version they reviewed", () => {
     const line = (verdict: unknown) =>
       eventLine(event("review.submitted", { data: { verdict, version: 2 } }));

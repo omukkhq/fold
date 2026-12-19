@@ -17,6 +17,7 @@ pub mod dag;
 pub mod decisions;
 pub mod delegation;
 pub mod evidence;
+pub mod goal_control;
 pub mod goals;
 pub mod holds;
 pub mod knowledge;

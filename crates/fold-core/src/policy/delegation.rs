@@ -195,7 +195,7 @@ pub fn can_decide_adoption(starter: &Starter) -> Result<(), PolicyDenied> {
     )
 }
 
-fn human_only(
+pub(super) fn human_only(
     starter: &Starter,
     message: &'static str,
     main_hint: &'static str,

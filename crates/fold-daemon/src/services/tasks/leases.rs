@@ -5,9 +5,11 @@ use fold_core::claims::{
     stale_claim_receivers, stale_needs_person,
 };
 use fold_core::events::types;
+use fold_core::tasks::goal_control::Control;
 use fold_core::{AgentName, EventActor, NewEvent, Timestamp};
 use fold_store::reviews::checks;
 use fold_store::tasks::claims::{self, ClaimTarget, StaleClaim};
+use fold_store::tasks::goal_controls;
 use fold_store::{SqliteConnection, StoreError, WriteTx, agents};
 use serde_json::json;
 
@@ -113,7 +115,7 @@ pub(crate) async fn claims_wait_on_others(
 /// What the lease reads of the claims' holders, by worker row id: their own check runs, and what they wait for from others.
 pub(crate) struct Holders {
     runs: HashMap<i64, HolderRuns>,
-    /// The holders that an agent parked while that agent runs.
+    /// The holders that an agent parked while that agent runs, and the holders of a paused goal's claims.
     parked: HashSet<i64>,
     /// Whether every claim of the holder waits on others.
     waits: HashMap<i64, bool>,
@@ -124,12 +126,20 @@ pub(crate) struct Holders {
 impl Holders {
     pub(crate) async fn read(conn: &mut SqliteConnection) -> Result<Self, StoreError> {
         let runs = checks::holder_runs(&mut *conn).await?;
-        let parked: HashSet<i64> = agents::parked_holders(&mut *conn)
+        let mut parked: HashSet<i64> = agents::parked_holders(&mut *conn)
             .await?
             .into_iter()
             .filter(|(_, parker_runs)| *parker_runs)
             .map(|(worker, _)| worker)
             .collect();
+        // A paused goal's claims wait for its resume, as every claim waits for the resume of a paused project; a cancelled goal's claims run out, so a person hears of them.
+        let paused: Vec<_> = super::held_tasks(&mut *conn)
+            .await?
+            .into_iter()
+            .filter(|(_, hold)| hold.control == Control::Paused)
+            .map(|(task, _)| task)
+            .collect();
+        parked.extend(goal_controls::claim_holders(&mut *conn, &paused).await?);
         let waits = claims_wait_on_others(&mut *conn).await?;
         let turn_waits: HashSet<i64> = agents::turn_waiting_holders(&mut *conn)
             .await?
