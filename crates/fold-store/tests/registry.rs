@@ -281,3 +281,86 @@ async fn a_main_session_process_replaces_its_pid_and_removes_only_the_ended_rows
         assert!(record(process, vec![]).await.is_err());
     }
 }
+
+/// Opens the registry that the migrations before `version` and `rows` made, and returns it with its image from before and after the open. The open keeps everything but what `allowed` names.
+#[cfg(test)]
+async fn registry_upgraded(
+    version: i64,
+    rows: &str,
+    allowed: &[fold_store::testing::image::Allowed],
+) -> (TempDir, Store, fold_store::testing::image::Image) {
+    use fold_store::testing::image::image;
+    use fold_store::testing::upgrade::{self, Migrations};
+    use sqlx::Connection;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("registry.db");
+    let mut conn = upgrade::seeded_before(&path, Migrations::Registry, version, rows).await;
+    let before = image(&mut conn).await;
+    conn.close().await.unwrap();
+    let store = Store::open_registry(&path).await.unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    let after = image(&mut conn).await;
+    let (broken, integrity) = upgrade::soundness(&mut conn).await;
+    drop(conn);
+    before.assert_kept_in(&after, allowed);
+    assert!(broken.is_empty(), "{broken:?}");
+    assert_eq!(integrity, "ok");
+    (dir, store, after)
+}
+
+#[tokio::test]
+async fn a_registry_from_before_main_session_processes_knows_no_main_session_and_records_the_next()
+{
+    let rows = fold_store::testing::upgrade::V0_12_REGISTRY_ROWS;
+    let (_dir, store, after) = registry_upgraded(8, rows, &[]).await;
+    assert_eq!(after.rows("main_session_processes"), 0);
+    assert_eq!(projects::list_humans(store.read()).await.unwrap().len(), 2);
+    store
+        .write(async |tx| {
+            projects::record_main_session_process(
+                tx,
+                &main_session(40, "100"),
+                &[],
+                Timestamp::from_millis(5).unwrap(),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        projects::main_session_processes(store.read())
+            .await
+            .unwrap(),
+        [main_session(40, "100")]
+    );
+}
+
+#[tokio::test]
+async fn the_upgrade_forgets_the_main_sessions_a_handshake_guessed_and_keeps_every_other_row() {
+    use fold_store::testing::image::Allowed;
+
+    let rows = format!(
+        "{}INSERT INTO main_session_processes (pid, started, recorded_at) VALUES (40, '100', 1), (50, '200', 2);",
+        fold_store::testing::upgrade::V0_12_REGISTRY_ROWS
+    );
+    let forgotten = [Allowed::Table {
+        table: "main_session_processes",
+        reason: "only fld claude and fld new record a main session; a guessed row can name the person's own terminal",
+    }];
+    let (_dir, store, after) = registry_upgraded(9, &rows, &forgotten).await;
+    assert_eq!(after.rows("main_session_processes"), 0);
+    assert!(
+        projects::main_session_processes(store.read())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let slugs: Vec<String> = projects::list_registrations(store.read())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|found| found.row.slug)
+        .collect();
+    assert_eq!(slugs, ["old-site", "shop"]);
+}

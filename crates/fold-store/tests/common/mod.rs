@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
 use fold_core::ProjectPaths;
+use fold_store::testing::image::{Allowed, Image, image};
+use fold_store::testing::upgrade::{self, Migrations};
 use fold_store::{Store, StoreError};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -49,4 +51,39 @@ pub async fn count(store: &Store, sql: &str) -> i64 {
         .await
         .unwrap()
         .get::<i64, _>(0)
+}
+
+/// What the migrations after fold v0.12.0 change on purpose in rows an older database holds. A migration that rewrites, drops or renames something an older database holds adds it here with its reason, and every upgrade test allows it.
+pub const PROJECT_CHANGES: &[Allowed] = &[];
+
+/// A project database that this build opened after the migrations before `version` wrote `rows`. The open kept everything the older database held, and the file is sound.
+pub struct Upgraded {
+    pub _dir: TempDir,
+    pub paths: ProjectPaths,
+    pub before: Image,
+    pub after: Image,
+    pub store: Store,
+}
+
+pub async fn upgraded(version: i64, rows: &str) -> Upgraded {
+    let dir = TempDir::new().unwrap();
+    let paths = ProjectPaths::new(dir.path().join("project"));
+    let mut conn = upgrade::seeded_before(&paths.db(), Migrations::Project, version, rows).await;
+    let before = image(&mut conn).await;
+    conn.close().await.unwrap();
+    let store = Store::open_project(&paths).await.unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    let after = image(&mut conn).await;
+    let (broken, integrity) = upgrade::soundness(&mut conn).await;
+    drop(conn);
+    before.assert_kept_in(&after, PROJECT_CHANGES);
+    assert!(broken.is_empty(), "foreign keys: {broken:?}");
+    assert_eq!(integrity, "ok");
+    Upgraded {
+        _dir: dir,
+        paths,
+        before,
+        after,
+        store,
+    }
 }

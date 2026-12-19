@@ -579,3 +579,24 @@ async fn an_older_delegation_keeps_its_encoding_digest_and_grant() {
             .unwrap();
     assert!(violations.is_empty(), "{violations:?}");
 }
+
+#[tokio::test]
+async fn a_goal_version_from_before_delegation_reads_as_undelegated_and_takes_no_grant() {
+    let rows = format!("{GOAL}{}{}", version_row(1), approve(1));
+    let upgraded = crate::common::upgraded(125, &rows).await;
+    let store = &upgraded.store;
+    let goal = GoalId::from_number(11).unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    let version = goals::get(&mut conn, goal, Some(1)).await.unwrap().unwrap();
+    assert_eq!(version.delegation, None);
+    assert_eq!(goals::delegation(&mut conn, goal, 1).await.unwrap(), None);
+    drop(conn);
+    // Terms are sealed with a version, so an approved version from before them never gains any, and so no grant.
+    refused(store, &terms_row(1, "NULL"), "goal_delegations_sealed").await;
+    refused(
+        store,
+        &grant_row(1, HEX, 3),
+        "goal_delegation_grants_digest",
+    )
+    .await;
+}

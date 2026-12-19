@@ -6,6 +6,7 @@ pub mod revisions_support;
 #[cfg(test)]
 pub mod seed;
 
+mod account_selections_schema;
 mod agent_changes_schema;
 mod agents_schema;
 mod ask_closures_schema;
@@ -74,6 +75,7 @@ mod task_reports_schema;
 mod tasks;
 mod test_project;
 mod tool_schema_hashes_schema;
+mod upgrade_chain;
 mod worker_cursors_schema;
 mod worker_park_waits;
 mod worker_questions_schema;

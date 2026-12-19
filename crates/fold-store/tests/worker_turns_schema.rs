@@ -2335,3 +2335,88 @@ async fn a_stops_interrupt_keeps_its_cost_but_is_not_a_turn() {
     .await;
     assert!(refused.is_err(), "only a failed turn is an interrupt");
 }
+
+/// An author whose proposal got a request for changes, idle between turns, with a build turn recorded before the usage measurements.
+const REWORK: &str = "
+INSERT INTO worker_processes (id, agent_id, role, area_id, session_id, state, started_by, started_at, idle_since)
+    VALUES (1, 4, 'task_worker', 21, 's-4', 'idle', 'human:ana', 0, 5);
+INSERT INTO worker_tasks (worker_process_id, task_id) VALUES (1, 2);
+INSERT INTO revisions (id, number, hash, tree_hash, created_at) VALUES (1, 1, 'h', 't', 0);
+INSERT INTO workspaces (id, number, task_id, worker_id, kind, path, base_revision_id, state, created_at)
+    VALUES (1, 1, 2, 4, 'task', '.fold/ws/t-2', 1, 'active', 0);
+INSERT INTO changesets (id, number, workspace_id, task_id, base_revision_id, tree_hash, message, created_by, created_at)
+    VALUES (1, 1, 1, 2, 1, 't2', 'm', 'author', 0);
+INSERT INTO proposal_versions (id, proposal_id, version, base_revision_id, tree_hash, head_changeset_id, created_by, created_at)
+    VALUES (9, 1, 1, 1, 't2', 1, 'author', 0);
+INSERT INTO reviews (version_id, reviewer_worker_id, verdict, body, created_at) VALUES (9, 3, 'request_changes', 'revise', 15);
+INSERT INTO worker_turns (worker_process_id, role, area_id, task_id, cost_micro_usd, input_tokens, output_tokens,
+                          cache_read_tokens, cache_write_tokens, failed, interrupted, created_at, phase)
+    VALUES (1, 'task_worker', 21, 2, 90, 1, 2, 3, 4, 0, 0, 1, 'build');
+";
+
+#[tokio::test]
+async fn turns_from_before_usage_measurements_keep_their_counts_and_an_old_author_gets_its_rework_cause()
+ {
+    let upgraded = crate::common::upgraded(124, &format!("{ROWS}{REWORK}")).await;
+    let store = &upgraded.store;
+    let old = sqlx::query_as::<_, (Option<i64>, Option<String>)>(
+        "SELECT thinking_tokens, rework_cause FROM worker_turns",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    assert_eq!(old, [(None, None)]);
+    assert_eq!(
+        count(store, "SELECT count(*) FROM worker_turn_models").await,
+        0
+    );
+    let groups = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
+    assert_eq!((groups[0].turns, groups[0].cost_micro_usd), (1, 90));
+
+    // The replaced start trigger reads the cause for a worker row from before it.
+    store
+        .write(async |tx| agents::mark_worker_working(tx, 1).await)
+        .await
+        .unwrap();
+    let cause = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT turn_rework_cause FROM worker_processes WHERE id = 1",
+    )
+    .fetch_one(store.read())
+    .await
+    .unwrap();
+    assert_eq!(cause.as_deref(), Some("changes"));
+    turn(store, 1, 40, 30).await;
+    let causes = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT phase, rework_cause FROM worker_turns ORDER BY id",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    assert_eq!(
+        causes,
+        [
+            ("build".to_owned(), None),
+            ("rework".to_owned(), Some("changes".to_owned()))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn turns_from_before_context_sizes_read_as_unreported() {
+    let upgraded = crate::common::upgraded(136, &format!("{ROWS}{REWORK}")).await;
+    let store = &upgraded.store;
+    let sizes = sqlx::query_as::<_, (i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>)>(
+        "SELECT cache_write_tokens, first_context_tokens, peak_context_tokens, cache_write_5m_tokens, cache_write_1h_tokens
+         FROM worker_turns",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    assert_eq!(sizes, [(4, None, None, None, None)]);
+    let groups = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(groups[0].tokens.cache_write, 4);
+}

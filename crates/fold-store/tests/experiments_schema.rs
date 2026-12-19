@@ -327,3 +327,35 @@ async fn a_reviewer_arm_counts_the_version_it_found_under_review() {
         assert_eq!(report.control.extra_versions, extra, "{role}");
     }
 }
+
+#[tokio::test]
+async fn tasks_and_launches_from_before_experiments_take_arms_and_read_without_one() {
+    use fold_store::agents::routes;
+
+    let rows = "
+        INSERT INTO agents (id, name, created_at) VALUES (1, 'builder', 0);
+        INSERT INTO worker_processes (id, agent_id, role, session_id, state, started_by, started_at)
+            VALUES (1, 1, 'review_lead', 's1', 'starting', 'main', 10);
+        INSERT INTO worker_session_routes (id, worker_process_id, session_id, started_at, account, model, advisor, advisor_disabled, effort)
+            VALUES (5, 1, 's1', 10, 'default', 'sonnet', NULL, 1, 'high');
+        INSERT INTO tasks (id, number, title, created_by, created_at, updated_at) VALUES (7, 7, 'one', 'fold', 0, 0), (8, 8, 'two', 'fold', 0, 0);
+    ";
+    let upgraded = crate::common::upgraded(127, rows).await;
+    let store = &upgraded.store;
+    let launch = &routes::all(store.read()).await.unwrap()["s1"];
+    assert_eq!(
+        (launch.experiment_arm, launch.prompt_fingerprint.as_deref()),
+        (None, None)
+    );
+    assert!(launch.advisor_disabled);
+    let experiment = start(store, Role::TaskWorker).await.unwrap();
+    assert_eq!(experiment.number.to_string(), "X-1");
+    for (task, arm) in [(7, Arm::Control), (8, Arm::Treatment)] {
+        let assigned = store
+            .write(async |tx| experiments::assign(tx, &experiment, &subject(task), at(20)).await)
+            .await
+            .unwrap()
+            .map(|launch| launch.arm);
+        assert_eq!(assigned, Some(arm));
+    }
+}

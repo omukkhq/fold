@@ -321,3 +321,28 @@ async fn a_report_that_is_no_json_gives_no_conflict_and_hides_nothing() {
         ]
     );
 }
+
+#[tokio::test]
+async fn tasks_from_before_expected_paths_expect_none_until_a_planner_gives_them() {
+    let upgraded = crate::common::upgraded(133, SEED).await;
+    let store = &upgraded.store;
+    let mut conn = store.read().acquire().await.unwrap();
+    for number in [1, 2, 3] {
+        assert!(
+            tasks::expected_paths(&mut conn, task(number))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    drop(conn);
+    store
+        .write(async |tx| set_expected_paths(tx, task(2), &paths(&["web"])).await)
+        .await
+        .unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    assert_eq!(
+        tasks::expected_paths(&mut conn, task(2)).await.unwrap(),
+        ["web"]
+    );
+}

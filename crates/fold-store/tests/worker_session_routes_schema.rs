@@ -1033,3 +1033,113 @@ async fn a_launch_records_the_effort_it_passed_and_only_one_its_runtime_takes() 
         Some(fold_core::effort::Effort::Minimal)
     );
 }
+
+/// Launches recorded before omp's own login, with every column of the table as it was then: a Claude Code launch, a named login with a key and a PID, and an omp launch; a turn and a wait name two of them.
+const LAUNCHES: &str = "
+UPDATE worker_processes SET pid = 42 WHERE id = 2;
+UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'openai-codex/gpt-6.3-astra' WHERE id = 3;
+INSERT INTO worker_session_routes
+    (id, worker_process_id, session_id, started_at, pid, account, account_added_at, native_key, model, advisor, runtime)
+VALUES (4, 1, 's1', 10, NULL, 'default', NULL, NULL, 'sonnet', 'opus', 'claude'),
+       (9, 2, 's2', 10, 42, 'work', 5, '0123456789abcdef0123456789abcdef', NULL, NULL, 'claude'),
+       (17, 3, 'review', 10, NULL, 'work', 5, '0123456789abcdef0123456789abcdef', 'openai-codex/gpt-6.3-astra', NULL, 'omp');
+INSERT INTO worker_turns
+    (worker_process_id, role, area_id, cost_micro_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, failed, interrupted, created_at, launch_id)
+VALUES (1, 'task_worker', 11, 30, 1, 2, 3, 4, 0, 0, 20, 4);
+UPDATE worker_processes SET wait_reason = 'login', wait_account = 'work', wait_since = 4, wait_tried_at = 9, wait_route_id = 9 WHERE id = 2;
+";
+
+#[tokio::test]
+async fn upgrade_to_omps_own_login_keeps_every_launch_with_its_id_and_its_references() {
+    let upgraded = crate::common::upgraded(122, &format!("{ROWS}{LAUNCHES}")).await;
+    let store = &upgraded.store;
+    // The table was made again; its rows, ids, triggers and indexes are back, and nothing that refers to a row lost it.
+    assert_eq!(
+        upgraded.before.tables["worker_session_routes"].rows.len(),
+        upgraded.after.rows("worker_session_routes")
+    );
+    for name in [
+        "worker_session_routes_launch",
+        "worker_session_routes_no_update",
+        "worker_session_routes_no_delete",
+    ] {
+        assert!(upgraded.after.triggers.contains_key(name), "{name}");
+    }
+    for name in [
+        "worker_session_routes_worker",
+        "worker_session_routes_session",
+    ] {
+        assert!(upgraded.after.indexes.contains(name), "{name}");
+    }
+    assert_eq!(count(store, "SELECT launch_id FROM worker_turns").await, 4);
+    assert_eq!(
+        count(
+            store,
+            "SELECT wait_route_id FROM worker_processes WHERE id = 2"
+        )
+        .await,
+        9
+    );
+    fold_store::testing::assert_append_only(store, "worker_session_routes").await;
+
+    // The later columns read as a launch that set none of them.
+    let all = routes::all(store.read()).await.unwrap();
+    assert_eq!(all["s1"], launch("s1"));
+    assert_eq!(
+        all["s2"],
+        Route {
+            pid: Some(42),
+            model: None,
+            advisor: None,
+            ..named("s2", Some(KEY))
+        }
+    );
+    assert_eq!(all["review"], omp("review"));
+    assert_eq!(
+        routes::waiting(store.read(), 2).await.unwrap(),
+        Some(all["s2"].clone())
+    );
+
+    // omp's own login launches on `default` with its key, which the old table refused.
+    let own = Route {
+        account: AccountName::default_account(),
+        account_added_at: None,
+        ..omp("fresh")
+    };
+    store
+        .write(async |tx| {
+            routes::change_session(tx, 3, "fresh", at(20)).await?;
+            routes::record(tx, 3, &own).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(routes::all(store.read()).await.unwrap()["fresh"], own);
+}
+
+#[tokio::test]
+async fn an_omp_worker_from_before_registered_sessions_starts_fresh_until_it_registers() {
+    let upgraded = crate::common::upgraded(123, &format!("{ROWS}{LAUNCHES}")).await;
+    let store = &upgraded.store;
+    let registered = async || {
+        let mut conn = store.read().acquire().await.unwrap();
+        agents::find_worker_process(&mut conn, &AgentName::parse("reviewer-1").unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+            .omp_registered_session
+    };
+    assert_eq!(registered().await, None);
+    store
+        .write(async |tx| routes::registered(tx, 3, "review").await)
+        .await
+        .unwrap();
+    assert_eq!(registered().await.as_deref(), Some("review"));
+    assert!(
+        exec(
+            store,
+            "UPDATE worker_processes SET omp_registered_session = '' WHERE id = 1"
+        )
+        .await
+        .is_err()
+    );
+}
