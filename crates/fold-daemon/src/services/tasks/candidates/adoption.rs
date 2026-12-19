@@ -270,7 +270,7 @@ impl TaskService {
         })
     }
 
-    /// A person adopts the tasks of a preview into a milestone of the active goal version: one write records the adoption, its operations, the person's approval and the adoption records that make the milestone own them. A task that a person's stand-alone plan created joins too, and keeps that plan's receipt. Statuses, completions, claims and workspaces stay as they are, no delegation is granted, and turns before the adoption keep no owner. A retry with the same key gives the same adoption.
+    /// A person adopts the tasks of a preview into a milestone of the active goal version: one write records the adoption, its operations, the person's approval and the adoption records that make the milestone own them. A task that a person's stand-alone plan created joins too, and keeps that plan's receipt. Statuses, completions, claims and workspaces stay as they are, no delegation is granted, and turns before the adoption keep the owner they were recorded with, often none. A retry with the same key gives the same adoption.
     pub async fn adopt(
         &self,
         actor: &Actor,

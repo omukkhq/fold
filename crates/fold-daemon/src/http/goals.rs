@@ -803,7 +803,7 @@ struct AdoptTasksBody {
     request_key: String,
 }
 
-/// Make existing tasks the milestone's own as the signed-in person. One write records the adoption, its approval and an adoption record for each task; statuses, completions, claims, workspaces and the receipt of a stand-alone plan stay as they are, no delegation is granted, and earlier turns keep no owner. Any milestone of the active version takes existing work, also before its prerequisite milestones are verified, if the tasks' needs keep the milestone order. A retry with the same key returns the same adoption.
+/// Make existing tasks the milestone's own as the signed-in person. One write records the adoption, its approval and an adoption record for each task; statuses, completions, claims, workspaces and the receipt of a stand-alone plan stay as they are, no delegation is granted, and earlier turns keep the owner they were recorded with, often none. Any milestone of the active version takes existing work, also before its prerequisite milestones are verified, if the tasks' needs keep the milestone order. A retry with the same key returns the same adoption.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/milestones/{id}/adoptions",

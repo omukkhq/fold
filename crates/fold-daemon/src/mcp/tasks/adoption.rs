@@ -29,7 +29,7 @@ pub(super) struct GetAdoptionPreviewInput {
 pub(super) fn tool() -> Tool {
     Tool::new(
         GET_ADOPTION_PREVIEW,
-        "Main agent only. Preview the adoption of existing tasks into a milestone of a goal's active version: every task that no milestone owns, also a task of a stand-alone plan, in groups by feature or root parent and by needs, with mixed areas and open proposals flagged, and for the listed tasks their status, area, claim, open proposal and the cost of their turns so far. Reads only. To adopt, call propose_replan with only adopt operations and expected_plan_revision set to revision; a person always decides an adoption. Existing work joins any milestone of the active version, also before its prerequisite milestones are verified, if its needs keep the milestone order. It changes no status, claim or completion, and earlier turns keep no owner.",
+        "Main agent only. Preview the adoption of existing tasks into a milestone of a goal's active version: every task that no milestone owns, also a task of a stand-alone plan, in groups by feature or root parent and by needs, with mixed areas and open proposals flagged, and for the listed tasks their status, area, claim, open proposal and the cost of their turns so far. Reads only. To adopt, call propose_replan with only adopt operations and expected_plan_revision set to revision; a person always decides an adoption. Existing work joins any milestone of the active version, also before its prerequisite milestones are verified, if its needs keep the milestone order. It changes no status, claim or completion, and earlier turns keep the owner they were recorded with, often none.",
         schema_for_type::<GetAdoptionPreviewInput>(),
     )
 }
